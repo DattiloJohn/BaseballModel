@@ -23,9 +23,9 @@ def run_all_models(x_train, x_test, y_train, y_test):
     # ---------------- Decision Tree ----------------
     dt_pipe = Pipeline([('dt', DecisionTreeClassifier(random_state=2025))])
     dt_grid = {
-        'dt__max_depth': [2, 4, 6, 8],
+        'dt__max_depth': [4, 6, 8, 10],
         'dt__min_samples_split': [20, 40, 60],
-        'dt__min_samples_leaf': [10, 20],
+        'dt__min_samples_leaf': [10, 20, 30],
         'dt__criterion': ['gini', 'entropy']
     }
     dt_search = GridSearchCV(dt_pipe, dt_grid, scoring='roc_auc', cv=tscv, n_jobs=-1)
@@ -65,8 +65,8 @@ def run_all_models(x_train, x_test, y_train, y_test):
     # ---------------- LDA ----------------
     lda_pipe = Pipeline([('scaler', StandardScaler()), ('lda', LinearDiscriminantAnalysis())])
     lda_grid = {
-        'lda__solver': ['svd', 'lsqr'],
-        'lda__shrinkage': [None, 'auto', 0.1, 0.5]
+        'lda__solver': ['svd', 'lsqr',' eigen'],
+        'lda__shrinkage': [None, 'auto', 0.1, 0.25]
     }
     lda_search = GridSearchCV(lda_pipe, lda_grid, scoring='roc_auc', cv=tscv)
     lda_search.fit(x_train, y_train)
@@ -74,11 +74,9 @@ def run_all_models(x_train, x_test, y_train, y_test):
 
     # ---------------- XGBoost ----------------
     xgb_grid = {
-        "n_estimators": [100, 200],
-        "max_depth": [3, 5, 7],
-        "learning_rate": [0.01, 0.1],
-        "subsample": [0.8, 1.0],
-        "colsample_bytree": [0.8, 1.0]
+        "n_estimators": [100, 200, 500],
+        "max_depth": [2,4,6,8,10],
+        "learning_rate": [0.01, 0.05, 0.1],
     }
     xgb_model = XGBClassifier(objective="binary:logistic", eval_metric="logloss", random_state=42)
     xgb_search = GridSearchCV(xgb_model, xgb_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
@@ -87,7 +85,7 @@ def run_all_models(x_train, x_test, y_train, y_test):
 
     # ---------------- Summary ----------------
     total_end = time.time()
-    print("\n===== FINAL MODEL RESULTS =====")
+    # print("\n===== FINAL MODEL RESULTS =====")
     # for model_name, (params, score) in results.items():
     #     print(f"\nMODEL: {model_name}")
     #     print(f"Best ROC-AUC: {score:.5f}")
@@ -134,7 +132,7 @@ def run_all_models(x_train, x_test, y_train, y_test):
         print(f"Brier Score:{bs:.4f}")
 
     # ---------------- ROC Curves ----------------
-    plt.figure(figsize=(12, 8))
+    plt.figure(figsize=(10, 6))
     for name, model in models.items():
         y_test_prob = model.predict_proba(x_test)[:, 1]
         auc = roc_auc_score(y_test, y_test_prob)
@@ -149,6 +147,10 @@ def run_all_models(x_train, x_test, y_train, y_test):
     plt.tight_layout()
     plt.show()
 
-    return results
+    best_model_name = max(results.items(), key=lambda x: x[1][1])[0]
+    best_estimator = models[best_model_name]
+
+    return best_estimator, best_model_name, results
+
 
 

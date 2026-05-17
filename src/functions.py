@@ -26,6 +26,27 @@ def AVG_Exit_Velo(Sum_Launch_Speed,Count_Launch_Speed):
 def FIP(HR, BB, HBP, K, IP, fip_constant):
     return ((13 * HR) + (3 * (BB + HBP)) - (2 * K))/ IP + fip_constant
 
+def barrel_rate(barrels, bbe):
+    """
+    Compute Statcast Barrel Rate.
+
+    Parameters
+    ----------
+    barrels : int or float
+        Number of batted balls classified as barrels.
+    bbe : int or float
+        Total batted ball events (balls in play + HR).
+
+    Returns
+    -------
+    float
+        Barrel rate as a decimal (e.g., 0.12 for 12%).
+    """
+    if bbe == 0:
+        return 0.0
+    return barrels / bbe
+
+
 #Implied Probability Function
 def implied_probability(ml):
     if ml < 0:
