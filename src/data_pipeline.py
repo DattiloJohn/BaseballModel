@@ -7,7 +7,8 @@ parent = Path.cwd()/"data"
 odds = pd.read_csv(os.path.join(parent, "2024Test.csv"))
 player_batted_ball2024 = pd.read_csv(os.path.join(parent, "player_batted_ball_stats_2024.csv"))
 MLB = pd.read_csv(os.path.join(parent, "MLB2021_2024.csv"), low_memory=False)
-
+agg_game_team = pd.read_csv(os.path.join(parent, "agg_game_team.csv"))
+agg_game_team = map_agg_team_columns(agg_game_team)
 df = MLB
 # Select all home columns
 home_cols = df.filter(like='home').columns
@@ -27,10 +28,22 @@ away_df['is_home'] = 0
 
 # Created Team Dataset
 team_df = pd.concat([home_df, away_df]).sort_values(by=['team_name', 'game_date'])
+team_df = team_df.merge(agg_game_team, how='inner', left_on= ['game_id','team_name'], right_on=['game_pk','team'])
+team_df['game_date'] = pd.to_datetime(team_df.get('game_date_x', team_df.get('game_date_y')))
 
+# drop any leftover date_x/date_y to avoid suffixes later
+team_df = team_df.drop(columns=[c for c in ('game_date_x','game_date_y') if c in team_df.columns])
 
-raw_columns = ['teamBattingH', 'teamBatting2B', 'teamBatting3B', 'teamBattingHR', 'teamBattingBB', 'teamBattingAB','teamBattingK',
-               'teamPitchingK', 'teamPitchingBB', 'teamPitchingH', 'teamPitchingIP', 'teamBattingR','team_sum_launch_speed','team_count_launch_speed','teamPitchingHR']
+raw_columns = [
+    'teamBattingH', 'teamBatting2B', 'teamBatting3B', 'teamBattingHR','teamBattingBB', 'teamBattingAB', 'teamBattingK', 'teamPitchingK',
+    'teamPitchingBB', 'teamPitchingH', 'teamPitchingIP', 'teamBattingR','team_sum_launch_speed', 'team_count_launch_speed', 'teamPitchingHR',
+    'exit_velocity_sum', 'exit_velocity_nonnull_count','launch_angle_sum', 'launch_angle_nonnull_count',
+    'hit_distance_sc_sum', 'hit_distance_sc_nonnull_count','bat_speed_sum', 'bat_speed_nonnull_count',
+    'swing_length_sum', 'swing_length_nonnull_count','hc_x_sum', 'hc_x_nonnull_count','hc_y_sum',
+    'hc_y_nonnull_count','plate_x_sum', 'plate_x_nonnull_count','plate_z_sum', 'plate_z_nonnull_count',
+    'release_speed_sum', 'release_speed_nonnull_count','is_hard_hit_sum', 'is_barrel_sum', 'is_hr_sum',
+    'is_in_play_sum','is_ground_ball_sum', 'is_line_drive_sum', 'is_fly_ball_sum','is_popup_sum', 'batted_events_count'
+]
 
 team_df = add_team_rolling_average_with_lag(team_df,team_col='team_name',window_size=30,columns=raw_columns,lag=1,suffix='_rolling_avg')
 

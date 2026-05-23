@@ -1,0 +1,312 @@
+# src/statcast.py
+import logging
+from pathlib import Path
+from datetime import datetime, timedelta
+import time
+import pandas as pd
+import numpy as np
+from tqdm.auto import tqdm
+from pybaseball import statcast
+import warnings
+warnings.filterwarnings("ignore")
+
+# -----------------------
+# Config
+# -----------------------
+ROOT = Path(__file__).resolve().parents[1]
+RAW_DIR = ROOT / "Data" / "raw" / "statcast"
+PROCESSED_DIR = ROOT / "Data" / "processed" / "statcast"
+RAW_DIR.mkdir(parents=True, exist_ok=True)
+PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
+
+START_YEAR = 2021
+END_YEAR = 2025
+CHUNK_DAYS = 30
+HARD_HIT_THRESHOLD = 95.0
+FINAL_CSV_NAME = PROCESSED_DIR / "agg_game_team.csv"
+
+# -----------------------
+# Team mapping (abbr -> full name)
+# -----------------------
+DEFAULT_TEAM_FULLNAME = {
+    "TOR": "Toronto Blue Jays", "CLE": "Cleveland Guardians", "MIN": "Minnesota Twins",
+    "PIT": "Pittsburgh Pirates", "ATL": "Atlanta Braves", "LAD": "Los Angeles Dodgers",
+    "AZ": "Arizona Diamondbacks", "ARI": "Arizona Diamondbacks", "STL": "St. Louis Cardinals",
+    "TEX": "Texas Rangers", "TB": "Tampa Bay Rays", "TBR": "Tampa Bay Rays",
+    "CWS": "Chicago White Sox", "CHW": "Chicago White Sox", "HOU": "Houston Astros",
+    "SF": "San Francisco Giants", "SFG": "San Francisco Giants", "BAL": "Baltimore Orioles",
+    "KC": "Kansas City Royals", "KCR": "Kansas City Royals", "NYM": "New York Mets",
+    "MIL": "Milwaukee Brewers", "MIA": "Miami Marlins", "CHC": "Chicago Cubs",
+    "BOS": "Boston Red Sox", "SEA": "Seattle Mariners", "LAA": "Los Angeles Angels",
+    "ATH": "Oakland Athletics", "OAK": "Oakland Athletics", "NYY": "New York Yankees",
+    "NY": "New York Yankees", "WSH": "Washington Nationals", "WAS": "Washington Nationals",
+    "COL": "Colorado Rockies", "DET": "Detroit Tigers", "PHI": "Philadelphia Phillies",
+    "SD": "San Diego Padres", "SDP": "San Diego Padres", "CIN": "Cincinnati Reds",
+    # historical / alternate codes
+    "CLE_IND": "Cleveland Indians", "CLE_GUARD": "Cleveland Guardians"
+}
+
+def _map_team_value(val, mapping=DEFAULT_TEAM_FULLNAME):
+    if pd.isna(val):
+        return val
+    s = str(val).strip()
+    if " " in s and len(s) > 3:
+        return s
+    return mapping.get(s.upper(), s)
+
+# -----------------------
+# Utilities
+# -----------------------
+def _daterange(start_date: datetime, end_date: datetime, step_days: int = 30):
+    cur = start_date
+    while cur <= end_date:
+        nxt = cur + timedelta(days=step_days - 1)
+        if nxt > end_date:
+            nxt = end_date
+        yield cur, nxt
+        cur = nxt + timedelta(days=1)
+
+def _safe_statcast_fetch(start_dt: str, end_dt: str, max_retries: int = 5, backoff: float = 5.0):
+    attempt = 0
+    while attempt < max_retries:
+        try:
+            df = statcast(start_dt, end_dt)
+            return df
+        except Exception as e:
+            attempt += 1
+            wait = backoff * attempt
+            logging.warning(f"statcast fetch failed for {start_dt} -> {end_dt} (attempt {attempt}/{max_retries}): {e}. Retrying in {wait}s.")
+            time.sleep(wait)
+    raise RuntimeError(f"Failed to fetch statcast for {start_dt} -> {end_dt} after {max_retries} attempts.")
+
+# -----------------------
+# Download / cache as CSV (no Parquet)
+# -----------------------
+def download_statcast_range(start_year=START_YEAR, end_year=END_YEAR, chunk_days=CHUNK_DAYS, force_redownload=False):
+    """
+    Download statcast in CSV chunks and skip saving empty or malformed results.
+    Returns list of saved CSV Path objects.
+    """
+    saved_files = []
+    for year in range(start_year, end_year + 1):
+        start_date = datetime(year, 1, 1)
+        end_date = datetime(year, 12, 31)
+        for s, e in _daterange(start_date, end_date, step_days=chunk_days):
+            fname = RAW_DIR / f"statcast_{s.strftime('%Y%m%d')}_{e.strftime('%Y%m%d')}.csv"
+
+            if fname.exists() and not force_redownload:
+                saved_files.append(fname)
+                continue
+
+            logging.info(f"Downloading statcast {s.date()} -> {e.date()}")
+            df = _safe_statcast_fetch(s.strftime("%Y-%m-%d"), e.strftime("%Y-%m-%d"))
+
+            if df is None:
+                logging.warning(f"No DataFrame returned for {s.date()} -> {e.date()}, skipping.")
+                continue
+
+            if 'game_date' in df.columns:
+                try:
+                    df['game_date'] = pd.to_datetime(df['game_date']).dt.date
+                except Exception:
+                    logging.debug(f"Could not convert game_date for chunk {s.date()} -> {e.date()}")
+
+            if df.empty or df.shape[1] == 0:
+                logging.info(f"No rows/columns for {s.date()} -> {e.date()}, skipping save.")
+                continue
+
+            fname.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                df.to_csv(fname, index=False)
+                saved_files.append(fname)
+                logging.info(f"Saved chunk to {fname.name}")
+            except Exception as ex:
+                logging.warning(f"Failed to save CSV {fname}: {ex}")
+                try:
+                    if fname.exists() and fname.stat().st_size == 0:
+                        fname.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+            time.sleep(1.0)
+
+    return saved_files
+
+# -----------------------
+# Aggregation helpers
+# -----------------------
+def _agg_dict_for_numeric(cols):
+    agg = {}
+    for c in cols:
+        agg[c] = ['count', 'mean', 'std', 'min', 'max', 'sum', 'median']
+    return agg
+
+def _assign_batting_team(df):
+    # Prefer explicit flags if present
+    if 'bat_home_id' in df.columns:
+        df['is_batter_home'] = df['bat_home_id'].fillna(0).astype(int)
+        df['team'] = np.where(df['is_batter_home'] == 1, df.get('home_team', np.nan), df.get('away_team', np.nan))
+        df['opponent'] = np.where(df['is_batter_home'] == 1, df.get('away_team', np.nan), df.get('home_team', np.nan))
+        df['is_home'] = df['is_batter_home']
+        df.drop(columns=['is_batter_home'], inplace=True, errors='ignore')
+        return df
+    if 'bat_team' in df.columns:
+        df['team'] = df['bat_team']
+        if 'home_team' in df.columns:
+            df['is_home'] = (df['team'] == df['home_team']).astype(int)
+            df['opponent'] = np.where(df['is_home'] == 1, df['away_team'], df['home_team'])
+        else:
+            df['is_home'] = np.nan
+            df['opponent'] = np.nan
+        return df
+    if 'batting_team' in df.columns:
+        df['team'] = df['batting_team']
+        if 'home_team' in df.columns:
+            df['is_home'] = (df['team'] == df['home_team']).astype(int)
+            df['opponent'] = np.where(df['is_home'] == 1, df['away_team'], df['home_team'])
+        else:
+            df['is_home'] = np.nan
+            df['opponent'] = np.nan
+        return df
+    if 'inning_topbot' in df.columns and 'home_team' in df.columns and 'away_team' in df.columns:
+        df['is_home'] = (df['inning_topbot'].str.lower() == 'bot').astype(int)
+        df['team'] = np.where(df['is_home'] == 1, df['home_team'], df['away_team'])
+        df['opponent'] = np.where(df['is_home'] == 1, df['away_team'], df['home_team'])
+        return df
+    df['team'] = np.nan
+    df['opponent'] = np.nan
+    df['is_home'] = np.nan
+    return df
+
+# -----------------------
+# Aggregation: raw counts and sums only
+# -----------------------
+def aggregate_statcast_to_game_team(csv_files, save_outputs=True, mapping=DEFAULT_TEAM_FULLNAME):
+    """
+    Load CSV chunks (skip empty/malformed), assign batting team, and aggregate to
+    one row per game x team with only raw counts and sums of selected fields.
+    Also maps team/opponent abbreviations to full names.
+    """
+    parts = []
+    skipped = []
+    for p in tqdm(csv_files, desc="Loading statcast chunks"):
+        try:
+            if not p.exists() or p.stat().st_size == 0:
+                skipped.append(p)
+                continue
+            part = pd.read_csv(p, low_memory=False)
+            if part is None or part.empty or part.shape[1] == 0:
+                skipped.append(p)
+                continue
+            parts.append(part)
+        except Exception as ex:
+            logging.warning(f"Skipping file {p} due to read error: {ex}")
+            skipped.append(p)
+            continue
+
+    if not parts:
+        raise RuntimeError("No valid statcast CSV chunks found. Re-run download with force_redownload=True.")
+
+    df = pd.concat(parts, ignore_index=True)
+    df.columns = [c.strip() for c in df.columns]
+
+    # Normalize names
+    if 'launch_speed' in df.columns and 'exit_velocity' not in df.columns:
+        df = df.rename(columns={'launch_speed': 'exit_velocity'})
+
+    # Ensure minimal columns exist
+    for c in ('bat_speed', 'swing_length'):
+        if c not in df.columns:
+            df[c] = np.nan
+
+    # Filter to batted ball events (exit_velocity present and not foul)
+    batted = df[~df['exit_velocity'].isna() & (df.get('description', '') != 'foul')].copy()
+
+    # Assign batting team/opponent/is_home
+    batted = _assign_batting_team(batted)
+
+    # Create simple flags
+    batted['is_hard_hit'] = (batted['exit_velocity'] >= HARD_HIT_THRESHOLD).astype(int)
+    batted['is_barrel'] = batted.get('barrel', 0).fillna(0).astype(int) if 'barrel' in batted.columns else 0
+    batted['is_hr'] = batted.get('events', '').str.contains('home_run', case=False, na=False).astype(int)
+    batted['is_in_play'] = batted.get('type', '').str.contains('X', na=False).astype(int)
+
+    # bb_type flags if present
+    if 'bb_type' in batted.columns:
+        batted['is_ground_ball'] = (batted['bb_type'] == 'ground_ball').astype(int)
+        batted['is_line_drive'] = (batted['bb_type'] == 'line_drive').astype(int)
+        batted['is_fly_ball'] = (batted['bb_type'] == 'fly_ball').astype(int)
+        batted['is_popup'] = (batted['bb_type'] == 'popup').astype(int)
+    else:
+        for c in ['is_ground_ball', 'is_line_drive', 'is_fly_ball', 'is_popup']:
+            batted[c] = 0
+
+    # Fields to SUM (only include those present)
+    sum_candidates = [
+        'exit_velocity', 'launch_angle', 'hit_distance_sc',
+        'bat_speed', 'swing_length', 'hit_spin_rate', 'hc_x', 'hc_y',
+        'plate_x', 'plate_z', 'release_speed'
+    ]
+    sum_fields = [c for c in sum_candidates if c in batted.columns]
+
+    # Flag/count fields to SUM
+    flag_candidates = [
+        'is_hard_hit', 'is_barrel', 'is_hr', 'is_in_play',
+        'is_ground_ball', 'is_line_drive', 'is_fly_ball', 'is_popup'
+    ]
+    flag_fields = [c for c in flag_candidates if c in batted.columns]
+
+    # Build aggregation dictionary: sums for numeric fields, sums for flags, and count of events
+    agg_dict = {}
+    for c in sum_fields:
+        agg_dict[c + '_sum'] = (c, 'sum')
+        agg_dict[c + '_nonnull_count'] = (c, lambda s: int(s.notna().sum()))
+    for f in flag_fields:
+        agg_dict[f + '_sum'] = (f, 'sum')
+
+    # Always include total batted events count (count of exit_velocity)
+    agg_dict['batted_events_count'] = ('exit_velocity', 'count')
+
+    # Group by game and team (one row per team per game)
+    group_cols = [c for c in ['game_date', 'game_pk', 'team', 'opponent', 'is_home'] if c in batted.columns]
+    gb = batted.groupby(group_cols, dropna=False)
+
+    # Perform aggregation using named aggregation
+    agg_df = gb.agg(**agg_dict).reset_index()
+
+    # Round numeric sums where appropriate
+    for col in [c for c in agg_df.columns if c.endswith('_sum')]:
+        if agg_df[col].dtype.kind in 'f':
+            agg_df[col] = agg_df[col].round(3)
+
+    # Map team/opponent abbreviations to full names (in-place columns team and opponent)
+    if 'team' in agg_df.columns:
+        agg_df['team'] = agg_df['team'].apply(lambda v: _map_team_value(v, mapping))
+    if 'opponent' in agg_df.columns:
+        agg_df['opponent'] = agg_df['opponent'].apply(lambda v: _map_team_value(v, mapping))
+
+    # Save single CSV (fixed name)
+    if save_outputs:
+        FINAL_CSV_NAME.parent.mkdir(parents=True, exist_ok=True)
+        agg_df.to_csv(FINAL_CSV_NAME, index=False)
+        logging.info(f"Saved raw counts/sums to: {FINAL_CSV_NAME}")
+
+    if skipped:
+        logging.info(f"Skipped {len(skipped)} chunk files (examples): {skipped[:5]}")
+
+    return agg_df
+
+# -----------------------
+# Convenience runner
+# -----------------------
+def run_statcast_pipeline(start_year=START_YEAR, end_year=END_YEAR, chunk_days=CHUNK_DAYS, force_redownload=False):
+    files = download_statcast_range(start_year=start_year, end_year=end_year, chunk_days=chunk_days, force_redownload=force_redownload)
+    return aggregate_statcast_to_game_team(files)
+
+# -----------------------
+# If run as script
+# -----------------------
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    agg_game_team = run_statcast_pipeline(START_YEAR, END_YEAR, chunk_days=CHUNK_DAYS, force_redownload=False)
+    print("Done. Aggregated rows (game x team):", len(agg_game_team))

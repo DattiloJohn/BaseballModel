@@ -117,3 +117,43 @@ def scatterplot(df, x='avg_launch_angle', y='avg_bat_speed', color='firebrick'):
     #ax.scatter(highlight[x], highlight[y], color='green', edgecolor='black', s=2, label='EV > 95')
     #ax.legend(loc='upper left', bbox_to_anchor=(1, 1.15))
     plt.show()
+
+
+
+# mapping you provided
+DEFAULT_TEAM_FULLNAME = {
+    "TOR": "Toronto Blue Jays", "CLE": "Cleveland Guardians", "MIN": "Minnesota Twins",
+    "PIT": "Pittsburgh Pirates", "ATL": "Atlanta Braves", "LAD": "Los Angeles Dodgers",
+    "AZ": "Arizona Diamondbacks", "STL": "St. Louis Cardinals", "TEX": "Texas Rangers",
+    "TB":  "Tampa Bay Rays", "CWS": "Chicago White Sox", "HOU": "Houston Astros",
+    "SF":  "San Francisco Giants", "BAL": "Baltimore Orioles", "KC":  "Kansas City Royals",
+    "NYM": "New York Mets", "MIL": "Milwaukee Brewers", "MIA": "Miami Marlins",
+    "CHC": "Chicago Cubs", "BOS": "Boston Red Sox", "SEA": "Seattle Mariners",
+    "LAA": "Los Angeles Angels", "ATH": "Athletics", "NYY": "New York Yankees",
+    "WSH": "Washington Nationals", "COL": "Colorado Rockies", "DET": "Detroit Tigers",
+    "PHI": "Philadelphia Phillies", "SD":  "San Diego Padres", "CIN": "Cincinnati Reds",
+    "CLE_IND": "Cleveland Indians", "CLE_GUARD": "Cleveland Guardians", "OAK": "Oakland Athletics"
+}
+
+def _map_team_value(val, mapping=DEFAULT_TEAM_FULLNAME):
+    if pd.isna(val):
+        return val
+    s = str(val).strip()
+    # if it already looks like a full name (contains a space), keep it
+    if " " in s and len(s) > 3:
+        return s
+    return mapping.get(s.upper(), s)
+
+def map_agg_team_columns(agg_df, team_col='team', opp_col='opponent', mapping=DEFAULT_TEAM_FULLNAME):
+    """
+    Map abbreviations in agg_df[team_col] and agg_df[opp_col] to full names.
+    Preserves values that already look like full names.
+    Returns a copy with mapped columns.
+    """
+    df = agg_df.copy()
+    if team_col in df.columns:
+        df[team_col] = df[team_col].apply(lambda v: _map_team_value(v, mapping))
+    if opp_col in df.columns:
+        df[opp_col] = df[opp_col].apply(lambda v: _map_team_value(v, mapping))
+    return df
+
