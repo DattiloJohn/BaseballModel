@@ -80,7 +80,7 @@ def _safe_statcast_fetch(start_dt: str, end_dt: str, max_retries: int = 5, backo
     raise RuntimeError(f"Failed to fetch statcast for {start_dt} -> {end_dt} after {max_retries} attempts.")
 
 # -----------------------
-# Download / cache as CSV (no Parquet)
+# Download / cache as CSV
 # -----------------------
 def download_statcast_range(start_year=START_YEAR, end_year=END_YEAR, chunk_days=CHUNK_DAYS, force_redownload=False):
     """

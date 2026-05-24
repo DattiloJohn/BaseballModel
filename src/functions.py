@@ -1,5 +1,6 @@
 import pandas as pd
 import matplotlib.pyplot as plt
+import numpy as np
 
 #(OBP) = (hits + walks + hit by pitch) ÷ (at-bats + walks + hit by pitch + sacrifice flies)
 def OBP(hits,bb,hbp,sf,ab):
@@ -26,25 +27,38 @@ def AVG_Exit_Velo(Sum_Launch_Speed,Count_Launch_Speed):
 def FIP(HR, BB, HBP, K, IP, fip_constant):
     return ((13 * HR) + (3 * (BB + HBP)) - (2 * K))/ IP + fip_constant
 
-def barrel_rate(barrels, bbe):
-    """
-    Compute Statcast Barrel Rate.
+def HardHitRate(hard_hit_sum, events):
+    return hard_hit_sum / events.replace(0, np.nan)
 
-    Parameters
-    ----------
-    barrels : int or float
-        Number of batted balls classified as barrels.
-    bbe : int or float
-        Total batted ball events (balls in play + HR).
+def BarrelRate(barrel_sum, events):
+    return barrel_sum / events.replace(0, np.nan)
 
-    Returns
-    -------
-    float
-        Barrel rate as a decimal (e.g., 0.12 for 12%).
-    """
-    if bbe == 0:
-        return 0.0
-    return barrels / bbe
+def HRRate(hr_sum, events):
+    return hr_sum / events.replace(0, np.nan)
+
+def InPlayRate(in_play_sum, events):
+    return in_play_sum / events.replace(0, np.nan)
+
+def GBRate(gb_sum, events):
+    return gb_sum / events.replace(0, np.nan)
+
+def LDRate(ld_sum, events):
+    return ld_sum / events.replace(0, np.nan)
+
+def FBRate(fb_sum, events):
+    return fb_sum / events.replace(0, np.nan)
+
+def PopupRate(popup_sum, events):
+    return popup_sum / events.replace(0, np.nan)
+
+def AvgExitVeloRolling(exit_velo_sum, exit_velo_count):
+    return exit_velo_sum / exit_velo_count.replace(0, np.nan)
+
+def AvgLaunchAngleRolling(la_sum, la_count):
+    return la_sum / la_count.replace(0, np.nan)
+
+def AvgDistanceRolling(dist_sum, dist_count):
+    return dist_sum / dist_count.replace(0, np.nan)
 
 
 #Implied Probability Function

@@ -9,6 +9,14 @@ from sklearn.naive_bayes import GaussianNB
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from xgboost import XGBClassifier
 from sklearn.preprocessing import StandardScaler
+from lightgbm import LGBMClassifier
+from catboost import CatBoostClassifier
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.neural_network import MLPClassifier
+import warnings
+from sklearn.exceptions import ConvergenceWarning
+warnings.filterwarnings("ignore", category=ConvergenceWarning)
+
 
 from sklearn.metrics import (
     roc_auc_score, accuracy_score, log_loss,
@@ -83,6 +91,100 @@ def run_all_models(x_train, x_test, y_train, y_test):
     xgb_search.fit(x_train, y_train)
     results["XGBoost"] = (xgb_search.best_params_, xgb_search.best_score_)
 
+    # ---------------- Light GBM ----------------
+    lgb_grid = {
+        "num_leaves": [15, 31, 63],
+        "learning_rate": [0.01, 0.05, 0.1],
+        "n_estimators": [200, 500, 800],
+        "verbose":[-1]
+    }
+
+    lgb_model = LGBMClassifier(objective="binary", random_state=2025, verbose=1)
+    lgb_search = GridSearchCV(lgb_model, lgb_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
+    lgb_search.fit(x_train, y_train)
+    results["LightGBM"] = (lgb_search.best_params_, lgb_search.best_score_)
+
+    # ---------------- CatBoost ----------------
+
+    cat_model = CatBoostClassifier(
+        loss_function="Logloss",
+        eval_metric="AUC",
+        verbose=False,
+        random_seed=2025
+    )
+
+    cat_grid = {
+        "depth": [4, 6, 8],
+        "learning_rate": [0.01, 0.05, 0.1],
+        "iterations": [200, 500]
+    }
+
+    cat_search = GridSearchCV(cat_model, cat_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
+    cat_search.fit(x_train, y_train)
+    results["CatBoost"] = (cat_search.best_params_, cat_search.best_score_)
+
+    # ---------------- Random Forest----------------
+
+    rf_grid = {
+        "n_estimators": [200, 500],
+        "max_depth": [4, 6, 10],
+        "min_samples_split": [10, 20],
+    }
+
+    rf_model = RandomForestClassifier(random_state=2025)
+    rf_search = GridSearchCV(rf_model, rf_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
+    rf_search.fit(x_train, y_train)
+    results["Random Forest"] = (rf_search.best_params_, rf_search.best_score_)
+
+    # ---------------- Gradient Boosting----------------
+    gb_grid = {
+        "n_estimators": [200, 500],
+        "learning_rate": [0.01, 0.05, 0.1],
+        "max_depth": [2, 3, 4]
+    }
+
+    gb_model = GradientBoostingClassifier()
+    gb_search = GridSearchCV(gb_model, gb_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
+    gb_search.fit(x_train, y_train)
+    results["Gradient Boosting"] = (gb_search.best_params_, gb_search.best_score_)
+
+    # ---------------- Neural Network (MLP) ----------------
+    # mlp_pipe = Pipeline([
+    #     ('scaler', StandardScaler()),
+    #     ('mlp', MLPClassifier(max_iter=10000, random_state=2025))
+    # ])
+    #
+    # mlp_grid = {
+    #     'mlp__hidden_layer_sizes': [
+    #         (64,), (128,), (256,),
+    #         (128, 64), (256, 128),
+    #         (256, 128, 64)
+    #     ],
+    #     'mlp__activation': ['relu', 'tanh'],
+    #     'mlp__solver': ['adam', 'lbfgs'],
+    #     'mlp__alpha': [0.0001, 0.001, 0.01, 0.1],
+    #     'mlp__learning_rate_init': [0.0005, 0.001, 0.005],
+    #     'mlp__learning_rate': ['constant', 'adaptive'],
+    #     'mlp__momentum': [0.8, 0.9, 0.95],
+    #     'mlp__batch_size': ['auto', 32, 64, 128],
+    #     'mlp__early_stopping': [True],
+    #     'mlp__validation_fraction': [0.1, 0.2]
+    # }
+    #
+    # mlp_search = GridSearchCV(
+    #     mlp_pipe,
+    #     mlp_grid,
+    #     scoring='roc_auc',
+    #     cv=tscv,
+    #     n_jobs=-1
+    # )
+    #
+    # mlp_search.fit(x_train, y_train)
+    # results["Neural Network"] = (mlp_search.best_params_, mlp_search.best_score_)
+    #
+    # mlp_search.fit(x_train, y_train)
+    # results["Neural Network"] = (mlp_search.best_params_, mlp_search.best_score_)
+
     # ---------------- Summary ----------------
     total_end = time.time()
     # print("\n===== FINAL MODEL RESULTS =====")
@@ -111,7 +213,13 @@ def run_all_models(x_train, x_test, y_train, y_test):
         "KNN": knn_search.best_estimator_,
         "Naive Bayes": nb_search.best_estimator_,
         "LDA": lda_search.best_estimator_,
-        "XGBoost": xgb_search.best_estimator_
+        "XGBoost": xgb_search.best_estimator_,
+        "LightGMB": lgb_search.best_estimator_,
+        "CatBoost": cat_search.best_estimator_,
+        "RandomForest": rf_search.best_estimator_,
+        "Gradient Boosting": gb_search.best_estimator_,
+        # "Neural Network": mlp_search.best_estimator_
+
     }
 
     for name, model in models.items():

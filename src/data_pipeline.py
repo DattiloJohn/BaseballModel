@@ -48,19 +48,38 @@ raw_columns = [
 team_df = add_team_rolling_average_with_lag(team_df,team_col='team_name',window_size=30,columns=raw_columns,lag=1,suffix='_rolling_avg')
 
 team_df = team_df.assign(
-    teamOBP_rolling_avg = lambda df: OBP(df['teamBattingH_rolling_avg'],df['teamBattingBB_rolling_avg'],0, 0,df['teamBattingAB_rolling_avg']),
-    teamSLG_rolling_avg = lambda df: SLG(df['teamBattingH_rolling_avg'],df['teamBatting2B_rolling_avg'],df['teamBatting3B_rolling_avg'],df['teamBattingHR_rolling_avg'],df['teamBattingAB_rolling_avg']),
-    teamBABIP_rolling_avg = lambda df: BABIP(df['teamBattingH_rolling_avg'],df['teamBattingHR_rolling_avg'],df['teamBattingAB_rolling_avg'],df['teamBattingK_rolling_avg'],0),
-    teamWHIP_rolling_avg = lambda df: WHIP(df['teamPitchingBB_rolling_avg'],df['teamPitchingH_rolling_avg'],df['teamPitchingIP_rolling_avg']),
-    teamPitchingKPercentage_rolling_avg = lambda df: KPercentage(df['teamPitchingK_rolling_avg'],df['teamPitchingIP_rolling_avg']),
-    teamISO_rolling_avg = lambda df: ISO(df['teamBatting2B_rolling_avg'], df['teamBatting3B_rolling_avg'],df['teamBattingHR_rolling_avg'],df['teamBattingAB_rolling_avg']),
-    teamAVG_ExitVelo_rolling_avg = lambda df: AVG_Exit_Velo(df['team_sum_launch_speed_rolling_avg'],df['team_count_launch_speed_rolling_avg']),
-    teamHittingKPercentage_rolling_avg = lambda df: KPercentageBatting(df['teamBattingK_rolling_avg'],df['teamBattingAB_rolling_avg']),
+    # existing derived stats
+    teamOBP_rolling_avg = lambda df: OBP(df['teamBattingH_rolling_avg'], df['teamBattingBB_rolling_avg'], 0, 0, df['teamBattingAB_rolling_avg']),
+    teamSLG_rolling_avg = lambda df: SLG(df['teamBattingH_rolling_avg'], df['teamBatting2B_rolling_avg'], df['teamBatting3B_rolling_avg'], df['teamBattingHR_rolling_avg'], df['teamBattingAB_rolling_avg']),
+    teamBABIP_rolling_avg = lambda df: BABIP(df['teamBattingH_rolling_avg'], df['teamBattingHR_rolling_avg'], df['teamBattingAB_rolling_avg'], df['teamBattingK_rolling_avg'], 0),
+    teamWHIP_rolling_avg = lambda df: WHIP(df['teamPitchingBB_rolling_avg'], df['teamPitchingH_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+    teamPitchingKPercentage_rolling_avg = lambda df: KPercentage(df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+    teamISO_rolling_avg = lambda df: ISO(df['teamBatting2B_rolling_avg'], df['teamBatting3B_rolling_avg'], df['teamBattingHR_rolling_avg'], df['teamBattingAB_rolling_avg']),
+    teamAVG_ExitVelo_rolling_avg = lambda df: AVG_Exit_Velo(df['team_sum_launch_speed_rolling_avg'], df['team_count_launch_speed_rolling_avg']),
+    teamHittingKPercentage_rolling_avg = lambda df: KPercentageBatting(df['teamBattingK_rolling_avg'], df['teamBattingAB_rolling_avg']),
     teamOPS_rolling_avg = lambda df: df['teamOBP_rolling_avg'] + df['teamSLG_rolling_avg'],
-    teamFIP_rolling_avg=lambda df: FIP(df['teamPitchingHR_rolling_avg'],df['teamPitchingBB_rolling_avg'],0,df['teamPitchingK_rolling_avg'],df['teamPitchingIP_rolling_avg'],fip_constant= 3.15)
+    teamFIP_rolling_avg = lambda df: FIP(df['teamPitchingHR_rolling_avg'], df['teamPitchingBB_rolling_avg'], 0, df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg'], fip_constant=3.15),
+    teamHardHitRate_rolling_avg = lambda df: HardHitRate(df['is_hard_hit_sum_rolling_avg'], df['batted_events_count_rolling_avg']),
+    teamBarrelRate_rolling_avg = lambda df: BarrelRate(df['is_barrel_sum_rolling_avg'], df['batted_events_count_rolling_avg']),
+    teamHRRate_rolling_avg = lambda df: HRRate(df['is_hr_sum_rolling_avg'], df['batted_events_count_rolling_avg']),
+    teamInPlayRate_rolling_avg = lambda df: InPlayRate(df['is_in_play_sum_rolling_avg'], df['batted_events_count_rolling_avg']),
+    teamGBRate_rolling_avg = lambda df: GBRate(df['is_ground_ball_sum_rolling_avg'], df['batted_events_count_rolling_avg']),
+    teamLDRate_rolling_avg = lambda df: LDRate(df['is_line_drive_sum_rolling_avg'], df['batted_events_count_rolling_avg']),
+    teamFBRate_rolling_avg = lambda df: FBRate(df['is_fly_ball_sum_rolling_avg'], df['batted_events_count_rolling_avg']),
+    teamPopupRate_rolling_avg = lambda df: PopupRate(df['is_popup_sum_rolling_avg'], df['batted_events_count_rolling_avg']),
+
+    teamAvgExitVelo_rolling_avg = lambda df: AvgExitVeloRolling(df['exit_velocity_sum_rolling_avg'], df['exit_velocity_nonnull_count_rolling_avg']),
+    teamAvgLaunchAngle_rolling_avg = lambda df: AvgLaunchAngleRolling(df['launch_angle_sum_rolling_avg'], df['launch_angle_nonnull_count_rolling_avg']),
+    teamAvgDistance_rolling_avg = lambda df: AvgDistanceRolling(df['hit_distance_sc_sum_rolling_avg'], df['hit_distance_sc_nonnull_count_rolling_avg'])
 )
 
-rolling_avg_columns = ['teamBattingR','teamOBP','teamSLG','teamBABIP','teamWHIP','teamPitchingKPercentage','teamISO','teamAVG_ExitVelo','teamHittingKPercentage','teamOPS','teamFIP']
+
+rolling_avg_columns = ['teamBattingR','teamOBP','teamSLG','teamBABIP','teamWHIP','teamPitchingKPercentage','teamISO',
+                       'teamAVG_ExitVelo','teamHittingKPercentage','teamOPS','teamFIP',
+                       'teamHardHitRate', 'teamBarrelRate', 'teamHRRate', 'teamInPlayRate',
+                       'teamGBRate', 'teamLDRate', 'teamFBRate', 'teamPopupRate',
+                       'teamAvgExitVelo', 'teamAvgLaunchAngle', 'teamAvgDistance'
+                       ]
 
 
 MLB = add_home_away_team_stat(MLB, team_df, stat_cols= rolling_avg_columns)
