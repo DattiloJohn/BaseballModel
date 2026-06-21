@@ -182,11 +182,6 @@ def _assign_batting_team(df):
 # Aggregation: raw counts and sums only
 # -----------------------
 def aggregate_statcast_to_game_team(csv_files, save_outputs=True, mapping=DEFAULT_TEAM_FULLNAME):
-    """
-    Load CSV chunks (skip empty/malformed), assign batting team, and aggregate to
-    one row per game x team with only raw counts and sums of selected fields.
-    Also maps team/opponent abbreviations to full names.
-    """
     parts = []
     skipped = []
     for p in tqdm(csv_files, desc="Loading statcast chunks"):
@@ -219,80 +214,114 @@ def aggregate_statcast_to_game_team(csv_files, save_outputs=True, mapping=DEFAUL
         if c not in df.columns:
             df[c] = np.nan
 
-    # Filter to batted ball events (exit_velocity present and not foul)
+    # --------------------------------------------------
+    # Pitch-level flags — computed on ALL pitches
+    # before filtering to batted balls
+    # --------------------------------------------------
+    df['is_swing'] = df['description'].fillna('').isin([
+        'swinging_strike', 'swinging_strike_blocked',
+        'foul', 'foul_tip', 'hit_into_play'
+    ]).astype(int)
+    df['is_whiff'] = df['description'].fillna('').isin([
+        'swinging_strike', 'swinging_strike_blocked', 'foul_tip'
+    ]).astype(int)
+    df['is_called_strike'] = (df['description'].fillna('') == 'called_strike').astype(int)
+    df['is_csw']           = (df['is_whiff'] | df['is_called_strike']).astype(int)
+
+    # Sweet spot on all pitches where launch_angle exists
+    # Use -999 sentinel so .between() returns False for missing values
+    df['is_sweet_spot'] = df['launch_angle'].fillna(-999).between(8, 32).astype(int)
+
+    # --------------------------------------------------
+    # Assign batting team on ALL pitches
+    # --------------------------------------------------
+    df = _assign_batting_team(df)
+
+    # --------------------------------------------------
+    # Aggregate pitch-level metrics on ALL pitches
+    # --------------------------------------------------
+    group_cols = [c for c in ['game_date', 'game_pk', 'team', 'opponent', 'is_home'] if c in df.columns]
+
+    pitch_agg = (
+        df.groupby(group_cols, dropna=False)
+        .agg(
+            pitch_count      = ('pitch_number',  'count'),
+            swing_count      = ('is_swing',      'sum'),
+            whiff_count      = ('is_whiff',      'sum'),
+            csw_count        = ('is_csw',        'sum'),
+            sweet_spot_count = ('is_sweet_spot', 'sum'),
+        )
+        .reset_index()
+    )
+
+    # --------------------------------------------------
+    # Filter to batted ball events for exit velo metrics
+    # --------------------------------------------------
     batted = df[~df['exit_velocity'].isna() & (df.get('description', '') != 'foul')].copy()
 
-    # Assign batting team/opponent/is_home
-    batted = _assign_batting_team(batted)
+    batted['is_hard_hit']    = (batted['exit_velocity'] >= HARD_HIT_THRESHOLD).astype(int)
+    batted['is_barrel']      = batted.get('barrel', 0).fillna(0).astype(int) if 'barrel' in batted.columns else 0
+    batted['is_hr']          = batted.get('events', '').str.contains('home_run', case=False, na=False).astype(int)
+    batted['is_in_play']     = batted.get('type', '').str.contains('X', na=False).astype(int)
 
-    # Create simple flags
-    batted['is_hard_hit'] = (batted['exit_velocity'] >= HARD_HIT_THRESHOLD).astype(int)
-    batted['is_barrel'] = batted.get('barrel', 0).fillna(0).astype(int) if 'barrel' in batted.columns else 0
-    batted['is_hr'] = batted.get('events', '').str.contains('home_run', case=False, na=False).astype(int)
-    batted['is_in_play'] = batted.get('type', '').str.contains('X', na=False).astype(int)
-
-    # bb_type flags if present
     if 'bb_type' in batted.columns:
         batted['is_ground_ball'] = (batted['bb_type'] == 'ground_ball').astype(int)
-        batted['is_line_drive'] = (batted['bb_type'] == 'line_drive').astype(int)
-        batted['is_fly_ball'] = (batted['bb_type'] == 'fly_ball').astype(int)
-        batted['is_popup'] = (batted['bb_type'] == 'popup').astype(int)
+        batted['is_line_drive']  = (batted['bb_type'] == 'line_drive').astype(int)
+        batted['is_fly_ball']    = (batted['bb_type'] == 'fly_ball').astype(int)
+        batted['is_popup']       = (batted['bb_type'] == 'popup').astype(int)
     else:
         for c in ['is_ground_ball', 'is_line_drive', 'is_fly_ball', 'is_popup']:
             batted[c] = 0
 
-    # Fields to SUM (only include those present)
+    # Sum fields for batted ball metrics
     sum_candidates = [
         'exit_velocity', 'launch_angle', 'hit_distance_sc',
         'bat_speed', 'swing_length', 'hit_spin_rate', 'hc_x', 'hc_y',
         'plate_x', 'plate_z', 'release_speed'
     ]
-    sum_fields = [c for c in sum_candidates if c in batted.columns]
-
-    # Flag/count fields to SUM
-    flag_candidates = [
+    sum_fields  = [c for c in sum_candidates if c in batted.columns]
+    flag_fields = [
         'is_hard_hit', 'is_barrel', 'is_hr', 'is_in_play',
         'is_ground_ball', 'is_line_drive', 'is_fly_ball', 'is_popup'
     ]
-    flag_fields = [c for c in flag_candidates if c in batted.columns]
 
-    # Build aggregation dictionary: sums for numeric fields, sums for flags, and count of events
     agg_dict = {}
     for c in sum_fields:
-        agg_dict[c + '_sum'] = (c, 'sum')
+        agg_dict[c + '_sum']          = (c, 'sum')
         agg_dict[c + '_nonnull_count'] = (c, lambda s: int(s.notna().sum()))
     for f in flag_fields:
         agg_dict[f + '_sum'] = (f, 'sum')
-
-    # Always include total batted events count (count of exit_velocity)
     agg_dict['batted_events_count'] = ('exit_velocity', 'count')
 
-    # Group by game and team (one row per team per game)
-    group_cols = [c for c in ['game_date', 'game_pk', 'team', 'opponent', 'is_home'] if c in batted.columns]
-    gb = batted.groupby(group_cols, dropna=False)
+    batted_agg = (
+        batted.groupby(group_cols, dropna=False)
+        .agg(**agg_dict)
+        .reset_index()
+    )
 
-    # Perform aggregation using named aggregation
-    agg_df = gb.agg(**agg_dict).reset_index()
+    # Round numeric sums
+    for col in [c for c in batted_agg.columns if c.endswith('_sum')]:
+        if batted_agg[col].dtype.kind in 'f':
+            batted_agg[col] = batted_agg[col].round(3)
 
-    # Round numeric sums where appropriate
-    for col in [c for c in agg_df.columns if c.endswith('_sum')]:
-        if agg_df[col].dtype.kind in 'f':
-            agg_df[col] = agg_df[col].round(3)
+    # --------------------------------------------------
+    # Join pitch-level and batted-ball aggregations
+    # --------------------------------------------------
+    agg_df = pitch_agg.merge(batted_agg, on=group_cols, how='left')
 
-    # Map team/opponent abbreviations to full names (in-place columns team and opponent)
+    # Map team/opponent abbreviations to full names
     if 'team' in agg_df.columns:
-        agg_df['team'] = agg_df['team'].apply(lambda v: _map_team_value(v, mapping))
+        agg_df['team']     = agg_df['team'].apply(lambda v: _map_team_value(v, mapping))
     if 'opponent' in agg_df.columns:
         agg_df['opponent'] = agg_df['opponent'].apply(lambda v: _map_team_value(v, mapping))
 
-    # Save single CSV (fixed name)
     if save_outputs:
         FINAL_CSV_NAME.parent.mkdir(parents=True, exist_ok=True)
         agg_df.to_csv(FINAL_CSV_NAME, index=False)
-        logging.info(f"Saved raw counts/sums to: {FINAL_CSV_NAME}")
+        logging.info(f"Saved to: {FINAL_CSV_NAME}")
 
     if skipped:
-        logging.info(f"Skipped {len(skipped)} chunk files (examples): {skipped[:5]}")
+        logging.info(f"Skipped {len(skipped)} chunk files: {skipped[:5]}")
 
     return agg_df
 
