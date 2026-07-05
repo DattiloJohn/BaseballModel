@@ -1,6 +1,6 @@
 import time
 import matplotlib.pyplot as plt
-from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
+from sklearn.model_selection import GridSearchCV, TimeSeriesSplit, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.svm import SVC
@@ -18,15 +18,21 @@ from sklearn.exceptions import ConvergenceWarning
 warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
 
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import (
     roc_auc_score, accuracy_score, log_loss,
     brier_score_loss, roc_curve
 )
+from sklearn.calibration import calibration_curve
 
 def run_all_models(x_train, x_test, y_train, y_test):
     total_start = time.time()
     tscv = TimeSeriesSplit(n_splits=5)
     results = {}
+
+    # Hold out 20% of train for calibration — GridSearchCV runs on x_fit so that
+    # the hyperparameters are optimised for the same data the model actually trains on.
+    x_fit, x_cal, y_fit, y_cal = train_test_split(x_train, y_train, test_size=0.2, shuffle=False)
 
     # ---------------- Decision Tree ----------------
     dt_pipe = Pipeline([('dt', DecisionTreeClassifier(random_state=2025))])
@@ -36,8 +42,8 @@ def run_all_models(x_train, x_test, y_train, y_test):
         'dt__min_samples_leaf': [10, 20, 30],
         'dt__criterion': ['gini', 'entropy']
     }
-    dt_search = GridSearchCV(dt_pipe, dt_grid, scoring='roc_auc', cv=tscv, n_jobs=-1)
-    dt_search.fit(x_train, y_train)
+    dt_search = GridSearchCV(dt_pipe, dt_grid, scoring='neg_brier_score', cv=tscv, n_jobs=-1)
+    dt_search.fit(x_fit, y_fit)
     results["Decision Tree"] = (dt_search.best_params_, dt_search.best_score_)
 
     # ---------------- SVC ----------------
@@ -47,8 +53,8 @@ def run_all_models(x_train, x_test, y_train, y_test):
         'svc__C': [0.1, 1, 10],
         'svc__gamma': ['scale', 0.01]
     }
-    svc_search = GridSearchCV(svc_pipe, svc_grid, scoring='roc_auc', cv=tscv, n_jobs=-1)
-    svc_search.fit(x_train, y_train)
+    svc_search = GridSearchCV(svc_pipe, svc_grid, scoring='neg_brier_score', cv=tscv, n_jobs=-1)
+    svc_search.fit(x_fit, y_fit)
     results["SVC"] = (svc_search.best_params_, svc_search.best_score_)
 
     # ---------------- KNN ----------------
@@ -59,25 +65,26 @@ def run_all_models(x_train, x_test, y_train, y_test):
         'knn__metric': ['minkowski', 'manhattan'],
         'knn__p': [1, 2]
     }
-    knn_search = GridSearchCV(knn_pipe, knn_grid, scoring='roc_auc', cv=tscv, n_jobs=-1)
-    knn_search.fit(x_train, y_train)
+    knn_search = GridSearchCV(knn_pipe, knn_grid, scoring='neg_brier_score', cv=tscv, n_jobs=-1)
+    knn_search.fit(x_fit, y_fit)
     results["KNN"] = (knn_search.best_params_, knn_search.best_score_)
 
     # ---------------- Naive Bayes ----------------
     nb_pipe = Pipeline([('scaler', StandardScaler()), ('nb', GaussianNB())])
     nb_grid = {'nb__var_smoothing': [1e-12, 1e-9, 1e-6, 1e-3]}
-    nb_search = GridSearchCV(nb_pipe, nb_grid, scoring='roc_auc', cv=tscv)
-    nb_search.fit(x_train, y_train)
+    nb_search = GridSearchCV(nb_pipe, nb_grid, scoring='neg_brier_score', cv=tscv)
+    nb_search.fit(x_fit, y_fit)
     results["Naive Bayes"] = (nb_search.best_params_, nb_search.best_score_)
 
     # ---------------- LDA ----------------
     lda_pipe = Pipeline([('scaler', StandardScaler()), ('lda', LinearDiscriminantAnalysis())])
-    lda_grid = {
-        'lda__solver': ['svd', 'lsqr',' eigen'],
-        'lda__shrinkage': [None, 'auto', 0.1, 0.25]
-    }
-    lda_search = GridSearchCV(lda_pipe, lda_grid, scoring='roc_auc', cv=tscv)
-    lda_search.fit(x_train, y_train)
+    # svd solver does not support shrinkage; only lsqr/eigen do
+    lda_grid = [
+        {'lda__solver': ['svd'], 'lda__shrinkage': [None]},
+        {'lda__solver': ['lsqr', 'eigen'], 'lda__shrinkage': [None, 'auto', 0.1, 0.25]},
+    ]
+    lda_search = GridSearchCV(lda_pipe, lda_grid, scoring='neg_brier_score', cv=tscv)
+    lda_search.fit(x_fit, y_fit)
     results["LDA"] = (lda_search.best_params_, lda_search.best_score_)
 
     # ---------------- XGBoost ----------------
@@ -87,8 +94,8 @@ def run_all_models(x_train, x_test, y_train, y_test):
         "learning_rate": [0.01, 0.05, 0.1],
     }
     xgb_model = XGBClassifier(objective="binary:logistic", eval_metric="logloss", random_state=42)
-    xgb_search = GridSearchCV(xgb_model, xgb_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
-    xgb_search.fit(x_train, y_train)
+    xgb_search = GridSearchCV(xgb_model, xgb_grid, cv=tscv, scoring="neg_brier_score", n_jobs=-1)
+    xgb_search.fit(x_fit, y_fit)
     results["XGBoost"] = (xgb_search.best_params_, xgb_search.best_score_)
 
     # ---------------- Light GBM ----------------
@@ -100,8 +107,8 @@ def run_all_models(x_train, x_test, y_train, y_test):
     }
 
     lgb_model = LGBMClassifier(objective="binary", random_state=2025, verbose=1)
-    lgb_search = GridSearchCV(lgb_model, lgb_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
-    lgb_search.fit(x_train, y_train)
+    lgb_search = GridSearchCV(lgb_model, lgb_grid, cv=tscv, scoring="neg_brier_score", n_jobs=-1)
+    lgb_search.fit(x_fit, y_fit)
     results["LightGBM"] = (lgb_search.best_params_, lgb_search.best_score_)
 
     # ---------------- CatBoost ----------------
@@ -119,8 +126,8 @@ def run_all_models(x_train, x_test, y_train, y_test):
         "iterations": [200, 500]
     }
 
-    cat_search = GridSearchCV(cat_model, cat_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
-    cat_search.fit(x_train, y_train)
+    cat_search = GridSearchCV(cat_model, cat_grid, cv=tscv, scoring="neg_brier_score", n_jobs=-1)
+    cat_search.fit(x_fit, y_fit)
     results["CatBoost"] = (cat_search.best_params_, cat_search.best_score_)
 
     # ---------------- Random Forest----------------
@@ -132,8 +139,8 @@ def run_all_models(x_train, x_test, y_train, y_test):
     }
 
     rf_model = RandomForestClassifier(random_state=2025)
-    rf_search = GridSearchCV(rf_model, rf_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
-    rf_search.fit(x_train, y_train)
+    rf_search = GridSearchCV(rf_model, rf_grid, cv=tscv, scoring="neg_brier_score", n_jobs=-1)
+    rf_search.fit(x_fit, y_fit)
     results["Random Forest"] = (rf_search.best_params_, rf_search.best_score_)
 
     # ---------------- Gradient Boosting----------------
@@ -144,8 +151,8 @@ def run_all_models(x_train, x_test, y_train, y_test):
     }
 
     gb_model = GradientBoostingClassifier()
-    gb_search = GridSearchCV(gb_model, gb_grid, cv=tscv, scoring="roc_auc", n_jobs=-1)
-    gb_search.fit(x_train, y_train)
+    gb_search = GridSearchCV(gb_model, gb_grid, cv=tscv, scoring="neg_brier_score", n_jobs=-1)
+    gb_search.fit(x_fit, y_fit)
     results["Gradient Boosting"] = (gb_search.best_params_, gb_search.best_score_)
 
     # ---------------- Neural Network (MLP) ----------------
@@ -174,7 +181,7 @@ def run_all_models(x_train, x_test, y_train, y_test):
     # mlp_search = GridSearchCV(
     #     mlp_pipe,
     #     mlp_grid,
-    #     scoring='roc_auc',
+    #     scoring='neg_brier_score',
     #     cv=tscv,
     #     n_jobs=-1
     # )
@@ -198,7 +205,7 @@ def run_all_models(x_train, x_test, y_train, y_test):
     best_model = max(results.items(), key=lambda x: x[1][1])
     print("\n===== BEST MODEL OVERALL =====")
     print(f"Model: {best_model[0]}")
-    print(f"ROC-AUC: {best_model[1][1]:.5f}")
+    print(f"Neg Brier Score (CV): {best_model[1][1]:.5f}")
     print("Params:", best_model[1][0])
 
     print("\n===== TOTAL TRAINING TIME =====")
@@ -207,26 +214,28 @@ def run_all_models(x_train, x_test, y_train, y_test):
     # ---------------- Evaluation Metrics ----------------
     print("\n===== ACCURACY, LOG LOSS & BRIER SCORE =====")
 
-    models = {
+    raw_models = {
         "Decision Tree": dt_search.best_estimator_,
         "SVC": svc_search.best_estimator_,
         "KNN": knn_search.best_estimator_,
         "Naive Bayes": nb_search.best_estimator_,
         "LDA": lda_search.best_estimator_,
         "XGBoost": xgb_search.best_estimator_,
-        "LightGMB": lgb_search.best_estimator_,
+        "LightGBM": lgb_search.best_estimator_,
         "CatBoost": cat_search.best_estimator_,
-        "RandomForest": rf_search.best_estimator_,
+        "Random Forest": rf_search.best_estimator_,
         "Gradient Boosting": gb_search.best_estimator_,
-        # "Neural Network": mlp_search.best_estimator_
-
     }
 
-    for name, model in models.items():
-        model.fit(x_train, y_train)
+    models = {}
+    for name, model in raw_models.items():
+        model.fit(x_fit, y_fit)
+        calibrated = CalibratedClassifierCV(model, method='isotonic', cv='prefit')
+        calibrated.fit(x_cal, y_cal)
+        models[name] = calibrated
 
-        # Probabilities
-        y_test_prob = model.predict_proba(x_test)[:, 1]
+        # Probabilities from calibrated model
+        y_test_prob = calibrated.predict_proba(x_test)[:, 1]
         y_test_pred = (y_test_prob >= 0.5).astype(int)
 
         # Metrics
@@ -255,10 +264,25 @@ def run_all_models(x_train, x_test, y_train, y_test):
     plt.tight_layout()
     plt.show()
 
+    # ---------------- Calibration Curves ----------------
+    plt.figure(figsize=(10, 6))
+    plt.plot([0, 1], [0, 1], linestyle="--", color='gray', label="Perfectly calibrated")
+    for name, model in models.items():
+        y_test_prob = model.predict_proba(x_test)[:, 1]
+        fraction_of_positives, mean_predicted = calibration_curve(y_test, y_test_prob, n_bins=10)
+        bs = brier_score_loss(y_test, y_test_prob)
+        plt.plot(mean_predicted, fraction_of_positives, marker='o', label=f"{name} (BS={bs:.4f})")
+    plt.xlabel("Mean Predicted Probability")
+    plt.ylabel("Fraction of Positives")
+    plt.title("Calibration Curves (Reliability Diagrams)")
+    plt.legend(loc="center left", bbox_to_anchor=(1.02, 0.5))
+    plt.tight_layout()
+    plt.show()
+
     best_model_name = max(results.items(), key=lambda x: x[1][1])[0]
     best_estimator = models[best_model_name]
 
-    return best_estimator, best_model_name, results
+    return best_estimator, best_model_name, results, models
 
 
 

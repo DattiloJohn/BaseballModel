@@ -55,6 +55,7 @@ raw_columns = [
     'whiff_count','csw_count','sweet_spot_count',
 ]
 
+team_df_base = team_df.copy()
 team_df = add_team_rolling_average_with_lag(team_df,team_col='team_name',window_size=45,columns=raw_columns,lag=1,suffix='_rolling_avg')
 
 team_df = team_df.assign(
@@ -116,7 +117,9 @@ rolling_avg_columns = [
     'teamRunsPerAB',
 
     # ── Pitching ───────────────────────────────────────────
-    'teamWHIP', 'teamFIP', 'teamxFIP', 'teamKPct_P', 'teamBBPct_P',
+    # teamxFIP removed: xFIP needs opponent fly balls allowed, but is_fly_ball_sum
+    # in agg_game_team is the team's own offensive fly balls — wrong data source.
+    'teamWHIP', 'teamFIP', 'teamKPct_P', 'teamBBPct_P',
     'teamKBB', 'teamHRPer9', 'teamHitsPerNine',
 
     # ── Statcast Batting ───────────────────────────────────
@@ -130,4 +133,5 @@ rolling_avg_columns = [
 ]
 
 
+MLB_raw = MLB.copy()
 MLB = add_home_away_team_stat(MLB, team_df, stat_cols= rolling_avg_columns)

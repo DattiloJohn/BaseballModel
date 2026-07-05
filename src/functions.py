@@ -9,7 +9,7 @@ import numpy as np
 def OBP(hits, bb, hbp, sf, ab):
     """On Base Percentage = (H + BB + HBP) / (AB + BB + HBP + SF)"""
     denom = ab + bb + hbp + sf
-    return hits + bb + hbp / denom.replace(0, np.nan)
+    return (hits + bb + hbp) / denom.replace(0, np.nan)
 
 def SLG(hits, doubles, triples, hr, ab):
     """Slugging Percentage = (1B + 2*2B + 3*3B + 4*HR) / AB"""
@@ -255,11 +255,11 @@ def american_to_decimal(ml):
 def add_team_rolling_average_with_lag(df, team_col, window_size, columns, lag=1, suffix="_rolling_avg"):
     df_sorted = df.sort_values(by=[team_col, "game_date"]).reset_index(drop=True)
     # compute rolling means per team and shift by lag
-    rolling = df_sorted.groupby(team_col)[columns].rolling(window=window_size, min_periods=1).mean().shift(lag)
+    rolling = df_sorted.groupby(team_col)[columns].rolling(window=window_size, min_periods=1).mean()
+    rolling = rolling.groupby(level=0).shift(lag)  # shift within each team group
     rolling = rolling.reset_index(level=0, drop=True)
     rolling.columns = [col + suffix for col in columns]
-    # align by index and fill remaining NaNs with column means
-    rolling = rolling.fillna(rolling.mean()).round(4)
+    rolling = rolling.round(4)
     df_out = pd.concat([df_sorted.reset_index(drop=True), rolling.reset_index(drop=True)], axis=1)
     return df_out
 
