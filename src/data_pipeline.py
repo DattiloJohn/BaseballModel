@@ -28,7 +28,7 @@ away_df['is_home'] = 0
 
 # Created Team Dataset
 team_df = pd.concat([home_df, away_df]).sort_values(by=['team_name', 'game_date'])
-team_df = team_df.merge(agg_game_team, how='inner', left_on= ['game_id','team_name'], right_on=['game_pk','team'])
+team_df = team_df.merge(agg_game_team, how='left', left_on= ['game_id','team_name'], right_on=['game_pk','team'])
 team_df['game_date'] = pd.to_datetime(team_df.get('game_date_x', team_df.get('game_date_y')))
 
 # drop any leftover date_x/date_y to avoid suffixes later
@@ -71,16 +71,23 @@ team_df = team_df.assign(
     teamBBPct_rolling_avg    = lambda df: BBRate(df['teamBattingBB_rolling_avg'], df['teamBattingAB_rolling_avg']),
     teamHRRate_rolling_avg   = lambda df: HRRate(df['teamBattingHR_rolling_avg'], df['teamBattingAB_rolling_avg']),
     teamRunsPerAB_rolling_avg=lambda df: RunsPerAB(df['teamBattingR_rolling_avg'], df['teamBattingAB_rolling_avg']),
+    teamBattingSweetSpotRate_rolling_avg=lambda df: SweetSpotRate(df['sweet_spot_count_rolling_avg'],
+                                                                  df['batted_events_count_rolling_avg']),
+    teamBattingWhiffRate_rolling_avg=lambda df: WhiffRate(df['whiff_count_rolling_avg'], df['swing_count_rolling_avg']),
+    teamBattingCSWRate_rolling_avg=lambda df: CSWRate(df['csw_count_rolling_avg'], df['pitch_count_rolling_avg']),
+    teamBattingSwingRate_rolling_avg=lambda df: SwingRate(df['swing_count_rolling_avg'], df['pitch_count_rolling_avg']),
+    teamBattingPitchesPerInning_rolling_avg=lambda df: PitchesPerInning(df['pitch_count_rolling_avg'],
+                                                                        df['teamPitchingIP_rolling_avg']),
 
     # Pitching
-    teamWHIP_rolling_avg     = lambda df: WHIP(df['teamPitchingBB_rolling_avg'], df['teamPitchingH_rolling_avg'], df['teamPitchingIP_rolling_avg']),
-    teamFIP_rolling_avg      = lambda df: FIP(df['teamPitchingHR_rolling_avg'], df['teamPitchingBB_rolling_avg'], 0, df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
-    teamKPct_P_rolling_avg   = lambda df: KPercentage(df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
-    teamBBPct_P_rolling_avg  = lambda df: BBPercentage(df['teamPitchingBB_rolling_avg'], df['teamPitchingIP_rolling_avg']),
-    teamKBB_rolling_avg      = lambda df: KBBRatio(df['teamPitchingK_rolling_avg'], df['teamPitchingBB_rolling_avg']),
-    teamHRPer9_rolling_avg   = lambda df: HRPerNine(df['teamPitchingHR_rolling_avg'], df['teamPitchingIP_rolling_avg']),
-    teamxFIP_rolling_avg         = lambda df: xFIP(df['teamPitchingHR_rolling_avg'], df['is_fly_ball_sum_rolling_avg'], df['teamPitchingBB_rolling_avg'], 0, df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
-    teamHitsPerNine_rolling_avg  = lambda df: HitsPerNine(df['teamPitchingH_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+    teamPitchingWHIP_rolling_avg        = lambda df: WHIP(df['teamPitchingBB_rolling_avg'], df['teamPitchingH_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+    teamPitchingFIP_rolling_avg         = lambda df: FIP(df['teamPitchingHR_rolling_avg'], df['teamPitchingBB_rolling_avg'], 0, df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+    teamPitchingKPct_rolling_avg        = lambda df: KPercentage(df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+    teamPitchingBBPct_rolling_avg       = lambda df: BBPercentage(df['teamPitchingBB_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+    teamPitchingKBB_rolling_avg         = lambda df: KBBRatio(df['teamPitchingK_rolling_avg'], df['teamPitchingBB_rolling_avg']),
+    teamPitchingHRPer9_rolling_avg      = lambda df: HRPerNine(df['teamPitchingHR_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+    teamPitchingxFIP_rolling_avg        = lambda df: xFIP(df['teamPitchingHR_rolling_avg'], df['is_fly_ball_sum_rolling_avg'], df['teamPitchingBB_rolling_avg'], 0, df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+    teamPitchingHitsPerNine_rolling_avg = lambda df: HitsPerNine(df['teamPitchingH_rolling_avg'], df['teamPitchingIP_rolling_avg']),
 
 
     # Statcast batting
@@ -102,11 +109,6 @@ team_df = team_df.assign(
     teamSP_BBPct_rolling_avg = lambda df: SP_BBPercentage(df['teamSP_BB_rolling_avg'], df['teamSP_IP_rolling_avg']),
     teamSP_StrPct_rolling_avg= lambda df: SP_StrikePercentage(df['teamSP_STR_rolling_avg'], df['teamSP_PC_rolling_avg']),
     teamSP_PPI_rolling_avg=lambda df: SP_PitchesPerInning(df['teamSP_PC_rolling_avg'], df['teamSP_IP_rolling_avg']),
-    teamSweetSpotRate_rolling_avg = lambda df: SweetSpotRate(df['sweet_spot_count_rolling_avg'], df['batted_events_count_rolling_avg']),
-    teamWhiffRate_rolling_avg     = lambda df: WhiffRate(df['whiff_count_rolling_avg'], df['swing_count_rolling_avg']),
-    teamCSWRate_rolling_avg       = lambda df: CSWRate(df['csw_count_rolling_avg'], df['pitch_count_rolling_avg']),
-    teamSwingRate_rolling_avg     = lambda df: SwingRate(df['swing_count_rolling_avg'], df['pitch_count_rolling_avg']),
-    teamPitchesPerInning_rolling_avg = lambda df: PitchesPerInning(df['pitch_count_rolling_avg'], df['teamPitchingIP_rolling_avg']),
 )
 
 
@@ -116,11 +118,15 @@ rolling_avg_columns = [
     'teamBABIP', 'teamISO', 'teamKPct', 'teamBBPct', 'teamHRRate',
     'teamRunsPerAB',
 
+    # ── Batting (Statcast plate discipline — from agg_game_team, batter perspective) ──
+    'teamBattingSweetSpotRate', 'teamBattingWhiffRate', 'teamBattingCSWRate',
+    'teamBattingSwingRate', 'teamBattingPitchesPerInning',
+
     # ── Pitching ───────────────────────────────────────────
-    # teamxFIP removed: xFIP needs opponent fly balls allowed, but is_fly_ball_sum
+    # teamPitchingxFIP removed: xFIP needs opponent fly balls allowed, but is_fly_ball_sum
     # in agg_game_team is the team's own offensive fly balls — wrong data source.
-    'teamWHIP', 'teamFIP', 'teamKPct_P', 'teamBBPct_P',
-    'teamKBB', 'teamHRPer9', 'teamHitsPerNine',
+    'teamPitchingWHIP', 'teamPitchingFIP', 'teamPitchingKPct', 'teamPitchingBBPct',
+    'teamPitchingKBB', 'teamPitchingHRPer9', 'teamPitchingHitsPerNine',
 
     # ── Statcast Batting ───────────────────────────────────
     'teamAvgEV', 'teamAvgLA', 'teamAvgDist', 'teamHardHit', 'teamBarrel',
@@ -134,4 +140,119 @@ rolling_avg_columns = [
 
 
 MLB_raw = MLB.copy()
-MLB = add_home_away_team_stat(MLB, team_df, stat_cols= rolling_avg_columns)
+MLB = add_home_away_team_stat(MLB, team_df, stat_cols=rolling_avg_columns)
+
+# ── Rest days ───────────────────────────────────────────────────────────────
+rest_base = (
+    team_df_base[['game_id', 'team_name', 'game_date']]
+    .drop_duplicates()
+    .copy()
+)
+rest_base['game_date'] = pd.to_datetime(rest_base['game_date']).dt.tz_localize(None).dt.normalize()
+rest_base = rest_base.sort_values(['team_name', 'game_date'])
+rest_base['played'] = 1
+
+def _rolling_games(grp, days):
+    # closed='left' excludes the current game day — no leakage
+    return (
+        grp.set_index('game_date')['played']
+        .rolling(f'{days}D', closed='left')
+        .sum()
+        .fillna(0)
+        .astype(int)
+        .reset_index(drop=True)
+    )
+
+for _days in [1, 7, 14]:
+    _counts = (
+        rest_base.groupby('team_name', group_keys=False)
+        .apply(lambda g: _rolling_games(g[['game_date', 'played']], _days))
+    )
+    rest_base[f'days_off_last_{_days}d'] = _days - _counts.values
+
+# Days since last game (raw calendar gap)
+rest_base['rest_days'] = (
+    rest_base.groupby('team_name')['game_date'].diff().dt.days
+)
+
+_rest_cols = ['rest_days', 'days_off_last_1d', 'days_off_last_7d', 'days_off_last_14d']
+
+home_rest = rest_base[['game_id', 'team_name'] + _rest_cols].rename(
+    columns={'team_name': 'home_name', **{c: f'home_{c}' for c in _rest_cols}}
+)
+away_rest = rest_base[['game_id', 'team_name'] + _rest_cols].rename(
+    columns={'team_name': 'away_name', **{c: f'away_{c}' for c in _rest_cols}}
+)
+
+MLB = MLB.merge(home_rest, on=['game_id', 'home_name'], how='left')
+MLB = MLB.merge(away_rest, on=['game_id', 'away_name'], how='left')
+
+for _c in _rest_cols:
+    MLB[f'{_c}_diff'] = MLB[f'home_{_c}'] - MLB[f'away_{_c}']
+
+# ── Park factors (computed from prior-season run environment) ────────────────
+# For each home team × season, compute average total runs per game in the
+# PRIOR season. Using prior-season data means zero leakage.
+# For 2021 (no prior data in this dataset) we fall back to the 2021 average
+# for that team — park characteristics are stable enough for a cold-start.
+_runs = (
+    MLB_raw[['home_name', 'season_x', 'home_score', 'away_score']]
+    .assign(total_runs=lambda df: df['home_score'] + df['away_score'])
+    .groupby(['home_name', 'season_x'])['total_runs']
+    .mean()
+    .reset_index()
+    .rename(columns={'season_x': 'season', 'total_runs': 'park_avg_runs_raw'})
+)
+
+_lg_avg = _runs['park_avg_runs_raw'].mean()
+_runs['park_factor'] = (_runs['park_avg_runs_raw'] / _lg_avg * 100).round(1)
+
+# Shift: join season Y game to season Y-1 park factor
+_runs_lagged = _runs.copy()
+_runs_lagged['season'] = _runs_lagged['season'] + 1   # e.g. 2022 factor → label as 2023 join key
+
+# For 2021 games (no prior season), use the 2021 factor itself
+_runs_2021 = _runs[_runs['season'] == 2021].copy()
+
+_park_factors = (
+    pd.concat([_runs_lagged, _runs_2021], ignore_index=True)
+    .drop_duplicates(subset=['home_name', 'season'], keep='first')
+    [['home_name', 'season', 'park_factor']]
+)
+
+MLB = MLB.merge(
+    _park_factors.rename(columns={'season': '_pf_season'}),
+    left_on=['home_name', 'season_x'],
+    right_on=['home_name', '_pf_season'],
+    how='left'
+).drop(columns=['_pf_season'])
+
+# ── Bullpen usage (rolling 3-game IP sum) ────────────────────────────────────
+# bullpen_ip = total team pitching IP minus starter IP per game.
+# 3-game rolling sum shifted by 1 so today's game uses only prior games (no leakage).
+_bp = (
+    team_df_base[['game_id', 'team_name', 'game_date', 'teamPitchingIP', 'teamSP_IP']]
+    .copy()
+)
+_bp['bullpen_ip'] = _bp['teamPitchingIP'].fillna(0) - _bp['teamSP_IP'].fillna(0)
+_bp = _bp.drop_duplicates(subset=['game_id', 'team_name']).sort_values(['team_name', 'game_date'])
+
+for _w in [3, 5, 7]:
+    _bp[f'bullpen_ip_{_w}g'] = (
+        _bp.groupby('team_name')['bullpen_ip']
+        .transform(lambda s: s.rolling(_w, min_periods=1).sum().shift(1))
+    )
+
+_bp_cols = ['bullpen_ip_3g', 'bullpen_ip_5g', 'bullpen_ip_7g']
+
+home_bp = _bp[['game_id', 'team_name'] + _bp_cols].rename(
+    columns={'team_name': 'home_name', **{c: f'home_{c}' for c in _bp_cols}}
+)
+away_bp = _bp[['game_id', 'team_name'] + _bp_cols].rename(
+    columns={'team_name': 'away_name', **{c: f'away_{c}' for c in _bp_cols}}
+)
+
+MLB = MLB.merge(home_bp, on=['game_id', 'home_name'], how='left')
+MLB = MLB.merge(away_bp, on=['game_id', 'away_name'], how='left')
+for _c in _bp_cols:
+    MLB[f'{_c}_diff'] = MLB[f'home_{_c}'] - MLB[f'away_{_c}']
