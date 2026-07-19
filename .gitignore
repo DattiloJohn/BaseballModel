@@ -216,3 +216,17 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# DuckDB warehouse (derived from the data files, large binary)
+*.duckdb
+*.duckdb.wal
+
+# Raw Statcast CSVs (~2GB, regenerable via the Statcast download pipeline)
+data/raw/
+
+# Vendored odds scraper — separate git repo with a 21MB raw my_data.json.
+# The reproducible odds pipeline lives in src/odds_join.py instead.
+mlb-odds-scraper/
+
+# macOS Finder metadata
+.DS_Store
