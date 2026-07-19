@@ -3,6 +3,53 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # ============================================================
+# CANONICAL STATCAST PITCH-DESCRIPTION EVENT SETS
+# ============================================================
+# Single source of truth for what counts as a swing / whiff / called strike,
+# used by both the offline Statcast aggregation (StatcastData.py) and the
+# starting-pitcher Statcast block (data_pipeline.py) so every whiff/CSW/swing
+# rate in the project is computed on an identical basis.
+#
+# Convention (matches Baseball Savant "Whiffs"):
+#   whiff  = clean swing-and-miss (swinging_strike, swinging_strike_blocked).
+#            Foul tips are contact events and are NOT whiffs.
+#   swing  = any pitch the batter offered at (misses, fouls, balls in play, bunts).
+#   CSW    = called strikes + whiffs, over total pitches.
+WHIFF_DESCRIPTIONS = frozenset({
+    "swinging_strike",
+    "swinging_strike_blocked",
+})
+SWING_DESCRIPTIONS = frozenset({
+    "swinging_strike",
+    "swinging_strike_blocked",
+    "foul",
+    "foul_tip",
+    "hit_into_play",
+    # deprecated Statcast variants kept for backward compatibility with old files
+    "hit_into_play_no_out",
+    "hit_into_play_score",
+    "missed_bunt",
+    "bunt_foul_tip",
+})
+CALLED_STRIKE_DESCRIPTION = "called_strike"
+
+
+def swing_flag(description: pd.Series) -> pd.Series:
+    """Boolean Series: True where the pitch description is a swing."""
+    return description.isin(SWING_DESCRIPTIONS)
+
+
+def whiff_flag(description: pd.Series) -> pd.Series:
+    """Boolean Series: True where the pitch description is a swing-and-miss."""
+    return description.isin(WHIFF_DESCRIPTIONS)
+
+
+def csw_flag(description: pd.Series) -> pd.Series:
+    """Boolean Series: True where the pitch is a called strike or a whiff."""
+    return whiff_flag(description) | (description == CALLED_STRIKE_DESCRIPTION)
+
+
+# ============================================================
 # BATTING METRICS
 # ============================================================
 
@@ -308,8 +355,6 @@ def scatterplot(df, x='avg_launch_angle', y='avg_bat_speed', color='firebrick'):
     #ax.scatter(highlight[x], highlight[y], color='green', edgecolor='black', s=2, label='EV > 95')
     #ax.legend(loc='upper left', bbox_to_anchor=(1, 1.15))
     plt.show()
-
-
 
 # mapping you provided
 DEFAULT_TEAM_FULLNAME = {

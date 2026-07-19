@@ -10,12 +10,20 @@ from pybaseball import statcast
 import warnings
 warnings.filterwarnings("ignore")
 
+# Canonical swing/whiff/CSW event sets — shared with the rest of the project so
+# every whiff/CSW rate is computed identically. Works whether this file is run
+# as `python src/StatcastData.py` or imported as `src.StatcastData`.
+try:
+    from src.functions import SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS, CALLED_STRIKE_DESCRIPTION
+except ImportError:
+    from functions import SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS, CALLED_STRIKE_DESCRIPTION
+
 # -----------------------
 # Config
 # -----------------------
 ROOT = Path(__file__).resolve().parents[1]
-RAW_DIR = ROOT / "Data" / "raw" / "statcast"
-PROCESSED_DIR = ROOT / "Data" / "processed" / "statcast"
+RAW_DIR = ROOT / "data" / "raw" / "statcast"
+PROCESSED_DIR = ROOT / "data" / "processed" / "statcast"
 RAW_DIR.mkdir(parents=True, exist_ok=True)
 PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -23,7 +31,10 @@ START_YEAR = 2021
 END_YEAR = 2025
 CHUNK_DAYS = 30
 HARD_HIT_THRESHOLD = 95.0
-FINAL_CSV_NAME = PROCESSED_DIR / "agg_game_team.csv"
+# Write the aggregate straight to the file the feature pipeline reads
+# (src/data_pipeline.py loads data/agg_game_team.csv), so a regeneration
+# updates the pipeline's input in one step instead of a hidden processed/ copy.
+FINAL_CSV_NAME = ROOT / "data" / "agg_game_team.csv"
 
 # -----------------------
 # Team mapping (abbr -> full name)
@@ -218,14 +229,10 @@ def aggregate_statcast_to_game_team(csv_files, save_outputs=True, mapping=DEFAUL
     # Pitch-level flags — computed on ALL pitches
     # before filtering to batted balls
     # --------------------------------------------------
-    df['is_swing'] = df['description'].fillna('').isin([
-        'swinging_strike', 'swinging_strike_blocked',
-        'foul', 'foul_tip', 'hit_into_play'
-    ]).astype(int)
-    df['is_whiff'] = df['description'].fillna('').isin([
-        'swinging_strike', 'swinging_strike_blocked', 'foul_tip'
-    ]).astype(int)
-    df['is_called_strike'] = (df['description'].fillna('') == 'called_strike').astype(int)
+    _desc = df['description'].fillna('')
+    df['is_swing']         = _desc.isin(SWING_DESCRIPTIONS).astype(int)
+    df['is_whiff']         = _desc.isin(WHIFF_DESCRIPTIONS).astype(int)
+    df['is_called_strike'] = (_desc == CALLED_STRIKE_DESCRIPTION).astype(int)
     df['is_csw']           = (df['is_whiff'] | df['is_called_strike']).astype(int)
 
     # Sweet spot on all pitches where launch_angle exists
@@ -260,7 +267,15 @@ def aggregate_statcast_to_game_team(csv_files, save_outputs=True, mapping=DEFAUL
     batted = df[~df['exit_velocity'].isna() & (df.get('description', '') != 'foul')].copy()
 
     batted['is_hard_hit']    = (batted['exit_velocity'] >= HARD_HIT_THRESHOLD).astype(int)
-    batted['is_barrel']      = batted.get('barrel', 0).fillna(0).astype(int) if 'barrel' in batted.columns else 0
+    # Barrel = Statcast launch_speed_angle classification code 6. Modern pybaseball
+    # no longer ships a boolean 'barrel' column, so derive it from launch_speed_angle
+    # (fall back to the legacy 'barrel' column if it happens to be present).
+    if 'launch_speed_angle' in batted.columns:
+        batted['is_barrel'] = (batted['launch_speed_angle'] == 6).astype(int)
+    elif 'barrel' in batted.columns:
+        batted['is_barrel'] = batted['barrel'].fillna(0).astype(int)
+    else:
+        batted['is_barrel'] = 0
     batted['is_hr']          = batted.get('events', '').str.contains('home_run', case=False, na=False).astype(int)
     batted['is_in_play']     = batted.get('type', '').str.contains('X', na=False).astype(int)
 
