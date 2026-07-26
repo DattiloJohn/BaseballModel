@@ -39,23 +39,11 @@ FINAL_CSV_NAME = ROOT / "data" / "agg_game_team.csv"
 # -----------------------
 # Team mapping (abbr -> full name)
 # -----------------------
-DEFAULT_TEAM_FULLNAME = {
-    "TOR": "Toronto Blue Jays", "CLE": "Cleveland Guardians", "MIN": "Minnesota Twins",
-    "PIT": "Pittsburgh Pirates", "ATL": "Atlanta Braves", "LAD": "Los Angeles Dodgers",
-    "AZ": "Arizona Diamondbacks", "ARI": "Arizona Diamondbacks", "STL": "St. Louis Cardinals",
-    "TEX": "Texas Rangers", "TB": "Tampa Bay Rays", "TBR": "Tampa Bay Rays",
-    "CWS": "Chicago White Sox", "CHW": "Chicago White Sox", "HOU": "Houston Astros",
-    "SF": "San Francisco Giants", "SFG": "San Francisco Giants", "BAL": "Baltimore Orioles",
-    "KC": "Kansas City Royals", "KCR": "Kansas City Royals", "NYM": "New York Mets",
-    "MIL": "Milwaukee Brewers", "MIA": "Miami Marlins", "CHC": "Chicago Cubs",
-    "BOS": "Boston Red Sox", "SEA": "Seattle Mariners", "LAA": "Los Angeles Angels",
-    "ATH": "Oakland Athletics", "OAK": "Oakland Athletics", "NYY": "New York Yankees",
-    "NY": "New York Yankees", "WSH": "Washington Nationals", "WAS": "Washington Nationals",
-    "COL": "Colorado Rockies", "DET": "Detroit Tigers", "PHI": "Philadelphia Phillies",
-    "SD": "San Diego Padres", "SDP": "San Diego Padres", "CIN": "Cincinnati Reds",
-    # historical / alternate codes
-    "CLE_IND": "Cleveland Indians", "CLE_GUARD": "Cleveland Guardians"
-}
+# DEFAULT_TEAM_FULLNAME moved to src/teams.py (single source of truth).
+try:
+    from src.teams import DEFAULT_TEAM_FULLNAME  # noqa: F401
+except ImportError:  # pragma: no cover - direct-module import path
+    from teams import DEFAULT_TEAM_FULLNAME  # noqa: F401
 
 def _map_team_value(val, mapping=DEFAULT_TEAM_FULLNAME):
     if pd.isna(val):
@@ -193,9 +181,17 @@ def _assign_batting_team(df):
 # Aggregation: raw counts and sums only
 # -----------------------
 def aggregate_statcast_to_game_team(csv_files, save_outputs=True, mapping=DEFAULT_TEAM_FULLNAME):
-    parts = []
+    """Aggregate raw Statcast chunks to one row per (game, team).
+
+    Chunks are aggregated **one file at a time** and the small per-file results
+    are combined at the end, so the full multi-season pitch corpus (~4GB of CSV
+    across 2016-2025) never sits in memory at once. Every game_date falls in
+    exactly one chunk, but the results are re-grouped and summed at the end
+    anyway so a game straddling a chunk boundary still aggregates correctly.
+    """
+    part_aggs = []
     skipped = []
-    for p in tqdm(csv_files, desc="Loading statcast chunks"):
+    for p in tqdm(csv_files, desc="Aggregating statcast chunks"):
         try:
             if not p.exists() or p.stat().st_size == 0:
                 skipped.append(p)
@@ -204,16 +200,26 @@ def aggregate_statcast_to_game_team(csv_files, save_outputs=True, mapping=DEFAUL
             if part is None or part.empty or part.shape[1] == 0:
                 skipped.append(p)
                 continue
-            parts.append(part)
         except Exception as ex:
             logging.warning(f"Skipping file {p} due to read error: {ex}")
             skipped.append(p)
             continue
+        try:
+            part_aggs.append(_aggregate_one_chunk(part))
+        except Exception as ex:
+            logging.warning(f"Failed aggregating {p}: {ex}")
+            skipped.append(p)
+        del part
 
-    if not parts:
+    if not part_aggs:
         raise RuntimeError("No valid statcast CSV chunks found. Re-run download with force_redownload=True.")
 
-    df = pd.concat(parts, ignore_index=True)
+    agg_df = _combine_chunk_aggs(part_aggs)
+    return _finalise_agg(agg_df, skipped, save_outputs, mapping)
+
+
+def _aggregate_one_chunk(df, mapping=DEFAULT_TEAM_FULLNAME):
+    """Aggregate a single raw Statcast chunk to (game, team) sums/counts."""
     df.columns = [c.strip() for c in df.columns]
 
     # Normalize names
@@ -323,7 +329,21 @@ def aggregate_statcast_to_game_team(csv_files, save_outputs=True, mapping=DEFAUL
     # Join pitch-level and batted-ball aggregations
     # --------------------------------------------------
     agg_df = pitch_agg.merge(batted_agg, on=group_cols, how='left')
+    return agg_df
 
+
+def _combine_chunk_aggs(part_aggs):
+    """Concat per-chunk aggregates and re-group so no (game, team) is split."""
+    combined = pd.concat(part_aggs, ignore_index=True)
+    group_cols = [c for c in ['game_date', 'game_pk', 'team', 'opponent', 'is_home']
+                  if c in combined.columns]
+    value_cols = [c for c in combined.columns if c not in group_cols]
+    combined = combined.groupby(group_cols, dropna=False, as_index=False)[value_cols].sum(min_count=1)
+    return combined
+
+
+def _finalise_agg(agg_df, skipped, save_outputs=True, mapping=DEFAULT_TEAM_FULLNAME):
+    """Map team abbreviations to full names, optionally save, and return."""
     # Map team/opponent abbreviations to full names
     if 'team' in agg_df.columns:
         agg_df['team']     = agg_df['team'].apply(lambda v: _map_team_value(v, mapping))

@@ -58,6 +58,92 @@ class TestRollingLagNoLeakage(unittest.TestCase):
         self.assertTrue((a < 5).all())
 
 
+class TestRollingRatioConsistency(unittest.TestCase):
+    """Sum/count pairs must stay aligned when a game has nothing to measure.
+
+    Some real games carry pitch tracking but zero batted-ball tracking (Tokyo
+    Dome, Field of Dreams, Monterrey, Williamsport, plus in-park outages). SQL's
+    SUM over an empty set is NULL while COUNT is 0; if that reaches the rolling
+    step, pandas skips the NaN numerator but still averages the 0 denominator,
+    so the window's numerator spans fewer games than its denominator and the
+    ratio inflates (it produced a 268 mph "average exit velocity").
+    """
+
+    def test_nan_sum_with_zero_count_inflates_ratio(self):
+        # The failure mode this guards against.
+        s = pd.Series([np.nan, np.nan, 2650.0])
+        c = pd.Series([0, 0, 30])
+        ratio = (s.rolling(45, min_periods=1).mean()
+                 / c.rolling(45, min_periods=1).mean()).iloc[-1]
+        self.assertGreater(ratio, 200)  # 265 mph — physically impossible
+
+    def test_zero_filled_sum_gives_correct_ratio(self):
+        # With the sum coalesced to 0 the pair stays aligned and the mean is right.
+        s = pd.Series([0.0, 0.0, 2650.0])
+        c = pd.Series([0, 0, 30])
+        ratio = (s.rolling(45, min_periods=1).mean()
+                 / c.rolling(45, min_periods=1).mean()).iloc[-1]
+        self.assertAlmostEqual(ratio, 2650.0 / 30.0)
+
+    def test_ratio_equals_weighted_mean_across_window(self):
+        # Sum/count rolling is a weighted mean, not a mean of per-game means.
+        s = pd.Series([880.0, 0.0, 1770.0])
+        c = pd.Series([10, 0, 20])
+        ratio = (s.rolling(3, min_periods=1).mean()
+                 / c.rolling(3, min_periods=1).mean()).iloc[-1]
+        self.assertAlmostEqual(ratio, (880.0 + 1770.0) / 30.0)
+
+    def test_all_zero_count_window_yields_nan_not_zero(self):
+        # No tracking at all must stay unknown, never a fabricated 0.
+        s = pd.Series([0.0, 0.0])
+        c = pd.Series([0, 0])
+        num = s.rolling(3, min_periods=1).mean()
+        den = c.rolling(3, min_periods=1).mean().replace(0, np.nan)
+        self.assertTrue(pd.isna((num / den).iloc[-1]))
+
+
+class TestFeatureColumnContract(unittest.TestCase):
+    """The serving views must expose no column describing the completed game."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+        from src.warehouse import SAFE_ID_COLUMNS, feature_columns
+        self.feature_columns = feature_columns
+        self.safe = set(SAFE_ID_COLUMNS)
+
+    def test_raw_columns_excluded(self):
+        raw = ["game_pk", "home_score", "away_score", "homeSP_ER", "home_barrel_count"]
+        mlb = raw + ["teamOBP_rolling_avg", "pyth_winpct_diff"]
+        out = self.feature_columns(mlb, raw)
+        self.assertNotIn("home_score", out)
+        self.assertNotIn("homeSP_ER", out)
+        self.assertNotIn("home_barrel_count", out)
+
+    def test_engineered_columns_kept(self):
+        raw = ["game_pk", "home_score"]
+        mlb = raw + ["teamOBP_rolling_avg", "pyth_winpct_diff"]
+        out = self.feature_columns(mlb, raw)
+        self.assertIn("teamOBP_rolling_avg", out)
+        self.assertIn("pyth_winpct_diff", out)
+
+    def test_join_key_retained(self):
+        out = self.feature_columns(["game_pk", "home_score", "x_rolling_avg"],
+                                   ["game_pk", "home_score"])
+        self.assertIn("game_pk", out)
+
+    def test_new_raw_column_excluded_by_default(self):
+        # Provenance rule, not a blocklist: an unknown upstream column that
+        # describes the finished game must not become a feature automatically.
+        raw = ["game_pk", "some_brand_new_postgame_stat"]
+        out = self.feature_columns(raw + ["x_rolling_avg"], raw)
+        self.assertNotIn("some_brand_new_postgame_stat", out)
+
+    def test_no_duplicate_columns(self):
+        raw = ["game_pk", "home_score"]
+        out = self.feature_columns(raw + ["x_rolling_avg"], raw)
+        self.assertEqual(len(out), len(set(out)))
+
+
 class TestMergeFanoutGuard(unittest.TestCase):
     def test_duplicate_key_would_fan_out(self):
         # Sanity check that a duplicated merge key inflates row count — this is

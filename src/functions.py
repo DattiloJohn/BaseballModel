@@ -11,13 +11,23 @@ import numpy as np
 # rate in the project is computed on an identical basis.
 #
 # Convention (matches Baseball Savant "Whiffs"):
-#   whiff  = clean swing-and-miss (swinging_strike, swinging_strike_blocked).
-#            Foul tips are contact events and are NOT whiffs.
+#   whiff  = an offer that failed to put the ball in play: swinging_strike,
+#            swinging_strike_blocked, foul_tip, missed_bunt, bunt_foul_tip.
+#            A foul *tip* is caught by the catcher and is a strike (a strikeout on
+#            strike 3), so Statcast counts it as a swing-and-miss — unlike a
+#            regular foul, which is contact. Excluding it understated whiff% by
+#            ~2 points (0.232 vs a league ~0.245).
+#            The two bunt outcomes are included for internal consistency: they are
+#            already counted as swings below, so leaving them out of the numerator
+#            would silently classify a missed bunt as *contact*.
 #   swing  = any pitch the batter offered at (misses, fouls, balls in play, bunts).
 #   CSW    = called strikes + whiffs, over total pitches.
 WHIFF_DESCRIPTIONS = frozenset({
     "swinging_strike",
     "swinging_strike_blocked",
+    "foul_tip",
+    "missed_bunt",
+    "bunt_foul_tip",
 })
 SWING_DESCRIPTIONS = frozenset({
     "swinging_strike",
@@ -79,42 +89,131 @@ def ISO(doubles, triples, hr, ab):
     """Isolated Power = (2B + 2*3B + 3*HR) / AB"""
     return (doubles + 2*triples + 3*hr) / ab.replace(0, np.nan)
 
-def wOBA(bb, hbp, singles, doubles, triples, hr, ab, sf,
+def wOBA(bb, hbp, singles, doubles, triples, hr, ab, sf, ibb=0,
          w_bb=0.690, w_hbp=0.722, w_1b=0.888,
          w_2b=1.271, w_3b=1.616, w_hr=2.101):
+    """Weighted On Base Average — **2013 weights** by default.
+
+        wOBA = (0.690*uBB + 0.722*HBP + 0.888*1B + 1.271*2B + 1.616*3B
+                + 2.101*HR) / (AB + BB - IBB + SF + HBP)
+
+    ``uBB`` is *unintentional* walks (BB - IBB); intentional walks are excluded
+    from both the numerator and the denominator because they reflect the
+    defense's choice, not the hitter's performance.
+
+    ``ibb`` defaults to 0 for sources that do not break out intentional walks
+    (the MLB boxscore does not), in which case uBB collapses to BB and the
+    denominator to AB + BB + SF + HBP — the standard approximation.
+
+    Update the weights each season from the FanGraphs "guts" page; the defaults
+    above are the 2013 constants, not the current ones.
     """
-    Weighted On Base Average (2024 weights by default).
-    Update weights each season from Fangraphs guts page.
-    """
-    numerator = (w_bb * bb + w_hbp * hbp + w_1b * singles +
+    ubb = bb - ibb
+    numerator = (w_bb * ubb + w_hbp * hbp + w_1b * singles +
                  w_2b * doubles + w_3b * triples + w_hr * hr)
-    denominator = ab + bb - (ab - singles - doubles - triples - hr) + sf + hbp
+    denominator = ab + bb - ibb + sf + hbp
     return numerator / denominator.replace(0, np.nan)
 
 def RunsPerAB(runs, ab):
     """Runs scored per at bat"""
     return runs / ab.replace(0, np.nan)
 
-def HRRate(hr, ab):
-    """Home Run Rate = HR / AB"""
-    return hr / ab.replace(0, np.nan)
+def _plate_appearances(ab, bb=0, hbp=0, sf=0):
+    """PA = AB + BB + HBP + SF. Pass what the source has; omitted terms are 0."""
+    return ab + bb + hbp + sf
 
-def BBRate(bb, ab):
-    """Walk Rate = BB / AB"""
-    return bb / ab.replace(0, np.nan)
 
-def KPercentageBatting(k, ab):
-    """Strikeout Rate (Batting) = K / AB"""
-    return k / ab.replace(0, np.nan)
+def HRRate(hr, ab, bb=0, hbp=0, sf=0):
+    """Home Run Rate = HR / PA (FanGraphs convention).
+
+    ``bb``/``hbp``/``sf`` default to 0 so the legacy HR/AB call still works, but
+    pass them to get the real rate.
+    """
+    return hr / _plate_appearances(ab, bb, hbp, sf).replace(0, np.nan)
+
+def BBRate(bb, ab, hbp=0, sf=0):
+    """Walk Rate = BB / PA.
+
+    Note BB is *not* part of AB, so the old BB/AB form was not a proportion at
+    all — it could not be read as "share of trips to the plate that walked".
+    """
+    return bb / _plate_appearances(ab, bb, hbp, sf).replace(0, np.nan)
+
+def KPercentageBatting(k, ab, bb=0, hbp=0, sf=0):
+    """Strikeout Rate (Batting) = K / PA (FanGraphs convention)."""
+    return k / _plate_appearances(ab, bb, hbp, sf).replace(0, np.nan)
 
 def SinglesCount(hits, doubles, triples, hr):
     """Derive singles from hit totals"""
     return hits - doubles - triples - hr
 
 
+def empirical_bayes(num, den, prior_rate, k):
+    """Regress an observed rate ``num/den`` toward ``prior_rate`` with ``k`` phantom trials.
+
+        shrunk = (num + prior_rate * k) / (den + k)
+
+    This is the make-or-break robustness step for player-level features: a hitter
+    with 20 PA in April or a June call-up with 8 PA has a wildly noisy raw rate,
+    and a tree model will overfit it. Shrinking toward a prior (league mean, or the
+    player's own larger-sample rate) with ``k`` stabilization trials pulls thin
+    samples toward the prior and leaves large samples essentially untouched.
+
+    ``k`` is the stabilization point — the trial count at which the estimate is
+    halfway between the prior and the observed rate. Approximate values: wOBA ~200
+    PA, xwOBA ~150, OBP ~300, K% ~60, BB% ~120, Barrel%/HardHit% ~50 batted balls.
+
+    With ``den = 0`` the result is exactly ``prior_rate`` (the prior, no data).
+    Works elementwise on scalars or pandas Series. ``k > 0`` is required so the
+    denominator is never zero.
+    """
+    if k <= 0:
+        raise ValueError("k (stabilization trials) must be > 0")
+    return (num + prior_rate * k) / (den + k)
+
+
 # ============================================================
 # PITCHING METRICS
 # ============================================================
+
+# Box-score columns recorded in baseball innings-pitched notation. Anything that
+# divides by innings must run through ``ip_to_decimal`` first.
+IP_COLUMNS = ("homeSP_IP", "awaySP_IP", "homePitchingIP", "awayPitchingIP")
+
+
+def ip_to_decimal(ip, strict: bool = True):
+    """Convert baseball innings-pitched notation to true decimal innings.
+
+    MLB box scores record partial innings in *thirds*, using the decimal digit as
+    a suffix rather than a fraction: ``5.1`` means 5⅓ innings and ``5.2`` means
+    5⅔.  Only ``.0``/``.1``/``.2`` are valid.
+
+        5.0 -> 5.0000    5.1 -> 5.3333    5.2 -> 5.6667
+
+    Reading the raw float as a decimal understates every partial-inning outing by
+    up to 0.467 IP.  That biases WHIP/FIP/K%/BB%/HR9/H9, and — because the error
+    appears *precisely* when a starter is pulled mid-inning — it systematically
+    overstates derived bullpen workload (``teamPitchingIP - teamSP_IP``) by ~0.36
+    innings on the third of games where it occurs.  The bias is therefore
+    correlated with start quality, not random noise.
+
+    With ``strict`` (the default) a fractional part outside {.0, .1, .2} raises,
+    so a source that silently switches to true decimals fails loudly instead of
+    being mangled into plausible-looking nonsense.
+    """
+    s = ip if isinstance(ip, pd.Series) else pd.Series(ip)
+    s = pd.to_numeric(s, errors="coerce")
+    whole = np.floor(s)
+    frac = (s - whole).round(1)
+    if strict:
+        bad = frac[frac.notna() & ~frac.isin([0.0, 0.1, 0.2])]
+        if len(bad):
+            raise ValueError(
+                f"innings-pitched values are not in baseball .0/.1/.2 notation "
+                f"({len(bad)} rows, e.g. {sorted(s[bad.index].unique())[:5]}). "
+                "If the source now emits true decimals, call with strict=False.")
+    return whole + frac * 10.0 / 3.0
+
 
 def WHIP(bb, hits, ip):
     """Walks + Hits per Inning Pitched"""
@@ -139,13 +238,26 @@ def xFIP(hr, fb, bb, hbp, k, ip, lg_hr_fb_rate=0.103, fip_constant=3.15):
     expected_hr = fb * lg_hr_fb_rate
     return ((13*expected_hr + 3*(bb + hbp) - 2*k) / ip.replace(0, np.nan)) + fip_constant
 
-def KPercentage(k, ip):
-    """Strikeout Rate (Pitching) = K / (IP * 3) i.e. per batter faced approx"""
-    return k / (ip * 3).replace(0, np.nan)
+def _batters_faced(ip, hits=0, bb=0, hbp=0):
+    """BF ~= outs (IP*3) + baserunners allowed.
 
-def BBPercentage(bb, ip):
-    """Walk Rate (Pitching) = BB / (IP * 3)"""
-    return bb / (ip * 3).replace(0, np.nan)
+    Exact BF is not in the boxscore, but outs + H + BB + HBP recovers it to
+    within the handful of reached-on-error/sacrifice cases per game.
+    """
+    return ip * 3 + hits + bb + hbp
+
+
+def KPercentage(k, ip, hits=0, bb=0, hbp=0):
+    """Strikeout Rate (Pitching) = K / batters faced (FanGraphs K%).
+
+    IP*3 counts *outs*, not batters faced — using it alone yields K/9 rescaled by
+    1/27, which is a different statistic. Pass ``hits``/``bb`` to get true K%.
+    """
+    return k / _batters_faced(ip, hits, bb, hbp).replace(0, np.nan)
+
+def BBPercentage(bb, ip, hits=0, hbp=0):
+    """Walk Rate (Pitching) = BB / batters faced (FanGraphs BB%)."""
+    return bb / _batters_faced(ip, hits, bb, hbp).replace(0, np.nan)
 
 def KBBRatio(k, bb):
     """Strikeout to Walk Ratio"""
@@ -160,8 +272,17 @@ def HitsPerNine(hits, ip):
     return (hits / ip.replace(0, np.nan)) * 9
 
 def PitchesPerInning(pitch_count, ip):
-    """Average pitches thrown per inning"""
+    """Average pitches thrown per inning (pitcher-side: both from the same side)."""
     return pitch_count / ip.replace(0, np.nan)
+
+def PitchesPerPA(pitch_count, ab, bb=0, hbp=0, sf=0):
+    """Pitches seen per plate appearance (batter-side patience measure).
+
+    Use this rather than dividing pitches *seen on offense* by innings *pitched
+    on defense* — those are opposite halves of the game, and a home team that
+    wins never bats in the 9th, which biases the ratio.
+    """
+    return pitch_count / _plate_appearances(ab, bb, hbp, sf).replace(0, np.nan)
 
 
 # ============================================================
@@ -268,13 +389,13 @@ def SP_FIP(sp_hr, sp_bb, sp_k, sp_ip, fip_constant=3.15):
     """Starting Pitcher FIP (no HBP available from boxscore)"""
     return FIP(sp_hr, sp_bb, 0, sp_k, sp_ip, fip_constant)
 
-def SP_KPercentage(sp_k, sp_ip):
-    """Starting Pitcher Strikeout Rate"""
-    return KPercentage(sp_k, sp_ip)
+def SP_KPercentage(sp_k, sp_ip, sp_h=0, sp_bb=0):
+    """Starting Pitcher K% (per batter faced)."""
+    return KPercentage(sp_k, sp_ip, sp_h, sp_bb)
 
-def SP_BBPercentage(sp_bb, sp_ip):
-    """Starting Pitcher Walk Rate"""
-    return BBPercentage(sp_bb, sp_ip)
+def SP_BBPercentage(sp_bb, sp_ip, sp_h=0):
+    """Starting Pitcher BB% (per batter faced)."""
+    return BBPercentage(sp_bb, sp_ip, sp_h)
 
 def SP_PitchesPerInning(sp_pc, sp_ip):
     """Starting Pitcher Pitches per Inning"""
@@ -299,12 +420,22 @@ def american_to_decimal(ml):
         return (ml/100) + 1
 
 
-def add_team_rolling_average_with_lag(df, team_col, window_size, columns, lag=1, suffix="_rolling_avg"):
-    df_sorted = df.sort_values(by=[team_col, "game_date"]).reset_index(drop=True)
-    # compute rolling means per team and shift by lag
-    rolling = df_sorted.groupby(team_col)[columns].rolling(window=window_size, min_periods=1).mean()
-    rolling = rolling.groupby(level=0).shift(lag)  # shift within each team group
-    rolling = rolling.reset_index(level=0, drop=True)
+def add_team_rolling_average_with_lag(df, team_col, window_size, columns, lag=1,
+                                      suffix="_rolling_avg", season_col=None):
+    """Lagged rolling means per team, optionally reset at season boundaries.
+
+    ``season_col=None`` keeps the original behaviour (windows span seasons).
+    Passing a season column restarts every window each season, so a window can
+    never reach across a gap in the data (e.g. the missing 2020 season) or mix
+    a team's prior-year form into its current-year features.
+    """
+    keys = [team_col] if season_col is None else [team_col, season_col]
+    df_sorted = df.sort_values(by=keys + ["game_date"]).reset_index(drop=True)
+    # compute rolling means per group and shift by lag
+    rolling = df_sorted.groupby(keys)[columns].rolling(window=window_size, min_periods=1).mean()
+    levels = list(range(len(keys)))
+    rolling = rolling.groupby(level=levels).shift(lag)  # shift within each group
+    rolling = rolling.reset_index(level=levels, drop=True)
     rolling.columns = [col + suffix for col in columns]
     rolling = rolling.round(4)
     df_out = pd.concat([df_sorted.reset_index(drop=True), rolling.reset_index(drop=True)], axis=1)
@@ -357,19 +488,15 @@ def scatterplot(df, x='avg_launch_angle', y='avg_bat_speed', color='firebrick'):
     plt.show()
 
 # mapping you provided
-DEFAULT_TEAM_FULLNAME = {
-    "TOR": "Toronto Blue Jays", "CLE": "Cleveland Guardians", "MIN": "Minnesota Twins",
-    "PIT": "Pittsburgh Pirates", "ATL": "Atlanta Braves", "LAD": "Los Angeles Dodgers",
-    "AZ": "Arizona Diamondbacks", "STL": "St. Louis Cardinals", "TEX": "Texas Rangers",
-    "TB":  "Tampa Bay Rays", "CWS": "Chicago White Sox", "HOU": "Houston Astros",
-    "SF":  "San Francisco Giants", "BAL": "Baltimore Orioles", "KC":  "Kansas City Royals",
-    "NYM": "New York Mets", "MIL": "Milwaukee Brewers", "MIA": "Miami Marlins",
-    "CHC": "Chicago Cubs", "BOS": "Boston Red Sox", "SEA": "Seattle Mariners",
-    "LAA": "Los Angeles Angels", "ATH": "Athletics", "NYY": "New York Yankees",
-    "WSH": "Washington Nationals", "COL": "Colorado Rockies", "DET": "Detroit Tigers",
-    "PHI": "Philadelphia Phillies", "SD":  "San Diego Padres", "CIN": "Cincinnati Reds",
-    "CLE_IND": "Cleveland Indians", "CLE_GUARD": "Cleveland Guardians", "OAK": "Oakland Athletics"
-}
+# DEFAULT_TEAM_FULLNAME moved to src/teams.py — this module previously held a
+# 33-entry copy that disagreed with StatcastData's on ATH and, via
+# ``from src.functions import *``, silently shadowed it.
+# Works whether this file is imported as ``src.functions`` or as bare ``functions``
+# (tests put src/ on sys.path), mirroring the pattern in StatcastData.py.
+try:
+    from src.teams import DEFAULT_TEAM_FULLNAME  # noqa: F401
+except ImportError:  # pragma: no cover - direct-module import path
+    from teams import DEFAULT_TEAM_FULLNAME  # noqa: F401
 
 def _map_team_value(val, mapping=DEFAULT_TEAM_FULLNAME):
     if pd.isna(val):

@@ -6,12 +6,11 @@ both sides to a franchise code + park-local date and join on
 ``(local_date, home_code, away_code)``, using the final scores the feed carries
 to disambiguate doubleheaders.
 
-Writes three parquet deliverables under ``data/processed/odds/`` (the source of
-truth the DuckDB warehouse loads from):
+Writes three warehouse tables (DuckDB is the store — no parquet intermediates):
 
-    odds_long.parquet      one row per (game, sportsbook) moneyline record
-    odds_by_game.parquet   one row per game, consensus (median) across books
-    mlb_with_odds.parquet  every MLB gamePk + attached market features
+    silver.odds_book_lines  one row per (game, sportsbook) moneyline record
+    gold.odds_by_game       one row per game, consensus (median) across books
+    platinum.game_odds      every MLB gamePk + attached market features
 
     python -m src.odds_join
 """
@@ -24,14 +23,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .retrosheet.config import fullname_to_retro, get_logger
+from .teams import fullname_to_retro
+from .retrosheet.config import get_logger
 
 logger = get_logger("odds_join")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ODDS_JSON = PROJECT_ROOT / "mlb-odds-scraper" / "my_data.json"
-MLB_CSV = PROJECT_ROOT / "data" / "MLB2021_2024New.csv"
-OUT_DIR = PROJECT_ROOT / "data" / "processed" / "odds"
+# Deliverables live in DuckDB (see ODDS_TABLES); no parquet/CSV paths needed.
 
 # Confidence labels for the odds↔gamePk match.
 CONF_HIGH = "high"              # date + teams + exact score agree
@@ -120,14 +119,28 @@ def consensus_by_game(long_df: pd.DataFrame) -> pd.DataFrame:
     return g
 
 
-def load_mlb(path: Path = MLB_CSV) -> pd.DataFrame:
-    """MLB games reduced to matchable keys (franchise code + park-local date)."""
-    mlb = pd.read_csv(path, low_memory=False,
-                      usecols=["gamePk", "game_date", "home_name", "away_name",
-                               "home_score", "away_score"]).drop_duplicates("gamePk")
-    ts = pd.to_datetime(mlb["game_date"], utc=True, errors="coerce")
-    # All MLB parks are behind UTC, so the US-Eastern date reproduces the local date.
-    mlb["local_date"] = ts.dt.tz_convert("America/New_York").dt.date
+def load_mlb(con=None) -> pd.DataFrame:
+    """MLB games reduced to matchable keys, read from ``silver.games``.
+
+    ``local_date`` is computed in the warehouse, so the odds join and the
+    Retrosheet crosswalk now share one definition of the park-local date
+    instead of each deriving their own.
+    """
+    from .warehouse import connect
+    owned = con is None
+    if owned:
+        con = connect(read_only=True)
+    try:
+        mlb = con.execute("""
+            SELECT game_pk AS gamePk, game_date, local_date,
+                   home_team AS home_name, away_team AS away_name,
+                   home_score, away_score
+            FROM silver.games
+        """).df()
+    finally:
+        if owned:
+            con.close()
+    mlb["local_date"] = pd.to_datetime(mlb["local_date"]).dt.date
     mlb["home_code"] = mlb["home_name"].map(fullname_to_retro)
     mlb["away_code"] = mlb["away_name"].map(fullname_to_retro)
     unmapped = int(mlb["home_code"].isna().sum() + mlb["away_code"].isna().sum())
@@ -157,26 +170,59 @@ def join_to_mlb(mlb: pd.DataFrame, odds_game: pd.DataFrame) -> pd.DataFrame:
                                 "score_eq", "has_odds"], errors="ignore")
 
 
+#: warehouse table each deliverable lands in (DuckDB is the store — no parquet).
+ODDS_TABLES = {"long": "silver.odds_book_lines",
+               "by_game": "gold.odds_by_game",
+               "joined": "platinum.game_odds"}
+
+
+def load_to_warehouse(long_df, by_game, joined, con=None) -> None:
+    """Materialise the three odds deliverables as warehouse tables."""
+    from .warehouse import connect
+    owned = con is None
+    if owned:
+        con = connect()
+    try:
+        for schema in ("silver", "gold", "platinum"):
+            con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+        for df, table in ((long_df, ODDS_TABLES["long"]),
+                          (by_game, ODDS_TABLES["by_game"]),
+                          (joined, ODDS_TABLES["joined"])):
+            con.register("_odds_tmp", df)
+            con.execute(f"CREATE OR REPLACE TABLE {table} AS SELECT * FROM _odds_tmp")
+            con.unregister("_odds_tmp")
+            logger.info("%s: %d rows", table, len(df))
+    finally:
+        if owned:
+            con.close()
+
+
 def build() -> dict:
-    """Run the full flatten + join and write the three parquet deliverables."""
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    """Run the full flatten + join and write the deliverables into DuckDB.
+
+    One read-write connection is opened for the whole run and threaded into
+    :func:`load_mlb`, because DuckDB refuses a second handle to the same file
+    with a different configuration inside one process.
+    """
+    from .warehouse import connect
     raw = _load_raw()
     long_df = flatten_long(raw)
     by_game = consensus_by_game(long_df.dropna(subset=["home_code", "away_code"]))
-    mlb = load_mlb()
-    joined = join_to_mlb(mlb, by_game)
 
-    long_df.to_parquet(OUT_DIR / "odds_long.parquet", index=False)
-    by_game.to_parquet(OUT_DIR / "odds_by_game.parquet", index=False)
-    joined.to_parquet(OUT_DIR / "mlb_with_odds.parquet", index=False)
+    con = connect()
+    try:
+        mlb = load_mlb(con=con)
+        joined = join_to_mlb(mlb, by_game)
+        load_to_warehouse(long_df, by_game, joined, con=con)
+    finally:
+        con.close()
 
     conf = joined["odds_match_conf"].value_counts().to_dict()
     matched = int((joined["odds_match_conf"] != CONF_UNMATCHED).sum())
-    logger.info("odds_long=%d rows | by_game=%d | mlb_with_odds=%d (matched %d/%d = %.1f%%)",
+    logger.info("odds_book_lines=%d | odds_by_game=%d | game_odds=%d (matched %d/%d = %.1f%%)",
                 len(long_df), len(by_game), len(joined), matched, len(joined),
                 100 * matched / len(joined))
     logger.info("match confidence: %s", conf)
-    logger.info("wrote parquet -> %s", OUT_DIR)
     return {"long": len(long_df), "by_game": len(by_game), "joined": len(joined),
             "matched": matched, "confidence": conf}
 

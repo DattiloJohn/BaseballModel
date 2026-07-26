@@ -66,10 +66,9 @@ DROP_COLUMNS = {
     'teamSP_PPI_rolling_avg_diff', 'teamLHBfrac_rolling_avg_diff',
 }
 STATIC_COLUMNS = [
-    'park_factor',
-    'teamSP_sc_arm_angle_diff', 'teamSP_sc_whiff_rate_diff',
+    'teamSP_sc_whiff_rate_diff',
     'teamSP_sc_csw_rate_diff', 'teamSP_sc_hard_hit_diff',
-    'teamSP_sc_barrel_diff', 'teamSP_sc_xwoba_diff',
+    'teamSP_sc_barrel_diff',
     'sp_matchup_xwOBA_diff', 'pyth_winpct_diff',
 ]
 

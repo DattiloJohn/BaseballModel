@@ -3,8 +3,7 @@ Feature pipeline for the MLB home-win-probability model.
 
 The heavy lifting lives in small, testable ``build_*``/``add_*`` functions.  The
 module still exposes the same top-level names the notebook imports
-(``MLB``, ``MLB_raw``, ``team_df_base``, ``raw_columns``, ``rolling_avg_columns``,
-``odds``) by running :func:`build_dataset` at import time, so existing notebooks
+(``MLB``, ``MLB_raw``, ``team_df_base``, ``raw_columns``, ``rolling_avg_columns``) by running :func:`build_dataset` at import time, so existing notebooks
 keep working unchanged.
 
 Every merge that adds columns to the game-level frame is guarded by a row-count
@@ -26,8 +25,8 @@ from src.functions import *  # sabermetric formulas + rolling/merge helpers
 # ---------------------------------------------------------------------------
 DATA_DIR = Path.cwd() / "data"
 
-ROLLING_WINDOW = 85          # team rolling-average window (games)
-SP_WINDOW = 35               # starting-pitcher Statcast rolling window (starts)
+ROLLING_WINDOW = 45          # team rolling-average window (games)
+SP_WINDOW = 45               # starting-pitcher Statcast rolling window (starts)
 BULLPEN_WINDOWS = (3, 5, 7)  # bullpen-usage rolling windows (games)
 REST_WINDOWS = (1, 7, 10, 14)  # game-density windows (days)
 HARD_HIT_MPH = 95.0          # Statcast hard-hit threshold
@@ -40,11 +39,11 @@ TEAM_BAT_CACHE_PATH = DATA_DIR / "processed" / "team_batting_statcast.parquet"
 # Cache for the (game_pk, pitcher, batter-hand) SP platoon-splits aggregate.
 SP_PLATOON_CACHE_PATH = DATA_DIR / "processed" / "sp_platoon_statcast.parquet"
 
-# Path to the DuckDB warehouse (built by src/build_warehouse.py).
-WAREHOUSE_PATH = DATA_DIR / "baseball.duckdb"
+# The warehouse path lives in src/warehouse.py (the single source of truth); it is
+# imported where needed rather than duplicated here.
 
 
-def _statcast_source(data_dir: Path = DATA_DIR):
+def _statcast_source(data_dir: Path = DATA_DIR, con=None):
     """Open a DuckDB connection and return ``(con, statcast_relation_sql)``.
 
     Statcast aggregation runs as SQL that DuckDB streams out-of-core, so the
@@ -56,26 +55,43 @@ def _statcast_source(data_dir: Path = DATA_DIR):
     ATTACHed read-only, so registering lookup frames works and concurrent
     readers (e.g. a notebook) are never blocked.
     """
+    from .warehouse import WAREHOUSE_PATH as _WH
+    # Reuse a caller's warehouse connection when present: DuckDB refuses to ATTACH
+    # a file already attached in-process, and the caller may hold it open.
+    if con is not None:
+        return con, "silver.pitches", False
     con = duckdb.connect()  # in-memory, no lock on the warehouse file
-    db = data_dir / "baseball.duckdb"
     raw_files = glob.glob(str(data_dir / "raw/statcast/*.csv"))
-    # Only trust the warehouse if it's at least as new as every raw file, so a
-    # stale warehouse can never silently feed outdated Statcast into the model.
+    # Only trust the warehouse if it's at least as new as every landing file, so
+    # a stale bronze can never silently feed outdated Statcast into the model.
+    # Bronze is the source of truth. Landing files are only consulted to detect a
+    # *stale* bronze; if they have been cleared away (they are disposable once
+    # ingested) the warehouse is trusted rather than treated as unusable.
     warehouse_fresh = (
-        db.exists() and bool(raw_files)
-        and all(os.path.getmtime(f) <= db.stat().st_mtime for f in raw_files)
+        _WH.exists()
+        and all(os.path.getmtime(f) <= _WH.stat().st_mtime for f in raw_files)
     )
     if warehouse_fresh:
-        con.execute(f"ATTACH '{db}' AS wh (READ_ONLY)")
-        has_statcast = con.execute(
+        con.execute(f"ATTACH '{_WH}' AS wh (READ_ONLY)")
+        has_silver = con.execute(
             "SELECT count(*) FROM information_schema.tables "
-            "WHERE table_catalog='wh' AND table_name='statcast'"
+            "WHERE table_catalog='wh' AND table_schema='silver' "
+            "AND table_name='pitches'"
         ).fetchone()[0]
-        if has_statcast:
-            return con, "wh.statcast"
+        if has_silver:
+            # silver.pitches is bronze conformed to the game spine: regular-season
+            # games only. Reading it makes the spring-training/postseason exclusion
+            # an explicit layer boundary instead of an incidental side effect of the
+            # downstream merges (which dropped those rows anyway, so features are
+            # unchanged — only the intermediate aggregate row counts shrink).
+            return con, "wh.silver.pitches", True
         con.execute("DETACH wh")
-    glob_path = str(data_dir / "raw/statcast/*.csv").replace("'", "''")
-    return con, f"read_csv_auto('{glob_path}', union_by_name=true, sample_size=-1)"
+    # No CSV fallback: DuckDB is the source of truth. Landing files are ingested
+    # once into bronze and are not read by the feature pipeline.
+    raise RuntimeError(
+        f"Statcast not available from the warehouse ({_WH}).\n"
+        "silver.pitches is missing, or bronze is older than the landing files. Rebuild:\n"
+        "    python -m src.warehouse --layers bronze silver gold")
 
 
 def _sql_str_list(values) -> str:
@@ -105,10 +121,16 @@ raw_columns = [
     # ── Team-offense wOBA/xwOBA/xSLG/xBA components (raw Statcast, batter side) ──
     'bat_woba_num', 'bat_woba_den', 'bat_xwoba_num', 'bat_xwobacon_sum',
     'bat_xslg_sum', 'bat_xba_sum', 'bat_bip',
+    # ── Pull-air% components (pulled air-ball rate, batter side) ──
+    'bat_bbe_n', 'bat_pull_air_n',
     # ── Lineup handedness composition (PAs from each side) ──
     'bat_lhb_pa', 'bat_rhb_pa',
-    # ── Swing decisions (zone-based) ──
-    'bat_pitches_in_zone', 'bat_pitches_out_zone', 'bat_z_swings', 'bat_o_swings',
+    # ── Plate discipline, BATTER side (zone/zswing/chase/swing/whiff) ──
+    'bat_pitches', 'bat_pitches_in_zone', 'bat_pitches_out_zone',
+    'bat_z_swings', 'bat_o_swings', 'bat_swings', 'bat_whiffs',
+    # ── Plate discipline, PITCHER side (mirror of the batter-side block) ──
+    'pit_pitches', 'pit_pitches_in_zone', 'pit_pitches_out_zone',
+    'pit_z_swings', 'pit_o_swings', 'pit_swings', 'pit_whiffs',
     # ── Pitching-side contact allowed (EV / hard-hit / barrel) ──
     'pit_ev_sum', 'pit_bip', 'pit_hard_sum', 'pit_barrel_sum',
 ]
@@ -122,14 +144,22 @@ rolling_avg_columns = [
     # ── Team-offense expected metrics (Statcast, lineup-independent) ──
     'teamwOBA', 'teamxwOBA', 'teamxwOBACON', 'teamxwOBAminuswOBA',
     'teamxSLG', 'teamxBA',
-    # ── Swing decisions + pitching-side contact allowed (Statcast) ──
-    'teamChaseRate', 'teamZSwingRate',
+    # ── Plate discipline, BATTER side (Statcast) ──
+    # Supersedes teamChaseRate/teamZSwingRate (identical formulas) and
+    # teamBattingSwingRate/teamBattingWhiffRate (same metrics, older agg source).
+    'teamBatZonePct', 'teamBatZSwingPct', 'teamBatChasePct',
+    'teamBatSwingPct', 'teamBatWhiffPct',
+    # ── Plate discipline, PITCHER side (Statcast) ──
+    'teamPitZonePct', 'teamPitZSwingPct', 'teamPitChasePct',
+    'teamPitSwingPct', 'teamPitWhiffPct',
+    # ── Pitching-side contact allowed (Statcast) ──
     'teamPitchAvgEV', 'teamPitchHardHit', 'teamPitchBarrel',
     # ── Lineup handedness composition (feeds the SP-vs-lineup matchup) ──
     'teamLHBfrac',
-    # ── Batting (Statcast plate discipline — batter perspective) ──
-    'teamBattingSweetSpotRate', 'teamBattingWhiffRate', 'teamBattingCSWRate',
-    'teamBattingSwingRate', 'teamBattingPitchesPerInning',
+    # ── Hitter pull-air rate (pulled air-ball share of batted balls) ──
+    'teamPullAirRate',
+    # ── Batting (Statcast — batter perspective) ──
+    'teamBattingSweetSpotRate', 'teamBattingCSWRate', 'teamBattingPitchesPerPA',
     # ── Pitching ───────────────────────────────────────────
     # teamPitchingxFIP removed: xFIP needs opponent fly balls allowed, but
     # is_fly_ball_sum is the team's own offensive fly balls — wrong source.
@@ -161,7 +191,7 @@ def _assert_no_fanout(df: pd.DataFrame, n_before: int, label: str) -> None:
 # ---------------------------------------------------------------------------
 # Team-offense Statcast aggregate (expected metrics) — DuckDB, cached to parquet
 # ---------------------------------------------------------------------------
-def build_team_batting_statcast(data_dir: Path = DATA_DIR) -> pd.DataFrame:
+def build_team_batting_statcast(data_dir: Path = DATA_DIR, con=None) -> pd.DataFrame:
     """Aggregate Statcast to per-(game_pk, batting side) offense + pitching-allowed.
 
     Runs as one DuckDB query streamed out-of-core (the ~5M pitch rows never enter
@@ -170,8 +200,8 @@ def build_team_batting_statcast(data_dir: Path = DATA_DIR) -> pd.DataFrame:
     metrics are credited to the batting side; pitching-allowed contact quality to
     the pitching side. wOBA/xwOBA use the standard Baseball-Savant definitions.
     """
-    con, src = _statcast_source(data_dir)
-    swings = _sql_str_list(SWING_DESCRIPTIONS)
+    con, src, _owned = _statcast_source(data_dir, con=con)
+    swings, whiffs = _sql_str_list(SWING_DESCRIPTIONS), _sql_str_list(WHIFF_DESCRIPTIONS)
     sql = f"""
     WITH base AS (
         SELECT game_pk,
@@ -184,6 +214,7 @@ def build_team_batting_statcast(data_dir: Path = DATA_DIR) -> pd.DataFrame:
                estimated_ba_using_speedangle      AS eba,
                launch_speed                       AS ls,
                launch_speed_angle                 AS lsa,
+               hc_x, hc_y, launch_angle           AS la,
                (type = 'X' AND estimated_woba_using_speedangle IS NOT NULL) AS is_bip
         FROM {src}
     ),
@@ -192,20 +223,45 @@ def build_team_batting_statcast(data_dir: Path = DATA_DIR) -> pd.DataFrame:
                SUM(woba_value)                                     AS bat_woba_num,
                SUM(woba_denom)                                     AS bat_woba_den,
                SUM(CASE WHEN is_bip THEN ew ELSE woba_value END)   AS bat_xwoba_num,
-               SUM(CASE WHEN is_bip THEN ew  END)                  AS bat_xwobacon_sum,
-               SUM(CASE WHEN is_bip THEN esl END)                  AS bat_xslg_sum,
-               SUM(CASE WHEN is_bip THEN eba END)                  AS bat_xba_sum,
+               -- COALESCE for the same reason as build_team_game_statcast: these are
+               -- paired with bat_bip, which counts 0 (not NULL) when a game has no
+               -- tracked balls in play, and the mismatch inflates the rolling ratio.
+               COALESCE(SUM(CASE WHEN is_bip THEN ew  END), 0)     AS bat_xwobacon_sum,
+               COALESCE(SUM(CASE WHEN is_bip THEN esl END), 0)     AS bat_xslg_sum,
+               COALESCE(SUM(CASE WHEN is_bip THEN eba END), 0)     AS bat_xba_sum,
                COUNT(*) FILTER (WHERE is_bip)                      AS bat_bip,
                COUNT(*) FILTER (WHERE stand = 'L')                 AS bat_lhb_pa,
-               COUNT(*) FILTER (WHERE stand = 'R')                 AS bat_rhb_pa
+               COUNT(*) FILTER (WHERE stand = 'R')                 AS bat_rhb_pa,
+               -- Pull-air%: batted balls in the air (LA>=10) hit to the pull field
+               -- (RHB -> LF spray < -15deg; LHB -> RF spray > +15deg) / all batted balls.
+               COUNT(*) FILTER (WHERE type = 'X' AND hc_x IS NOT NULL AND hc_y IS NOT NULL
+                                AND la IS NOT NULL)                 AS bat_bbe_n,
+               COUNT(*) FILTER (WHERE type = 'X' AND hc_x IS NOT NULL AND hc_y IS NOT NULL
+                                AND la IS NOT NULL AND la >= 10
+                                AND ((stand = 'R' AND degrees(atan2(hc_x - 125.42, 198.27 - hc_y)) < -15)
+                                  OR (stand = 'L' AND degrees(atan2(hc_x - 125.42, 198.27 - hc_y)) >  15))) AS bat_pull_air_n
         FROM base WHERE woba_denom > 0 GROUP BY 1, 2
     ),
-    swing AS (   -- swing decisions over ALL pitches
+    swing AS (   -- BATTER-side plate discipline over ALL pitches
         SELECT game_pk, bat_is_home AS side,
+               COUNT(*)                                       AS bat_pitches,
                COUNT(*) FILTER (WHERE zone BETWEEN 1 AND 9)   AS bat_pitches_in_zone,
                COUNT(*) FILTER (WHERE zone BETWEEN 11 AND 14) AS bat_pitches_out_zone,
                COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 1 AND 9)   AS bat_z_swings,
-               COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 11 AND 14) AS bat_o_swings
+               COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 11 AND 14) AS bat_o_swings,
+               COUNT(*) FILTER (WHERE description IN {swings}) AS bat_swings,
+               COUNT(*) FILTER (WHERE description IN {whiffs}) AS bat_whiffs
+        FROM base GROUP BY 1, 2
+    ),
+    pdisc AS (   -- PITCHER-side plate discipline over ALL pitches (mirror of `swing`)
+        SELECT game_pk, pitch_is_home AS side,
+               COUNT(*)                                       AS pit_pitches,
+               COUNT(*) FILTER (WHERE zone BETWEEN 1 AND 9)   AS pit_pitches_in_zone,
+               COUNT(*) FILTER (WHERE zone BETWEEN 11 AND 14) AS pit_pitches_out_zone,
+               COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 1 AND 9)   AS pit_z_swings,
+               COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 11 AND 14) AS pit_o_swings,
+               COUNT(*) FILTER (WHERE description IN {swings}) AS pit_swings,
+               COUNT(*) FILTER (WHERE description IN {whiffs}) AS pit_whiffs
         FROM base GROUP BY 1, 2
     ),
     deff AS (   -- pitching-allowed contact quality on balls in play
@@ -219,49 +275,83 @@ def build_team_batting_statcast(data_dir: Path = DATA_DIR) -> pd.DataFrame:
     SELECT s.game_pk, s.side AS bat_is_home,
            o.bat_woba_num, o.bat_woba_den, o.bat_xwoba_num, o.bat_xwobacon_sum,
            o.bat_xslg_sum, o.bat_xba_sum, o.bat_bip, o.bat_lhb_pa, o.bat_rhb_pa,
-           s.bat_pitches_in_zone, s.bat_pitches_out_zone, s.bat_z_swings, s.bat_o_swings,
+           o.bat_bbe_n, o.bat_pull_air_n,
+           s.bat_pitches, s.bat_pitches_in_zone, s.bat_pitches_out_zone,
+           s.bat_z_swings, s.bat_o_swings, s.bat_swings, s.bat_whiffs,
+           p.pit_pitches, p.pit_pitches_in_zone, p.pit_pitches_out_zone,
+           p.pit_z_swings, p.pit_o_swings, p.pit_swings, p.pit_whiffs,
            d.pit_ev_sum, d.pit_bip, d.pit_hard_sum, d.pit_barrel_sum
     FROM swing s
-    LEFT JOIN off  o USING (game_pk, side)
-    LEFT JOIN deff d USING (game_pk, side)
+    LEFT JOIN off   o USING (game_pk, side)
+    LEFT JOIN deff  d USING (game_pk, side)
+    LEFT JOIN pdisc p USING (game_pk, side)
     """
     agg = con.execute(sql).df()
-    con.close()
+    if _owned:
+        con.close()
     return agg
 
 
-def load_team_batting_statcast(data_dir: Path = DATA_DIR, cache: bool = True) -> pd.DataFrame:
-    """Return the team-offense Statcast aggregate, using the parquet cache when fresh."""
-    if cache and _sp_cache_is_fresh(TEAM_BAT_CACHE_PATH, data_dir):
-        return pd.read_parquet(TEAM_BAT_CACHE_PATH)
-    agg = build_team_batting_statcast(data_dir)
-    if cache:
-        TEAM_BAT_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        agg.to_parquet(TEAM_BAT_CACHE_PATH, index=False)
-    return agg
+def load_team_batting_statcast(data_dir: Path = DATA_DIR, cache: bool = True,
+                               con=None) -> pd.DataFrame:
+    """Return the team-offense Statcast aggregate from ``gold`` (materialise if absent)."""
+    return _load_gold(
+        "team_batting_statcast", lambda c: build_team_batting_statcast(data_dir, con=c),
+        cache=cache, con=con)
 
 
 # ---------------------------------------------------------------------------
 # Stage 1 — load & assemble the team-level long frame
 # ---------------------------------------------------------------------------
-def load_raw_data(data_dir: Path = DATA_DIR):
+def load_raw_data(data_dir: Path = DATA_DIR, con=None):
     """Load the three source CSVs and drop duplicate game_ids at the source.
 
     Some game_ids appear twice in the boxscore data (postponed/suspended games
     recorded under one id with two dates); deduplicating here keeps every
     downstream merge 1-to-1.
     """
-    odds = pd.read_csv(data_dir / "2024Test.csv")
-    mlb = pd.read_csv(data_dir / "MLB2021_2024New.csv", low_memory=False)
-    agg = pd.read_csv(data_dir / "agg_game_team.csv")
+    from .warehouse import WAREHOUSE_PATH, connect
+    if not WAREHOUSE_PATH.exists():
+        raise FileNotFoundError(
+            f"DuckDB warehouse not found at {WAREHOUSE_PATH}. "
+            "It is the source of truth for this pipeline — build it with:\n"
+            "    python -m src.warehouse --layers bronze silver gold")
+    # Reuse an injected connection when the caller already holds one (DuckDB
+    # refuses a second connection to the same file with a different config);
+    # otherwise open our own read-only handle and close it.
+    owned = con is None
+    if owned:
+        con = connect(read_only=True)
+    try:
+        mlb = con.execute("SELECT * FROM bronze.mlb_boxscore").df()
+        agg = con.execute("SELECT * FROM gold.team_game_statcast").df()
+    finally:
+        if owned:
+            con.close()
     agg = map_agg_team_columns(agg)
 
+    # Innings pitched arrive in baseball notation (5.1 = 5 1/3, 5.2 = 5 2/3).
+    # Convert once, here, so every downstream consumer — the IP-denominated
+    # sabermetrics in add_team_rolling_features and the bullpen-workload
+    # subtraction in add_bullpen_usage — divides by real innings. This reads
+    # bronze, which stays as-received; silver.game_boxscore converts separately.
+    for _c in IP_COLUMNS:
+        if _c in mlb.columns:
+            mlb[_c] = ip_to_decimal(mlb[_c])
+
     mlb = mlb.drop_duplicates(subset=["game_id"]).reset_index(drop=True)
-    return odds, mlb, agg
+    # Chronological order is load-bearing: the notebook's train/test split uses
+    # shuffle=False, so row order *is* the time ordering. Sort defensively here so
+    # appending a back-fill season to the CSV can never silently invert the split.
+    mlb = (mlb.assign(_dt=pd.to_datetime(mlb["game_date"], utc=True, errors="coerce"))
+              .sort_values(["_dt", "game_id"], kind="mergesort")
+              .drop(columns="_dt")
+              .reset_index(drop=True))
+    return mlb, agg
 
 
 def build_team_df(mlb: pd.DataFrame, agg_game_team: pd.DataFrame,
-                  data_dir: Path = DATA_DIR, cache: bool = True) -> pd.DataFrame:
+                  data_dir: Path = DATA_DIR, cache: bool = True, con=None) -> pd.DataFrame:
     """Reshape wide home/away game rows into a long one-row-per-team-game frame."""
     home_cols = mlb.filter(like="home").columns
     home_df = mlb[["game_id", "game_date"] + list(home_cols)].copy()
@@ -287,7 +377,7 @@ def build_team_df(mlb: pd.DataFrame, agg_game_team: pd.DataFrame,
     # team-name/franchise-rename mismatches (no name join). The agg merge above
     # can suffix the home flag to is_home_x (team side) / is_home_y (agg side).
     home_flag = "is_home_x" if "is_home_x" in team_df.columns else "is_home"
-    bat = load_team_batting_statcast(data_dir, cache=cache).rename(
+    bat = load_team_batting_statcast(data_dir, cache=cache, con=con).rename(
         columns={"game_pk": "_bpk", "bat_is_home": "_bih"})
     n = len(team_df)
     team_df = team_df.merge(bat, left_on=["game_id", home_flag], right_on=["_bpk", "_bih"],
@@ -302,9 +392,13 @@ def add_team_rolling_features(team_df: pd.DataFrame, window: int = ROLLING_WINDO
     This is the single definition of the derived-metric block; the window-size
     sweep in the notebook calls this function instead of re-pasting it.
     """
+    # Season key so rolling windows reset each year and can never span the
+    # missing 2020 season (or carry prior-year form into the current one).
+    team_df = team_df.copy()
+    team_df["_season"] = pd.to_datetime(team_df["game_date"], utc=True, errors="coerce").dt.year
     team_df = add_team_rolling_average_with_lag(
         team_df, team_col="team_name", window_size=window,
-        columns=raw_columns, lag=1, suffix="_rolling_avg",
+        columns=raw_columns, lag=1, suffix="_rolling_avg", season_col="_season",
     )
 
     return team_df.assign(
@@ -315,9 +409,9 @@ def add_team_rolling_features(team_df: pd.DataFrame, window: int = ROLLING_WINDO
         teamOPS_rolling_avg      = lambda df: OPS(df['teamBattingH_rolling_avg'], df['teamBatting2B_rolling_avg'], df['teamBatting3B_rolling_avg'], df['teamBattingHR_rolling_avg'], df['teamBattingBB_rolling_avg'], 0, 0, df['teamBattingAB_rolling_avg']),
         teamBABIP_rolling_avg    = lambda df: BABIP(df['teamBattingH_rolling_avg'], df['teamBattingHR_rolling_avg'], df['teamBattingAB_rolling_avg'], df['teamBattingK_rolling_avg'], 0),
         teamISO_rolling_avg      = lambda df: ISO(df['teamBatting2B_rolling_avg'], df['teamBatting3B_rolling_avg'], df['teamBattingHR_rolling_avg'], df['teamBattingAB_rolling_avg']),
-        teamKPct_rolling_avg     = lambda df: KPercentageBatting(df['teamBattingK_rolling_avg'], df['teamBattingAB_rolling_avg']),
+        teamKPct_rolling_avg     = lambda df: KPercentageBatting(df['teamBattingK_rolling_avg'], df['teamBattingAB_rolling_avg'], df['teamBattingBB_rolling_avg']),
         teamBBPct_rolling_avg    = lambda df: BBRate(df['teamBattingBB_rolling_avg'], df['teamBattingAB_rolling_avg']),
-        teamHRRate_rolling_avg   = lambda df: HRRate(df['teamBattingHR_rolling_avg'], df['teamBattingAB_rolling_avg']),
+        teamHRRate_rolling_avg   = lambda df: HRRate(df['teamBattingHR_rolling_avg'], df['teamBattingAB_rolling_avg'], df['teamBattingBB_rolling_avg']),
         teamRunsPerAB_rolling_avg=lambda df: RunsPerAB(df['teamBattingR_rolling_avg'], df['teamBattingAB_rolling_avg']),
         # Team-offense expected metrics (lineup-independent): wOBA, xwOBA, xwOBACON,
         # and the xwOBA-minus-wOBA regression-to-the-mean signal.
@@ -331,26 +425,40 @@ def add_team_rolling_features(team_df: pd.DataFrame, window: int = ROLLING_WINDO
         # Swing-decision quality: chase (out-of-zone swings) and in-zone swing rate.
         teamChaseRate_rolling_avg     = lambda df: _safe_div(df['bat_o_swings_rolling_avg'], df['bat_pitches_out_zone_rolling_avg']),
         teamZSwingRate_rolling_avg    = lambda df: _safe_div(df['bat_z_swings_rolling_avg'], df['bat_pitches_in_zone_rolling_avg']),
+        # ── Plate discipline, BATTER side (what this lineup does at the plate) ──
+        # Zone% uses in/(in+out) so the ~0.4% of pitches with a null zone can't skew it.
+        teamBatZonePct_rolling_avg    = lambda df: _safe_div(df['bat_pitches_in_zone_rolling_avg'], df['bat_pitches_in_zone_rolling_avg'] + df['bat_pitches_out_zone_rolling_avg']),
+        teamBatZSwingPct_rolling_avg  = lambda df: _safe_div(df['bat_z_swings_rolling_avg'], df['bat_pitches_in_zone_rolling_avg']),
+        teamBatChasePct_rolling_avg   = lambda df: _safe_div(df['bat_o_swings_rolling_avg'], df['bat_pitches_out_zone_rolling_avg']),
+        teamBatSwingPct_rolling_avg   = lambda df: _safe_div(df['bat_swings_rolling_avg'], df['bat_pitches_rolling_avg']),
+        teamBatWhiffPct_rolling_avg   = lambda df: _safe_div(df['bat_whiffs_rolling_avg'], df['bat_swings_rolling_avg']),
+        # ── Plate discipline, PITCHER side (what this staff induces) ──
+        teamPitZonePct_rolling_avg    = lambda df: _safe_div(df['pit_pitches_in_zone_rolling_avg'], df['pit_pitches_in_zone_rolling_avg'] + df['pit_pitches_out_zone_rolling_avg']),
+        teamPitZSwingPct_rolling_avg  = lambda df: _safe_div(df['pit_z_swings_rolling_avg'], df['pit_pitches_in_zone_rolling_avg']),
+        teamPitChasePct_rolling_avg   = lambda df: _safe_div(df['pit_o_swings_rolling_avg'], df['pit_pitches_out_zone_rolling_avg']),
+        teamPitSwingPct_rolling_avg   = lambda df: _safe_div(df['pit_swings_rolling_avg'], df['pit_pitches_rolling_avg']),
+        teamPitWhiffPct_rolling_avg   = lambda df: _safe_div(df['pit_whiffs_rolling_avg'], df['pit_swings_rolling_avg']),
         # Pitching-side contact allowed (run-prevention quality).
         teamPitchAvgEV_rolling_avg    = lambda df: _safe_div(df['pit_ev_sum_rolling_avg'], df['pit_bip_rolling_avg']),
         teamPitchHardHit_rolling_avg  = lambda df: _safe_div(df['pit_hard_sum_rolling_avg'], df['pit_bip_rolling_avg']),
         teamPitchBarrel_rolling_avg   = lambda df: _safe_div(df['pit_barrel_sum_rolling_avg'], df['pit_bip_rolling_avg']),
         # Lineup left-handedness fraction (share of PAs from the left side).
         teamLHBfrac_rolling_avg       = lambda df: _safe_div(df['bat_lhb_pa_rolling_avg'], df['bat_lhb_pa_rolling_avg'] + df['bat_rhb_pa_rolling_avg']),
+        # Hitter pull-air rate: pulled balls in the air / all batted balls.
+        teamPullAirRate_rolling_avg   = lambda df: _safe_div(df['bat_pull_air_n_rolling_avg'], df['bat_bbe_n_rolling_avg']),
         teamBattingSweetSpotRate_rolling_avg=lambda df: SweetSpotRate(df['sweet_spot_count_rolling_avg'], df['batted_events_count_rolling_avg']),
         teamBattingWhiffRate_rolling_avg=lambda df: WhiffRate(df['whiff_count_rolling_avg'], df['swing_count_rolling_avg']),
         teamBattingCSWRate_rolling_avg=lambda df: CSWRate(df['csw_count_rolling_avg'], df['pitch_count_rolling_avg']),
         teamBattingSwingRate_rolling_avg=lambda df: SwingRate(df['swing_count_rolling_avg'], df['pitch_count_rolling_avg']),
-        teamBattingPitchesPerInning_rolling_avg=lambda df: PitchesPerInning(df['pitch_count_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+        teamBattingPitchesPerPA_rolling_avg=lambda df: PitchesPerPA(df['pitch_count_rolling_avg'], df['teamBattingAB_rolling_avg'], df['teamBattingBB_rolling_avg']),
 
         # Pitching
         teamPitchingWHIP_rolling_avg        = lambda df: WHIP(df['teamPitchingBB_rolling_avg'], df['teamPitchingH_rolling_avg'], df['teamPitchingIP_rolling_avg']),
         teamPitchingFIP_rolling_avg         = lambda df: FIP(df['teamPitchingHR_rolling_avg'], df['teamPitchingBB_rolling_avg'], 0, df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
-        teamPitchingKPct_rolling_avg        = lambda df: KPercentage(df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
-        teamPitchingBBPct_rolling_avg       = lambda df: BBPercentage(df['teamPitchingBB_rolling_avg'], df['teamPitchingIP_rolling_avg']),
+        teamPitchingKPct_rolling_avg        = lambda df: KPercentage(df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg'], df['teamPitchingH_rolling_avg'], df['teamPitchingBB_rolling_avg']),
+        teamPitchingBBPct_rolling_avg       = lambda df: BBPercentage(df['teamPitchingBB_rolling_avg'], df['teamPitchingIP_rolling_avg'], df['teamPitchingH_rolling_avg']),
         teamPitchingKBB_rolling_avg         = lambda df: KBBRatio(df['teamPitchingK_rolling_avg'], df['teamPitchingBB_rolling_avg']),
         teamPitchingHRPer9_rolling_avg      = lambda df: HRPerNine(df['teamPitchingHR_rolling_avg'], df['teamPitchingIP_rolling_avg']),
-        teamPitchingxFIP_rolling_avg        = lambda df: xFIP(df['teamPitchingHR_rolling_avg'], df['is_fly_ball_sum_rolling_avg'], df['teamPitchingBB_rolling_avg'], 0, df['teamPitchingK_rolling_avg'], df['teamPitchingIP_rolling_avg']),
         teamPitchingHitsPerNine_rolling_avg = lambda df: HitsPerNine(df['teamPitchingH_rolling_avg'], df['teamPitchingIP_rolling_avg']),
 
         # Statcast batting
@@ -368,8 +476,8 @@ def add_team_rolling_features(team_df: pd.DataFrame, window: int = ROLLING_WINDO
         # Starting pitcher
         teamSP_WHIP_rolling_avg  = lambda df: SP_WHIP(df['teamSP_BB_rolling_avg'], df['teamSP_H_rolling_avg'], df['teamSP_IP_rolling_avg']),
         teamSP_FIP_rolling_avg   = lambda df: SP_FIP(df['teamSP_HR_rolling_avg'], df['teamSP_BB_rolling_avg'], df['teamSP_K_rolling_avg'], df['teamSP_IP_rolling_avg']),
-        teamSP_KPct_rolling_avg  = lambda df: SP_KPercentage(df['teamSP_K_rolling_avg'], df['teamSP_IP_rolling_avg']),
-        teamSP_BBPct_rolling_avg = lambda df: SP_BBPercentage(df['teamSP_BB_rolling_avg'], df['teamSP_IP_rolling_avg']),
+        teamSP_KPct_rolling_avg  = lambda df: SP_KPercentage(df['teamSP_K_rolling_avg'], df['teamSP_IP_rolling_avg'], df['teamSP_H_rolling_avg'], df['teamSP_BB_rolling_avg']),
+        teamSP_BBPct_rolling_avg = lambda df: SP_BBPercentage(df['teamSP_BB_rolling_avg'], df['teamSP_IP_rolling_avg'], df['teamSP_H_rolling_avg']),
         teamSP_StrPct_rolling_avg= lambda df: SP_StrikePercentage(df['teamSP_STR_rolling_avg'], df['teamSP_PC_rolling_avg']),
         teamSP_PPI_rolling_avg=lambda df: SP_PitchesPerInning(df['teamSP_PC_rolling_avg'], df['teamSP_IP_rolling_avg']),
     )
@@ -411,7 +519,13 @@ def add_rest_days(mlb: pd.DataFrame, team_df_base: pd.DataFrame,
         )
         rest_base[f"games_last_{days}d"] = counts.values
 
-    rest_base["rest_days"] = rest_base.groupby("team_name")["game_date"].diff().dt.days
+    # Rest is only meaningful within a season: differencing across the winter
+    # yields ~180 days (and ~555 across the missing 2020), which is not "rest".
+    # Grouping by season leaves each season opener as NaN rather than an outlier.
+    rest_base["_season"] = rest_base["game_date"].dt.year
+    rest_base["rest_days"] = (
+        rest_base.groupby(["team_name", "_season"])["game_date"].diff().dt.days
+    )
 
     # Consecutive-games streak: games played on back-to-back calendar days ending
     # today (1 = isolated game, grows for each consecutive daily game).
@@ -427,7 +541,7 @@ def add_rest_days(mlb: pd.DataFrame, team_df_base: pd.DataFrame,
     )
 
     # Day game the day after a night game (documented fatigue penalty).
-    prev_night = rest_base.groupby("team_name")["is_night"].shift(1)
+    prev_night = rest_base.groupby(["team_name", "_season"])["is_night"].shift(1)
     rest_base["day_after_night"] = (
         (rest_base["rest_days"] == 1) & (rest_base["is_night"] == 0) & (prev_night == 1)
     ).astype(int)
@@ -445,6 +559,49 @@ def add_rest_days(mlb: pd.DataFrame, team_df_base: pd.DataFrame,
     _assert_no_fanout(mlb, n, "rest days")
     for c in rest_cols:
         mlb[f"{c}_diff"] = mlb[f"home_{c}"] - mlb[f"away_{c}"]
+    return mlb
+
+
+def add_sp_rest_days(mlb: pd.DataFrame, mlb_raw: pd.DataFrame) -> pd.DataFrame:
+    """Add each starting pitcher's days of rest (home/away/diff).
+
+    Rest = calendar days since that starter's *previous start*, built from the
+    game-level ``homeSP_ID``/``awaySP_ID`` across both home and away outings so a
+    pitcher's timeline is continuous regardless of which side he starts on. Like
+    the team ``rest_days`` this is differenced within a season (grouping by
+    ``_season`` leaves each season opener as NaN rather than an offseason-length
+    outlier). It is a pre-game scheduling fact — the gap to the *previous* start
+    is fully known before the first pitch — so no lag/shift is needed (the same
+    as-of reasoning used for team ``rest_days``).
+    """
+    # One row per (starter, game): stack the two SPs, carrying the side for rejoin.
+    home = mlb_raw[["game_id", "game_date", "homeSP_ID"]].rename(
+        columns={"homeSP_ID": "pitcher"}).assign(side="home")
+    away = mlb_raw[["game_id", "game_date", "awaySP_ID"]].rename(
+        columns={"awaySP_ID": "pitcher"}).assign(side="away")
+    starts = pd.concat([home, away], ignore_index=True)
+    starts = starts.dropna(subset=["pitcher"])
+    starts["pitcher"] = starts["pitcher"].astype("int64")
+
+    _ts = pd.to_datetime(starts["game_date"], utc=True, errors="coerce")
+    starts["game_date"] = _ts.dt.tz_localize(None).dt.normalize()
+    starts["_season"] = starts["game_date"].dt.year
+    starts = starts.sort_values(["pitcher", "game_date"])
+    starts["sp_rest_days"] = (
+        starts.groupby(["pitcher", "_season"])["game_date"].diff().dt.days
+    )
+
+    rest = starts[["game_id", "side", "sp_rest_days"]]
+    home_rest = rest[rest["side"] == "home"].rename(
+        columns={"sp_rest_days": "home_sp_rest_days"})[["game_id", "home_sp_rest_days"]]
+    away_rest = rest[rest["side"] == "away"].rename(
+        columns={"sp_rest_days": "away_sp_rest_days"})[["game_id", "away_sp_rest_days"]]
+
+    n = len(mlb)
+    mlb = mlb.merge(home_rest, on="game_id", how="left")
+    mlb = mlb.merge(away_rest, on="game_id", how="left")
+    _assert_no_fanout(mlb, n, "SP rest days")
+    mlb["sp_rest_days_diff"] = mlb["home_sp_rest_days"] - mlb["away_sp_rest_days"]
     return mlb
 
 
@@ -466,12 +623,16 @@ def add_pythagorean(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
     away = mlb_raw[["game_id", "game_date", "away_name", "away_score", "home_score"]].rename(
         columns={"away_name": "team", "away_score": "rs", "home_score": "ra"})
     long = pd.concat([home, away], ignore_index=True)
-    long["game_date"] = pd.to_datetime(long["game_date"], errors="coerce")
+    long["game_date"] = pd.to_datetime(long["game_date"], utc=True, errors="coerce")
     long["g"] = 1
-    long = long.sort_values(["team", "game_date"])
+    # Reset each season: a team's run differential must not carry across the
+    # winter (or across the missing 2020 season, which would make an April 2021
+    # feature depend on September 2019 games).
+    long["_season"] = long["game_date"].dt.year
+    long = long.sort_values(["team", "_season", "game_date"])
 
     rolled = (
-        long.groupby("team")[["rs", "ra", "g"]]
+        long.groupby(["team", "_season"])[["rs", "ra", "g"]]
         .transform(lambda s: s.rolling(window, min_periods=5).sum().shift(1))
     )
     rs, ra, g = rolled["rs"], rolled["ra"], rolled["g"]
@@ -492,51 +653,19 @@ def add_pythagorean(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
     return mlb
 
 
-def add_park_factors(mlb: pd.DataFrame, mlb_raw: pd.DataFrame) -> pd.DataFrame:
-    """Add a prior-season run-environment park factor for the home park.
-
-    League normalisation is computed **per season** so no cross-season (future)
-    information leaks into the constant.  Each game joins to its home park's
-    factor from the *previous* season; 2021 (no prior season here) falls back to
-    a neutral 100 rather than leaking its own-season runs.
-    """
-    runs = (
-        mlb_raw[["home_name", "season_x", "home_score", "away_score"]]
-        .assign(total_runs=lambda df: df["home_score"] + df["away_score"])
-        .groupby(["home_name", "season_x"])["total_runs"].mean()
-        .reset_index()
-        .rename(columns={"season_x": "season", "total_runs": "park_avg_runs_raw"})
-    )
-    # Per-season league average → factor of 100 = league-average run environment.
-    lg = runs.groupby("season")["park_avg_runs_raw"].transform("mean")
-    runs["park_factor"] = (runs["park_avg_runs_raw"] / lg * 100).round(1)
-
-    # Join season Y game to season Y-1 factor.
-    lagged = runs[["home_name", "season", "park_factor"]].copy()
-    lagged["season"] = lagged["season"] + 1
-
-    n = len(mlb)
-    mlb = mlb.merge(
-        lagged.rename(columns={"season": "_pf_season"}),
-        left_on=["home_name", "season_x"], right_on=["home_name", "_pf_season"],
-        how="left",
-    ).drop(columns=["_pf_season"])
-    _assert_no_fanout(mlb, n, "park factors")
-    # Seasons with no prior data (2021) get a neutral park factor.
-    mlb["park_factor"] = mlb["park_factor"].fillna(100.0)
-    return mlb
-
-
 def add_bullpen_usage(mlb: pd.DataFrame, team_df_base: pd.DataFrame,
                       windows=BULLPEN_WINDOWS) -> pd.DataFrame:
     """Add rolling bullpen-innings usage (total IP minus starter IP), lagged 1 game."""
     bp = team_df_base[["game_id", "team_name", "game_date", "teamPitchingIP", "teamSP_IP"]].copy()
     bp["bullpen_ip"] = bp["teamPitchingIP"].fillna(0) - bp["teamSP_IP"].fillna(0)
-    bp = bp.drop_duplicates(subset=["game_id", "team_name"]).sort_values(["team_name", "game_date"])
+    # Reset each season so April usage never reflects the previous September.
+    bp["_season"] = pd.to_datetime(bp["game_date"], utc=True, errors="coerce").dt.year
+    bp = bp.drop_duplicates(subset=["game_id", "team_name"]).sort_values(
+        ["team_name", "_season", "game_date"])
 
     for w in windows:
         bp[f"bullpen_ip_{w}g"] = (
-            bp.groupby("team_name")["bullpen_ip"]
+            bp.groupby(["team_name", "_season"])["bullpen_ip"]
             .transform(lambda s: s.rolling(w, min_periods=1).sum().shift(1))
         )
 
@@ -558,6 +687,129 @@ def add_bullpen_usage(mlb: pd.DataFrame, team_df_base: pd.DataFrame,
 # ---------------------------------------------------------------------------
 # Stage 3 — starting-pitcher Statcast (DuckDB, with on-disk cache)
 # ---------------------------------------------------------------------------
+def build_team_game_statcast(data_dir: Path = DATA_DIR, con=None) -> pd.DataFrame:
+    """Aggregate Statcast to one row per (game, batting team) — pure SQL over bronze.
+
+    Replaces the pandas ``StatcastData.aggregate_statcast_to_game_team`` and the
+    ``agg_game_team.csv`` intermediate it wrote. The batting team is the home team
+    in the bottom of the inning (Statcast exposes no explicit batting-team flag).
+
+    Fixes a defect carried by the CSV version: ``sweet_spot_count`` was summed
+    over *all* pitches (fouls included) while ``batted_events_count`` counted only
+    batted balls, so the derived rate mixed populations and could exceed 1.0
+    (221 rows did; league mean read 0.56 against a true ~0.33). Here both the
+    numerator and denominator are restricted to the batted-ball population.
+    """
+    con_, src, owned = _statcast_source(data_dir, con=con)
+    swings, whiffs = _sql_str_list(SWING_DESCRIPTIONS), _sql_str_list(WHIFF_DESCRIPTIONS)
+    # Import explicitly: ``from src.functions import *`` also exports a
+    # DEFAULT_TEAM_FULLNAME, and the two copies disagree (functions maps
+    # ATH -> "Athletics", StatcastData -> "Oakland Athletics"). silver.games uses
+    # "Oakland Athletics" for every modelled season, so the Statcast map is the
+    # one that joins correctly; taking the shadowed copy would silently strand
+    # ~5.4k Athletics team-games with no Statcast features.
+    from .teams import STATCAST_ABBR_TO_FULLNAME as _TEAM_MAP
+    teams = ", ".join(f"('{k}', '{v}')" for k, v in _TEAM_MAP.items())
+
+    # (value column, output prefix) — mirrors the pandas `sum_candidates` list,
+    # restricted to columns Statcast actually ships.
+    sum_cols = ["exit_velocity", "launch_angle", "hit_distance_sc", "bat_speed",
+                "swing_length", "hc_x", "hc_y", "plate_x", "plate_z", "release_speed"]
+    # COALESCE the sums to 0: SQL's SUM over an empty filtered set is NULL, but the
+    # paired COUNT is 0. That asymmetry breaks the downstream Σvalue/Σcount rolling
+    # means — pandas skips a NaN numerator while still averaging the 0 denominator,
+    # so the window's numerator covers fewer games than its denominator and the
+    # ratio inflates. It produced 268 mph "average exit velocity" for teams whose
+    # window included a game with no batted-ball tracking (Tokyo Dome, Field of
+    # Dreams, Monterrey, Williamsport, plus a few in-park tracking outages).
+    # The sum of nothing is zero; count stays the tracking indicator.
+    sum_sql = ",\n           ".join(
+        f"COALESCE(ROUND(SUM({c}) FILTER (WHERE is_batted), 3), 0) AS {c}_sum,\n"
+        f"           COUNT({c}) FILTER (WHERE is_batted) AS {c}_nonnull_count"
+        for c in sum_cols)
+
+    sql = f"""
+    WITH tmap(abbr, full_name) AS (VALUES {teams}),
+    base AS (
+        SELECT CAST(game_date AS DATE) AS game_date, game_pk, pitch_number,
+               (lower(inning_topbot) = 'bot')                    AS bat_is_home,
+               CASE WHEN lower(inning_topbot)='bot' THEN home_team ELSE away_team END AS team_abbr,
+               CASE WHEN lower(inning_topbot)='bot' THEN away_team ELSE home_team END AS opp_abbr,
+               description, type, events, bb_type, launch_speed_angle,
+               launch_speed AS exit_velocity, launch_angle, hit_distance_sc,
+               bat_speed, swing_length, hc_x, hc_y, plate_x, plate_z, release_speed,
+               -- batted-ball population: tracked exit velocity and not a foul
+               (launch_speed IS NOT NULL AND coalesce(description,'') <> 'foul') AS is_batted
+        FROM {src}
+    )
+    SELECT game_date, game_pk,
+           coalesce(t.full_name, b.team_abbr) AS team,
+           coalesce(o.full_name, b.opp_abbr)  AS opponent,
+           CAST(bat_is_home AS INTEGER)       AS is_home,
+           COUNT(pitch_number)                                        AS pitch_count,
+           COUNT(*) FILTER (WHERE description IN {swings})            AS swing_count,
+           COUNT(*) FILTER (WHERE description IN {whiffs})            AS whiff_count,
+           COUNT(*) FILTER (WHERE description IN {whiffs}
+                              OR description = 'called_strike')       AS csw_count,
+           -- FIXED: restricted to batted balls so it shares the denominator's population
+           COUNT(*) FILTER (WHERE is_batted
+                              AND launch_angle BETWEEN 8 AND 32)      AS sweet_spot_count,
+           {sum_sql},
+           COUNT(*) FILTER (WHERE is_batted AND exit_velocity >= {HARD_HIT_MPH})     AS is_hard_hit_sum,
+           COUNT(*) FILTER (WHERE is_batted AND launch_speed_angle = {BARREL_CODE})  AS is_barrel_sum,
+           COUNT(*) FILTER (WHERE is_batted AND events ILIKE '%home_run%')           AS is_hr_sum,
+           COUNT(*) FILTER (WHERE is_batted AND type LIKE '%X%')                     AS is_in_play_sum,
+           COUNT(*) FILTER (WHERE is_batted AND bb_type = 'ground_ball')             AS is_ground_ball_sum,
+           COUNT(*) FILTER (WHERE is_batted AND bb_type = 'line_drive')              AS is_line_drive_sum,
+           COUNT(*) FILTER (WHERE is_batted AND bb_type = 'fly_ball')                AS is_fly_ball_sum,
+           COUNT(*) FILTER (WHERE is_batted AND bb_type = 'popup')                   AS is_popup_sum,
+           COUNT(exit_velocity) FILTER (WHERE is_batted)                             AS batted_events_count
+    FROM base b
+    LEFT JOIN tmap t ON t.abbr = b.team_abbr
+    LEFT JOIN tmap o ON o.abbr = b.opp_abbr
+    GROUP BY game_date, game_pk, team, opponent, is_home
+    ORDER BY game_date, game_pk, is_home
+    """
+    out = con_.execute(sql).df()
+    if owned:
+        con_.close()
+    return out
+
+
+def _load_gold(table: str, builder, cache: bool = True, con=None) -> pd.DataFrame:
+    """Read ``gold.<table>`` from the warehouse, materialising it if absent.
+
+    Replaces the old parquet caches keyed on file mtime. DuckDB is the cache:
+    presence of the table *is* the cache hit, so a stray ``touch`` on an input
+    can no longer invalidate ten minutes of work, and two processes can't
+    disagree about which copy is current.
+    """
+    from .warehouse import connect
+    owned = con is None
+    if owned:
+        con = connect()  # read-write: may need to materialise
+    try:
+        exists = con.execute(
+            "SELECT count(*) FROM information_schema.tables "
+            "WHERE table_schema='gold' AND table_name=?", [table]).fetchone()[0]
+        if cache and exists:
+            return con.execute(f"SELECT * FROM gold.{table}").df()
+        df = builder(con)
+        if cache:
+            con.execute("CREATE SCHEMA IF NOT EXISTS gold")
+            con.register("_gold_tmp", df)
+            con.execute(f"CREATE OR REPLACE TABLE gold.{table} AS SELECT * FROM _gold_tmp")
+            con.unregister("_gold_tmp")
+            # Record it, so on-demand materialisation is visible to the freshness
+            # contract rather than leaving meta.build_state silently out of date.
+            from .warehouse import record_build
+            record_build(con, "gold", f"gold.{table}")
+        return df
+    finally:
+        if owned:
+            con.close()
+
+
 def _sp_cache_is_fresh(cache_path: Path, data_dir: Path) -> bool:
     """True if the cache exists and is newer than all raw inputs it depends on."""
     if not cache_path.exists():
@@ -569,14 +821,14 @@ def _sp_cache_is_fresh(cache_path: Path, data_dir: Path) -> bool:
     return bool(inputs) and all(os.path.getmtime(f) <= cache_mtime for f in inputs)
 
 
-def build_sp_statcast_game_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR) -> pd.DataFrame:
+def build_sp_statcast_game_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR, con=None) -> pd.DataFrame:
     """Aggregate Statcast to per-(game_pk, game_date, pitcher) sums for the starters.
 
     Runs as one DuckDB query streamed out-of-core. Only pitches thrown by that
     game's two starting pitchers are kept (via homeSP_ID/awaySP_ID). ``*_sum``
     and non-null ``*_n`` counts let the rolling step form Σvalue/Σcount means.
     """
-    con, src = _statcast_source(data_dir)
+    con, src, _owned = _statcast_source(data_dir, con=con)
     sp_ids = mlb_raw[["game_pk", "homeSP_ID", "awaySP_ID"]].drop_duplicates()
     con.register("sp_ids", sp_ids)
     swings, whiffs = _sql_str_list(SWING_DESCRIPTIONS), _sql_str_list(WHIFF_DESCRIPTIONS)
@@ -592,6 +844,14 @@ def build_sp_statcast_game_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DAT
            COUNT(release_speed)                         AS sp_velo_n,
            SUM(effective_speed)                         AS sp_eff_sum,
            COUNT(effective_speed)                       AS sp_eff_n,
+           -- Fastball-only perceived velo (Statcast effective_speed folds in extension)
+           SUM(effective_speed)   FILTER (WHERE pitch_type IN ('FF','SI','FT','FA'))  AS sp_eff_fb_sum,
+           COUNT(effective_speed) FILTER (WHERE pitch_type IN ('FF','SI','FT','FA'))  AS sp_eff_fb_n,
+           -- Fastball induced movement magnitude (feet; pfx_* already exclude gravity)
+           SUM(SQRT(pfx_x*pfx_x + pfx_z*pfx_z))
+               FILTER (WHERE pitch_type IN ('FF','SI','FT','FA') AND pfx_x IS NOT NULL AND pfx_z IS NOT NULL) AS sp_ivm_fb_sum,
+           COUNT(*)
+               FILTER (WHERE pitch_type IN ('FF','SI','FT','FA') AND pfx_x IS NOT NULL AND pfx_z IS NOT NULL) AS sp_ivm_fb_n,
            SUM(release_spin_rate)                       AS sp_spin_sum,
            COUNT(release_spin_rate)                     AS sp_spin_n,
            SUM(release_extension)                       AS sp_ext_sum,
@@ -613,37 +873,44 @@ def build_sp_statcast_game_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DAT
            COUNT(*) FILTER (WHERE type = 'X' AND launch_speed >= {HARD_HIT_MPH}) AS sp_hard_hit_n,
            COUNT(*) FILTER (WHERE type = 'X' AND launch_speed_angle = {BARREL_CODE}) AS sp_barrel_n,
            SUM(estimated_woba_using_speedangle)         AS sp_xwoba_sum,
-           COUNT(estimated_woba_using_speedangle)       AS sp_xwoba_n
+           COUNT(estimated_woba_using_speedangle)       AS sp_xwoba_n,
+           -- Full xwOBA-allowed components (incl. K/BB) for xERA: use xwOBACON on
+           -- balls in play, actual woba_value otherwise, over all PA-ending events.
+           SUM(CASE WHEN woba_denom > 0
+                    THEN (CASE WHEN type = 'X' AND estimated_woba_using_speedangle IS NOT NULL
+                               THEN estimated_woba_using_speedangle ELSE woba_value END)
+                    ELSE 0 END)                          AS sp_xwobafull_num,
+           SUM(woba_denom)                               AS sp_wobadenom_sum
     FROM sp
     GROUP BY 1, 2, 3
     """
     sp_game = con.execute(sql).df()
-    con.close()
+    if _owned:
+        con.close()
     return sp_game
 
 
 def load_sp_statcast_game_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR,
-                                    cache: bool = True) -> pd.DataFrame:
-    """Return the SP per-start aggregate, using the parquet cache when fresh."""
-    if cache and _sp_cache_is_fresh(SP_CACHE_PATH, data_dir):
-        return pd.read_parquet(SP_CACHE_PATH)
-    sp_game = build_sp_statcast_game_aggregate(mlb_raw, data_dir)
-    if cache:
-        SP_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        sp_game.to_parquet(SP_CACHE_PATH)
-    return sp_game
+                                    cache: bool = True, con=None) -> pd.DataFrame:
+    """Return the SP per-start aggregate from ``gold`` (materialise if absent)."""
+    return _load_gold(
+        "sp_game_statcast", lambda c: build_sp_statcast_game_aggregate(mlb_raw, data_dir, con=c),
+        cache=cache, con=con)
 
 
 def add_sp_statcast(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
                     data_dir: Path = DATA_DIR, window: int = SP_WINDOW,
-                    cache: bool = True) -> pd.DataFrame:
+                    cache: bool = True, con=None) -> pd.DataFrame:
     """Add rolling-``window``-start SP stuff-quality metrics (home/away/diff)."""
-    sp_game = load_sp_statcast_game_aggregate(mlb_raw, data_dir, cache=cache)
+    sp_game = load_sp_statcast_game_aggregate(mlb_raw, data_dir, cache=cache, con=con)
 
     sum_cols = [c for c in sp_game.columns if c not in ("game_pk", "game_date", "pitcher")]
-    sp_game = sp_game.sort_values(["pitcher", "game_date"])
+    # Reset each season so a starter's window never spans the missing 2020 year.
+    sp_game = sp_game.copy()
+    sp_game["_season"] = pd.to_datetime(sp_game["game_date"], errors="coerce").dt.year
+    sp_game = sp_game.sort_values(["pitcher", "_season", "game_date"])
     rolled = (
-        sp_game.groupby("pitcher", sort=False)[sum_cols]
+        sp_game.groupby(["pitcher", "_season"], sort=False)[sum_cols]
         .transform(lambda s: s.rolling(window, min_periods=1).sum().shift(1))
     )
     rolled.columns = [f"{c}_r" for c in sum_cols]
@@ -657,12 +924,23 @@ def add_sp_statcast(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
     sp["teamSP_sc_pfx_x"]      = _safe_div(rolled["sp_pfxx_sum_r"],   rolled["sp_pfxx_n_r"])
     sp["teamSP_sc_break_z"]    = _safe_div(rolled["sp_breakz_sum_r"], rolled["sp_breakz_n_r"])
     sp["teamSP_sc_break_x"]    = _safe_div(rolled["sp_breakx_sum_r"], rolled["sp_breakx_n_r"])
-    sp["teamSP_sc_arm_angle"]  = _safe_div(rolled["sp_arm_sum_r"],    rolled["sp_arm_n_r"])
+    # teamSP_sc_arm_angle dropped: Statcast only publishes arm_angle from ~2020,
+    # leaving it 57% null (all of 2016-2019) and mostly median-fill.
     sp["teamSP_sc_whiff_rate"] = _safe_div(rolled["sp_whiff_n_r"],    rolled["sp_swing_n_r"])
     sp["teamSP_sc_csw_rate"]   = _safe_div(rolled["sp_csw_n_r"],      rolled["sp_pitch_n_r"])
     sp["teamSP_sc_hard_hit"]   = _safe_div(rolled["sp_hard_hit_n_r"], rolled["sp_batted_n_r"])
     sp["teamSP_sc_barrel"]     = _safe_div(rolled["sp_barrel_n_r"],   rolled["sp_batted_n_r"])
-    sp["teamSP_sc_xwoba"]      = _safe_div(rolled["sp_xwoba_sum_r"],  rolled["sp_xwoba_n_r"])
+    # teamSP_sc_xwoba dropped: it is xwOBA-on-contact allowed and correlated
+    # r=0.999 with teamSP_sc_xera below. The pitcher side keeps xERA; the batter
+    # side keeps its own xwOBA (teamxwOBA, from bat_xwoba_num / bat_woba_den).
+    # Fastball-only perceived velocity (mph) and induced movement magnitude (inches).
+    sp["teamSP_sc_eff_speed_fb"]    = _safe_div(rolled["sp_eff_fb_sum_r"], rolled["sp_eff_fb_n_r"])
+    sp["teamSP_sc_induced_move_fb"] = (12.0 * _safe_div(rolled["sp_ivm_fb_sum_r"], rolled["sp_ivm_fb_n_r"])).round(3)
+    # xERA: full xwOBA-allowed (incl. K/BB) rescaled to the ERA scale via league
+    # anchors (lgwOBA .320 -> lgERA 4.30, ~30 ERA runs per wOBA point). The map is
+    # monotonic, so the tree model uses its ordering; the ERA scale is cosmetic.
+    _xwoba_full = _safe_div(rolled["sp_xwobafull_num_r"], rolled["sp_wobadenom_sum_r"])
+    sp["teamSP_sc_xera"] = (4.30 + (_xwoba_full - 0.320) * 30.0).round(3)
 
     stat_cols = [c for c in sp.columns if c.startswith("teamSP_sc_")]
 
@@ -686,19 +964,22 @@ def add_sp_statcast(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
     _assert_no_fanout(mlb, n, "SP Statcast")
     for c in stat_cols:
         mlb[f"{c}_diff"] = mlb[f"home_{c}"] - mlb[f"away_{c}"]
+    # sp_arm_angle_missing dropped alongside teamSP_sc_arm_angle: with the feature
+    # gone the flag has no referent, and it degenerates into a pre-2020 era
+    # indicator that would let the model fit era-specific base rates.
     return mlb
 
 
 # ---------------------------------------------------------------------------
 # Stage 4 — starting-pitcher × opposing-lineup matchup (platoon projection)
 # ---------------------------------------------------------------------------
-def build_sp_platoon_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR) -> pd.DataFrame:
+def build_sp_platoon_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR, con=None) -> pd.DataFrame:
     """Per-(game_pk, game_date, pitcher, batter-hand) wOBA/xwOBA allowed by each SP.
 
     DuckDB query streamed out-of-core. Only the two starting pitchers' PA-ending
     pitches are kept, split by batter handedness for platoon splits.
     """
-    con, src = _statcast_source(data_dir)
+    con, src, _owned = _statcast_source(data_dir, con=con)
     sp_ids = mlb_raw[["game_pk", "homeSP_ID", "awaySP_ID"]].drop_duplicates()
     con.register("sp_ids", sp_ids)
     sql = f"""
@@ -717,25 +998,22 @@ def build_sp_platoon_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR)
     GROUP BY 1, 2, 3, 4
     """
     agg = con.execute(sql).df()
-    con.close()
+    if _owned:
+        con.close()
     return agg
 
 
 def load_sp_platoon_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR,
-                              cache: bool = True) -> pd.DataFrame:
-    """Return the SP platoon aggregate, using the parquet cache when fresh."""
-    if cache and _sp_cache_is_fresh(SP_PLATOON_CACHE_PATH, data_dir):
-        return pd.read_parquet(SP_PLATOON_CACHE_PATH)
-    agg = build_sp_platoon_aggregate(mlb_raw, data_dir)
-    if cache:
-        SP_PLATOON_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        agg.to_parquet(SP_PLATOON_CACHE_PATH, index=False)
-    return agg
+                              cache: bool = True, con=None) -> pd.DataFrame:
+    """Return the SP platoon aggregate from ``gold`` (materialise if absent)."""
+    return _load_gold(
+        "sp_platoon", lambda c: build_sp_platoon_aggregate(mlb_raw, data_dir, con=c),
+        cache=cache, con=con)
 
 
 def add_sp_lineup_matchup(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
                           data_dir: Path = DATA_DIR, window: int = SP_WINDOW,
-                          cache: bool = True) -> pd.DataFrame:
+                          cache: bool = True, con=None) -> pd.DataFrame:
     """Add each starter's projected xwOBA-allowed against the *opposing lineup*.
 
     Combines the SP's rolling platoon splits (xwOBA vs LHB / vs RHB over prior
@@ -748,7 +1026,7 @@ def add_sp_lineup_matchup(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
     harder by the specific lineup he faces tonight. Both inputs are lagged, so
     there is no lookahead.
     """
-    agg = load_sp_platoon_aggregate(mlb_raw, data_dir, cache=cache)
+    agg = load_sp_platoon_aggregate(mlb_raw, data_dir, cache=cache, con=con)
 
     # Rolling xwOBA-allowed per (pitcher, batter-hand) over prior starts.
     agg = agg.sort_values(["pitcher", "stand", "game_date"])
@@ -805,33 +1083,53 @@ def add_sp_lineup_matchup(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
 # ---------------------------------------------------------------------------
 def build_dataset(data_dir: Path = DATA_DIR, window: int = ROLLING_WINDOW,
                   sp_window: int = SP_WINDOW, bullpen_windows=BULLPEN_WINDOWS,
-                  rest_windows=REST_WINDOWS, cache: bool = True):
+                  rest_windows=REST_WINDOWS, cache: bool = True, con=None):
     """Run the full feature pipeline and return the modelling artefacts.
 
-    Returns a dict with keys: ``MLB``, ``MLB_raw``, ``team_df_base``, ``odds``.
+    Returns a dict with keys: ``MLB``, ``MLB_raw``, ``team_df_base``.
     """
-    odds, mlb, agg = load_raw_data(data_dir)
-    team_df = build_team_df(mlb, agg, data_dir=data_dir, cache=cache)
+    mlb, agg = load_raw_data(data_dir, con=con)
+    team_df = build_team_df(mlb, agg, data_dir=data_dir, cache=cache, con=con)
     team_df_base = team_df.copy()
     team_df = add_team_rolling_features(team_df, window=window)
 
     mlb_raw = mlb.copy()
     mlb = add_home_away_team_stat(mlb, team_df, stat_cols=rolling_avg_columns)
     mlb = add_rest_days(mlb, team_df_base, windows=rest_windows)
+    mlb = add_sp_rest_days(mlb, mlb_raw)
     mlb = add_pythagorean(mlb, mlb_raw)
-    mlb = add_park_factors(mlb, mlb_raw)
     mlb = add_bullpen_usage(mlb, team_df_base, windows=bullpen_windows)
-    mlb = add_sp_statcast(mlb, mlb_raw, data_dir, window=sp_window, cache=cache)
-    mlb = add_sp_lineup_matchup(mlb, mlb_raw, data_dir, window=sp_window, cache=cache)
+    mlb = add_sp_statcast(mlb, mlb_raw, data_dir, window=sp_window, cache=cache, con=con)
+    mlb = add_sp_lineup_matchup(mlb, mlb_raw, data_dir, window=sp_window, cache=cache, con=con)
 
-    return {"MLB": mlb, "MLB_raw": mlb_raw, "team_df_base": team_df_base, "odds": odds}
+    return {"MLB": mlb, "MLB_raw": mlb_raw, "team_df_base": team_df_base}
 
 
 # ---------------------------------------------------------------------------
-# Module-level execution — preserves the names the notebook imports.
+# Lazy module attributes (PEP 562).
+#
+# ``MLB``/``MLB_raw``/``team_df_base`` are still importable exactly as
+# before (``from src.data_pipeline import MLB``), but the pipeline no longer runs
+# at *import* time — it runs on first attribute access and is cached thereafter.
+# Importing the module for a single helper used to trigger the entire ETL.
 # ---------------------------------------------------------------------------
-_artifacts = build_dataset()
-MLB = _artifacts["MLB"]
-MLB_raw = _artifacts["MLB_raw"]
-team_df_base = _artifacts["team_df_base"]
-odds = _artifacts["odds"]
+_ARTIFACTS: dict = {}
+_LAZY_NAMES = ("MLB", "MLB_raw", "team_df_base")
+
+
+def get_artifacts(refresh: bool = False, **kwargs) -> dict:
+    """Build (once) and return the modelling artefacts, cached in-process."""
+    if refresh or not _ARTIFACTS:
+        _ARTIFACTS.clear()
+        _ARTIFACTS.update(build_dataset(**kwargs))
+    return _ARTIFACTS
+
+
+def __getattr__(name: str):
+    if name in _LAZY_NAMES:
+        return get_artifacts()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(list(globals()) + list(_LAZY_NAMES))

@@ -121,63 +121,12 @@ LINEUP_SLOTS = 9
 UMPIRE_POSITIONS = ("hp", "1b", "2b", "3b", "lf", "rf")
 
 # --------------------------------------------------------------------------
-# Team maps: Retrosheet 3-letter code <-> MLB Stats API full name.
-# The franchise key we match on is the Retrosheet code, so the Cleveland rename
-# (Indians <=2021 -> Guardians 2022+) is handled by mapping BOTH names to CLE.
+# Team maps now live in src/teams.py (single source of truth) and are re-exported
+# here so existing imports (``from .config import fullname_to_retro``) keep working.
 # --------------------------------------------------------------------------
-RETRO_TO_FULLNAME: dict[str, str] = {
-    "ANA": "Los Angeles Angels",
-    "ARI": "Arizona Diamondbacks",
-    "ATL": "Atlanta Braves",
-    "BAL": "Baltimore Orioles",
-    "BOS": "Boston Red Sox",
-    "CHA": "Chicago White Sox",
-    "CHN": "Chicago Cubs",
-    "CIN": "Cincinnati Reds",
-    "CLE": "Cleveland Guardians",   # current name; Indians also maps to CLE below
-    "COL": "Colorado Rockies",
-    "DET": "Detroit Tigers",
-    "HOU": "Houston Astros",
-    "KCA": "Kansas City Royals",
-    "LAN": "Los Angeles Dodgers",
-    "MIA": "Miami Marlins",
-    "MIL": "Milwaukee Brewers",
-    "MIN": "Minnesota Twins",
-    "NYA": "New York Yankees",
-    "NYN": "New York Mets",
-    "OAK": "Oakland Athletics",
-    "PHI": "Philadelphia Phillies",
-    "PIT": "Pittsburgh Pirates",
-    "SDN": "San Diego Padres",
-    "SEA": "Seattle Mariners",
-    "SFN": "San Francisco Giants",
-    "SLN": "St. Louis Cardinals",
-    "TBA": "Tampa Bay Rays",
-    "TEX": "Texas Rangers",
-    "TOR": "Toronto Blue Jays",
-    "WAS": "Washington Nationals",
-    "ATH": "Athletics",   # 2025 Retrosheet code for the (Sacramento) Athletics
-}
-
-# Full name -> Retrosheet code, including historical / alternate names so the MLB
-# side (which uses full names) can be reduced to the stable franchise code.
-FULLNAME_TO_RETRO: dict[str, str] = {name: code for code, name in RETRO_TO_FULLNAME.items()}
-FULLNAME_TO_RETRO.update({
-    "Cleveland Indians": "CLE",
-    "Cleveland Guardians": "CLE",
-    "Oakland Athletics": "OAK",
-    "Los Angeles Angels of Anaheim": "ANA",
-})
-# The Athletics use OAK (2015-2024) and ATH (2025) in Retrosheet. The MLB DB only
-# covers 2021-2024, so map the "Athletics" full name to OAK to align with that era.
-FULLNAME_TO_RETRO["Athletics"] = "OAK"
-
-
-def fullname_to_retro(name: str) -> str | None:
-    """Map an MLB full team name to its Retrosheet code (None if unknown)."""
-    if not isinstance(name, str):
-        return None
-    return FULLNAME_TO_RETRO.get(name.strip())
+from ..teams import (  # noqa: E402,F401
+    RETRO_TO_FULLNAME, FULLNAME_TO_RETRO, fullname_to_retro,
+)
 
 
 # --------------------------------------------------------------------------

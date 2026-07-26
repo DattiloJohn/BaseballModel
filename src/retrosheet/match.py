@@ -35,16 +35,24 @@ REVIEW_THRESHOLD = 70    # [REVIEW_THRESHOLD, MATCH_THRESHOLD) -> manual review
 
 
 def load_mlb_games(path=MLB_GAMES_CSV) -> pd.DataFrame:
-    """Load the MLB game-level table and normalize to matchable keys."""
-    df = pd.read_csv(path, low_memory=False,
-                     usecols=["gamePk", "game_date", "home_name", "away_name",
-                              "home_score", "away_score", "season_x"])
-    df = df.drop_duplicates(subset=["gamePk"]).reset_index(drop=True)
+    """Load the MLB game-level table from ``silver.games`` and normalize keys.
 
+    Reads the warehouse rather than the CSV so the crosswalk and the odds join
+    share one canonical spine and one ``local_date`` definition.
+    """
+    from ..warehouse import connect
+    con = connect(read_only=True)
+    try:
+        df = con.execute("""
+            SELECT game_pk AS gamePk, game_date, local_date,
+                   home_team AS home_name, away_team AS away_name,
+                   home_score, away_score, season AS season_x
+            FROM silver.games
+        """).df()
+    finally:
+        con.close()
     ts = pd.to_datetime(df["game_date"], utc=True, errors="coerce")
-    # Park-local calendar date: all MLB parks are behind UTC, so converting the
-    # UTC start to US Eastern reproduces the Retrosheet local date.
-    df["local_date"] = ts.dt.tz_convert("America/New_York").dt.date
+    df["local_date"] = pd.to_datetime(df["local_date"]).dt.date
     df["utc_start"] = ts
 
     df["home_code"] = df["home_name"].map(fullname_to_retro)
