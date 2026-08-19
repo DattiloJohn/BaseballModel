@@ -135,6 +135,40 @@ raw_columns = [
     'pit_ev_sum', 'pit_bip', 'pit_hard_sum', 'pit_barrel_sum',
 ]
 
+# ── Opposing-pitcher-hand (vs LHP / vs RHP) splits of the Statcast batting
+#    components. These are the raw component sums, split by ``p_throws`` in the
+#    two SQL aggregates, that feed the platoon-matched batting features. Only the
+#    Statcast-sourced offense metrics are split — the box-score rates (OBP/OPS/
+#    ISO/BB%) carry no per-PA pitcher hand and stay team-vs-team. ─────────────
+_BAT_SPLIT_COMPONENTS = [   # from build_team_batting_statcast (batter side)
+    'bat_woba_num', 'bat_woba_den', 'bat_xwoba_num', 'bat_xwobacon_sum',
+    'bat_xslg_sum', 'bat_xba_sum', 'bat_bip', 'bat_bbe_n', 'bat_pull_air_n',
+    'bat_pitches', 'bat_pitches_in_zone', 'bat_pitches_out_zone',
+    'bat_z_swings', 'bat_o_swings', 'bat_swings', 'bat_whiffs',
+]
+_TGS_SPLIT_COMPONENTS = [   # from build_team_game_statcast (batting team)
+    'sweet_spot_count', 'csw_count', 'pitch_count',
+    'exit_velocity_sum', 'exit_velocity_nonnull_count',
+    'is_hard_hit_sum', 'is_barrel_sum', 'is_ground_ball_sum',
+    'batted_events_count',
+]
+# The rolled split-component columns join the rolling machinery like any other.
+raw_columns += [f"{c}_{s}" for c in (_BAT_SPLIT_COMPONENTS + _TGS_SPLIT_COMPONENTS)
+                for s in ("vsL", "vsR")]
+
+# Derived batting rate metrics that get a vs-LHP / vs-RHP split and, from those,
+# one platoon-matched diff each (each team's offense vs the hand of the starter
+# it actually faces that game). Order is documentation only.
+PLATOON_SPLIT_METRICS = [
+    'teamwOBA', 'teamxwOBA', 'teamxwOBACON', 'teamxwOBAminuswOBA',
+    'teamxSLG', 'teamxBA',
+    'teamBatZonePct', 'teamBatZSwingPct', 'teamBatChasePct',
+    'teamBatSwingPct', 'teamBatWhiffPct',
+    'teamPullAirRate',
+    'teamBattingSweetSpotRate', 'teamBattingCSWRate',
+    'teamAvgEV', 'teamHardHit', 'teamBarrel', 'teamGBRate',
+]
+
 # ── Derived rolling metrics that get pivoted to home/away/diff per game ──────
 rolling_avg_columns = [
     # ── Batting ────────────────────────────────────────────
@@ -202,11 +236,44 @@ def build_team_batting_statcast(data_dir: Path = DATA_DIR, con=None) -> pd.DataF
     """
     con, src, _owned = _statcast_source(data_dir, con=con)
     swings, whiffs = _sql_str_list(SWING_DESCRIPTIONS), _sql_str_list(WHIFF_DESCRIPTIONS)
+    # Opposing-pitcher-hand splits of the offense components. Built by rendering
+    # the same aggregate once per hand with a ``p_throws`` filter, so the split
+    # columns stay definitionally identical to their unsplit parents (SUMs
+    # COALESCEd to 0 for the same rolling-population reason documented below).
+    _hands = (("vsL", "L"), ("vsR", "R"))
+    off_split = ",\n               ".join(
+        f"""COALESCE(SUM(woba_value) FILTER (WHERE p_throws='{h}'), 0)                             AS bat_woba_num_{s},
+               COALESCE(SUM(woba_denom) FILTER (WHERE p_throws='{h}'), 0)                             AS bat_woba_den_{s},
+               COALESCE(SUM(CASE WHEN is_bip THEN ew ELSE woba_value END) FILTER (WHERE p_throws='{h}'), 0) AS bat_xwoba_num_{s},
+               COALESCE(SUM(CASE WHEN is_bip THEN ew  END) FILTER (WHERE p_throws='{h}'), 0)           AS bat_xwobacon_sum_{s},
+               COALESCE(SUM(CASE WHEN is_bip THEN esl END) FILTER (WHERE p_throws='{h}'), 0)           AS bat_xslg_sum_{s},
+               COALESCE(SUM(CASE WHEN is_bip THEN eba END) FILTER (WHERE p_throws='{h}'), 0)           AS bat_xba_sum_{s},
+               COUNT(*) FILTER (WHERE is_bip AND p_throws='{h}')                                       AS bat_bip_{s},
+               COUNT(*) FILTER (WHERE type = 'X' AND hc_x IS NOT NULL AND hc_y IS NOT NULL
+                                AND la IS NOT NULL AND p_throws='{h}')                                 AS bat_bbe_n_{s},
+               COUNT(*) FILTER (WHERE type = 'X' AND hc_x IS NOT NULL AND hc_y IS NOT NULL
+                                AND la IS NOT NULL AND la >= 10
+                                AND ((stand = 'R' AND degrees(atan2(hc_x - 125.42, 198.27 - hc_y)) < -15)
+                                  OR (stand = 'L' AND degrees(atan2(hc_x - 125.42, 198.27 - hc_y)) >  15))
+                                AND p_throws='{h}')                                                    AS bat_pull_air_n_{s}"""
+        for s, h in _hands)
+    swing_split = ",\n               ".join(
+        f"""COUNT(*) FILTER (WHERE p_throws='{h}')                                          AS bat_pitches_{s},
+               COUNT(*) FILTER (WHERE zone BETWEEN 1 AND 9 AND p_throws='{h}')                  AS bat_pitches_in_zone_{s},
+               COUNT(*) FILTER (WHERE zone BETWEEN 11 AND 14 AND p_throws='{h}')                AS bat_pitches_out_zone_{s},
+               COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 1 AND 9 AND p_throws='{h}')   AS bat_z_swings_{s},
+               COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 11 AND 14 AND p_throws='{h}') AS bat_o_swings_{s},
+               COUNT(*) FILTER (WHERE description IN {swings} AND p_throws='{h}')               AS bat_swings_{s},
+               COUNT(*) FILTER (WHERE description IN {whiffs} AND p_throws='{h}')               AS bat_whiffs_{s}"""
+        for s, h in _hands)
+    _off_cols  = ", ".join(f"o.{c}_{s}" for c in _BAT_SPLIT_COMPONENTS[:9] for s, _ in _hands)
+    _swing_cols = ", ".join(f"s.{c}_{s}" for c in _BAT_SPLIT_COMPONENTS[9:] for s, _ in _hands)
     sql = f"""
     WITH base AS (
         SELECT game_pk,
                (inning_topbot = 'Bot')::INT       AS bat_is_home,
                1 - (inning_topbot = 'Bot')::INT   AS pitch_is_home,
+               p_throws,
                type, stand, zone, description,
                woba_value, woba_denom,
                estimated_woba_using_speedangle    AS ew,
@@ -239,7 +306,8 @@ def build_team_batting_statcast(data_dir: Path = DATA_DIR, con=None) -> pd.DataF
                COUNT(*) FILTER (WHERE type = 'X' AND hc_x IS NOT NULL AND hc_y IS NOT NULL
                                 AND la IS NOT NULL AND la >= 10
                                 AND ((stand = 'R' AND degrees(atan2(hc_x - 125.42, 198.27 - hc_y)) < -15)
-                                  OR (stand = 'L' AND degrees(atan2(hc_x - 125.42, 198.27 - hc_y)) >  15))) AS bat_pull_air_n
+                                  OR (stand = 'L' AND degrees(atan2(hc_x - 125.42, 198.27 - hc_y)) >  15))) AS bat_pull_air_n,
+               {off_split}
         FROM base WHERE woba_denom > 0 GROUP BY 1, 2
     ),
     swing AS (   -- BATTER-side plate discipline over ALL pitches
@@ -250,7 +318,8 @@ def build_team_batting_statcast(data_dir: Path = DATA_DIR, con=None) -> pd.DataF
                COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 1 AND 9)   AS bat_z_swings,
                COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 11 AND 14) AS bat_o_swings,
                COUNT(*) FILTER (WHERE description IN {swings}) AS bat_swings,
-               COUNT(*) FILTER (WHERE description IN {whiffs}) AS bat_whiffs
+               COUNT(*) FILTER (WHERE description IN {whiffs}) AS bat_whiffs,
+               {swing_split}
         FROM base GROUP BY 1, 2
     ),
     pdisc AS (   -- PITCHER-side plate discipline over ALL pitches (mirror of `swing`)
@@ -280,7 +349,8 @@ def build_team_batting_statcast(data_dir: Path = DATA_DIR, con=None) -> pd.DataF
            s.bat_z_swings, s.bat_o_swings, s.bat_swings, s.bat_whiffs,
            p.pit_pitches, p.pit_pitches_in_zone, p.pit_pitches_out_zone,
            p.pit_z_swings, p.pit_o_swings, p.pit_swings, p.pit_whiffs,
-           d.pit_ev_sum, d.pit_bip, d.pit_hard_sum, d.pit_barrel_sum
+           d.pit_ev_sum, d.pit_bip, d.pit_hard_sum, d.pit_barrel_sum,
+           {_off_cols}, {_swing_cols}
     FROM swing s
     LEFT JOIN off   o USING (game_pk, side)
     LEFT JOIN deff  d USING (game_pk, side)
@@ -401,7 +471,7 @@ def add_team_rolling_features(team_df: pd.DataFrame, window: int = ROLLING_WINDO
         columns=raw_columns, lag=1, suffix="_rolling_avg", season_col="_season",
     )
 
-    return team_df.assign(
+    team_df = team_df.assign(
         # Batting
         teamOBP_rolling_avg      = lambda df: OBP(df['teamBattingH_rolling_avg'], df['teamBattingBB_rolling_avg'], 0, 0, df['teamBattingAB_rolling_avg']),
         teamSLG_rolling_avg      = lambda df: SLG(df['teamBattingH_rolling_avg'], df['teamBatting2B_rolling_avg'], df['teamBatting3B_rolling_avg'], df['teamBattingHR_rolling_avg'], df['teamBattingAB_rolling_avg']),
@@ -481,6 +551,43 @@ def add_team_rolling_features(team_df: pd.DataFrame, window: int = ROLLING_WINDO
         teamSP_StrPct_rolling_avg= lambda df: SP_StrikePercentage(df['teamSP_STR_rolling_avg'], df['teamSP_PC_rolling_avg']),
         teamSP_PPI_rolling_avg=lambda df: SP_PitchesPerInning(df['teamSP_PC_rolling_avg'], df['teamSP_IP_rolling_avg']),
     )
+    # Opposing-pitcher-hand splits of the Statcast batting rates: each is the same
+    # formula as its unsplit parent, over the vs-LHP / vs-RHP rolled components.
+    split_cols = {}
+    for suf in ("vsL", "vsR"):
+        split_cols.update(_batting_platoon_metrics(team_df, suf))
+    return team_df.assign(**split_cols)
+
+
+def _batting_platoon_metrics(team_df: pd.DataFrame, suf: str) -> dict:
+    """Derive the vs-``suf`` (vsL/vsR) batting rates from the rolled split sums.
+
+    Mirrors the unsplit derivations above; every input is a lagged, season-reset
+    rolling mean of a ``p_throws``-filtered component, so the splits inherit the
+    parents' leakage safety. Named ``teamX_{suf}_rolling_avg`` per PLATOON_SPLIT_METRICS.
+    """
+    def c(name: str) -> pd.Series:
+        return team_df[f"{name}_{suf}_rolling_avg"]
+    return {
+        f"teamwOBA_{suf}_rolling_avg":           _safe_div(c('bat_woba_num'), c('bat_woba_den')),
+        f"teamxwOBA_{suf}_rolling_avg":          _safe_div(c('bat_xwoba_num'), c('bat_woba_den')),
+        f"teamxwOBACON_{suf}_rolling_avg":       _safe_div(c('bat_xwobacon_sum'), c('bat_bip')),
+        f"teamxwOBAminuswOBA_{suf}_rolling_avg": _safe_div(c('bat_xwoba_num') - c('bat_woba_num'), c('bat_woba_den')),
+        f"teamxSLG_{suf}_rolling_avg":           _safe_div(c('bat_xslg_sum'), c('bat_bip')),
+        f"teamxBA_{suf}_rolling_avg":            _safe_div(c('bat_xba_sum'), c('bat_bip')),
+        f"teamBatZonePct_{suf}_rolling_avg":     _safe_div(c('bat_pitches_in_zone'), c('bat_pitches_in_zone') + c('bat_pitches_out_zone')),
+        f"teamBatZSwingPct_{suf}_rolling_avg":   _safe_div(c('bat_z_swings'), c('bat_pitches_in_zone')),
+        f"teamBatChasePct_{suf}_rolling_avg":    _safe_div(c('bat_o_swings'), c('bat_pitches_out_zone')),
+        f"teamBatSwingPct_{suf}_rolling_avg":    _safe_div(c('bat_swings'), c('bat_pitches')),
+        f"teamBatWhiffPct_{suf}_rolling_avg":    _safe_div(c('bat_whiffs'), c('bat_swings')),
+        f"teamPullAirRate_{suf}_rolling_avg":    _safe_div(c('bat_pull_air_n'), c('bat_bbe_n')),
+        f"teamBattingSweetSpotRate_{suf}_rolling_avg": SweetSpotRate(c('sweet_spot_count'), c('batted_events_count')),
+        f"teamBattingCSWRate_{suf}_rolling_avg": CSWRate(c('csw_count'), c('pitch_count')),
+        f"teamAvgEV_{suf}_rolling_avg":          AvgExitVeloRolling(c('exit_velocity_sum'), c('exit_velocity_nonnull_count')),
+        f"teamHardHit_{suf}_rolling_avg":        HardHitRate(c('is_hard_hit_sum'), c('batted_events_count')),
+        f"teamBarrel_{suf}_rolling_avg":         BarrelRate(c('is_barrel_sum'), c('batted_events_count')),
+        f"teamGBRate_{suf}_rolling_avg":         GBRate(c('is_ground_ball_sum'), c('batted_events_count')),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -728,10 +835,28 @@ def build_team_game_statcast(data_dir: Path = DATA_DIR, con=None) -> pd.DataFram
         f"           COUNT({c}) FILTER (WHERE is_batted) AS {c}_nonnull_count"
         for c in sum_cols)
 
+    # Opposing-pitcher-hand (vs LHP / vs RHP) splits of the batting-team
+    # components that feed the platoon-matched features — same definitions as
+    # their unsplit parents, gated on ``p_throws``. exit_velocity is the only
+    # tracked-sum we split (only teamAvgEV needs it); the counts double as their
+    # own tracking indicators (0, not NULL, when a hand went unfaced).
+    _hands = (("vsL", "L"), ("vsR", "R"))
+    tgs_split = ",\n           ".join(
+        f"""COUNT(pitch_number) FILTER (WHERE p_throws='{h}')                                   AS pitch_count_{s},
+           COUNT(*) FILTER (WHERE (description IN {whiffs} OR description='called_strike') AND p_throws='{h}') AS csw_count_{s},
+           COUNT(*) FILTER (WHERE is_batted AND launch_angle BETWEEN 8 AND 32 AND p_throws='{h}') AS sweet_spot_count_{s},
+           COALESCE(ROUND(SUM(exit_velocity) FILTER (WHERE is_batted AND p_throws='{h}'), 3), 0)   AS exit_velocity_sum_{s},
+           COUNT(exit_velocity) FILTER (WHERE is_batted AND p_throws='{h}')                       AS exit_velocity_nonnull_count_{s},
+           COUNT(*) FILTER (WHERE is_batted AND exit_velocity >= {HARD_HIT_MPH} AND p_throws='{h}')  AS is_hard_hit_sum_{s},
+           COUNT(*) FILTER (WHERE is_batted AND launch_speed_angle = {BARREL_CODE} AND p_throws='{h}') AS is_barrel_sum_{s},
+           COUNT(*) FILTER (WHERE is_batted AND bb_type = 'ground_ball' AND p_throws='{h}')        AS is_ground_ball_sum_{s},
+           COUNT(exit_velocity) FILTER (WHERE is_batted AND p_throws='{h}')                       AS batted_events_count_{s}"""
+        for s, h in _hands)
+
     sql = f"""
     WITH tmap(abbr, full_name) AS (VALUES {teams}),
     base AS (
-        SELECT CAST(game_date AS DATE) AS game_date, game_pk, pitch_number,
+        SELECT CAST(game_date AS DATE) AS game_date, game_pk, pitch_number, p_throws,
                (lower(inning_topbot) = 'bot')                    AS bat_is_home,
                CASE WHEN lower(inning_topbot)='bot' THEN home_team ELSE away_team END AS team_abbr,
                CASE WHEN lower(inning_topbot)='bot' THEN away_team ELSE home_team END AS opp_abbr,
@@ -763,7 +888,8 @@ def build_team_game_statcast(data_dir: Path = DATA_DIR, con=None) -> pd.DataFram
            COUNT(*) FILTER (WHERE is_batted AND bb_type = 'line_drive')              AS is_line_drive_sum,
            COUNT(*) FILTER (WHERE is_batted AND bb_type = 'fly_ball')                AS is_fly_ball_sum,
            COUNT(*) FILTER (WHERE is_batted AND bb_type = 'popup')                   AS is_popup_sum,
-           COUNT(exit_velocity) FILTER (WHERE is_batted)                             AS batted_events_count
+           COUNT(exit_velocity) FILTER (WHERE is_batted)                             AS batted_events_count,
+           {tgs_split}
     FROM base b
     LEFT JOIN tmap t ON t.abbr = b.team_abbr
     LEFT JOIN tmap o ON o.abbr = b.opp_abbr
@@ -971,6 +1097,219 @@ def add_sp_statcast(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
 
 
 # ---------------------------------------------------------------------------
+# Stage 3b — starting-pitcher Stuff+ / Location+ (rolling, from src.pitch_plus)
+# ---------------------------------------------------------------------------
+# The rolling Stuff+/Location+ table is already lag=1 by construction (built in
+# SQL by src.pitch_plus), so unlike add_sp_statcast this block does no rolling in
+# pandas — it is a pure home/away lookup + diff, mirroring the join there.
+SP_PLUS_METRICS = [
+    "rolling_stuff_plus_3", "rolling_stuff_plus_5", "rolling_stuff_plus_10",
+    "rolling_stuff_plus_season", "rolling_stuff_plus_career",
+    "rolling_location_plus_3", "rolling_location_plus_5", "rolling_location_plus_10",
+    "rolling_location_plus_season", "rolling_location_plus_career",
+]
+
+
+def _load_sp_plus_rolling(con=None) -> pd.DataFrame | None:
+    """Return ``gold.pitcher_rolling_plus_metrics`` (per starter-game), or ``None``.
+
+    ``None`` (with a warning) when the table has not been built — run
+    ``python -m src.pitch_plus`` first. Reuses a caller's warehouse connection
+    when present, else opens the warehouse read-only.
+    """
+    from .warehouse import connect as _wconnect
+    owned = con is None
+    if owned:
+        con = _wconnect(read_only=True)
+    try:
+        exists = con.execute(
+            "SELECT count(*) FROM information_schema.tables "
+            "WHERE table_schema='gold' AND table_name='pitcher_rolling_plus_metrics'"
+        ).fetchone()[0]
+        if not exists:
+            print("  [add_sp_plus] gold.pitcher_rolling_plus_metrics missing — "
+                  "skipping SP Stuff+/Location+ (run: python -m src.pitch_plus)")
+            return None
+        cols = ", ".join(["game_pk", "pitcher_id"] + SP_PLUS_METRICS)
+        return con.execute(f"SELECT {cols} FROM gold.pitcher_rolling_plus_metrics").df()
+    finally:
+        if owned:
+            con.close()
+
+
+def add_sp_plus(mlb: pd.DataFrame, mlb_raw: pd.DataFrame, con=None) -> pd.DataFrame:
+    """Add each game's home/away starter rolling Stuff+/Location+ (and diffs).
+
+    Home/away starters are resolved via ``homeSP_ID``/``awaySP_ID`` (the same
+    authoritative identity ``add_sp_statcast`` uses), so relief appearances never
+    enter. No-ops (returns ``mlb`` unchanged) if the gold table is absent.
+    """
+    roll = _load_sp_plus_rolling(con=con)
+    if roll is None:
+        return mlb
+
+    # SP_stuff_plus_3, SP_location_plus_season, … (drop the "rolling_" prefix)
+    base = {m: "SP_" + m[len("rolling_"):] for m in SP_PLUS_METRICS}
+    sp = roll.rename(columns=base)
+    stat_cols = list(base.values())
+
+    home = (
+        mlb_raw[["game_id", "game_pk", "homeSP_ID"]].drop_duplicates(subset=["game_id"])
+        .merge(sp, left_on=["game_pk", "homeSP_ID"], right_on=["game_pk", "pitcher_id"], how="left")
+        .drop(columns=["game_pk", "homeSP_ID", "pitcher_id"])
+        .rename(columns={c: f"home_{c}" for c in stat_cols})
+    )
+    away = (
+        mlb_raw[["game_id", "game_pk", "awaySP_ID"]].drop_duplicates(subset=["game_id"])
+        .merge(sp, left_on=["game_pk", "awaySP_ID"], right_on=["game_pk", "pitcher_id"], how="left")
+        .drop(columns=["game_pk", "awaySP_ID", "pitcher_id"])
+        .rename(columns={c: f"away_{c}" for c in stat_cols})
+    )
+
+    n = len(mlb)
+    mlb = mlb.merge(home, on="game_id", how="left")
+    mlb = mlb.merge(away, on="game_id", how="left")
+    _assert_no_fanout(mlb, n, "SP Stuff+/Location+")
+    for c in stat_cols:
+        mlb[f"{c}_diff"] = mlb[f"home_{c}"] - mlb[f"away_{c}"]
+    return mlb
+
+
+# ---------------------------------------------------------------------------
+# Stage 3c — starting-pitcher tunneling (rolling, from src.pitch_tunnel)
+# ---------------------------------------------------------------------------
+# gold.pitch_tunnel_rolling is already lag=1 by construction, so like add_sp_plus
+# this is a pure home/away lookup + diff. A curated subset of the 45 rolling
+# columns is surfaced (overall/weighted at a few windows + the named pairs and
+# components season-to-date); the rest stay in the gold table.
+SP_TUNNEL_METRICS = [
+    "rolling_overall_tunnel_score_5", "rolling_overall_tunnel_score_10",
+    "rolling_overall_tunnel_score_season", "rolling_weighted_tunnel_score_season",
+    "rolling_fb_slider_tunnel_season", "rolling_fb_change_tunnel_season",
+    "rolling_fb_curve_tunnel_season", "rolling_fb_splitter_tunnel_season",
+    "rolling_late_break_score_season", "rolling_trajectory_similarity_season",
+]
+
+
+def _load_sp_tunnel_rolling(con=None) -> pd.DataFrame | None:
+    """Return curated ``gold.pitch_tunnel_rolling`` columns, or ``None`` if absent."""
+    from .warehouse import connect as _wconnect
+    owned = con is None
+    if owned:
+        con = _wconnect(read_only=True)
+    try:
+        exists = con.execute(
+            "SELECT count(*) FROM information_schema.tables "
+            "WHERE table_schema='gold' AND table_name='pitch_tunnel_rolling'"
+        ).fetchone()[0]
+        if not exists:
+            print("  [add_sp_tunnel] gold.pitch_tunnel_rolling missing — skipping SP "
+                  "tunneling (run: python -m src.pitch_tunnel)")
+            return None
+        cols = ", ".join(["game_pk", "pitcher_id"] + SP_TUNNEL_METRICS)
+        return con.execute(f"SELECT {cols} FROM gold.pitch_tunnel_rolling").df()
+    finally:
+        if owned:
+            con.close()
+
+
+def add_sp_tunnel(mlb: pd.DataFrame, mlb_raw: pd.DataFrame, con=None) -> pd.DataFrame:
+    """Add each game's home/away starter rolling tunneling scores (and diffs).
+
+    Starters resolved via ``homeSP_ID``/``awaySP_ID`` (relief never enters).
+    No-ops (returns ``mlb`` unchanged) if the gold table is absent.
+    """
+    roll = _load_sp_tunnel_rolling(con=con)
+    if roll is None:
+        return mlb
+
+    base = {m: "SP_" + m[len("rolling_"):] for m in SP_TUNNEL_METRICS}
+    sp = roll.rename(columns=base)
+    stat_cols = list(base.values())
+
+    home = (
+        mlb_raw[["game_id", "game_pk", "homeSP_ID"]].drop_duplicates(subset=["game_id"])
+        .merge(sp, left_on=["game_pk", "homeSP_ID"], right_on=["game_pk", "pitcher_id"], how="left")
+        .drop(columns=["game_pk", "homeSP_ID", "pitcher_id"])
+        .rename(columns={c: f"home_{c}" for c in stat_cols})
+    )
+    away = (
+        mlb_raw[["game_id", "game_pk", "awaySP_ID"]].drop_duplicates(subset=["game_id"])
+        .merge(sp, left_on=["game_pk", "awaySP_ID"], right_on=["game_pk", "pitcher_id"], how="left")
+        .drop(columns=["game_pk", "awaySP_ID", "pitcher_id"])
+        .rename(columns={c: f"away_{c}" for c in stat_cols})
+    )
+
+    n = len(mlb)
+    mlb = mlb.merge(home, on="game_id", how="left")
+    mlb = mlb.merge(away, on="game_id", how="left")
+    _assert_no_fanout(mlb, n, "SP tunneling")
+    for c in stat_cols:
+        mlb[f"{c}_diff"] = mlb[f"home_{c}"] - mlb[f"away_{c}"]
+    return mlb
+
+
+# ---------------------------------------------------------------------------
+# Stage 3d — lineup Swing Decision+ (hitter-side, from src.swing_decision)
+# ---------------------------------------------------------------------------
+# gold.swing_decision_lineup is already lag=1 (rolling hitter form) and PA-weighted
+# over each side's actual 9 hitters, so this is a pure home/away lookup + diff.
+LINEUP_SD_METRICS = [
+    "lineup_decision_quality_plus_season", "lineup_decision_quality_plus_10",
+    "lineup_decision_quality_plus_45",
+    "lineup_chase_decision_plus_season", "lineup_chase_decision_plus_45",
+    "lineup_two_strike_decision_plus_season", "lineup_two_strike_decision_plus_45",
+    "lineup_take_quality_plus_season", "lineup_take_quality_plus_45",
+]
+
+
+def _load_lineup_sd(con=None) -> pd.DataFrame | None:
+    """Return ``gold.swing_decision_lineup`` (per game/side), or ``None`` if absent."""
+    from .warehouse import connect as _wconnect
+    owned = con is None
+    if owned:
+        con = _wconnect(read_only=True)
+    try:
+        exists = con.execute(
+            "SELECT count(*) FROM information_schema.tables "
+            "WHERE table_schema='gold' AND table_name='swing_decision_lineup'"
+        ).fetchone()[0]
+        if not exists:
+            print("  [add_lineup_swing_decision] gold.swing_decision_lineup missing — "
+                  "skipping lineup Swing Decision+ (run: python -m src.swing_decision)")
+            return None
+        cols = ", ".join(["game_pk", "is_home"] + LINEUP_SD_METRICS)
+        return con.execute(f"SELECT {cols} FROM gold.swing_decision_lineup").df()
+    finally:
+        if owned:
+            con.close()
+
+
+def add_lineup_swing_decision(mlb: pd.DataFrame, mlb_raw: pd.DataFrame, con=None) -> pd.DataFrame:
+    """Add each game's home/away lineup Swing Decision+ (and diffs).
+
+    No-ops (returns ``mlb`` unchanged) if the gold table is absent.
+    """
+    lin = _load_lineup_sd(con=con)
+    if lin is None:
+        return mlb
+    home = (lin[lin["is_home"]][["game_pk"] + LINEUP_SD_METRICS]
+            .rename(columns={m: f"home_{m}" for m in LINEUP_SD_METRICS}))
+    away = (lin[~lin["is_home"]][["game_pk"] + LINEUP_SD_METRICS]
+            .rename(columns={m: f"away_{m}" for m in LINEUP_SD_METRICS}))
+    merged = home.merge(away, on="game_pk", how="outer")
+    key = mlb_raw[["game_id", "game_pk"]].drop_duplicates(subset=["game_id"])
+    merged = key.merge(merged, on="game_pk", how="left").drop(columns="game_pk")
+
+    n = len(mlb)
+    mlb = mlb.merge(merged, on="game_id", how="left")
+    _assert_no_fanout(mlb, n, "lineup Swing Decision+")
+    for m in LINEUP_SD_METRICS:
+        mlb[f"{m}_diff"] = mlb[f"home_{m}"] - mlb[f"away_{m}"]
+    return mlb
+
+
+# ---------------------------------------------------------------------------
 # Stage 4 — starting-pitcher × opposing-lineup matchup (platoon projection)
 # ---------------------------------------------------------------------------
 def build_sp_platoon_aggregate(mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR, con=None) -> pd.DataFrame:
@@ -1079,6 +1418,68 @@ def add_sp_lineup_matchup(mlb: pd.DataFrame, mlb_raw: pd.DataFrame,
 
 
 # ---------------------------------------------------------------------------
+# Stage 5 — batting platoon matchup (offense vs the opposing starter's hand)
+# ---------------------------------------------------------------------------
+def _starter_hand_map(mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR, con=None) -> pd.DataFrame:
+    """Per-game throwing hand of each starter, keyed by game_id.
+
+    One hand per pitcher via ``mode(p_throws)`` over all their pitches (mirrors
+    lineup_pipeline's ``sp_hand``; the mode guards the lone switch-pitcher), then
+    mapped onto that game's ``homeSP_ID`` / ``awaySP_ID``. This is known before
+    first pitch, so using it to pick a lagged rolling split introduces no leakage.
+    """
+    con_, src, owned = _statcast_source(data_dir, con=con)
+    hand = con_.execute(
+        f"SELECT pitcher, mode(p_throws) AS throws FROM {src} "
+        "WHERE p_throws IS NOT NULL GROUP BY pitcher").df()
+    if owned:
+        con_.close()
+    h = dict(zip(hand["pitcher"], hand["throws"]))
+    out = mlb_raw[["game_id", "homeSP_ID", "awaySP_ID"]].drop_duplicates(subset=["game_id"]).copy()
+    out["home_sp_throws"] = out["homeSP_ID"].map(h)
+    out["away_sp_throws"] = out["awaySP_ID"].map(h)
+    return out[["game_id", "home_sp_throws", "away_sp_throws"]]
+
+
+def add_batting_platoon_matchup(mlb: pd.DataFrame, team_df: pd.DataFrame,
+                                mlb_raw: pd.DataFrame, data_dir: Path = DATA_DIR,
+                                con=None) -> pd.DataFrame:
+    """Add each Statcast batting rate matched to the opposing starter's hand.
+
+    For every metric in PLATOON_SPLIT_METRICS, each team's lagged rolling split
+    (vs LHP / vs RHP) is selected by the hand of the starter it faces tonight —
+    the home offense vs the *away* starter, the away offense vs the *home*
+    starter — and differenced home-minus-away into ``teamX_vsSPhand_rolling_avg_diff``.
+    A positive value means the home offense holds the bigger platoon-matched edge.
+
+    The vs-L / vs-R columns are intermediates: they are pivoted on, consumed, and
+    dropped, so only the single matched diff per metric survives as a feature.
+    When a starter's hand is unknown the matched value is NaN (the tree models
+    take NaN natively) rather than silently defaulting to one side.
+    """
+    hand_bases = [f"{m}_{s}" for m in PLATOON_SPLIT_METRICS for s in ("vsL", "vsR")]
+    mlb = add_home_away_team_stat(mlb, team_df, stat_cols=hand_bases, add_diff=False)
+
+    hands = _starter_hand_map(mlb_raw, data_dir, con=con)
+    n = len(mlb)
+    mlb = mlb.merge(hands, on="game_id", how="left")
+    _assert_no_fanout(mlb, n, "starter hand")
+
+    away_L, away_R = mlb["away_sp_throws"].eq("L"), mlb["away_sp_throws"].eq("R")
+    home_L, home_R = mlb["home_sp_throws"].eq("L"), mlb["home_sp_throws"].eq("R")
+    drop: list[str] = []
+    for m in PLATOON_SPLIT_METRICS:
+        hL, hR = f"home_{m}_vsL_rolling_avg", f"home_{m}_vsR_rolling_avg"
+        aL, aR = f"away_{m}_vsL_rolling_avg", f"away_{m}_vsR_rolling_avg"
+        # Home offense faces the away starter; away offense faces the home starter.
+        home_matched = np.select([away_L, away_R], [mlb[hL], mlb[hR]], default=np.nan)
+        away_matched = np.select([home_L, home_R], [mlb[aL], mlb[aR]], default=np.nan)
+        mlb[f"{m}_vsSPhand_rolling_avg_diff"] = np.round(home_matched - away_matched, 4)
+        drop += [hL, hR, aL, aR]
+    return mlb.drop(columns=drop + ["home_sp_throws", "away_sp_throws"])
+
+
+# ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
 def build_dataset(data_dir: Path = DATA_DIR, window: int = ROLLING_WINDOW,
@@ -1100,7 +1501,11 @@ def build_dataset(data_dir: Path = DATA_DIR, window: int = ROLLING_WINDOW,
     mlb = add_pythagorean(mlb, mlb_raw)
     mlb = add_bullpen_usage(mlb, team_df_base, windows=bullpen_windows)
     mlb = add_sp_statcast(mlb, mlb_raw, data_dir, window=sp_window, cache=cache, con=con)
+    mlb = add_sp_plus(mlb, mlb_raw, con=con)
+    mlb = add_sp_tunnel(mlb, mlb_raw, con=con)
     mlb = add_sp_lineup_matchup(mlb, mlb_raw, data_dir, window=sp_window, cache=cache, con=con)
+    mlb = add_batting_platoon_matchup(mlb, team_df, mlb_raw, data_dir=data_dir, con=con)
+    mlb = add_lineup_swing_decision(mlb, mlb_raw, con=con)
 
     return {"MLB": mlb, "MLB_raw": mlb_raw, "team_df_base": team_df_base}
 

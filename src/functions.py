@@ -3,6 +3,21 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # ============================================================
+# CANONICAL LINEUP PA-BY-SLOT WEIGHTS
+# ============================================================
+# League-average plate appearances per game by batting-order slot. Every lineup
+# aggregate (projected-lineup wOBA/xwOBA in lineup_pipeline, Swing Decision+ in
+# swing_decision) weights each hitter's rate by this so a batting order enters as a
+# smooth PA-share weight rather than a sparse per-slot feature — and, crucially,
+# so leadoff hitters (who bat ~22% more often than the 9-hole) count proportionally
+# more in the team aggregate. Single source of truth: both modules import this, so
+# the weighting can never drift between lineup stats. Values track real MLB PA/game
+# by slot (leadoff ~4.6 down to the 9-hole ~3.8; ~37.6 PA/team/game total). The
+# weighted mean uses only the *relative* spread, so exact values are not critical.
+SLOT_PA_WEIGHTS = {1: 4.62, 2: 4.51, 3: 4.41, 4: 4.30, 5: 4.20,
+                   6: 4.09, 7: 3.99, 8: 3.88, 9: 3.78}
+
+# ============================================================
 # CANONICAL STATCAST PITCH-DESCRIPTION EVENT SETS
 # ============================================================
 # Single source of truth for what counts as a swing / whiff / called strike,

@@ -34,12 +34,12 @@ import time
 
 from src.warehouse import connect, record_build
 
-# League PA-share by batting-order slot (leadoff sees ~4.65 PA/game, the 9-hole
-# ~3.85). Used as a *smooth weight* on each hitter's rate so batting-order slot
-# enters the projected-lineup aggregate without becoming a hard, sparse feature
-# (see LINEUP_REDESIGN.md §7 — the order-invariant hybrid representation).
-SLOT_PA_WEIGHTS = {1: 4.65, 2: 4.55, 3: 4.45, 4: 4.35, 5: 4.25,
-                   6: 4.15, 7: 4.05, 8: 3.95, 9: 3.85}
+# League PA-share by batting-order slot — the *smooth weight* on each hitter's rate
+# so batting-order slot enters the projected-lineup aggregate without becoming a
+# hard, sparse feature (see LINEUP_REDESIGN.md §7 — the order-invariant hybrid
+# representation). Canonical single source of truth in functions.py, shared with
+# swing_decision so every lineup stat weights positions identically.
+from src.functions import SLOT_PA_WEIGHTS  # noqa: E402
 # League-average empirical-Bayes wOBA prior, for hitters missing a stats row.
 _LG_WOBA = 0.317
 

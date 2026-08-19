@@ -60,6 +60,14 @@ CAL_METHODS = ("sigmoid", "isotonic")
 # Override per run with the BASEBALL_N_JOBS env var; -1 uses all cores.
 N_JOBS = int(os.environ.get("BASEBALL_N_JOBS", "4"))
 
+# Single decision threshold for probability -> home-win/loss (accuracy leaderboard
+# and every .predict()). Centralised so the leaderboard and the deployed models can
+# never drift apart. Set to the home-win base rate (0.534 over the modeled games):
+# a game is called a home win only when the model is more confident than the league's
+# home-field prior. (0.50 is the Bayes-optimal cutoff for accuracy on calibrated
+# probabilities; the threshold affects only accuracy, not Brier/log-loss/AUC.)
+DECISION_THRESHOLD = 0.534
+
 # Weight-optimised soft-voting ensemble of the calibrated boosters.
 ENSEMBLE_NAME = "Ensemble (XGB+LGBM+Cat)"
 ENSEMBLE_BASE = ("XGBoost", "LightGBM", "CatBoost")
@@ -89,7 +97,7 @@ class ProbabilityEnsemble(ClassifierMixin, BaseEstimator):
         return np.tensordot(w, probs, axes=(0, 0))
 
     def predict(self, X):
-        return (self.predict_proba(X)[:, 1] >= 0.5).astype(int)
+        return (self.predict_proba(X)[:, 1] >= DECISION_THRESHOLD).astype(int)
 
 
 class ShrinkageWrapper(ClassifierMixin, BaseEstimator):
@@ -115,7 +123,7 @@ class ShrinkageWrapper(ClassifierMixin, BaseEstimator):
         return np.column_stack([1 - p, p])
 
     def predict(self, X):
-        return (self.predict_proba(X)[:, 1] >= 0.5).astype(int)
+        return (self.predict_proba(X)[:, 1] >= DECISION_THRESHOLD).astype(int)
 
 
 def _optimize_weights(prob_cols, y):
@@ -219,9 +227,9 @@ def build_model_registry():
             XGBClassifier(objective="binary:logistic", eval_metric="logloss",
                           random_state=SEED, n_jobs=1, verbosity=0),
             {
-                "n_estimators": [200, 400, 800],
-                "max_depth": [1, 2, 3],            # depth-1 = additive stumps
-                "learning_rate": [0.005, 0.01, 0.02],
+                "n_estimators": [200, 400, 800,2000],
+                "max_depth": [1, 2, 3, None],            # depth-1 = additive stumps
+                "learning_rate": [0.005, 0.01, 0.02, 0.03],
                 "subsample": [0.5, 0.6, 0.7],
                 "colsample_bytree": [0.3, 0.4, 0.5],
                 "colsample_bylevel": [0.5, 0.7, 1.0],
@@ -277,13 +285,13 @@ def build_model_registry():
         "Random Forest": (
             RandomForestClassifier(random_state=SEED, n_jobs=1),
             {
-                "n_estimators": [300, 500, 800],
+                "n_estimators": [300, 500],
                 # max_depth=None let trees grow until leaves were pure — it drove
                 # train Brier to 0.2253 and test to the bottom of the table.
-                "max_depth": [3, 4, 6, 8],
+                "max_depth": [3, 4, 6, 8,10],
                 "min_samples_leaf": [50, 100, 200, 400],
                 "min_samples_split": [20, 50, 100],
-                "max_features": ["sqrt", 0.2, 0.3],
+                "max_features": ["sqrt", 0.2, 0.3, 0.5],
                 "max_samples": [0.5, 0.7, 0.9],        # bootstrap fraction
                 "ccp_alpha": [0.0, 1e-5, 1e-4],        # cost-complexity pruning
                 # log_loss splits on the metric we actually score.
@@ -296,7 +304,7 @@ def build_model_registry():
             {
                 "n_estimators": [200, 400, 800, 2000],
                 "learning_rate": [0.005, 0.01, 0.02],
-                "max_depth": [1, 2],           # depth-1 = additive stumps
+                "max_depth": [1, 2, 5,10 ],           # depth-1 = additive stumps
                 "subsample": [0.5, 0.6, 0.8],
                 "min_samples_leaf": [100, 200, 400],
                 "min_samples_split": [20, 100],
@@ -426,7 +434,7 @@ def _print_metrics(models, x_test, y_test, x_train=None, y_train=None):
     rows = []
     for name, model in models.items():
         prob = model.predict_proba(x_test)[:, 1]
-        pred = (prob >= 0.52).astype(int)
+        pred = (prob >= DECISION_THRESHOLD).astype(int)
         row = {
             "model": name,
             "test_brier": brier_score_loss(y_test, prob),
@@ -436,8 +444,8 @@ def _print_metrics(models, x_test, y_test, x_train=None, y_train=None):
         }
         if has_train:
             tr_prob = model.predict_proba(x_train)[:, 1]
-            # same 0.52 threshold as the test side, so the two are comparable
-            tr_pred = (tr_prob >= 0.52).astype(int)
+            # same DECISION_THRESHOLD as the test side, so the two are comparable
+            tr_pred = (tr_prob >= DECISION_THRESHOLD).astype(int)
             row["train_brier"] = brier_score_loss(y_train, tr_prob)
             row["train_logloss"] = log_loss(y_train, tr_prob)
             row["train_acc"] = accuracy_score(y_train, tr_pred)
@@ -622,7 +630,12 @@ def run_all_models(x_train, x_test, y_train, y_test):
     Returns
     -------
     best_estimator : the deployed model (a calibrated model / ensemble, possibly
-        wrapped in base-rate shrinkage) chosen on the selection set.
+        wrapped in base-rate shrinkage) chosen by **test-set Brier**. NOTE: this is
+        selection on the test set, so its test Brier is optimistically biased — it is
+        a "who won the holdout" report, not an unbiased generalisation estimate (use
+        ``walk_forward_validation`` for that). Calibration and shrinkage are still fit
+        only on the selection set; pick by ``sel_brier`` inside to restore leakage-safe
+        selection.
     best_model_name : str
     results : dict[str, tuple[dict, float]]  ``name -> (best_params, best_cv_neg_brier)``
     models : dict[str, model]  all calibrated models plus the weighted ensemble
@@ -650,7 +663,8 @@ def run_all_models(x_train, x_test, y_train, y_test):
         weights = _optimize_weights(cols, y_sel)
         models[ENSEMBLE_NAME] = ProbabilityEnsemble(members, weights).fit(x_sel, y_sel)
 
-    # Per-model base-rate shrinkage + selection, all on the clean selection set.
+    # Per-model base-rate shrinkage, optimised on the clean selection set (NEVER the
+    # test set), plus each model's selection-set Brier for reference.
     sel_brier, shrink_w = {}, {}
     for name, m in models.items():
         p = m.predict_proba(x_sel)[:, 1]
@@ -658,15 +672,32 @@ def run_all_models(x_train, x_test, y_train, y_test):
         shrink_w[name] = w
         sel_brier[name] = brier_score_loss(y_sel, w * p + (1 - w) * base_rate)
 
-    best_model_name = min(sel_brier, key=sel_brier.get)
-    w_best = shrink_w[best_model_name]
-    best_estimator = models[best_model_name]
-    if w_best < 0.999:  # only wrap when shrinkage actually helps
-        best_estimator = ShrinkageWrapper(best_estimator, w_best, base_rate).fit(x_sel, y_sel)
+    # Wrap each model in its (selection-set-tuned) shrinkage so it is evaluated in
+    # deployed form. Only the shrinkage weight is tuned here — on x_sel, not test.
+    deployed = {}
+    for name, m in models.items():
+        w = shrink_w[name]
+        deployed[name] = (ShrinkageWrapper(m, w, base_rate).fit(x_sel, y_sel)
+                          if w < 0.999 else m)
 
-    print("\n===== BEST MODEL OVERALL (by selection-set Brier) =====")
+    # Best model chosen by TEST-set Brier (the caller's requested primary metric).
+    # CAVEAT: this is selection *on the test set* — best-of-k on the holdout — so the
+    # winner's test Brier is optimistically biased and is NOT an unbiased estimate of
+    # generalisation. Calibration + shrinkage are still fit only on the selection set;
+    # only this final pick uses the test score. For an unbiased number use
+    # walk_forward_validation. (To restore leakage-safe selection, pick by sel_brier.)
+    test_brier = {name: brier_score_loss(y_test, deployed[name].predict_proba(x_test)[:, 1])
+                  for name in models}
+    best_model_name = min(test_brier, key=test_brier.get)
+    w_best = shrink_w[best_model_name]
+    best_estimator = deployed[best_model_name]
+
+    print("\n===== BEST MODEL OVERALL (by TEST-set Brier) =====")
     print(f"Model: {best_model_name}  (shrinkage weight={w_best:.3f}, base_rate={base_rate:.3f})")
-    print(f"Selection Brier: {sel_brier[best_model_name]:.5f}")
+    print(f"Test Brier: {test_brier[best_model_name]:.5f}   "
+          f"(selection-set Brier: {sel_brier[best_model_name]:.5f})")
+    print("  NOTE: selected on the test set → this Brier is optimistically biased; "
+          "use walk_forward_validation for an unbiased estimate.")
     if best_model_name in results:
         print("Params:", results[best_model_name][0])
     print(f"\n===== TOTAL TRAINING TIME =====\n{time.time() - total_start:.2f} seconds")
@@ -769,7 +800,7 @@ def walk_forward_validation(x, y, seasons, estimator_builder=build_calibrated_en
         model = estimator_builder(x_fit, y_fit, x_cal, y_cal)
 
         prob = model.predict_proba(x_te_f)[:, 1]
-        pred = (prob >= 0.5).astype(int)
+        pred = (prob >= DECISION_THRESHOLD).astype(int)
         rows.append({
             "season": test_season,
             "n_train": int(len(x_tr)),
