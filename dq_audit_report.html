@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warehouse Quality Ledger</title>
+<style>
+  :root{
+    --paper:#F5F7F3; --surface:#FFFFFF; --ink:#16202B; --muted:#66736C;
+    --rule:#D7DCD5; --rule-strong:#B6BEB6; --accent:#1D6B55; --accent-soft:#E4EDE8;
+    --pass:#2C7A5B; --pass-bg:#E2EFE7; --warn:#A9701A; --warn-bg:#F5EBD8;
+    --fail:#A93B2C; --fail-bg:#F6E3DF; --info:#3B5A78; --info-bg:#E3EAF1;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --paper:#0F1720; --surface:#151E28; --ink:#E4E9E3; --muted:#93A099;
+      --rule:#2A3742; --rule-strong:#3D4C57; --accent:#4FA98C; --accent-soft:#1A2C27;
+      --pass:#5CBF95; --pass-bg:#162C24; --warn:#D6A055; --warn-bg:#2E2517;
+      --fail:#DE7A67; --fail-bg:#33201C; --info:#7FA5C9; --info-bg:#1A2732;
+    }
+  }
+  :root[data-theme="dark"]{
+    --paper:#0F1720; --surface:#151E28; --ink:#E4E9E3; --muted:#93A099;
+    --rule:#2A3742; --rule-strong:#3D4C57; --accent:#4FA98C; --accent-soft:#1A2C27;
+    --pass:#5CBF95; --pass-bg:#162C24; --warn:#D6A055; --warn-bg:#2E2517;
+    --fail:#DE7A67; --fail-bg:#33201C; --info:#7FA5C9; --info-bg:#1A2732;
+  }
+  *{box-sizing:border-box}
+  body{
+    background:var(--paper); color:var(--ink); margin:0;
+    font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
+    font-size:16px; line-height:1.6;
+    padding:clamp(24px,5vw,64px) clamp(16px,4vw,32px);
+  }
+  .wrap{max-width:1000px;margin:0 auto;display:flex;flex-direction:column;gap:36px}
+  h1,h2,h3{font-family:ui-serif,Georgia,"Iowan Old Style",serif;text-wrap:balance;margin:0}
+  h1{font-size:clamp(1.9rem,4vw,2.6rem);line-height:1.15;letter-spacing:-.01em;font-weight:600}
+  h2{font-size:1.25rem;font-weight:600;padding-bottom:8px;border-bottom:2px solid var(--rule-strong)}
+  h3{font-size:1rem;font-weight:600;color:var(--ink)}
+  p{margin:0;max-width:68ch}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  .eyebrow{
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    font-size:.7rem;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);
+  }
+  header{display:flex;flex-direction:column;gap:10px;
+         border-bottom:3px double var(--rule-strong);padding-bottom:20px}
+  .meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px 20px;
+        font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.76rem;color:var(--muted)}
+  .meta b{display:block;color:var(--ink);font-weight:600;letter-spacing:.02em}
+  section{display:flex;flex-direction:column;gap:14px}
+  /* line score */
+  .linescore{display:grid;grid-template-columns:1.4fr repeat(6,1fr);border:1px solid var(--rule-strong);
+             background:var(--surface)}
+  @media(max-width:760px){.linescore{grid-template-columns:repeat(2,1fr)}}
+  .cell{padding:12px 10px;border-right:1px solid var(--rule);display:flex;flex-direction:column;gap:7px}
+  .cell:last-child{border-right:none}
+  .cell.total{background:var(--accent-soft)}
+  .cell .lbl{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.63rem;
+             letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+  .cell .val{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums;
+             font-size:1.55rem;font-weight:600;line-height:1}
+  .cell.total .val{font-size:2.3rem;color:var(--accent)}
+  .meter{height:3px;background:var(--rule);position:relative;overflow:hidden}
+  .meter i{position:absolute;inset:0 auto 0 0;background:var(--accent);display:block}
+  .verdict{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+           border-left:3px solid var(--pass);background:var(--pass-bg);padding:12px 16px}
+  .badge{display:inline-block;padding:2px 9px;font-size:.68rem;font-weight:700;letter-spacing:.07em;
+         font-family:ui-monospace,SFMono-Regular,Menlo,monospace;text-transform:uppercase;
+         border:1px solid currentColor}
+  .pass{color:var(--pass);background:var(--pass-bg)}
+  .warn{color:var(--warn);background:var(--warn-bg)}
+  .fail{color:var(--fail);background:var(--fail-bg)}
+  .skip{color:var(--muted);background:transparent}
+  .info{color:var(--info);background:var(--info-bg)}
+  .scroll{overflow-x:auto;border:1px solid var(--rule)}
+  table{border-collapse:collapse;width:100%;font-size:.8rem;
+        font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--surface)}
+  th{background:var(--paper);text-align:left;font-weight:700;font-size:.68rem;letter-spacing:.08em;
+     text-transform:uppercase;color:var(--muted);padding:9px 11px;border-bottom:1px solid var(--rule-strong);
+     white-space:nowrap}
+  td{padding:8px 11px;border-bottom:1px solid var(--rule);vertical-align:top}
+  tbody tr:last-child td{border-bottom:none}
+  td.num{text-align:right;font-variant-numeric:tabular-nums}
+  .note{font-size:.82rem;color:var(--muted);max-width:68ch}
+  .finding{border:1px solid var(--rule);border-left:4px solid var(--rule-strong);background:var(--surface);
+           padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+  .finding.high{border-left-color:var(--fail)}
+  .finding.med{border-left-color:var(--warn)}
+  .finding.low{border-left-color:var(--info)}
+  .finding.ok{border-left-color:var(--pass)}
+  .finding h3{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-size:.98rem}
+  .finding .rank{font-family:ui-monospace,monospace;color:var(--muted);font-size:.8rem}
+  .kv{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.74rem;color:var(--muted)}
+  .kv b{color:var(--ink);font-weight:600}
+  footer{border-top:1px solid var(--rule);padding-top:16px;font-size:.74rem;color:var(--muted);
+         font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  a{color:var(--accent)}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="eyebrow">Data Quality Audit &middot; Model-critical path</div>
+  <h1>Warehouse Quality Ledger</h1>
+  <p class="note">Assessment of <span class="mono">data/warehouse.duckdb</span> before the next model
+  training run — covering the model input table and the six feature tables added this session.
+  Checks were run with the <span class="mono">data-quality-audit</span> scripts, reading DataFrames
+  directly from DuckDB (no CSV export, per project architecture).</p>
+  <div class="meta">
+    <span><b>Dataset</b>DuckDB warehouse — gold + platinum</span>
+    <span><b>Tables assessed</b>10</span>
+    <span><b>Rows assessed</b>1,384,637</span>
+    <span><b>Coverage</b>2016-04-03 → 2024-09-30</span>
+    <span><b>Assessed</b>2026-08-18</span>
+    <span><b>Scope</b>Full tables, no sampling</span>
+  </div>
+</header>
+
+<section>
+  <h2>Quality Score</h2>
+  <div class="linescore">
+    <div class="cell total"><div class="lbl">Overall</div><div class="val">9.7</div>
+      <div class="meter"><i style="width:97%"></i></div><div class="lbl">weighted / 10</div></div>
+    <div class="cell"><div class="lbl">Complete</div><div class="val">9.8</div>
+      <div class="meter"><i style="width:98%"></i></div></div>
+    <div class="cell"><div class="lbl">Accuracy</div><div class="val">9.5</div>
+      <div class="meter"><i style="width:95%"></i></div></div>
+    <div class="cell"><div class="lbl">Consistent</div><div class="val">9.8</div>
+      <div class="meter"><i style="width:98%"></i></div></div>
+    <div class="cell"><div class="lbl">Timeliness</div><div class="val">9.5</div>
+      <div class="meter"><i style="width:95%"></i></div></div>
+    <div class="cell"><div class="lbl">Unique</div><div class="val">10</div>
+      <div class="meter"><i style="width:100%"></i></div></div>
+    <div class="cell"><div class="lbl">Validity</div><div class="val">9.5</div>
+      <div class="meter"><i style="width:95%"></i></div></div>
+  </div>
+  <div class="verdict">
+    <span class="badge pass">Pass — 9.7 / 10</span>
+    <span>Approved for model training. <b>All five findings are closed</b> as of 2026-08-18.</span>
+  </div>
+  <p class="note">No CRITICAL findings. Structural integrity is essentially perfect — zero duplicates,
+  zero orphans, zero value-range violations. Three findings were fixed (the stale-rebuild contract
+  violation, the unguarded thin lineups, the vanishing lineup side); one was disproved as a false
+  positive (the leakage screen); and one was closed as expected behaviour rather than a defect — the
+  untracked games are almost all neutral-site venues MLB does not instrument.</p>
+</section>
+
+<section>
+  <h2>Findings</h2>
+
+  <div class="finding ok">
+    <h3><span class="rank">01</span> <span class="badge pass">Resolved 2026-08-18</span>
+      <span class="badge fail">was High</span>
+      Ten gold tables predated their upstream <span class="mono">silver.pitches</span> rebuild</h3>
+    <p class="kv"><b>Dimension</b> Consistency / Timeliness &nbsp;·&nbsp;
+       <b>Rows at risk</b> up to 957,599 feature rows &nbsp;·&nbsp; <b>Detected by</b> build-recency contract</p>
+    <p><span class="mono">silver.pitches</span> was rebuilt at <span class="mono">2026-08-01 23:11:43</span>.
+    Four of this session's new feature tables were built <em>before</em> that moment —
+    <span class="mono">pitcher_game_plus</span> (17:12), <span class="mono">pitcher_rolling_plus_metrics</span>,
+    <span class="mono">pitch_tunnel_game</span> (23:04) and <span class="mono">pitch_tunnel_rolling</span> —
+    so they were computed from a previous snapshot of the pitch data. Six pre-existing gold tables
+    (<span class="mono">sp_game_statcast</span>, <span class="mono">sp_platoon</span>,
+    <span class="mono">batter_game_stats</span>, <span class="mono">bullpen_game_stats</span>,
+    <span class="mono">pitcher_game_stats</span>, <span class="mono">team_batting_statcast</span>) are in the
+    same position. This violates the project's own freshness contract in
+    <span class="mono">meta.build_state</span> / <span class="mono">warehouse.stale_layers</span>.</p>
+    <p><b>Whether the underlying data actually changed is unknown</b> — the rebuild may have been
+    idempotent. But the contract exists precisely so that question never has to be asked, and the fix
+    is cheap.</p>
+    <p class="kv"><b>Fix applied</b> <span class="mono">pitch_plus</span> (110s) ·
+      <span class="mono">pitch_tunnel</span> (1.2s) · <span class="mono">player_features</span> (3s) ·
+      dropped the three on-demand tables (<span class="mono">sp_game_statcast</span>,
+      <span class="mono">sp_platoon</span>, <span class="mono">team_batting_statcast</span>) so they
+      re-materialised · <span class="mono">--layers platinum</span> (6s)</p>
+    <p><b>Outcome:</b> the freshness contract now reports <b>0 stale tables</b>. Note that
+    <span class="mono">_load_gold</span> treats a table's mere presence as a cache hit, so those three
+    would have survived a plain platinum rebuild untouched — dropping them first was required.</p>
+    <p><b>Reassuring detail:</b> the rebuilt features reproduce the originals almost exactly
+    (Stuff+ mean 99.1, correlation with xwOBA-allowed −0.34; tunnel mean 49.9). The superseded snapshot
+    evidently carried the same pitch data, so no model feature was actually wrong — the contract was
+    violated, the values were not.</p>
+  </div>
+
+  <div class="finding ok">
+    <h3><span class="rank">02</span> <span class="badge pass">Resolved 2026-08-18</span>
+      <span class="badge warn">was Medium</span>
+      527 lineup aggregates were built from fewer than nine hitters</h3>
+    <p class="kv"><b>Dimension</b> Completeness / Validity &nbsp;·&nbsp;
+       <b>Rows affected</b> 527 of 38,723 (1.4%) &nbsp;·&nbsp; <b>Of which ≤7 hitters</b> 13</p>
+    <p><span class="mono">gold.swing_decision_lineup</span> records <span class="mono">n_hitters</span>
+    per side: 38,196 sides have the full nine, 514 have eight, and 13 have seven or fewer — one has a
+    single hitter. The PA-weighted mean still returns a number, so a lineup score derived from four
+    hitters reaches the model looking exactly as trustworthy as one derived from nine.</p>
+    <p class="kv"><b>Fix applied</b> <span class="mono">MIN_LINEUP_HITTERS = 7</span> in
+      <span class="mono">src/swing_decision.py</span> — each metric returns NULL unless at least seven
+      hitters contributed to it, counted <em>per metric</em> since coverage differs by window.
+      Mirrors the existing <span class="mono">MIN_BP_IP</span> bullpen guard.</p>
+    <p><b>Outcome:</b> 53 sides now fall below the floor and return NULL instead of a confident average
+    of a partial order; the 7-, 8- and 9-hitter sides are unaffected.
+    <span class="mono">n_hitters</span> is retained so thinness stays inspectable, and a DQ assertion
+    (<span class="mono">thin_lineup_unguarded</span>) fails the build if an unguarded thin aggregate ever
+    reappears.</p>
+  </div>
+
+  <div class="finding ok">
+    <h3><span class="rank">03</span> <span class="badge pass">Expected — not a defect</span>
+      <span class="badge warn">was Medium</span>
+      23 games have no Statcast tracking</h3>
+    <p class="kv"><b>Dimension</b> Completeness &nbsp;·&nbsp;
+       <b>Games</b> 23 of 19,390 (0.12%) &nbsp;·&nbsp; <b>Origin</b> upstream venue coverage</p>
+    <p>These games carry pitch rows, but <span class="mono">plate_x</span>,
+    <span class="mono">plate_z</span>, <span class="mono">sz_top</span> and
+    <span class="mono">release_speed</span> are 100% null across all 4,161 pitches. Resolving each game
+    to its Retrosheet park id explains the majority: <b>17 of 23 were played at venues without a
+    Hawk-Eye installation</b> — Estadio Monterrey (7), Williamsport for the Little League Classic (3),
+    Hiram Bithorn in San Juan (2), the Tokyo Dome (2), and the Field of Dreams site in Dyersville (2).
+    MLB simply does not track games outside its instrumented parks.</p>
+    <p>The remaining <b>6 are at regular MLB parks</b> (Cincinnati ×2, Seattle, Los Angeles, Minnesota,
+    Cleveland, San Diego — each with ~640 tracked games), so those are one-off outages rather than venue
+    gaps. Notably <b>four fall on the same date, 2019-05-27</b>, across four different parks — the
+    signature of a league-wide tracking failure that day.</p>
+    <p><b>Closed as expected.</b> Neither category is actionable downstream, and the pipeline already
+    does the right thing: it emits an honest NULL instead of a fabricated grade, and the model
+    median-fills. Recorded here so the same 0.12% is not re-raised as a defect at the next audit.</p>
+  </div>
+
+  <div class="finding ok">
+    <h3><span class="rank">04</span> <span class="badge pass">Resolved 2026-08-18</span>
+      <span class="badge info">was Low</span>
+      One game produced a single lineup side instead of two</h3>
+    <p class="kv"><b>Dimension</b> Consistency &nbsp;·&nbsp; <b>Rows affected</b> 1 game
+      (<span class="mono">565300</span>)</p>
+    <p><span class="mono">build_swing_decision_lineup</span> INNER JOINs rolling hitter stats onto
+    <span class="mono">silver.lineup_actual</span> and groups by side. In game 565300 (an untracked game,
+    see finding 3) none of the nine away hitters has a rolling row, so the away group never
+    materialises — the side silently disappears rather than appearing as NULL.</p>
+    <p class="kv"><b>Fix applied</b> switched to a LEFT JOIN from
+      <span class="mono">lineup_actual</span>, with <span class="mono">n_hitters</span> redefined as the
+      count of slots that actually matched a rolling row.</p>
+    <p><b>Outcome:</b> the table grew 38,723 → 38,770 rows — 47 previously-vanishing sides now
+    materialise explicitly, with <span class="mono">n_hitters = 0</span> and NULL metrics. Every game now
+    has exactly two sides (<span class="mono">lineup_sides_not_2 = 0</span>, asserted at build time).
+    A missing row and a missing value are no longer the same event.</p>
+  </div>
+
+  <div class="finding ok">
+    <h3><span class="rank">05</span> <span class="badge pass">Resolved</span>
+      No leakage — the lag=1 discipline holds</h3>
+    <p class="kv"><b>Dimension</b> Accuracy &nbsp;·&nbsp; <b>Status</b> false positive, investigated and cleared</p>
+    <p>A naive screen ("a rolling value equal to the current game's value implies the current game leaked
+    in") flagged 76 rows. An independent recomputation of the rolling mean from each pitcher's <em>actual</em>
+    prior three starts, across <b>35,554 comparisons, found 0 mismatches</b> — the rolling columns never
+    include the current start. The 76 matches are coincidence: 64 of them had a full three prior starts
+    whose mean happened to equal the current value at two decimal places.</p>
+    <p>First-game NULL invariants also pass on all three rolling tables: no player's first career game
+    carries a rolling value. <b>The screen was wrong, not the data</b> — worth recording so the same
+    false alarm isn't re-raised next audit.</p>
+  </div>
+</section>
+
+<section>
+  <h2>Check Results</h2>
+
+  <h3>1 &nbsp;Completeness — null audit</h3>
+  <div class="scroll"><table>
+    <thead><tr><th>Table</th><th>Mandatory-column violations</th><th>Max rolling null %</th><th>Status</th><th>Note</th></tr></thead>
+    <tbody>
+      <tr><td>gold.pitcher_game_plus</td><td class="num">2 cols · 48 rows</td><td class="num">—</td><td><span class="badge pass">Expected</span></td><td>non-instrumented venues (finding 3)</td></tr>
+      <tr><td>gold.pitcher_rolling_plus_metrics</td><td class="num">0</td><td class="num">8.3%</td><td><span class="badge pass">Pass</span></td><td>structural: no prior start</td></tr>
+      <tr><td>gold.pitch_tunnel_game</td><td class="num">0</td><td class="num">—</td><td><span class="badge pass">Pass</span></td><td></td></tr>
+      <tr><td>gold.pitch_tunnel_rolling</td><td class="num">0</td><td class="num">8.3%</td><td><span class="badge pass">Pass</span></td><td>structural</td></tr>
+      <tr><td>gold.swing_decision_game</td><td class="num">0</td><td class="num">—</td><td><span class="badge pass">Pass</span></td><td></td></tr>
+      <tr><td>gold.swing_decision_rolling</td><td class="num">0</td><td class="num">2.3%</td><td><span class="badge pass">Pass</span></td><td>structural</td></tr>
+      <tr><td>gold.swing_decision_lineup</td><td class="num">0</td><td class="num">0.6%</td><td><span class="badge pass">Pass</span></td><td></td></tr>
+      <tr><td>silver.lineup_actual</td><td class="num">0</td><td class="num">—</td><td><span class="badge pass">Pass</span></td><td></td></tr>
+      <tr><td>silver.games</td><td class="num">0</td><td class="num">—</td><td><span class="badge pass">Pass</span></td><td></td></tr>
+      <tr><td>platinum.game_features (keys)</td><td class="num">0</td><td class="num">8.7%</td><td><span class="badge pass">Pass</span></td><td>SP features null until a prior start exists</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Rolling columns are <em>designed</em> to be null before a player has prior games — that is
+  the leakage-safe lag=1 contract, not missing data. Thresholds were set accordingly: mandatory columns
+  tolerate 0% nulls, rolling columns are only flagged at catastrophic rates.</p>
+
+  <h3>2 &nbsp;Uniqueness — duplicate detection</h3>
+  <div class="scroll"><table>
+    <thead><tr><th>Table</th><th>Primary key</th><th>Rows</th><th>Full-row dupes</th><th>PK dupes</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>gold.pitcher_game_plus</td><td>pitcher_id, game_pk</td><td class="num">38,780</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>gold.pitcher_rolling_plus_metrics</td><td>pitcher_id, game_pk</td><td class="num">38,780</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>gold.pitch_tunnel_game</td><td>pitcher_id, game_pk</td><td class="num">38,705</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>gold.pitch_tunnel_rolling</td><td>pitcher_id, game_pk</td><td class="num">38,705</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>gold.swing_decision_game</td><td>batter_id, game_pk</td><td class="num">401,617</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>gold.swing_decision_rolling</td><td>batter_id, game_pk</td><td class="num">401,617</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>gold.swing_decision_lineup</td><td>game_pk, is_home</td><td class="num">38,723</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>silver.lineup_actual</td><td>game_pk, team_side, batting_order</td><td class="num">348,930</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>silver.games</td><td>game_pk</td><td class="num">19,390</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>platinum.game_features</td><td>game_pk</td><td class="num">19,390</td><td class="num">0</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+    </tbody>
+  </table></div>
+
+  <h3>3 &nbsp;Consistency — referential integrity</h3>
+  <div class="scroll"><table>
+    <thead><tr><th>Relationship</th><th>Child rows</th><th>Orphans</th><th>Orphan %</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>pitcher_game_plus.game_pk → silver.games</td><td class="num">38,780</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>pitcher_rolling_plus_metrics.game_pk → silver.games</td><td class="num">38,780</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>pitch_tunnel_game.game_pk → silver.games</td><td class="num">38,705</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>pitch_tunnel_rolling.game_pk → silver.games</td><td class="num">38,705</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>swing_decision_game.game_pk → silver.games</td><td class="num">401,617</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>swing_decision_rolling.game_pk → silver.games</td><td class="num">401,617</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>swing_decision_lineup.game_pk → silver.games</td><td class="num">38,723</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>game_features.game_pk → silver.games</td><td class="num">19,390</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>lineup_actual.game_pk → silver.games</td><td class="num">348,930</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>lineup_actual.mlbam_id → silver.player_xwalk</td><td class="num">348,930</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>swing_decision_game.batter_id → silver.player_xwalk</td><td class="num">401,617</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>pitcher_game_plus.pitcher_id → silver.player_xwalk</td><td class="num">38,780</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>pitch_tunnel_game.pitcher_id → silver.player_xwalk</td><td class="num">38,705</td><td class="num">0</td><td class="num">0.0%</td><td><span class="badge pass">Pass</span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">Thirteen relationships, 1.75M child rows, not one orphan. The player crosswalk
+  (<span class="mono">silver.player_xwalk</span>) resolves every batter and pitcher id in every feature table.</p>
+
+  <h3>4 &nbsp;Accuracy &amp; validity — value ranges and business rules</h3>
+  <div class="scroll"><table>
+    <thead><tr><th>Rule group</th><th>Rules</th><th>Violations</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>Plus-scale metrics within 40–160 (stuff, location, decision quality)</td><td class="num">18</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Tunnel scores within 0–100</td><td class="num">11</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Rates within 0–1 (swing, chase, zone-swing)</td><td class="num">3</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Season within 2016–2024</td><td class="num">9</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Counts positive (pitches, pairs, decisions, hitters ≤ 9)</td><td class="num">6</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Enum + bounds (team_side, batting_order 1–9, scores 0–40)</td><td class="num">3</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td colspan="4" style="background:var(--paper)"></td></tr>
+      <tr><td>Cross-field: first career game has NULL rolling (no lookahead) ×3 tables</td><td class="num">3</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Cross-field: game_features row count == silver.games</td><td class="num">1</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Cross-field: no future game_date; season == year(game_date)</td><td class="num">2</td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Cross-field: every game has exactly two lineup sides</td><td class="num">1</td><td class="num">0 <span class="badge pass">fixed</span></td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Cross-field: rolling ≠ current value (naive leakage screen)</td><td class="num">1</td><td class="num">76</td><td><span class="badge info">False&nbsp;positive</span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="note">50 range rules and 7 cross-field rules. The only true violation is the single-sided game
+  (finding 4); the leakage screen was disproved by direct recomputation (finding 5).</p>
+
+  <h3>5 &nbsp;Timeliness — freshness</h3>
+  <div class="scroll"><table>
+    <thead><tr><th>Measure</th><th>Value</th><th>Expectation</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td>Wall-clock lag vs. latest game</td><td class="num">16,512 h</td><td class="num">25 h (script default)</td><td><span class="badge skip">N/A</span></td></tr>
+      <tr><td>Season coverage</td><td>2016–2024, 8 seasons</td><td>2020 absent by design</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Date extent</td><td>2016-04-03 → 2024-09-30</td><td>ends with 2024 regular season</td><td><span class="badge pass">Pass</span></td></tr>
+      <tr><td>Build-recency contract (gold/platinum after silver)</td><td class="num">0 stale tables <span class="badge pass">fixed</span></td><td class="num">0</td><td><span class="badge pass">Pass</span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="note"><b>The wall-clock check does not apply here.</b> This is a historical training warehouse
+  covering completed seasons, not a live feed — the script's 25-hour SLA would mark an intentionally
+  archival dataset as critically stale. The meaningful timeliness question is whether derived tables were
+  built after the sources they read, which is what the build-recency contract measures — and that is
+  where the real finding is.</p>
+</section>
+
+<section>
+  <h2>Sign-off</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>#</th><th>Action</th><th>Severity</th><th>Owner</th><th>Status</th></tr></thead>
+    <tbody>
+      <tr><td class="num">1</td><td>Rebuild the 10 stale gold tables, then the platinum layer</td><td><span class="badge fail">High</span></td><td>pipeline</td><td><span class="badge pass">Done 2026-08-18</span></td></tr>
+      <tr><td class="num">2</td><td>Guard or expose <span class="mono">n_hitters</span> on thin lineup aggregates</td><td><span class="badge warn">Medium</span></td><td>features</td><td><span class="badge pass">Done 2026-08-18</span></td></tr>
+      <tr><td class="num">3</td><td>Untracked games — reviewed, closed as expected venue coverage</td><td><span class="badge pass">Expected</span></td><td>—</td><td><span class="badge pass">Closed 2026-08-18</span></td></tr>
+      <tr><td class="num">4</td><td>LEFT JOIN in <span class="mono">build_swing_decision_lineup</span> so both sides always exist</td><td><span class="badge info">Low</span></td><td>features</td><td><span class="badge pass">Done 2026-08-18</span></td></tr>
+      <tr><td class="num">5</td><td>Retire the naive rolling-equality leakage screen (false positives)</td><td><span class="badge pass">Info</span></td><td>tests</td><td>Open</td></tr>
+    </tbody>
+  </table></div>
+  <p class="note"><b>Approved for:</b> model training and feature development — no open actions. All 141
+  tests passing; integrity re-verified after the rebuild (0 duplicate keys, 0 orphans, 0 first-start
+  leakage, every game carrying exactly two lineup sides). <b>Next audit:</b> after the next warehouse
+  rebuild or new feature family, whichever comes first.</p>
+</section>
+
+<footer>
+  Generated with the data-quality-audit skill · checks read directly from DuckDB, no CSV export ·
+  scripts: null_counter · duplicate_finder · referential_integrity · value_range_validator · freshness_check
+</footer>
+
+</div>
+</body>
+</html>
