@@ -1,0 +1,282 @@
+# `src.player_features`
+
+## Purpose
+
+Player and bullpen form entering each game — the per-player gold facts.
+
+``gold.batter_game_stats``   one row per (hitter, game): season-to-date, last 15/30 games,
+                             career and platoon (vs LHP / vs RHP) rates, plus
+                             empirical-Bayes shrunk wOBA/xwOBA.
+``gold.pitcher_game_stats``  one row per (starting pitcher, game started): box-score
+                             rates on real innings plus Statcast contact quality.
+``gold.bullpen_game_stats``  one row per (team, game): the relief corps' rolling quality.
+
+**Leakage discipline.** Every rolling or cumulative column uses a window frame ending at
+``1 PRECEDING``, so a game never contributes to its own features — the player-grain
+analog of the team features' lag of one game.
+
+**Small samples.** Raw rates are NULL until a player has prior games (an honest "no
+data"). The ``*_eb`` columns are what the model consumes: season-to-date is shrunk toward
+the player's own career rate, which is itself shrunk toward that season's FanGraphs
+league wOBA. A veteran's season opener therefore falls back to his career level and a
+rookie's to league average, and ``*_eb`` is always populated. FIP/xFIP use the
+season-correct FIP constant. The paired ``*_pa`` sample sizes let the model discount thin
+splits.
+
+CLI
+---
+    python -m src.player_features                   # build all three tables
+    python -m src.player_features --table batter    # just one
+    python -m src.player_features --check           # data-quality report, no writes
+
+## Constants
+
+### `logger`
+
+```python
+logger = get_logger(__name__)
+```
+
+### `SOURCES`
+
+```python
+SOURCES: Final[tuple[str, ...]] = ('src/player_features.py', 'src/sql_helpers.py', 'src/functions.py')
+```
+
+### `BUILDER_COMMAND`
+
+```python
+BUILDER_COMMAND: Final[str] = 'python -m src.player_features'
+```
+
+### `TableChoice`
+
+```python
+TableChoice = Literal['batter', 'pitcher', 'bullpen']
+```
+
+### `LEAGUE_SEASON_CONSTANTS`
+
+```python
+LEAGUE_SEASON_CONSTANTS: Final[dict[int, LeagueSeasonConstants]] = {season: LeagueSeasonConstants(league_woba=league_woba, fip_constant=fip_constant) for season, (league_woba, fip_constant) in {2015: (0.313, 3.134), 2016: (0.318, 3.147), 2017: (0.321, 3.158), 2018: (0.315, 3.16), 2019: (0.32, 3.214), 2020: (0.32, 3.191), 2021: (0.314, 3.17), 2022: (0.31, 3.112), 2023: (0.318, 3.255), 2024: (0.31, 3.166), 2025: (0.313, 3.135), 2026: (0.317, 3.105)}.items()}
+```
+
+Season constants; extend when new seasons are ingested.
+
+### `PRIORS`
+
+```python
+PRIORS: Final[ShrinkagePriors] = ShrinkagePriors()
+```
+
+### `BATTER_ZERO_CHECKS`
+
+```python
+BATTER_ZERO_CHECKS: Final[tuple[str, ...]] = ('duplicate_grain_rows', 'null_woba_eb', 'first_game_with_season_rate', 'woba_eb_out_of_range')
+```
+
+### `PITCHER_ZERO_CHECKS`
+
+```python
+PITCHER_ZERO_CHECKS: Final[tuple[str, ...]] = ('duplicate_grain_rows', 'null_xwoba_allowed_eb', 'first_start_with_season_fip', 'xwoba_allowed_eb_out_of_range')
+```
+
+### `BULLPEN_ZERO_CHECKS`
+
+```python
+BULLPEN_ZERO_CHECKS: Final[tuple[str, ...]] = ('duplicate_grain_rows', 'first_game_with_season_fip', 'negative_bullpen_innings', 'bullpen_fip_out_of_range')
+```
+
+## Classes
+
+### `LeagueSeasonConstants`
+
+FanGraphs "guts" constants for one season.
+
+*Bases:* `BaseModel`
+
+**Fields:**
+
+- `league_woba: float` — League wOBA — the shrinkage target for hitters and for xwOBA allowed.
+- `fip_constant: float` — Additive constant that puts FIP on the ERA scale.
+
+### `ShrinkagePriors`
+
+Priors and stabilization points for the empirical-Bayes rates.
+
+A stabilization point is the sample size at which an estimate sits halfway between
+the prior and the observed rate. League rates are fixed constants rather than
+computed from the data, so the priors carry no information about the games they shrink.
+
+*Bases:* `BaseModel`
+
+**Fields:**
+
+- `fallback_league_woba: float = 0.317` — League wOBA for seasons missing from :data:`LEAGUE_SEASON_CONSTANTS`.
+- `fallback_fip_constant: float = 3.15`
+- `league_strikeout_rate: float = 0.22`
+- `league_walk_rate: float = 0.08`
+- `league_home_runs_per_fly_ball: float = 0.103`
+- `woba_stabilization_pa: int = 200`
+- `xwoba_stabilization_pa: int = 150`
+- `platoon_stabilization_pa: int = 100`
+- `career_stabilization_pa: int = 200`
+- `strikeout_rate_stabilization_bf: int = 70`
+- `walk_rate_stabilization_bf: int = 170`
+- `minimum_bullpen_innings: int = 10` — Rolling relief innings needed before a bullpen rate is published (else NULL).
+
+### `BatterQualityReport`
+
+Leakage and sanity checks on ``gold.batter_game_stats``.
+
+*Bases:* `BaseModel`
+
+**Fields:**
+
+- `rows: int`
+- `players: int`
+- `duplicate_grain_rows: int`
+- `null_woba_eb: int`
+- `first_game_with_season_rate: int` — A player's first game must have a NULL season-to-date rate (no prior data).
+- `woba_eb_out_of_range: int`
+
+### `PitcherQualityReport`
+
+Leakage and sanity checks on ``gold.pitcher_game_stats``.
+
+*Bases:* `BaseModel`
+
+**Fields:**
+
+- `rows: int`
+- `pitchers: int`
+- `duplicate_grain_rows: int`
+- `null_xwoba_allowed_eb: int`
+- `first_start_with_season_fip: int`
+- `xwoba_allowed_eb_out_of_range: int`
+
+### `BullpenQualityReport`
+
+Leakage and sanity checks on ``gold.bullpen_game_stats``.
+
+*Bases:* `BaseModel`
+
+**Fields:**
+
+- `rows: int`
+- `teams: int`
+- `duplicate_grain_rows: int`
+- `first_game_with_season_fip: int`
+- `negative_bullpen_innings: int`
+- `bullpen_fip_out_of_range: int` — Counts only subtraction-bug outliers; small 10–20 IP samples legitimately swing.
+
+## Functions
+
+### `league_constants_cte`
+
+```python
+def league_constants_cte() -> SqlText
+```
+
+A ``lg(season, lg_woba, cfip)`` VALUES CTE built from :data:`LEAGUE_SEASON_CONSTANTS`.
+
+### `batter_game_stats_sql`
+
+```python
+def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText
+```
+
+SELECT for ``gold.batter_game_stats`` (one row per hitter per game with a PA).
+
+Season-to-date and last-N windows reset each season (so the missing 2020 season and
+prior-year form never leak in); the career window spans seasons because it is the
+shrinkage prior.
+
+### `build_batter_game_stats`
+
+```python
+def build_batter_game_stats(connection: duckdb.DuckDBPyConnection) -> int
+```
+
+Materialise ``gold.batter_game_stats`` and return its row count.
+
+### `pitcher_game_stats_sql`
+
+```python
+def pitcher_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText
+```
+
+SELECT for ``gold.pitcher_game_stats`` (one row per starter per game started).
+
+Innings-based rates (FIP, xFIP, HR/9, WHIP, K%, BB%) come from the box-score starter
+line — real innings, no approximation; Statcast supplies contact quality and the
+platoon split. Windows are per start: season-to-date and last 10 reset by season,
+career spans seasons.
+
+### `build_pitcher_game_stats`
+
+```python
+def build_pitcher_game_stats(connection: duckdb.DuckDBPyConnection) -> int
+```
+
+Materialise ``gold.pitcher_game_stats`` and return its row count.
+
+### `bullpen_game_stats_sql`
+
+```python
+def bullpen_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText
+```
+
+SELECT for ``gold.bullpen_game_stats`` — a team's rolling relief-corps quality.
+
+Rates are NULL until the rolling relief sample reaches the minimum innings: below
+that, a couple of home runs swing FIP wildly, and the model median-fills a NULL the
+same way it treats early-season team features.
+
+### `build_bullpen_game_stats`
+
+```python
+def build_bullpen_game_stats(connection: duckdb.DuckDBPyConnection) -> int
+```
+
+Materialise ``gold.bullpen_game_stats`` and return its row count.
+
+### `batter_quality_report`
+
+```python
+def batter_quality_report(connection: duckdb.DuckDBPyConnection) -> BatterQualityReport
+```
+
+Compute :class:`BatterQualityReport` (read-only).
+
+### `pitcher_quality_report`
+
+```python
+def pitcher_quality_report(connection: duckdb.DuckDBPyConnection) -> PitcherQualityReport
+```
+
+Compute :class:`PitcherQualityReport` (read-only).
+
+### `bullpen_quality_report`
+
+```python
+def bullpen_quality_report(connection: duckdb.DuckDBPyConnection) -> BullpenQualityReport
+```
+
+Compute :class:`BullpenQualityReport` (read-only).
+
+### `build`
+
+```python
+def build(tables: tuple[TableChoice, ...] = ('batter', 'pitcher', 'bullpen')) -> None
+```
+
+Build the requested tables and enforce their data-quality gates.
+
+### `main`
+
+```python
+def main(argv: list[str] | None = None) -> int
+```
+
+Command-line entry point.

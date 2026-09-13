@@ -268,6 +268,44 @@ Every documented table's existence, binding, grain and game keys are checked by
   `StatcastDownloadError`, `DownloadError`, `ValidationFailedError`, `SettingsError`.
 - **Style.** `ruff check` (E, W, F, I, N, D/google, UP, B, SIM, C90 ≤ 10, RUF) and
   `ruff format` at 100 columns, notebooks included.
+- **Per-file documentation.** Every `.py` module under `src/` (including
+  `src/retrosheet/`) and every `.ipynb` notebook under `src/notebooks/` has a matching
+  reference doc in `docs/markdown/file documentation/`. See "Per-file documentation"
+  below for the naming and content rules.
+
+### Per-file documentation
+
+Every Python module and Jupyter notebook in the project needs a matching reference
+doc in `docs/markdown/file documentation/`, generated directly from the file's own
+docstrings/signatures (or, for a notebook, its markdown and code cells) — never
+hand-written from memory, so it can't drift from what the code actually does. This
+applies going forward: a new `.py` file or notebook is not complete until its doc
+exists alongside it.
+
+**Naming.** `{name}_documentation.md`, where `{name}` is the file's stem, prefixed
+with its immediate parent folder under `src/` when it's not directly in `src/` (so
+names never collide across subfolders):
+- `src/pitch_plus.py` -> `pitch_plus_documentation.md`
+- `src/retrosheet/config.py` -> `retrosheet_config_documentation.md`
+- `src/notebooks/BaseballModel.ipynb` -> `notebooks_BaseballModel_documentation.md`
+
+**Content, in this order — sections with nothing to show are omitted:**
+1. Title — the file's dotted module path (or notebook path).
+2. `## Purpose` — the module docstring verbatim (or, for a notebook, its opening
+   markdown cell(s)).
+3. `## Constants` — public (non-`_`-prefixed) top-level constants/type aliases, in
+   source order, each with its value and its docstring if one follows it.
+4. `## Classes` — public classes in source order: docstring, fields (for
+   Pydantic models/NamedTuples), then each public method's signature and docstring.
+5. `## Functions` — public top-level functions in source order: signature and
+   docstring.
+6. For a notebook: its cells in order instead of 3–5 — each markdown cell's text,
+   each code cell as a fenced code block.
+7. `## Unclear / Needs Follow-up` — only when something in the file isn't explained
+   by its own code, comments and docstrings (an unsourced magic number, a name that
+   doesn't match what the code does, an undocumented inconsistency with a sibling
+   file). Most files should have nothing here; it is not a checklist to fill in for
+   every file.
 
 ---
 
