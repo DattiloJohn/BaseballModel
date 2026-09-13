@@ -1,5 +1,5 @@
 # Tool configuration only — the project is run from the repository root with the
-# framework Python 3.12 interpreter (see docs/markdown/ARCHITECTURE.md "Common commands").
+# framework Python 3.12 interpreter (see docs/markdown/README.md "Common commands").
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

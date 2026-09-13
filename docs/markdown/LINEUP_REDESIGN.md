@@ -6,7 +6,7 @@
 > Phase 4 is realised as the two model notebooks: `src/notebooks/BaseballModel.ipynb` (the `v1`
 > team-level feature set) and `src/notebooks/BaseballModelV2.ipynb` (`v2`, which adds the lineup block);
 > see `src/feature_sets.py`. Phases 5 (live lineup prediction) and 6 (cleanup of dominated
-> team features) are **not started**. `docs/markdown/ARCHITECTURE.md` describes the system as built;
+> team features) are **not started**. `docs/markdown/README.md` describes the system as built;
 > this document is the original plan and is kept for its rationale.
 
 A plan to move from **team-aggregate** features to **expected-starting-lineup**
@@ -349,7 +349,7 @@ Edge cases to handle explicitly in `silver.lineup_expected`:
 |---|---|---|---|
 | **MLB Stats API** | ✅ | Schedule, boxscores, **official + probable lineups (live feed)**, transactions/IL | **Primary.** Add the lineup, probables, transaction endpoints — this is where live lineups come from. |
 | **Baseball Savant (Statcast)** | ✅ | Per-pitch, per-player xwOBA/Barrel/HardHit/CSW, `stand`/`p_throws` for platoon | **Primary.** Already player-level via `batter`/`pitcher` MLBAM ids. Your best hitter/pitcher-quality source. |
-| **Retrosheet** | ✅ (bronze, unused) | **Historical actual lineups 2016–2024** (`retro_lineups`), plus events for validation | **Primary for history.** This is the #1 currently-wasted asset (`docs/markdown/ARCHITECTURE.md` "Known gaps" #1). Turning `retro_lineups` into features is exactly this project. |
+| **Retrosheet** | ✅ (bronze, unused) | **Historical actual lineups 2016–2024** (`retro_lineups`), plus events for validation | **Primary for history.** This is the #1 currently-wasted asset (`docs/markdown/README.md` "Known gaps" #1). Turning `retro_lineups` into features is exactly this project. |
 | **Chadwick register** | ❌ add | The player-ID crosswalk (§0) | **Required.** Cheap, static, weekly refresh. |
 | **FanGraphs** | ❌ optional | wRC+, WAR, SIERA, projections (Steamer/ZiPS depth charts = a *projected-lineup* + true-talent source) | **High value, add after v1.** wRC+ and projections are hard to compute yourself well; Steamer depth charts also solve lineup prediction. Note ToS on scraping. |
 | **Baseball Reference / Lahman** | ❌ optional | Biographical, historical career lines, handedness | Lahman is a fine offline source for `bats`/`throws`/age if you'd rather not lean on Chadwick alone. Low priority. |
@@ -476,7 +476,7 @@ markets; backtesting uses actual lineups.
 
 **Phase 6 — Cleanup.** Once the lineup model wins, retire dead code and any
 team-level features it dominates (permutation-importance ~0), exactly as the
-`park_factor` removal was done. Update `docs/markdown/ARCHITECTURE.md` (resolve "Known gap #1").
+`park_factor` removal was done. Update `docs/markdown/README.md` (resolve "Known gap #1").
 
 ---
 
@@ -522,7 +522,7 @@ most promising new feature.
 - **Extend the test suite** (leakage at player grain is the priority) and wire the
   §8 dq checks into the pipeline as hard-stops.
 - **Remove obsolete code/tables** only after the bake-off proves the replacement,
-  and record it in `docs/markdown/ARCHITECTURE.md` — the repo's established change ritual.
+  and record it in `docs/markdown/README.md` — the repo's established change ritual.
 
 ---
 
