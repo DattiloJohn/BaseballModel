@@ -10,8 +10,8 @@ into bronze once; everything downstream is derived inside the database. The mode
 notebooks build the feature frame in-process from the warehouse (~3 s, identical to the
 stored `platinum.game_features`).
 
-This document describes the code as it is. `LINEUP_REDESIGN.md` is the original plan for
-the lineup features and is kept for its rationale.
+This document describes the code as it is. `docs/markdown/LINEUP_REDESIGN.md` is the
+original plan for the lineup features and is kept for its rationale.
 
 ---
 
@@ -103,12 +103,11 @@ raise `DataQualityError` on failure.
 | `src/notebooks/BaseballModel.ipynb` | Model notebook for the **v1** feature set: model search on a 60/40 time split, calibration, walk-forward, feature importance, 2024 out-of-sample predictions and the value-bet backtest. Thin: all logic lives in `src/`. |
 | `src/notebooks/BaseballModelV2.ipynb` | The same notebook for the **v2** feature set (adds the lineup block) with a wider edge grid. |
 | `src/notebooks/TuneWindows.ipynb` | Window-length sweep (`src.tune_windows`) with plots. |
-| `src/notebooks/PitchTunnelViz.ipynb` | Six interactive Plotly views validating the tunneling metric; exports `pitch_tunnel_viz.html`. |
+| `src/notebooks/PitchTunnelViz.ipynb` | Six interactive Plotly views validating the tunneling metric; exports `docs/html/pitch_tunnel_viz.html`. |
 | `pyproject.toml` | Tool configuration only: pytest, mypy (strict + pydantic plugin), ruff. |
 | `requirements.txt` | All pinned dependencies (runtime + tests/type-checking/linting), pinned to the verified environment. |
-| `LINEUP_REDESIGN.md` | The lineup redesign plan (status banner at the top). |
-| `docs/markdown/` | Historical data-quality scorecard (markdown). |
-| `docs/html/` | Historical data-quality audit report (HTML). |
+| `docs/markdown/` | This file, `LINEUP_REDESIGN.md` (status banner at the top) and the historical DQ scorecard. |
+| `docs/html/` | The exported tunneling viz and the historical DQ audit report. |
 
 ### Foundations
 

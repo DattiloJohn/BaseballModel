@@ -13,7 +13,7 @@ meta      Build provenance, run history, ingest log and data-quality results.
 
 This module builds the tables it owns (``silver.games`` … ``platinum.game_features``
 and the serving views). Other tables are built by their own modules; the full build
-order is documented in ARCHITECTURE.md and reported by ``--check``.
+order is documented in docs/markdown/ARCHITECTURE.md and reported by ``--check``.
 
 CLI
 ---
