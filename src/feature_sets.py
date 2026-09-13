@@ -3,11 +3,11 @@
 ``game_features`` carries every engineered column; the models use a curated subset.
 Two sets are maintained:
 
-``v1`` (``BaseballModel.ipynb``)
+``v1`` (``src/notebooks/BaseballModel.ipynb``)
     Team rolling differences (minus the redundant or noisy ones), schedule/rest,
     bullpen usage, starter Statcast, the starter-vs-lineup matchup, Pythagenpat, starter
     Stuff+/Location+ and tunneling, and the full lineup Swing Decision+ block.
-``v2`` (``BaseballModelV2.ipynb``)
+``v2`` (``src/notebooks/BaseballModelV2.ipynb``)
     ``v1`` without the starter-rest feature and the season/10-game Swing Decision+
     columns, plus every numeric column of ``platinum.lineup_features``.
 

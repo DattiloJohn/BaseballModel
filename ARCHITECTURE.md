@@ -96,14 +96,14 @@ raise `DataQualityError` on failure.
 
 ## 2. Modules
 
-### Top level
+### Top level and notebooks
 
 | File | Purpose |
 |---|---|
-| `BaseballModel.ipynb` | Model notebook for the **v1** feature set: model search on a 60/40 time split, calibration, walk-forward, feature importance, 2024 out-of-sample predictions and the value-bet backtest. Thin: all logic lives in `src/`. |
-| `BaseballModelV2.ipynb` | The same notebook for the **v2** feature set (adds the lineup block) with a wider edge grid. |
-| `TuneWindows.ipynb` | Window-length sweep (`src.tune_windows`) with plots. |
-| `PitchTunnelViz.ipynb` | Six interactive Plotly views validating the tunneling metric; exports `pitch_tunnel_viz.html`. |
+| `src/notebooks/BaseballModel.ipynb` | Model notebook for the **v1** feature set: model search on a 60/40 time split, calibration, walk-forward, feature importance, 2024 out-of-sample predictions and the value-bet backtest. Thin: all logic lives in `src/`. |
+| `src/notebooks/BaseballModelV2.ipynb` | The same notebook for the **v2** feature set (adds the lineup block) with a wider edge grid. |
+| `src/notebooks/TuneWindows.ipynb` | Window-length sweep (`src.tune_windows`) with plots. |
+| `src/notebooks/PitchTunnelViz.ipynb` | Six interactive Plotly views validating the tunneling metric; exports `pitch_tunnel_viz.html`. |
 | `pyproject.toml` | Tool configuration only: pytest, mypy (strict + pydantic plugin), ruff. |
 | `requirements.txt` | All pinned dependencies (runtime + tests/type-checking/linting), pinned to the verified environment. |
 | `LINEUP_REDESIGN.md` | The lineup redesign plan (status banner at the top). |
