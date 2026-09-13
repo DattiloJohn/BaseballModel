@@ -105,7 +105,7 @@ raise `DataQualityError` on failure.
 | `TuneWindows.ipynb` | Window-length sweep (`src.tune_windows`) with plots. |
 | `PitchTunnelViz.ipynb` | Six interactive Plotly views validating the tunneling metric; exports `pitch_tunnel_viz.html`. |
 | `pyproject.toml` | Tool configuration only: pytest, mypy (strict + pydantic plugin), ruff. |
-| `requirements.txt` / `requirements-dev.txt` | Runtime packages / tests, type checking and linting, pinned to the verified environment. |
+| `requirements.txt` | All pinned dependencies (runtime + tests/type-checking/linting), pinned to the verified environment. |
 | `LINEUP_REDESIGN.md` | The lineup redesign plan (status banner at the top). |
 | `docs/reports/` | Historical data-quality scorecard and audit report. |
 

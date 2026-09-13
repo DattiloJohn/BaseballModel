@@ -1,5 +1,8 @@
-# Runtime dependencies, pinned to the environment the model was verified against
-# (framework Python 3.12). Install with: python3 -m pip install -r requirements.txt
+# Project dependencies (runtime + development), pinned to the environment the model
+# was verified against (framework Python 3.12).
+# Install with: python3 -m pip install -r requirements.txt
+
+# --- Runtime ---
 catboost==1.2.10
 certifi==2025.4.26
 duckdb==1.5.4
@@ -15,3 +18,11 @@ requests==2.32.3
 scikit-learn==1.6.1
 scipy==1.15.3
 xgboost==3.1.2
+
+# --- Development: tests, static type checking, linting/formatting ---
+mypy==2.3.1
+nbformat==5.10.4
+pandas-stubs==2.2.3.250527
+pytest==9.1.1
+ruff==0.16.7
+types-requests==2.33.0.20260906
