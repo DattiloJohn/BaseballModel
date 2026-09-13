@@ -107,7 +107,8 @@ raise `DataQualityError` on failure.
 | `pyproject.toml` | Tool configuration only: pytest, mypy (strict + pydantic plugin), ruff. |
 | `requirements.txt` | All pinned dependencies (runtime + tests/type-checking/linting), pinned to the verified environment. |
 | `LINEUP_REDESIGN.md` | The lineup redesign plan (status banner at the top). |
-| `docs/reports/` | Historical data-quality scorecard and audit report. |
+| `docs/markdown/` | Historical data-quality scorecard (markdown). |
+| `docs/html/` | Historical data-quality audit report (HTML). |
 
 ### Foundations
 
