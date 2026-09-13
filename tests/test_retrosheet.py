@@ -1,224 +1,291 @@
-"""Unit tests for the Retrosheet ETL + crosswalk pipeline.
+"""Unit tests for the Retrosheet game-log ETL, event files and the MLB crosswalk.
 
-All tests run on synthetic in-memory fixtures — no network, no large files — so
-they are fast and deterministic. Run with:
-    python -m unittest tests.test_retrosheet
+Synthetic in-memory fixtures only — no network and no large files.
 """
+
 from __future__ import annotations
 
-import os
-import sys
+import tempfile
 import unittest
 import zipfile
+from pathlib import Path
 
+import duckdb
+import numpy as np
 import pandas as pd
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from src.retrosheet import download, events, match, parse, pipeline, report, validate
+from src.retrosheet.verify_crosswalk import verify
+from src.teams import RETRO_TO_FULLNAME, fullname_to_retro
+from tests.support import create_table
 
-from src.retrosheet import config, parse, validate, match  # noqa: E402
-from src.retrosheet import download as dl  # noqa: E402
+GAMELOG_FIELD_COUNT = 161
 
 
-# --------------------------------------------------------------------------
-# A minimal but structurally-real 161-field game-log row builder.
-# --------------------------------------------------------------------------
-def _gamelog_row(date="20210401", dh="0", away="PIT", home="CHN",
-                 away_score="5", home_score="3", outs="54", park="CHI11") -> list[str]:
-    row = [""] * 161
-    row[0] = date
-    row[1] = dh
-    row[2] = "Thu"
-    row[3] = away
-    row[4] = "NL"
-    row[6] = home
-    row[7] = "NL"
-    row[9] = away_score
-    row[10] = home_score
-    row[11] = outs
-    row[12] = "D"
-    row[16] = park
-    row[17] = "10343"
-    row[18] = "180"
-    row[77], row[78] = "ump001", "Umpire One"     # HP umpire
+def _gamelog_row(
+    date: str = "20210401",
+    doubleheader: str = "0",
+    away: str = "PIT",
+    home: str = "CHN",
+    away_score: str = "5",
+    home_score: str = "3",
+    outs: str = "54",
+) -> list[str]:
+    """A structurally real 161-field game-log row with the fields the parser reads."""
+    row = [""] * GAMELOG_FIELD_COUNT
+    row[0], row[1], row[2] = date, doubleheader, "Thu"
+    row[3], row[4], row[6], row[7] = away, "NL", home, "NL"
+    row[9], row[10], row[11], row[12] = away_score, home_score, outs, "D"
+    row[16], row[17], row[18] = "CHI11", "10343", "180"
+    row[77], row[78] = "ump001", "Umpire One"  # home-plate umpire
     row[93], row[94] = "pitw01", "Winner Pitcher"
-    row[105], row[106], row[107] = "bata01", "Batter A", "7"  # away lineup slot 1
+    row[105], row[106], row[107] = "bata01", "Batter A", "7"  # away lineup, slot 1
     return row
 
 
-def _gamelog_df(rows: list[list[str]]) -> pd.DataFrame:
-    return pd.DataFrame(rows).astype(str)
+def _games(rows: list[list[str]], season: int = 2021) -> pd.DataFrame:
+    return parse.build_games(pd.DataFrame(rows).astype(str), season)
 
 
 class TestTeamMapping(unittest.TestCase):
-    def test_code_to_name_roundtrip(self):
-        self.assertEqual(config.RETRO_TO_FULLNAME["NYA"], "New York Yankees")
-        self.assertEqual(config.fullname_to_retro("New York Yankees"), "NYA")
+    def test_code_to_name_round_trip(self) -> None:
+        self.assertEqual(RETRO_TO_FULLNAME["NYA"], "New York Yankees")
+        self.assertEqual(fullname_to_retro("New York Yankees"), "NYA")
 
-    def test_cleveland_rename_both_map_to_cle(self):
-        self.assertEqual(config.fullname_to_retro("Cleveland Indians"), "CLE")
-        self.assertEqual(config.fullname_to_retro("Cleveland Guardians"), "CLE")
+    def test_cleveland_rename_maps_both_names_to_cle(self) -> None:
+        self.assertEqual(fullname_to_retro("Cleveland Indians"), "CLE")
+        self.assertEqual(fullname_to_retro("Cleveland Guardians"), "CLE")
 
-    def test_unknown_name_returns_none(self):
-        self.assertIsNone(config.fullname_to_retro("Montreal Expos"))
+    def test_unknown_name_returns_none(self) -> None:
+        self.assertIsNone(fullname_to_retro("Montreal Expos"))
 
 
 class TestParsing(unittest.TestCase):
-    def setUp(self):
-        self.raw = _gamelog_df([
-            _gamelog_row(date="20210401", dh="0", away="PIT", home="CHN",
-                         away_score="5", home_score="3"),
-            _gamelog_row(date="20210610", dh="1", away="LAN", home="PIT",
-                         away_score="2", home_score="7"),
-        ])
+    def setUp(self) -> None:
+        self.raw = pd.DataFrame(
+            [
+                _gamelog_row(date="20210401", away="PIT", home="CHN", away_score="5", home_score="3"),
+                _gamelog_row(
+                    date="20210610", doubleheader="1", away="LAN", home="PIT",
+                    away_score="2", home_score="7",
+                ),
+            ]
+        ).astype(str)  # fmt: skip
         self.games = parse.build_games(self.raw, 2021)
 
-    def test_retro_game_id_construction(self):
-        # HOME + YYYYMMDD + doubleheader number
-        self.assertEqual(self.games.loc[0, "retrosheet_game_id"], "CHN202104010")
-        self.assertEqual(self.games.loc[1, "retrosheet_game_id"], "PIT202106101")
+    def test_retrosheet_game_id_is_home_date_doubleheader(self) -> None:
+        self.assertEqual(
+            self.games["retrosheet_game_id"].tolist(), ["CHN202104010", "PIT202106101"]
+        )
 
-    def test_scores_and_winner(self):
-        self.assertEqual(self.games.loc[0, "home_score"], 3)
-        self.assertEqual(self.games.loc[0, "away_score"], 5)
-        self.assertEqual(self.games.loc[0, "winning_team"], "PIT")   # away won 5-3
-        self.assertEqual(self.games.loc[1, "winning_team"], "PIT")   # home won 7-2
+    def test_scores_and_winner(self) -> None:
+        self.assertEqual(self.games["home_score"].tolist(), [3, 7])
+        self.assertEqual(self.games["winning_team"].tolist(), ["PIT", "PIT"])
 
-    def test_innings_from_outs(self):
-        self.assertEqual(self.games.loc[0, "length_outs"], 54)
-        self.assertEqual(self.games.loc[0, "innings_played"], 9.0)
+    def test_innings_from_outs(self) -> None:
+        self.assertEqual(self.games["length_outs"].tolist()[0], 54)
+        self.assertEqual(self.games["innings_played"].tolist()[0], 9.0)
 
-    def test_season_broadcast(self):
-        # Regression: season must be filled on every row, not NaN.
+    def test_season_broadcasts_to_every_row(self) -> None:
         self.assertTrue((self.games["season"] == 2021).all())
 
-    def test_umpires_long_table(self):
-        ump = parse.build_umpires(self.raw, self.games)
-        hp = ump[ump["position"] == "HP"]
-        self.assertEqual(len(hp), 2)
-        self.assertEqual(hp.iloc[0]["umpire_id"], "ump001")
+    def test_umpires_long_table(self) -> None:
+        umpires = parse.build_umpires(self.raw, self.games)
+        home_plate = umpires[umpires["position"] == "HP"]
+        self.assertEqual(len(home_plate), 2)
+        self.assertEqual(home_plate["umpire_id"].tolist()[0], "ump001")
 
-    def test_lineups_extracted(self):
-        line = parse.build_lineups(self.raw, self.games)
-        self.assertTrue((line["batting_order"] == 1).any())
-        self.assertIn("bata01", set(line["player_id"]))
+    def test_lineups_extracted(self) -> None:
+        lineups = parse.build_lineups(self.raw, self.games)
+        self.assertIn("bata01", set(lineups["player_id"]))
+        self.assertTrue((lineups["batting_order"] == 1).all())
 
-    def test_empty_event_tables_have_schema(self):
-        tables = {**{"games": self.games}}
-        for name, cols in parse.EMPTY_TABLE_SCHEMAS.items():
-            df = pd.DataFrame(columns=cols)
-            self.assertEqual(list(df.columns), cols)
-            self.assertEqual(len(df), 0)
+    def test_team_box_uses_the_stat_family_prefix(self) -> None:
+        batting = parse.build_team_box(self.raw, self.games, "bat")
+        self.assertIn("AB", batting.columns)
+        self.assertEqual(set(batting["team_side"]), {"away", "home"})
+
+    def test_event_tables_are_empty_with_schema(self) -> None:
+        tables = parse.EMPTY_TABLE_SCHEMAS
+        self.assertIn("pitcher_id", tables["events"])
 
 
 class TestValidation(unittest.TestCase):
-    def _games(self, rows):
-        return parse.build_games(_gamelog_df(rows), 2021)
-
-    def test_clean_data_passes(self):
-        games = self._games([_gamelog_row(date="20210401", away="PIT", home="CHN"),
-                             _gamelog_row(date="20210402", away="PIT", home="CHN")])
+    def test_clean_data_passes(self) -> None:
+        games = _games([_gamelog_row(date="20210401"), _gamelog_row(date="20210402")])
         result = validate.validate_games(games)
         self.assertTrue(result.passed)
+        self.assertEqual(result.stats.games_by_season, {2021: 2})
+        self.assertEqual(result.stats.incomplete_seasons[2021].expected, 2430)
 
-    def test_duplicate_game_id_fails(self):
-        games = self._games([_gamelog_row(date="20210401", away="PIT", home="CHN"),
-                             _gamelog_row(date="20210401", away="PIT", home="CHN")])
-        result = validate.validate_games(games)
+    def test_duplicate_game_id_fails(self) -> None:
+        result = validate.validate_games(_games([_gamelog_row(), _gamelog_row()]))
         self.assertFalse(result.passed)
-        self.assertTrue(any("duplicate" in e.lower() for e in result.errors))
+        self.assertTrue(any("duplicate" in error.lower() for error in result.errors))
 
-    def test_unknown_team_fails(self):
-        games = self._games([_gamelog_row(date="20210401", away="XXX", home="CHN")])
-        result = validate.validate_games(games)
+    def test_unknown_team_fails(self) -> None:
+        result = validate.validate_games(_games([_gamelog_row(away="XXX")]))
         self.assertFalse(result.passed)
-        self.assertTrue(any("unknown team" in e.lower() for e in result.errors))
+        self.assertEqual(len(result.problem_rows["unknown_teams"]), 1)
+
+    def test_report_lists_errors(self) -> None:
+        result = validate.validate_games(_games([_gamelog_row(away="XXX")]))
+        self.assertIn("unknown team codes", validate.validation_report_markdown(result))
 
 
-class TestMatching(unittest.TestCase):
-    def _mlb(self):
-        # Two MLB games incl. a doubleheader (same date, two gamePks).
-        return pd.DataFrame({
+def _mlb_games() -> pd.DataFrame:
+    """Three MLB games, including a doubleheader, with the keys ``load_mlb_games`` derives."""
+    games = pd.DataFrame(
+        {
             "gamePk": [1001, 1002, 1003],
-            "game_date": ["2021-04-01T17:05:00Z", "2021-08-10T22:05:00Z",
-                          "2021-08-11T01:05:00Z"],
+            "game_date": ["2021-04-01T17:05:00Z", "2021-08-10T22:05:00Z", "2021-08-11T01:05:00Z"],
             "home_name": ["Chicago Cubs", "Los Angeles Angels", "Los Angeles Angels"],
             "away_name": ["Pittsburgh Pirates", "Toronto Blue Jays", "Toronto Blue Jays"],
             "home_score": [3, 6, 0],
             "away_score": [5, 3, 4],
-            "season_x": [2021, 2021, 2021],
-        })
-
-    def test_derive_doubleheader(self):
-        mlb = match.load_mlb_games.__wrapped__ if hasattr(match.load_mlb_games, "__wrapped__") else None
-        df = match._derive_doubleheader(_prep_mlb(self._mlb()))
-        ana = df[df["home_code"] == "ANA"].sort_values("gamePk")
-        self.assertEqual(list(ana["doubleheader"]), [1, 2])
-        cubs = df[df["home_code"] == "CHN"]
-        self.assertEqual(cubs.iloc[0]["doubleheader"], 0)
-
-    def test_exact_match_confidence_100(self):
-        mlb = _prep_mlb(self._mlb())
-        mlb = match._derive_doubleheader(mlb)
-        retro = parse.build_games(_gamelog_df([
-            _gamelog_row(date="20210401", dh="0", away="PIT", home="CHN",
-                         away_score="5", home_score="3"),
-        ]), 2021)
-        cw = match.build_crosswalk(retro, mlb)
-        self.assertEqual(int(cw.iloc[0]["confidence_score"]), 100)
-        self.assertEqual(int(cw.iloc[0]["mlb_gamepk"]), 1001)
-        self.assertEqual(cw.iloc[0]["validation_status"], "matched")
-
-    def test_no_double_assignment(self):
-        # Two retro games must never map to the same gamePk.
-        mlb = match._derive_doubleheader(_prep_mlb(self._mlb()))
-        retro = parse.build_games(_gamelog_df([
-            _gamelog_row(date="20210810", dh="1", away="TOR", home="ANA",
-                         away_score="3", home_score="6"),
-            _gamelog_row(date="20210810", dh="2", away="TOR", home="ANA",
-                         away_score="4", home_score="0"),
-        ]), 2021)
-        cw = match.build_crosswalk(retro, mlb)
-        matched = cw[cw["mlb_gamepk"].notna()]
-        self.assertEqual(matched["mlb_gamepk"].nunique(), len(matched))  # no collision
-
-    def test_out_of_era_is_no_mlb_data(self):
-        mlb = match._derive_doubleheader(_prep_mlb(self._mlb()))
-        retro = parse.build_games(_gamelog_df([
-            _gamelog_row(date="20150401", dh="0", away="PIT", home="CHN"),
-        ]), 2015)
-        cw = match.build_crosswalk(retro, mlb)
-        self.assertEqual(cw.iloc[0]["validation_status"], "no_mlb_data")
+            "season": [2021, 2021, 2021],
+        }
+    )
+    start = pd.to_datetime(games["game_date"], utc=True)
+    games["local_date"] = start.dt.tz_convert("America/New_York").dt.date
+    games["home_code"] = games["home_name"].map(fullname_to_retro)
+    games["away_code"] = games["away_name"].map(fullname_to_retro)
+    for column in ("home_score", "away_score", "season"):
+        games[column] = games[column].astype("Int64")
+    games["winning_code"] = np.where(
+        games["home_score"] > games["away_score"], games["home_code"], games["away_code"]
+    )
+    return match.derive_doubleheader(games)
 
 
-class TestDownloadHelpers(unittest.TestCase):
-    def test_is_valid_zip(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            good = os.path.join(d, "good.zip")
-            with zipfile.ZipFile(good, "w") as zf:
-                zf.writestr("GL2021.TXT", "a,b,c\n")
-            self.assertTrue(dl._is_valid_zip(__import__("pathlib").Path(good)))
-            bad = os.path.join(d, "bad.zip")
-            with open(bad, "wb") as fh:
-                fh.write(b"not a zip")
-            self.assertFalse(dl._is_valid_zip(__import__("pathlib").Path(bad)))
+class TestMatching(unittest.TestCase):
+    def test_doubleheader_numbers_follow_game_pk_order(self) -> None:
+        games = _mlb_games()
+        angels = games[games["home_code"] == "ANA"].sort_values("gamePk")
+        self.assertEqual(angels["doubleheader"].tolist(), [1, 2])
+        self.assertEqual(games[games["home_code"] == "CHN"]["doubleheader"].tolist(), [0])
+
+    def test_exact_match_has_confidence_100(self) -> None:
+        crosswalk = match.build_crosswalk(_games([_gamelog_row()]), _mlb_games())
+        self.assertEqual(crosswalk["confidence_score"].tolist(), [100])
+        self.assertEqual(crosswalk["mlb_gamepk"].tolist(), [1001])
+        self.assertEqual(crosswalk["validation_status"].tolist(), ["matched"])
+
+    def test_no_game_pk_is_assigned_twice(self) -> None:
+        retro = _games(
+            [
+                _gamelog_row(date="20210810", doubleheader="1", away="TOR", home="ANA",
+                             away_score="3", home_score="6"),
+                _gamelog_row(date="20210810", doubleheader="2", away="TOR", home="ANA",
+                             away_score="4", home_score="0"),
+            ]
+        )  # fmt: skip
+        crosswalk = match.build_crosswalk(retro, _mlb_games())
+        matched = crosswalk[crosswalk["mlb_gamepk"].notna()]
+        self.assertEqual(matched["mlb_gamepk"].nunique(), len(matched))
+        self.assertEqual(report.matching_stats(crosswalk).potential_collisions, 0)
+
+    def test_season_without_mlb_games_is_no_mlb_data(self) -> None:
+        crosswalk = match.build_crosswalk(
+            _games([_gamelog_row(date="20150401")], 2015), _mlb_games()
+        )
+        self.assertEqual(crosswalk["validation_status"].tolist(), ["no_mlb_data"])
+
+    def test_classification_tiers(self) -> None:
+        self.assertEqual(match.classify_candidate(True, True, True, same_date=True).confidence, 100)
+        self.assertEqual(match.classify_candidate(False, True, True, same_date=True).confidence, 95)
+        self.assertEqual(
+            match.classify_candidate(False, False, False, same_date=True).confidence, 80
+        )
 
 
-def _prep_mlb(df: pd.DataFrame) -> pd.DataFrame:
-    """Reproduce the key-normalisation part of match.load_mlb_games for a fixture."""
-    import numpy as np
-    ts = pd.to_datetime(df["game_date"], utc=True)
-    df = df.copy()
-    df["local_date"] = ts.dt.tz_convert("America/New_York").dt.date
-    df["home_code"] = df["home_name"].map(config.fullname_to_retro)
-    df["away_code"] = df["away_name"].map(config.fullname_to_retro)
-    df["home_score"] = df["home_score"].astype("Int64")
-    df["away_score"] = df["away_score"].astype("Int64")
-    df["season"] = df["season_x"].astype("Int64")
-    df["winning_code"] = np.where(
-        df["home_score"] > df["away_score"], df["home_code"],
-        np.where(df["away_score"] > df["home_score"], df["away_code"], None))
-    return df
+class TestCrosswalkVerification(unittest.TestCase):
+    def test_matched_pairs_are_round_tripped(self) -> None:
+        connection = duckdb.connect(":memory:")
+        connection.execute("CREATE SCHEMA silver; CREATE SCHEMA bronze")
+        retro = _games([_gamelog_row()])
+        create_table(connection, "bronze.retro_games", retro)
+        crosswalk = match.build_crosswalk(retro, _mlb_games())
+        create_table(connection, "silver.game_crosswalk", crosswalk)
+        silver_games = pd.DataFrame(
+            {
+                "game_pk": [1001], "game_date": ["2021-04-01T17:05:00Z"], "local_date": ["2021-04-01"],
+                "home_team": ["Chicago Cubs"], "away_team": ["Pittsburgh Pirates"],
+                "home_score": [3], "away_score": [5], "season": [2021],
+            }
+        )  # fmt: skip
+        create_table(connection, "silver.games", silver_games)
+        verification = verify(connection)
+        connection.close()
+        self.assertTrue(verification.passed)
+        self.assertEqual((verification.matched, verification.exact_matches), (1, 1))
+
+
+class TestEventFiles(unittest.TestCase):
+    EVENT_FILE = "\n".join(
+        [
+            "id,CHN202104010",
+            "info,temp,61",
+            "info,windspeed,-1",
+            'start,homep001,"Home Pitcher",1,0,1',
+            'start,awayb001,"Away Batter",0,1,7',
+            "play,1,0,awayb001,12,CBFX,S8/G.1-2",
+            'sub,homep002,"Reliever",1,0,1',
+            'sub,awayb002,"Pinch Hitter",0,1,11',
+            "play,2,0,awayb002,00,X,K",
+        ]
+    )
+
+    def setUp(self) -> None:
+        directory = Path(tempfile.mkdtemp())
+        self.path = directory / "2021CHN.EVN"
+        self.path.write_text(self.EVENT_FILE, encoding="latin-1")
+        self.records = events.parse_event_file(self.path, 2021)
+
+    def test_plays_carry_the_pitcher_of_record(self) -> None:
+        plays = self.records["events"]
+        self.assertEqual([play["pitcher_id"] for play in plays], ["homep001", "homep002"])
+        self.assertEqual(plays[0]["event_type"], "S8")
+
+    def test_substitution_types(self) -> None:
+        types = [substitution["sub_type"] for substitution in self.records["substitutions"]]
+        self.assertEqual(types, ["defensive", "offensive"])
+
+    def test_weather_unknown_codes_become_missing(self) -> None:
+        weather = pd.DataFrame(self.records["weather"])
+        events._clean_weather(weather)
+        self.assertEqual(weather["temperature_f"].tolist(), [61])
+        self.assertTrue(weather["wind_speed_mph"].isna().all())
+
+    def test_empty_tables_are_not_loaded(self) -> None:
+        connection = duckdb.connect(":memory:")
+        connection.execute("CREATE SCHEMA bronze")
+        events.load_into(
+            connection, {"events": pd.DataFrame(self.records["events"]), "weather": pd.DataFrame()}
+        )
+        tables = connection.execute(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'bronze'"
+        ).fetchall()
+        connection.close()
+        self.assertEqual(tables, [("retro_events",)])
+
+
+class TestDownloadAndPipelineHelpers(unittest.TestCase):
+    def test_zip_validity(self) -> None:
+        directory = Path(tempfile.mkdtemp())
+        good = directory / "good.zip"
+        with zipfile.ZipFile(good, "w") as archive:
+            archive.writestr("GL2021.TXT", "a,b,c\n")
+        bad = directory / "bad.zip"
+        bad.write_bytes(b"not a zip")
+        self.assertTrue(download.is_valid_zip(good))
+        self.assertFalse(download.is_valid_zip(bad))
+        self.assertFalse(download.is_valid_zip(directory / "missing.zip"))
+
+    def test_season_resolution(self) -> None:
+        self.assertEqual(pipeline.resolve_seasons([2021, 2023]), (2021, 2022, 2023))
+        self.assertEqual(pipeline.resolve_seasons([2024, 2021]), (2024, 2021))
+        self.assertEqual(pipeline.resolve_seasons(None)[0], 2015)
 
 
 if __name__ == "__main__":

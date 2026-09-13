@@ -1,18 +1,17 @@
-"""Fetch MLB Stats API schedule + boxscore rows for one or more seasons.
+"""Fetch MLB Stats API schedule and boxscore rows into ``bronze.mlb_boxscore``.
 
-Reproduces the boxscore half of ``data/MLB2021_2024New.csv`` (the half the
-feature pipeline actually consumes: team batting/pitching lines and both
-starting pitchers). The Statcast half of that CSV is dead weight — the pipeline
-sources Statcast from ``agg_game_team.csv`` and from raw-Statcast DuckDB
-queries — so it is deliberately not rebuilt here; appended rows simply carry
-NaN in those columns.
+For every Final regular-season game in the requested seasons this pulls the team
+batting and pitching lines, the final score and both starting pitchers' lines — the
+box-score facts the feature pipeline consumes. Loading is idempotent: games already in
+the warehouse are skipped.
 
     python -m src.fetch_mlb_games --seasons 2016 2017 2018 2019
-    python -m src.fetch_mlb_games --seasons 2016 --out /tmp/probe.csv --no-append
 
-Only regular-season games with a Final status are kept, matching the original
-notebook's filter.
+API payloads are validated by the Pydantic models below (unknown fields ignored, types
+strict), so a changed or truncated response surfaces as a skipped game with a logged
+reason instead of a silently wrong row.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -20,249 +19,565 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
+from typing import Final, TypeAlias
 
+import duckdb
 import pandas as pd
 import requests
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic.alias_generators import to_camel
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-MLB_CSV = PROJECT_ROOT / "data" / "MLB2021_2024New.csv"
+from src.config import get_logger
+from src.sql_helpers import count_rows, table_exists
+from src.warehouse import connect
+from src.warehouse_meta import TableBuild, record_build, record_ingest
 
-SCHEDULE_URL = "https://statsapi.mlb.com/api/v1/schedule"
-GAME_URL = "https://statsapi.mlb.com/api/v1/game/{pk}/{endpoint}"
+logger = get_logger(__name__)
 
-MAX_RETRIES = 3
-TIMEOUT = 15
+SCHEDULE_URL: Final[str] = "https://statsapi.mlb.com/api/v1/schedule"
+GAME_URL: Final[str] = "https://statsapi.mlb.com/api/v1/game/{game_pk}/{endpoint}"
+MAX_ATTEMPTS: Final[int] = 3
+REQUEST_TIMEOUT_SECONDS: Final[int] = 15
+DEFAULT_WORKERS: Final[int] = 24
+PROGRESS_EVERY_GAMES: Final[int] = 500
 
-_local = threading.local()
+BronzeValue: TypeAlias = str | int | None
+"""A raw box-score value as received from the API (text, integer or missing)."""
+BoxscoreRecord: TypeAlias = dict[str, BronzeValue]
+"""One flat ``bronze.mlb_boxscore`` row keyed by column name (``homeSP_IP``, …)."""
+
+BOXSCORE_BUILD: Final[TableBuild] = TableBuild(
+    table="bronze.mlb_boxscore",
+    layer="bronze",
+    sources=("src/fetch_mlb_games.py",),
+    builder="python -m src.fetch_mlb_games --seasons <seasons>",
+)
+
+
+# ---------------------------------------------------------------------------
+# API payload models
+# ---------------------------------------------------------------------------
+class StatsApiModel(BaseModel):
+    """Base for MLB Stats API payloads: camelCase JSON, strict types, unknown fields ignored."""
+
+    model_config = ConfigDict(
+        strict=True, frozen=True, extra="ignore", alias_generator=to_camel, populate_by_name=True
+    )
+
+
+class TeamReference(StatsApiModel):
+    """A team as referenced inside schedule and boxscore payloads."""
+
+    id: int
+    name: str | None = None
+
+
+class ScheduleSide(StatsApiModel):
+    """One side of a scheduled game."""
+
+    team: TeamReference
+
+
+class ScheduleTeams(StatsApiModel):
+    """Both sides of a scheduled game."""
+
+    away: ScheduleSide
+    home: ScheduleSide
+
+
+class ScheduleStatus(StatsApiModel):
+    """A scheduled game's status."""
+
+    detailed_state: str
+
+
+class ScheduleGame(StatsApiModel):
+    """One game in the schedule."""
+
+    game_pk: int
+    game_date: str
+    game_type: str
+    status: ScheduleStatus
+    teams: ScheduleTeams
+
+    def is_final_regular_season(self) -> bool:
+        """Whether the game is a completed regular-season game."""
+        return self.status.detailed_state == "Final" and self.game_type == "R"
+
+
+class ScheduleDate(StatsApiModel):
+    """The games scheduled on one date."""
+
+    games: list[ScheduleGame] = Field(default_factory=list)
+
+
+class ScheduleResponse(StatsApiModel):
+    """``/api/v1/schedule`` response."""
+
+    dates: list[ScheduleDate] = Field(default_factory=list)
+
+
+class PitchingLine(StatsApiModel):
+    """A pitcher's or a team's pitching line (only the fields the pipeline stores)."""
+
+    innings_pitched: str | None = None
+    """Thirds-in-the-decimal notation as text, e.g. ``"5.1"`` = 5 1/3 innings."""
+    hits: int | None = None
+    runs: int | None = None
+    earned_runs: int | None = None
+    base_on_balls: int | None = None
+    strike_outs: int | None = None
+    home_runs: int | None = None
+    number_of_pitches: int | None = None
+    strikes: int | None = None
+
+
+class BattingLine(StatsApiModel):
+    """A team's batting line (only the fields the pipeline stores)."""
+
+    at_bats: int | None = None
+    runs: int | None = None
+    hits: int | None = None
+    strike_outs: int | None = None
+    base_on_balls: int | None = None
+    doubles: int | None = None
+    triples: int | None = None
+    home_runs: int | None = None
+
+
+class PlayerStats(StatsApiModel):
+    """A player's game stats."""
+
+    pitching: PitchingLine | None = None
+    """``None`` when the player did not pitch (the API sends an empty object)."""
+
+    @field_validator("pitching", mode="before")
+    @classmethod
+    def _empty_line_means_did_not_pitch(cls, value: object) -> object:
+        return None if value == {} else value
+
+
+class PlayerPerson(StatsApiModel):
+    """A player's identity."""
+
+    full_name: str | None = None
+
+
+class PlayerPosition(StatsApiModel):
+    """A player's listed position (``"1"`` = pitcher)."""
+
+    code: str | None = None
+
+
+class PlayerGameStatus(StatsApiModel):
+    """A player's in-game status flags."""
+
+    is_starter: bool | None = None
+
+
+class BoxscorePlayer(StatsApiModel):
+    """A player entry in a team's boxscore."""
+
+    person: PlayerPerson = PlayerPerson()
+    position: PlayerPosition = PlayerPosition()
+    stats: PlayerStats = PlayerStats()
+    game_status: PlayerGameStatus = PlayerGameStatus()
+
+
+class TeamStats(StatsApiModel):
+    """A team's game batting and pitching lines."""
+
+    batting: BattingLine
+    pitching: PitchingLine
+
+
+class BoxscoreTeam(StatsApiModel):
+    """One side of a boxscore."""
+
+    team: TeamReference
+    team_stats: TeamStats
+    players: dict[str, BoxscorePlayer] = Field(default_factory=dict)
+    """Keyed ``ID<mlbam id>``, in the API's order."""
+    pitchers: list[int] = Field(default_factory=list)
+    """Pitchers in order of appearance."""
+
+
+class BoxscoreTeams(StatsApiModel):
+    """Both sides of a boxscore."""
+
+    away: BoxscoreTeam
+    home: BoxscoreTeam
+
+
+class BoxscoreResponse(StatsApiModel):
+    """``/api/v1/game/{game_pk}/boxscore`` response."""
+
+    teams: BoxscoreTeams
+
+
+class LinescoreSide(StatsApiModel):
+    """One side's linescore totals."""
+
+    runs: int | None = None
+
+
+class LinescoreTeams(StatsApiModel):
+    """Both sides' linescore totals."""
+
+    away: LinescoreSide
+    home: LinescoreSide
+
+
+class LinescoreResponse(StatsApiModel):
+    """``/api/v1/game/{game_pk}/linescore`` response."""
+
+    teams: LinescoreTeams
+
+
+class StartingPitcher(BaseModel):
+    """The pitcher identified as a side's starter, with his pitching line."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    player_id: str | None
+    name: str | None
+    pitching: PitchingLine
+
+
+NO_STARTER: Final[StartingPitcher] = StartingPitcher(
+    player_id=None, name=None, pitching=PitchingLine()
+)
+
+
+# ---------------------------------------------------------------------------
+# HTTP
+# ---------------------------------------------------------------------------
+_thread_local = threading.local()
 
 
 def _session() -> requests.Session:
-    """One persistent Session per worker thread."""
-    s = getattr(_local, "session", None)
-    if s is None:
-        s = requests.Session()
-        _local.session = s
-    return s
+    """One persistent ``requests.Session`` per worker thread."""
+    session: requests.Session | None = getattr(_thread_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        _thread_local.session = session
+    return session
 
 
-def _get_json(url: str) -> dict | None:
-    """GET with retry + exponential backoff; None if it never succeeds."""
-    for attempt in range(MAX_RETRIES):
+def fetch_json(url: str) -> object | None:
+    """GET ``url`` with retries and exponential backoff; ``None`` if every attempt fails."""
+    for attempt in range(MAX_ATTEMPTS):
         try:
-            r = _session().get(url, timeout=TIMEOUT)
-            r.raise_for_status()
-            return r.json()
-        except Exception:
-            if attempt == MAX_RETRIES - 1:
+            response = _session().get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+            response.raise_for_status()
+            payload: object = response.json()
+            return payload
+        except (requests.RequestException, ValueError) as error:
+            if attempt == MAX_ATTEMPTS - 1:
+                logger.warning("  giving up on %s: %s", url, error)
                 return None
-            time.sleep(2 ** attempt)
+            time.sleep(2**attempt)
     return None
 
 
-def fetch_schedule(season: int) -> pd.DataFrame:
-    """Return one row per Final regular-season game for ``season``."""
-    url = (f"{SCHEDULE_URL}?sportId=1"
-           f"&startDate={season}-01-01&endDate={season}-12-31")
-    data = _get_json(url)
-    if data is None:
-        raise RuntimeError(f"schedule fetch failed for {season}")
-    rows = []
-    for date in data.get("dates", []):
-        for g in date.get("games", []):
-            if g["status"]["detailedState"] == "Final" and g["gameType"] == "R":
-                rows.append({
-                    "game_id": g["gamePk"],
-                    "game_date": g["gameDate"],
-                    "away_id": g["teams"]["away"]["team"]["id"],
-                    "home_id": g["teams"]["home"]["team"]["id"],
-                    "away_name": g["teams"]["away"]["team"]["name"],
-                    "home_name": g["teams"]["home"]["team"]["name"],
-                    "season": season,
-                })
+# ---------------------------------------------------------------------------
+# Schedule and boxscores
+# ---------------------------------------------------------------------------
+def schedule_url(season: int) -> str:
+    """Schedule request for every MLB game in ``season``."""
+    return f"{SCHEDULE_URL}?sportId=1&startDate={season}-01-01&endDate={season}-12-31"
+
+
+def schedule_frame(schedule: ScheduleResponse, season: int) -> pd.DataFrame:
+    """One row per Final regular-season game."""
+    rows = [
+        {
+            "game_id": game.game_pk,
+            "game_date": game.game_date,
+            "away_id": game.teams.away.team.id,
+            "home_id": game.teams.home.team.id,
+            "away_name": game.teams.away.team.name,
+            "home_name": game.teams.home.team.name,
+            "season": season,
+        }
+        for scheduled_date in schedule.dates
+        for game in scheduled_date.games
+        if game.is_final_regular_season()
+    ]
     return pd.DataFrame(rows)
 
 
-def _starter(team: dict) -> tuple[str | None, str | None, dict]:
-    """Identify a team's starting pitcher, mirroring the original 3 strategies."""
-    players = team.get("players", {})
-    # 1) explicit isStarter flag with pitching stats
-    for pid, pdata in players.items():
-        if pdata.get("gameStatus", {}).get("isStarter") is True \
-                and pdata.get("stats", {}).get("pitching", {}):
-            return pid[2:], pdata.get("person", {}).get("fullName"), pdata["stats"]["pitching"]
-    # 2) pitcher with the most innings pitched
-    pitchers = []
-    for pid, pdata in players.items():
-        stats = pdata.get("stats", {}).get("pitching", {})
-        if pdata.get("position", {}).get("code") in ("1", "P") and stats.get("inningsPitched"):
-            try:
-                pitchers.append((float(stats["inningsPitched"]), pid[2:],
-                                 pdata.get("person", {}).get("fullName"), stats))
-            except (ValueError, TypeError):
-                continue
-    if pitchers:
-        pitchers.sort(reverse=True, key=lambda x: x[0])
-        _, pid, name, stats = pitchers[0]
-        return pid, name, stats
-    # 3) first id in the team's pitcher list
-    ids = team.get("pitchers", [])
-    if ids and f"ID{ids[0]}" in players:
-        p = players[f"ID{ids[0]}"]
-        return str(ids[0]), p.get("person", {}).get("fullName"), p.get("stats", {}).get("pitching", {})
-    return None, None, {}
+def fetch_schedule(season: int) -> pd.DataFrame:
+    """Return one row per Final regular-season game in ``season``.
+
+    Raises:
+        RuntimeError: If the schedule cannot be fetched.
+        pydantic.ValidationError: If the schedule payload has an unexpected shape.
+    """
+    payload = fetch_json(schedule_url(season))
+    if payload is None:
+        raise RuntimeError(f"schedule fetch failed for {season}")
+    return schedule_frame(ScheduleResponse.model_validate(payload), season)
 
 
-_SP_FIELDS = {"IP": "inningsPitched", "H": "hits", "R": "runs", "ER": "earnedRuns",
-              "BB": "baseOnBalls", "K": "strikeOuts", "HR": "homeRuns",
-              "PC": "numberOfPitches", "STR": "strikes"}
-_BAT_FIELDS = {"AB": "atBats", "R": "runs", "H": "hits", "K": "strikeOuts",
-               "BB": "baseOnBalls", "2B": "doubles", "3B": "triples", "HR": "homeRuns"}
-_PIT_FIELDS = {"H": "hits", "BB": "baseOnBalls", "K": "strikeOuts",
-               "HR": "homeRuns", "IP": "inningsPitched"}
+def _flagged_starter(team: BoxscoreTeam) -> StartingPitcher | None:
+    for player_key, player in team.players.items():
+        if player.game_status.is_starter is True and player.stats.pitching is not None:
+            return StartingPitcher(
+                player_id=player_key[2:],
+                name=player.person.full_name,
+                pitching=player.stats.pitching,
+            )
+    return None
 
 
-def fetch_boxscore(game_pk: int) -> dict | None:
-    """Return the flat boxscore row for one game (None if it can't be fetched)."""
-    box = _get_json(GAME_URL.format(pk=game_pk, endpoint="boxscore"))
-    line = _get_json(GAME_URL.format(pk=game_pk, endpoint="linescore"))
-    if box is None or line is None:
+def _longest_outing(team: BoxscoreTeam) -> StartingPitcher | None:
+    """The pitcher with the most innings; ties keep the API's player order (stable sort)."""
+    outings: list[tuple[float, StartingPitcher]] = []
+    for player_key, player in team.players.items():
+        pitching = player.stats.pitching
+        if (
+            player.position.code not in ("1", "P")
+            or pitching is None
+            or not pitching.innings_pitched
+        ):
+            continue
+        try:
+            innings = float(pitching.innings_pitched)
+        except ValueError:
+            continue
+        starter = StartingPitcher(
+            player_id=player_key[2:], name=player.person.full_name, pitching=pitching
+        )
+        outings.append((innings, starter))
+    if not outings:
         return None
-    try:
-        away, home = box["teams"]["away"], box["teams"]["home"]
-        row: dict = {
-            "gamePk": game_pk,
-            "awayID": away["team"]["id"], "homeID": home["team"]["id"],
-            "away_score": line["teams"]["away"].get("runs"),
-            "home_score": line["teams"]["home"].get("runs"),
+    outings.sort(reverse=True, key=lambda outing: outing[0])
+    return outings[0][1]
+
+
+def _first_listed_pitcher(team: BoxscoreTeam) -> StartingPitcher | None:
+    if not team.pitchers or f"ID{team.pitchers[0]}" not in team.players:
+        return None
+    player = team.players[f"ID{team.pitchers[0]}"]
+    return StartingPitcher(
+        player_id=str(team.pitchers[0]),
+        name=player.person.full_name,
+        pitching=player.stats.pitching or PitchingLine(),
+    )
+
+
+def identify_starter(team: BoxscoreTeam) -> StartingPitcher:
+    """A side's starting pitcher, by the first strategy that finds one.
+
+    1. a player flagged ``isStarter`` who has a pitching line;
+    2. the pitcher with the most innings pitched;
+    3. the first pitcher in the team's appearance list.
+    """
+    return (
+        _flagged_starter(team) or _longest_outing(team) or _first_listed_pitcher(team) or NO_STARTER
+    )
+
+
+STARTER_LINE_FIELDS: Final[dict[str, str]] = {
+    "IP": "innings_pitched",
+    "H": "hits",
+    "R": "runs",
+    "ER": "earned_runs",
+    "BB": "base_on_balls",
+    "K": "strike_outs",
+    "HR": "home_runs",
+    "PC": "number_of_pitches",
+    "STR": "strikes",
+}
+TEAM_BATTING_FIELDS: Final[dict[str, str]] = {
+    "AB": "at_bats",
+    "R": "runs",
+    "H": "hits",
+    "K": "strike_outs",
+    "BB": "base_on_balls",
+    "2B": "doubles",
+    "3B": "triples",
+    "HR": "home_runs",
+}
+TEAM_PITCHING_FIELDS: Final[dict[str, str]] = {
+    "H": "hits",
+    "BB": "base_on_balls",
+    "K": "strike_outs",
+    "HR": "home_runs",
+    "IP": "innings_pitched",
+}
+"""Bronze column suffix -> payload field, for each block of a side's box-score columns."""
+
+
+def _side_columns(side: str, team: BoxscoreTeam) -> BoxscoreRecord:
+    starter = identify_starter(team)
+    starter_line = starter.pitching.model_dump()
+    batting_line = team.team_stats.batting.model_dump()
+    pitching_line = team.team_stats.pitching.model_dump()
+    columns: BoxscoreRecord = {f"{side}SP_ID": starter.player_id, f"{side}SP_name": starter.name}
+    columns.update(
+        {f"{side}SP_{suffix}": starter_line[field] for suffix, field in STARTER_LINE_FIELDS.items()}
+    )
+    columns.update(
+        {
+            f"{side}Batting{suffix}": batting_line[field]
+            for suffix, field in TEAM_BATTING_FIELDS.items()
         }
-        for side, team in (("away", away), ("home", home)):
-            sp_id, sp_name, sp = _starter(team)
-            row[f"{side}SP_ID"] = sp_id
-            row[f"{side}SP_name"] = sp_name
-            for short, key in _SP_FIELDS.items():
-                row[f"{side}SP_{short}"] = sp.get(key)
-            bat = team["teamStats"]["batting"]
-            for short, key in _BAT_FIELDS.items():
-                row[f"{side}Batting{short}"] = bat.get(key)
-            pit = team["teamStats"]["pitching"]
-            for short, key in _PIT_FIELDS.items():
-                row[f"{side}Pitching{short}"] = pit.get(key)
-        return row
-    except (KeyError, TypeError):
+    )
+    columns.update(
+        {
+            f"{side}Pitching{suffix}": pitching_line[field]
+            for suffix, field in TEAM_PITCHING_FIELDS.items()
+        }
+    )
+    return columns
+
+
+def boxscore_record(
+    game_pk: int, boxscore: BoxscoreResponse, linescore: LinescoreResponse
+) -> BoxscoreRecord:
+    """Flatten one game's boxscore and linescore into a ``bronze.mlb_boxscore`` row."""
+    record: BoxscoreRecord = {
+        "gamePk": game_pk,
+        "awayID": boxscore.teams.away.team.id,
+        "homeID": boxscore.teams.home.team.id,
+        "away_score": linescore.teams.away.runs,
+        "home_score": linescore.teams.home.runs,
+    }
+    record.update(_side_columns("away", boxscore.teams.away))
+    record.update(_side_columns("home", boxscore.teams.home))
+    return record
+
+
+def fetch_boxscore(game_pk: int) -> BoxscoreRecord | None:
+    """The flat boxscore row for one game, or ``None`` if it cannot be fetched or parsed."""
+    boxscore_payload = fetch_json(GAME_URL.format(game_pk=game_pk, endpoint="boxscore"))
+    linescore_payload = fetch_json(GAME_URL.format(game_pk=game_pk, endpoint="linescore"))
+    if boxscore_payload is None or linescore_payload is None:
         return None
-
-
-def fetch_seasons(seasons: list[int], max_workers: int = 24) -> pd.DataFrame:
-    """Schedule + boxscore for every Final regular-season game in ``seasons``."""
-    frames = []
-    for season in seasons:
-        sched = fetch_schedule(season)
-        print(f"{season}: {len(sched)} scheduled Final regular-season games")
-        rows, failed = [], 0
-        with ThreadPoolExecutor(max_workers=max_workers) as ex:
-            futures = {ex.submit(fetch_boxscore, pk): pk for pk in sched["game_id"]}
-            for i, fut in enumerate(as_completed(futures), 1):
-                res = fut.result()
-                if res:
-                    rows.append(res)
-                else:
-                    failed += 1
-                if i % 500 == 0:
-                    print(f"  {season}: {i}/{len(futures)} boxscores")
-        box = pd.DataFrame(rows)
-        print(f"  {season}: {len(box)} boxscores fetched, {failed} failed")
-        merged = sched.merge(box, left_on="game_id", right_on="gamePk", how="inner")
-        frames.append(merged)
-    out = pd.concat(frames, ignore_index=True)
-    # Column aliases the feature pipeline expects.
-    out["season_x"] = out["season"]
-    out["season_y"] = out["season"]
-    out["game_pk"] = out["game_id"]
-    return out.drop(columns=["season"])
-
-
-def append_to_csv(new_rows: pd.DataFrame, csv_path: Path = MLB_CSV) -> pd.DataFrame:
-    """Concat ``new_rows`` onto the existing MLB CSV, aligned to its schema.
-
-    Retained for one-off exports only — the pipeline no longer reads this CSV.
-    Prefer :func:`load_to_warehouse`.
-    """
-    existing = pd.read_csv(csv_path, low_memory=False)
-    combined = pd.concat([existing, new_rows.reindex(columns=new_rows.columns)],
-                         ignore_index=True)
-    combined = combined.reindex(columns=existing.columns.union(new_rows.columns, sort=False))
-    combined = combined.drop_duplicates(subset=["game_id"]).reset_index(drop=True)
-    return combined
-
-
-def load_to_warehouse(new_rows: pd.DataFrame, con=None, replace: bool = False) -> int:
-    """Upsert fetched games into ``bronze.mlb_boxscore`` (DuckDB is the store).
-
-    Idempotent: rows whose ``game_pk`` already exists are skipped, so re-running a
-    season or a day is a no-op rather than a duplicate. Returns rows inserted.
-    """
-    from .warehouse import connect
-    owned = con is None
-    if owned:
-        con = connect()
     try:
-        con.execute("CREATE SCHEMA IF NOT EXISTS bronze")
-        exists = con.execute(
-            "SELECT count(*) FROM information_schema.tables "
-            "WHERE table_schema='bronze' AND table_name='mlb_boxscore'").fetchone()[0]
-        con.register("_mlb_new", new_rows)
-        if replace or not exists:
-            con.execute("CREATE OR REPLACE TABLE bronze.mlb_boxscore AS SELECT * FROM _mlb_new")
-            inserted = len(new_rows)
+        boxscore = BoxscoreResponse.model_validate(boxscore_payload)
+        linescore = LinescoreResponse.model_validate(linescore_payload)
+    except ValidationError as error:
+        first_problem = error.errors(include_input=False, include_url=False)[0]
+        logger.warning(
+            "  game %s: unexpected boxscore payload at %s (%s)",
+            game_pk,
+            ".".join(str(part) for part in first_problem["loc"]),
+            first_problem["msg"],
+        )
+        return None
+    return boxscore_record(game_pk, boxscore, linescore)
+
+
+def _fetch_boxscores(game_pks: list[int], season: int, max_workers: int) -> pd.DataFrame:
+    records: list[BoxscoreRecord] = []
+    failed = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [executor.submit(fetch_boxscore, game_pk) for game_pk in game_pks]
+        for completed, future in enumerate(as_completed(futures), 1):
+            record = future.result()
+            if record:
+                records.append(record)
+            else:
+                failed += 1
+            if completed % PROGRESS_EVERY_GAMES == 0:
+                logger.info("  %s: %s/%s boxscores", season, completed, len(futures))
+    logger.info("  %s: %s boxscores fetched, %s failed", season, len(records), failed)
+    return pd.DataFrame(records)
+
+
+def fetch_seasons(seasons: list[int], max_workers: int = DEFAULT_WORKERS) -> pd.DataFrame:
+    """Schedule plus boxscore for every Final regular-season game in ``seasons``."""
+    season_frames: list[pd.DataFrame] = []
+    for season in seasons:
+        schedule = fetch_schedule(season)
+        logger.info("%s: %s scheduled Final regular-season games", season, len(schedule))
+        boxscores = _fetch_boxscores(
+            [int(game_pk) for game_pk in schedule["game_id"]], season, max_workers
+        )
+        season_frames.append(
+            schedule.merge(boxscores, left_on="game_id", right_on="gamePk", how="inner")
+        )
+    games = pd.concat(season_frames, ignore_index=True)
+    # column aliases carried by bronze.mlb_boxscore since its CSV origin
+    games["season_x"] = games["season"]
+    games["season_y"] = games["season"]
+    games["game_pk"] = games["game_id"]
+    return games.drop(columns=["season"])
+
+
+# ---------------------------------------------------------------------------
+# Warehouse load
+# ---------------------------------------------------------------------------
+def _insert_unseen_games(
+    connection: duckdb.DuckDBPyConnection, fetched_columns: pd.Index[str]
+) -> int:
+    """Append registered ``_mlb_new`` rows whose ``game_pk`` is new, aligned to the table schema."""
+    table_columns = [
+        row[0] for row in connection.execute("DESCRIBE bronze.mlb_boxscore").fetchall()
+    ]
+    projection = ", ".join(
+        f'"{column}"' if column in fetched_columns else f'NULL AS "{column}"'
+        for column in table_columns
+    )
+    rows_before = count_rows(connection, "bronze.mlb_boxscore")
+    connection.execute(f"""
+        INSERT INTO bronze.mlb_boxscore
+        SELECT {projection} FROM _mlb_new
+        WHERE game_pk NOT IN (SELECT game_pk FROM bronze.mlb_boxscore)
+    """)
+    return count_rows(connection, "bronze.mlb_boxscore") - rows_before
+
+
+def load_into(
+    connection: duckdb.DuckDBPyConnection, new_games: pd.DataFrame, replace: bool = False
+) -> int:
+    """Upsert fetched games into ``bronze.mlb_boxscore`` and return the rows inserted.
+
+    Idempotent: games whose ``game_pk`` is already stored are skipped. The build is
+    recorded only when rows were written, so a no-op run leaves downstream tables fresh.
+    """
+    connection.execute("CREATE SCHEMA IF NOT EXISTS bronze")
+    table_present = table_exists(connection, "bronze", "mlb_boxscore")
+    connection.register("_mlb_new", new_games)
+    try:
+        if replace or not table_present:
+            connection.execute(
+                "CREATE OR REPLACE TABLE bronze.mlb_boxscore AS SELECT * FROM _mlb_new"
+            )
+            inserted = len(new_games)
         else:
-            # align to the existing schema, then insert only unseen game_pks
-            cols = [r[0] for r in con.execute("DESCRIBE bronze.mlb_boxscore").fetchall()]
-            sel = ", ".join(
-                f'"{c}"' if c in new_rows.columns else f'NULL AS "{c}"' for c in cols)
-            before = con.execute("SELECT COUNT(*) FROM bronze.mlb_boxscore").fetchone()[0]
-            con.execute(f"""
-                INSERT INTO bronze.mlb_boxscore
-                SELECT {sel} FROM _mlb_new
-                WHERE game_pk NOT IN (SELECT game_pk FROM bronze.mlb_boxscore)
-            """)
-            inserted = con.execute(
-                "SELECT COUNT(*) FROM bronze.mlb_boxscore").fetchone()[0] - before
-        con.unregister("_mlb_new")
-        con.execute("INSERT INTO meta.ingest_log VALUES ('mlb_api', ?, ?, now())",
-                    [f"fetch_mlb_games ({len(new_rows)} fetched)", inserted])
-        return inserted
+            inserted = _insert_unseen_games(connection, new_games.columns)
     finally:
-        if owned:
-            con.close()
+        connection.unregister("_mlb_new")
+    record_ingest(connection, "mlb_api", f"fetch_mlb_games ({len(new_games)} fetched)", inserted)
+    if inserted:
+        record_build(connection, BOXSCORE_BUILD)
+    return inserted
+
+
+def load_to_warehouse(new_games: pd.DataFrame, replace: bool = False) -> int:
+    """Open the warehouse and :func:`load_into` it."""
+    with connect() as connection:
+        return load_into(connection, new_games, replace=replace)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Fetch MLB Stats API game rows for seasons")
-    ap.add_argument("--seasons", type=int, nargs="+", required=True)
-    ap.add_argument("--out", type=Path, default=MLB_CSV)
-    ap.add_argument("--to-csv", action="store_true",
-                    help="legacy: write a CSV instead of loading into DuckDB")
-    ap.add_argument("--no-append", action="store_true",
-                    help="with --to-csv, write only the fetched rows")
-    ap.add_argument("--workers", type=int, default=24)
-    args = ap.parse_args(argv)
+    """Command-line entry point."""
+    parser = argparse.ArgumentParser(description="Fetch MLB Stats API game rows into the warehouse")
+    parser.add_argument("--seasons", type=int, nargs="+", required=True)
+    parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+    arguments = parser.parse_args(argv)
 
-    new_rows = fetch_seasons(args.seasons, max_workers=args.workers)
-    print(f"\nfetched {len(new_rows)} games across {args.seasons}")
-
-    if not args.to_csv:
-        # Default: DuckDB is the store. Idempotent — existing game_pks are skipped.
-        inserted = load_to_warehouse(new_rows)
-        print(f"bronze.mlb_boxscore: inserted {inserted} new games "
-              f"({len(new_rows) - inserted} already present)")
-    elif args.no_append:
-        new_rows.to_csv(args.out, index=False)
-        print(f"wrote {args.out} ({len(new_rows)} rows)")
-    else:
-        combined = append_to_csv(new_rows, args.out)
-        combined.to_csv(args.out, index=False)
-        print(f"wrote {args.out}: {len(combined)} rows total")
+    new_games = fetch_seasons(arguments.seasons, max_workers=arguments.workers)
+    print(f"\nfetched {len(new_games)} games across {arguments.seasons}")
+    inserted = load_to_warehouse(new_games)
+    print(
+        f"bronze.mlb_boxscore: inserted {inserted} new games "
+        f"({len(new_games) - inserted} already present)"
+    )
     return 0
 
 

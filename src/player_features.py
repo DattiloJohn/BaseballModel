@@ -1,148 +1,196 @@
-"""Player feature tables (Phase 2 of the lineup redesign).
+"""Player and bullpen form entering each game — the per-player gold facts.
 
-Builds the leakage-safe **per-(player, game)** gold facts every lineup feature is
-assembled from:
+``gold.batter_game_stats``   one row per (hitter, game): season-to-date, last 15/30 games,
+                             career and platoon (vs LHP / vs RHP) rates, plus
+                             empirical-Bayes shrunk wOBA/xwOBA.
+``gold.pitcher_game_stats``  one row per (starting pitcher, game started): box-score
+                             rates on real innings plus Statcast contact quality.
+``gold.bullpen_game_stats``  one row per (team, game): the relief corps' rolling quality.
 
-  gold.batter_game_stats    one row per (mlbam_id, game_pk): the hitter's form
-                            entering that game — season-to-date, rolling 15/30,
-                            career prior, platoon vs L/R, and empirical-Bayes
-                            shrunk wOBA/xwOBA.
-  gold.pitcher_game_stats   the same idea for pitchers (per appearance).
+**Leakage discipline.** Every rolling or cumulative column uses a window frame ending at
+``1 PRECEDING``, so a game never contributes to its own features — the player-grain
+analog of the team features' lag of one game.
 
-Leakage discipline (the whole point of the ``as-of`` grain): every rolling/
-cumulative column uses a window frame ``ROWS BETWEEN … AND 1 PRECEDING`` — the
-current game is **never** in its own feature. This is the player-grain analog of
-``functions.add_team_rolling_average_with_lag`` (lag=1) and is asserted by
-``tests/test_leakage.py``.
-
-Small-sample robustness: raw rate columns (``woba_std`` …) are NULL until the
-player has prior games — an honest "no data". The ``*_eb`` columns are the ones
-the model should consume: a **hierarchical** empirical-Bayes shrinkage — the
-season-to-date sample is shrunk toward the player's own CAREER rate, which is
-itself shrunk toward that season's FanGraphs league wOBA (``LEAGUE_CONSTANTS``).
-So a veteran's season opener falls back to his career true-talent (not league
-average), a rookie's to league, and both are **always populated**. FIP/xFIP use
-the season-correct cFIP constant. The paired ``*_pa`` sample-size columns let the
-model discount thin splits itself.
+**Small samples.** Raw rates are NULL until a player has prior games (an honest "no
+data"). The ``*_eb`` columns are what the model consumes: season-to-date is shrunk toward
+the player's own career rate, which is itself shrunk toward that season's FanGraphs
+league wOBA. A veteran's season opener therefore falls back to his career level and a
+rookie's to league average, and ``*_eb`` is always populated. FIP/xFIP use the
+season-correct FIP constant. The paired ``*_pa`` sample sizes let the model discount thin
+splits.
 
 CLI
 ---
-    python -m src.player_features                 # build both tables
-    python -m src.player_features --table batter  # just one
-    python -m src.player_features --check          # DQ report, no writes
+    python -m src.player_features                   # build all three tables
+    python -m src.player_features --table batter    # just one
+    python -m src.player_features --check           # data-quality report, no writes
 """
+
 from __future__ import annotations
 
 import argparse
 import sys
-import time
+from typing import Final, Literal
 
-from src.warehouse import connect, record_build
+import duckdb
+from pydantic import BaseModel, ConfigDict
 
-# Statcast constants (mirrors data_pipeline.py).
-BARREL_CODE = 6          # launch_speed_angle code for a barrel
-HARD_HIT_MPH = 95        # exit velocity threshold for a "hard-hit" ball
+from src.config import get_logger
+from src.functions import BARREL_CODE, CALLED_STRIKE_DESCRIPTION, HARD_HIT_MPH, WHIFF_DESCRIPTIONS
+from src.sql_helpers import (
+    SqlText,
+    fetch_count,
+    sql_in_list,
+)
+from src.warehouse import connect
+from src.warehouse_meta import (
+    QualityRule,
+    TableBuild,
+    enforce_quality_rules,
+    materialize_table,
+    zero_rules,
+)
 
-# League priors + stabilization points for empirical-Bayes shrinkage. League rates
-# are deliberately fixed constants (not data-snooped per game) — wOBA/xwOBA sit at
-# ~.315–.320 every season, so a constant prior is defensible and leakage-free.
-LG_WOBA = 0.317
-LG_XWOBA = 0.317
-K_WOBA = 200             # PA to stabilize wOBA
-K_XWOBA = 150            # xwOBA stabilizes faster than wOBA
-K_PLATOON = 100          # PA to stabilize a platoon split (toward the player's own overall)
+logger = get_logger(__name__)
 
-# Pitcher-side priors.
-LG_XWOBA_ALLOWED = 0.317
-LG_K_PCT = 0.22
-LG_BB_PCT = 0.08
-K_KPCT = 70              # batters faced to stabilize K%
-K_BBPCT = 170            # batters faced to stabilize BB%
-FIP_CONSTANT = 3.15      # fallback cFIP for seasons absent from LEAGUE_CONSTANTS
-LG_HR_FB = 0.103         # league HR/FB for xFIP
-MIN_BP_IP = 10           # min rolling bullpen innings before a rate is trustworthy
+SOURCES: Final[tuple[str, ...]] = (
+    "src/player_features.py",
+    "src/sql_helpers.py",
+    "src/functions.py",
+)
+BUILDER_COMMAND: Final[str] = "python -m src.player_features"
 
-# Trials to shrink a player's CAREER rate toward the season's league mean before
-# it becomes the prior for the season-to-date estimate (hierarchical EB).
-K_CAREER = 200
+TableChoice = Literal["batter", "pitcher", "bullpen"]
 
-# FanGraphs "guts" season constants: league wOBA (the empirical-Bayes shrinkage
-# target) and cFIP (the FIP additive constant). The wOBA linear weights are NOT
-# needed here — Statcast's per-PA woba_value is used directly — only the league
-# mean (prior) and the season-correct cFIP. Extend as new seasons are added.
-LEAGUE_CONSTANTS = {  # season: (league_wOBA, cFIP)
-    2015: (0.313, 3.134), 2016: (0.318, 3.147), 2017: (0.321, 3.158),
-    2018: (0.315, 3.160), 2019: (0.320, 3.214), 2020: (0.320, 3.191),
-    2021: (0.314, 3.170), 2022: (0.310, 3.112), 2023: (0.318, 3.255),
-    2024: (0.310, 3.166), 2025: (0.313, 3.135), 2026: (0.317, 3.105),
+
+class LeagueSeasonConstants(BaseModel):
+    """FanGraphs "guts" constants for one season."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    league_woba: float
+    """League wOBA — the shrinkage target for hitters and for xwOBA allowed."""
+    fip_constant: float
+    """Additive constant that puts FIP on the ERA scale."""
+
+
+LEAGUE_SEASON_CONSTANTS: Final[dict[int, LeagueSeasonConstants]] = {
+    season: LeagueSeasonConstants(league_woba=league_woba, fip_constant=fip_constant)
+    for season, (league_woba, fip_constant) in {
+        2015: (0.313, 3.134),
+        2016: (0.318, 3.147),
+        2017: (0.321, 3.158),
+        2018: (0.315, 3.160),
+        2019: (0.320, 3.214),
+        2020: (0.320, 3.191),
+        2021: (0.314, 3.170),
+        2022: (0.310, 3.112),
+        2023: (0.318, 3.255),
+        2024: (0.310, 3.166),
+        2025: (0.313, 3.135),
+        2026: (0.317, 3.105),
+    }.items()
 }
+"""Season constants; extend when new seasons are ingested."""
 
 
-def _lg_cte() -> str:
-    """A `lg(season, lg_woba, cfip)` VALUES CTE from LEAGUE_CONSTANTS."""
-    vals = ", ".join(f"({s}, {w}, {c})" for s, (w, c) in sorted(LEAGUE_CONSTANTS.items()))
-    return f"lg(season, lg_woba, cfip) AS (VALUES {vals})"
+class ShrinkagePriors(BaseModel):
+    """Priors and stabilization points for the empirical-Bayes rates.
+
+    A stabilization point is the sample size at which an estimate sits halfway between
+    the prior and the observed rate. League rates are fixed constants rather than
+    computed from the data, so the priors carry no information about the games they shrink.
+    """
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    fallback_league_woba: float = 0.317
+    """League wOBA for seasons missing from :data:`LEAGUE_SEASON_CONSTANTS`."""
+    fallback_fip_constant: float = 3.15
+    league_strikeout_rate: float = 0.22
+    league_walk_rate: float = 0.08
+    league_home_runs_per_fly_ball: float = 0.103
+    woba_stabilization_pa: int = 200
+    xwoba_stabilization_pa: int = 150
+    platoon_stabilization_pa: int = 100
+    career_stabilization_pa: int = 200
+    strikeout_rate_stabilization_bf: int = 70
+    walk_rate_stabilization_bf: int = 170
+    minimum_bullpen_innings: int = 10
+    """Rolling relief innings needed before a bullpen rate is published (else NULL)."""
+
+
+PRIORS: Final[ShrinkagePriors] = ShrinkagePriors()
+
+
+def league_constants_cte() -> SqlText:
+    """A ``lg(season, lg_woba, cfip)`` VALUES CTE built from :data:`LEAGUE_SEASON_CONSTANTS`."""
+    rows = ", ".join(
+        f"({season}, {constants.league_woba}, {constants.fip_constant})"
+        for season, constants in sorted(LEAGUE_SEASON_CONSTANTS.items())
+    )
+    return f"lg(season, lg_woba, cfip) AS (VALUES {rows})"
+
+
+def _expected_woba_numerator(pa_filter: str = "") -> SqlText:
+    """Numerator of xwOBA: expected wOBA on balls in play, actual wOBA value on other PAs."""
+    expression = (
+        "sum(CASE WHEN type='X' AND estimated_woba_using_speedangle IS NOT NULL "
+        "THEN estimated_woba_using_speedangle ELSE woba_value END)"
+    )
+    return f"{expression} FILTER (WHERE {pa_filter})" if pa_filter else expression
 
 
 # ---------------------------------------------------------------------------
 # Batters
 # ---------------------------------------------------------------------------
-def build_batter_game_stats(con) -> int:
-    """Materialise ``gold.batter_game_stats`` from ``silver.pitches``.
+def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
+    """SELECT for ``gold.batter_game_stats`` (one row per hitter per game with a PA).
 
-    Grain: one row per (mlbam_id, game_pk) for every game a player recorded a
-    plate appearance in. All features are computed as-of the day *before* the
-    game (lag=1). Season-to-date/rolling windows reset each season (so the missing
-    2020 season and prior-year form never leak in); the career window spans
-    seasons on purpose — it is the shrinkage prior.
+    Season-to-date and last-N windows reset each season (so the missing 2020 season and
+    prior-year form never leak in); the career window spans seasons because it is the
+    shrinkage prior.
     """
-    con.execute("CREATE SCHEMA IF NOT EXISTS gold")
-    t = time.time()
-    con.execute(f"""
-        CREATE OR REPLACE TABLE gold.batter_game_stats AS
-        WITH {_lg_cte()},
+    non_at_bat_events = sql_in_list(
+        ["walk", "hit_by_pitch", "sac_fly", "sac_fly_double_play", "catcher_interf"]
+    )
+    league_woba = f"COALESCE(lg.lg_woba, {priors.fallback_league_woba})"
+    return f"""
+        WITH {league_constants_cte()},
         game_agg AS (
-            -- per (batter, game) counting stats over PA-ending events (woba_denom>0);
-            -- balls in play (type='X') are a subset, so barrel/hard-hit come free here.
+            -- per (batter, game) counts over PA-ending events (woba_denom > 0)
             SELECT batter AS mlbam_id, game_pk, game_date, game_year AS season,
-                   count(*)                                                   AS pa,
-                   count(*) FILTER (WHERE events NOT IN ('walk','hit_by_pitch','sac_fly',
-                                    'sac_fly_double_play','catcher_interf'))  AS ab,
-                   count(*) FILTER (WHERE events='single')                    AS singles,
-                   count(*) FILTER (WHERE events='double')                    AS doubles,
-                   count(*) FILTER (WHERE events='triple')                    AS triples,
-                   count(*) FILTER (WHERE events='home_run')                  AS hr,
-                   count(*) FILTER (WHERE events='walk')                      AS bb,
+                   count(*)                                                    AS pa,
+                   count(*) FILTER (WHERE events NOT IN {non_at_bat_events})  AS ab,
+                   count(*) FILTER (WHERE events='single')                     AS singles,
+                   count(*) FILTER (WHERE events='double')                     AS doubles,
+                   count(*) FILTER (WHERE events='triple')                     AS triples,
+                   count(*) FILTER (WHERE events='home_run')                   AS hr,
+                   count(*) FILTER (WHERE events='walk')                       AS bb,
                    count(*) FILTER (WHERE events IN ('strikeout','strikeout_double_play')) AS k,
-                   count(*) FILTER (WHERE events='hit_by_pitch')              AS hbp,
+                   count(*) FILTER (WHERE events='hit_by_pitch')               AS hbp,
                    count(*) FILTER (WHERE events IN ('sac_fly','sac_fly_double_play')) AS sf,
-                   sum(woba_value)                                            AS woba_num,
-                   sum(woba_denom)                                            AS woba_den,
-                   sum(CASE WHEN type='X' AND estimated_woba_using_speedangle IS NOT NULL
-                            THEN estimated_woba_using_speedangle ELSE woba_value END) AS xwoba_num,
+                   sum(woba_value)                                             AS woba_num,
+                   sum(woba_denom)                                             AS woba_den,
+                   {_expected_woba_numerator()}                                AS xwoba_num,
                    count(*) FILTER (WHERE type='X' AND launch_speed IS NOT NULL) AS batted,
                    count(*) FILTER (WHERE type='X' AND launch_speed_angle={BARREL_CODE}) AS barrels,
                    count(*) FILTER (WHERE type='X' AND launch_speed>={HARD_HIT_MPH}) AS hardhit,
-                   -- platoon: split by the hand of the PITCHER faced
-                   count(*) FILTER (WHERE p_throws='L')                       AS pa_vsL,
-                   count(*) FILTER (WHERE p_throws='R')                       AS pa_vsR,
-                   sum(woba_value) FILTER (WHERE p_throws='L')                AS woba_num_vsL,
-                   sum(woba_denom) FILTER (WHERE p_throws='L')                AS woba_den_vsL,
-                   sum(woba_value) FILTER (WHERE p_throws='R')                AS woba_num_vsR,
-                   sum(woba_denom) FILTER (WHERE p_throws='R')                AS woba_den_vsR,
-                   sum(CASE WHEN type='X' AND estimated_woba_using_speedangle IS NOT NULL
-                            THEN estimated_woba_using_speedangle ELSE woba_value END)
-                       FILTER (WHERE p_throws='L')                            AS xwoba_num_vsL,
-                   sum(CASE WHEN type='X' AND estimated_woba_using_speedangle IS NOT NULL
-                            THEN estimated_woba_using_speedangle ELSE woba_value END)
-                       FILTER (WHERE p_throws='R')                            AS xwoba_num_vsR
+                   -- platoon: split by the hand of the pitcher faced
+                   count(*) FILTER (WHERE p_throws='L')                        AS pa_vsL,
+                   count(*) FILTER (WHERE p_throws='R')                        AS pa_vsR,
+                   sum(woba_value) FILTER (WHERE p_throws='L')                 AS woba_num_vsL,
+                   sum(woba_denom) FILTER (WHERE p_throws='L')                 AS woba_den_vsL,
+                   sum(woba_value) FILTER (WHERE p_throws='R')                 AS woba_num_vsR,
+                   sum(woba_denom) FILTER (WHERE p_throws='R')                 AS woba_den_vsR,
+                   {_expected_woba_numerator("p_throws='L'")}                  AS xwoba_num_vsL,
+                   {_expected_woba_numerator("p_throws='R'")}                  AS xwoba_num_vsR
             FROM silver.pitches
             WHERE woba_denom > 0 AND batter IS NOT NULL
             GROUP BY batter, game_pk, game_date, game_year
         ),
         rolled AS (
             SELECT g.*,
-                   -- season-to-date sums (exclude current game)
                    sum(pa)       OVER w_season AS s_pa,
                    sum(ab)       OVER w_season AS s_ab,
                    sum(singles)  OVER w_season AS s_1b,
@@ -159,19 +207,16 @@ def build_batter_game_stats(con) -> int:
                    sum(woba_num) OVER w_season AS s_woba_num,
                    sum(woba_den) OVER w_season AS s_woba_den,
                    sum(xwoba_num) OVER w_season AS s_xwoba_num,
-                   -- rolling 15 / 30 games (form), reset by season
                    sum(woba_num) OVER w_r15 AS r15_woba_num,
                    sum(woba_den) OVER w_r15 AS r15_woba_den,
                    sum(xwoba_num) OVER w_r15 AS r15_xwoba_num,
                    sum(woba_num) OVER w_r30 AS r30_woba_num,
                    sum(woba_den) OVER w_r30 AS r30_woba_den,
                    sum(xwoba_num) OVER w_r30 AS r30_xwoba_num,
-                   -- career-to-date (spans seasons — the shrinkage prior)
                    sum(pa)       OVER w_career AS c_pa,
                    sum(woba_num) OVER w_career AS c_woba_num,
                    sum(woba_den) OVER w_career AS c_woba_den,
                    sum(xwoba_num) OVER w_career AS c_xwoba_num,
-                   -- platoon season-to-date
                    sum(pa_vsL)       OVER w_season AS s_pa_vsL,
                    sum(pa_vsR)       OVER w_season AS s_pa_vsR,
                    sum(woba_num_vsL) OVER w_season AS s_woba_num_vsL,
@@ -191,29 +236,28 @@ def build_batter_game_stats(con) -> int:
                 w_career AS (PARTITION BY mlbam_id ORDER BY season, game_date, game_pk
                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
         ),
-        -- attach the season's FanGraphs league wOBA, then form the hierarchical
-        -- prior: the player's CAREER rate shrunk toward that season league mean.
+        -- the hierarchical prior: the player's career rate shrunk toward the season league mean
         priored AS (
             SELECT r.*,
-                   COALESCE(lg.lg_woba, {LG_WOBA}) AS lg_woba,
-                   (COALESCE(c_woba_num,0)  + COALESCE(lg.lg_woba,{LG_WOBA})*{K_CAREER})
-                       / (COALESCE(c_woba_den,0) + {K_CAREER}) AS prior_woba,
-                   (COALESCE(c_xwoba_num,0) + COALESCE(lg.lg_woba,{LG_WOBA})*{K_CAREER})
-                       / (COALESCE(c_woba_den,0) + {K_CAREER}) AS prior_xwoba
+                   {league_woba} AS lg_woba,
+                   (COALESCE(c_woba_num,0)  + {league_woba}*{priors.career_stabilization_pa})
+                       / (COALESCE(c_woba_den,0) + {priors.career_stabilization_pa}) AS prior_woba,
+                   (COALESCE(c_xwoba_num,0) + {league_woba}*{priors.career_stabilization_pa})
+                       / (COALESCE(c_woba_den,0) + {priors.career_stabilization_pa}) AS prior_xwoba
             FROM rolled r LEFT JOIN lg USING (season)
         ),
         -- season-to-date shrunk toward that career-informed prior
         eb AS (
             SELECT p.*,
-                   (COALESCE(s_woba_num,0)  + prior_woba*{K_WOBA})   / (COALESCE(s_woba_den,0) + {K_WOBA})  AS woba_eb_raw,
-                   (COALESCE(s_xwoba_num,0) + prior_xwoba*{K_XWOBA}) / (COALESCE(s_woba_den,0) + {K_XWOBA}) AS xwoba_eb_raw
+                   (COALESCE(s_woba_num,0)  + prior_woba*{priors.woba_stabilization_pa})
+                       / (COALESCE(s_woba_den,0) + {priors.woba_stabilization_pa}) AS woba_eb_raw,
+                   (COALESCE(s_xwoba_num,0) + prior_xwoba*{priors.xwoba_stabilization_pa})
+                       / (COALESCE(s_woba_den,0) + {priors.xwoba_stabilization_pa}) AS xwoba_eb_raw
             FROM priored p
         )
         SELECT
             mlbam_id, game_pk, CAST(game_date AS DATE) AS game_date, CAST(season AS SMALLINT) AS season,
-            -- sample sizes
             s_pa AS pa_std, c_pa AS pa_career, s_pa_vsL AS pa_vs_L, s_pa_vsR AS pa_vs_R,
-            -- season-to-date rates
             round(s_woba_num  / NULLIF(s_woba_den,0), 4) AS woba_std,
             round(s_xwoba_num / NULLIF(s_woba_den,0), 4) AS xwoba_std,
             round((s_1b+s_2b+s_3b+s_hr + s_bb + s_hbp) / NULLIF(s_ab+s_bb+s_hbp+s_sf,0), 4) AS obp_std,
@@ -224,54 +268,56 @@ def build_batter_game_stats(con) -> int:
             round(s_bb / NULLIF(s_pa,0), 4) AS bb_pct_std,
             round(s_barrels / NULLIF(s_batted,0), 4) AS barrel_pct_std,
             round(s_hardhit / NULLIF(s_batted,0), 4) AS hardhit_pct_std,
-            -- rolling form
             round(r15_woba_num  / NULLIF(r15_woba_den,0), 4) AS woba_r15,
             round(r15_xwoba_num / NULLIF(r15_woba_den,0), 4) AS xwoba_r15,
             round(r30_woba_num  / NULLIF(r30_woba_den,0), 4) AS woba_r30,
             round(r30_xwoba_num / NULLIF(r30_woba_den,0), 4) AS xwoba_r30,
-            -- career prior rate
             round(c_woba_num / NULLIF(c_woba_den,0), 4) AS woba_career,
-            -- platoon season-to-date rates
             round(s_woba_num_vsL  / NULLIF(s_woba_den_vsL,0), 4) AS woba_vs_L,
             round(s_woba_num_vsR  / NULLIF(s_woba_den_vsR,0), 4) AS woba_vs_R,
             round(s_xwoba_num_vsL / NULLIF(s_woba_den_vsL,0), 4) AS xwoba_vs_L,
             round(s_xwoba_num_vsR / NULLIF(s_woba_den_vsR,0), 4) AS xwoba_vs_R,
-            -- empirical-Bayes shrunk (career→season-league prior; ALWAYS populated)
             round(woba_eb_raw, 4)  AS woba_eb,
             round(xwoba_eb_raw, 4) AS xwoba_eb,
             -- platoon EB shrinks toward the player's own (career-aware) overall wOBA
-            round((COALESCE(s_woba_num_vsL,0) + woba_eb_raw*{K_PLATOON})
-                  / (COALESCE(s_woba_den_vsL,0) + {K_PLATOON}), 4) AS woba_vs_L_eb,
-            round((COALESCE(s_woba_num_vsR,0) + woba_eb_raw*{K_PLATOON})
-                  / (COALESCE(s_woba_den_vsR,0) + {K_PLATOON}), 4) AS woba_vs_R_eb
+            round((COALESCE(s_woba_num_vsL,0) + woba_eb_raw*{priors.platoon_stabilization_pa})
+                  / (COALESCE(s_woba_den_vsL,0) + {priors.platoon_stabilization_pa}), 4) AS woba_vs_L_eb,
+            round((COALESCE(s_woba_num_vsR,0) + woba_eb_raw*{priors.platoon_stabilization_pa})
+                  / (COALESCE(s_woba_den_vsR,0) + {priors.platoon_stabilization_pa}), 4) AS woba_vs_R_eb
         FROM eb
         ORDER BY mlbam_id, season, game_date, game_pk
-    """)
-    n = con.execute("SELECT count(*) FROM gold.batter_game_stats").fetchone()[0]
-    record_build(con, "gold", "gold.batter_game_stats")
-    print(f"  gold.batter_game_stats   {n:>10,} rows  ({time.time()-t:.1f}s)")
-    return n
-
-
-# ---------------------------------------------------------------------------
-# Pitchers (starters)
-# ---------------------------------------------------------------------------
-def build_pitcher_game_stats(con) -> int:
-    """Materialise ``gold.pitcher_game_stats`` for starting pitchers.
-
-    Grain: one row per (starter mlbam_id, game_pk) — the two SPs per game. IP-based
-    rates (FIP, xFIP, HR/9, WHIP, K%, BB%) come from the boxscore SP line (real
-    innings, no approximation); Statcast supplies contact quality (CSW%, GB%,
-    xwOBA-allowed, barrel%) and the platoon split. Rolling per *start*: season-to-
-    date and last-10-starts reset by season; career spans seasons (the prior).
-    Same lag=1 discipline — a start never enters its own features.
     """
-    con.execute("CREATE SCHEMA IF NOT EXISTS gold")
-    t = time.time()
-    con.execute(f"""
-        CREATE OR REPLACE TABLE gold.pitcher_game_stats AS
-        WITH {_lg_cte()},
-        sp AS (   -- unpivot the two starters per game from the boxscore
+
+
+def build_batter_game_stats(connection: duckdb.DuckDBPyConnection) -> int:
+    """Materialise ``gold.batter_game_stats`` and return its row count."""
+    build = TableBuild(
+        table="gold.batter_game_stats",
+        layer="gold",
+        sources=SOURCES,
+        depends_on=("silver.pitches",),
+        builder=f"{BUILDER_COMMAND} --table batter",
+    )
+    return materialize_table(connection, build, batter_game_stats_sql())
+
+
+# ---------------------------------------------------------------------------
+# Starting pitchers
+# ---------------------------------------------------------------------------
+def pitcher_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
+    """SELECT for ``gold.pitcher_game_stats`` (one row per starter per game started).
+
+    Innings-based rates (FIP, xFIP, HR/9, WHIP, K%, BB%) come from the box-score starter
+    line — real innings, no approximation; Statcast supplies contact quality and the
+    platoon split. Windows are per start: season-to-date and last 10 reset by season,
+    career spans seasons.
+    """
+    csw_descriptions = sql_in_list([CALLED_STRIKE_DESCRIPTION, *sorted(WHIFF_DESCRIPTIONS)])
+    league_woba = f"COALESCE(lg.lg_woba,{priors.fallback_league_woba})"
+    batters_faced = "s_ip*3 + s_h + s_bb"
+    return f"""
+        WITH {league_constants_cte()},
+        sp AS (   -- the two starters per game, from the box score
             SELECT g.game_pk, g.local_date AS game_date, CAST(g.season AS SMALLINT) AS season,
                    TRUE AS is_home, b.homeSP_ID AS mlbam_id,
                    b.homeSP_IP AS ip, b.homeSP_K AS k, b.homeSP_BB AS bb, b.homeSP_HR AS hr,
@@ -285,11 +331,9 @@ def build_pitcher_game_stats(con) -> int:
             FROM silver.game_boxscore b JOIN silver.games g USING (game_pk)
             WHERE b.awaySP_ID IS NOT NULL
         ),
-        sc AS (   -- Statcast contact quality per (pitcher, game), joined to starters below
+        sc AS (   -- Statcast contact quality per (pitcher, game)
             SELECT pitcher AS mlbam_id, game_pk,
-                   -- days since this pitcher's previous game = days of rest for THIS
-                   -- start; a pre-game scheduling fact (constant across the start's
-                   -- pitches), so it is used as-is, not lagged.
+                   -- days since the pitcher's previous game: a pre-game fact, so not lagged
                    max(pitcher_days_since_prev_game) AS days_rest,
                    count(*) FILTER (WHERE csw_flag) AS csw,
                    count(*)                          AS pitches,
@@ -298,21 +342,12 @@ def build_pitcher_game_stats(con) -> int:
                    count(*) FILTER (WHERE type='X' AND launch_speed IS NOT NULL) AS batted,
                    count(*) FILTER (WHERE type='X' AND launch_speed_angle={BARREL_CODE}) AS barrels,
                    sum(woba_denom) FILTER (WHERE woba_denom>0) AS woba_den,
-                   sum(CASE WHEN type='X' AND estimated_woba_using_speedangle IS NOT NULL
-                            THEN estimated_woba_using_speedangle ELSE woba_value END)
-                       FILTER (WHERE woba_denom>0) AS xwoba_num,
+                   {_expected_woba_numerator("woba_denom>0")} AS xwoba_num,
                    sum(woba_denom) FILTER (WHERE woba_denom>0 AND stand='L') AS woba_den_vsL,
                    sum(woba_denom) FILTER (WHERE woba_denom>0 AND stand='R') AS woba_den_vsR,
-                   sum(CASE WHEN type='X' AND estimated_woba_using_speedangle IS NOT NULL
-                            THEN estimated_woba_using_speedangle ELSE woba_value END)
-                       FILTER (WHERE woba_denom>0 AND stand='L') AS xwoba_num_vsL,
-                   sum(CASE WHEN type='X' AND estimated_woba_using_speedangle IS NOT NULL
-                            THEN estimated_woba_using_speedangle ELSE woba_value END)
-                       FILTER (WHERE woba_denom>0 AND stand='R') AS xwoba_num_vsR
-            FROM (SELECT *, (description='called_strike' OR description IN
-                             ('swinging_strike','swinging_strike_blocked','foul_tip',
-                              'missed_bunt','bunt_foul_tip')) AS csw_flag
-                  FROM silver.pitches) p
+                   {_expected_woba_numerator("woba_denom>0 AND stand='L'")} AS xwoba_num_vsL,
+                   {_expected_woba_numerator("woba_denom>0 AND stand='R'")} AS xwoba_num_vsR
+            FROM (SELECT *, description IN {csw_descriptions} AS csw_flag FROM silver.pitches) p
             GROUP BY pitcher, game_pk
         ),
         game_agg AS (
@@ -343,14 +378,12 @@ def build_pitcher_game_stats(con) -> int:
                    sum(woba_den_vsR)  OVER w_season AS s_woba_den_vsR,
                    sum(xwoba_num_vsL) OVER w_season AS s_xwoba_num_vsL,
                    sum(xwoba_num_vsR) OVER w_season AS s_xwoba_num_vsR,
-                   -- last-10-starts form
                    sum(ip)        OVER w_r10 AS r10_ip,
                    sum(k)         OVER w_r10 AS r10_k,
                    sum(bb)        OVER w_r10 AS r10_bb,
                    sum(hr)        OVER w_r10 AS r10_hr,
                    sum(woba_den)  OVER w_r10 AS r10_woba_den,
                    sum(xwoba_num) OVER w_r10 AS r10_xwoba_num,
-                   -- career (spans seasons — prior)
                    sum(ip)        OVER w_career AS c_ip,
                    sum(k)         OVER w_career AS c_k,
                    sum(bb)        OVER w_career AS c_bb,
@@ -366,83 +399,87 @@ def build_pitcher_game_stats(con) -> int:
                 w_career AS (PARTITION BY mlbam_id ORDER BY season, game_date, game_pk
                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
         ),
-        -- season cFIP + hierarchical career→league xwOBA-allowed prior
-        priored AS (
+        priored AS (   -- season FIP constant + hierarchical career->league xwOBA-allowed prior
             SELECT r.*,
-                   COALESCE(lg.cfip, {FIP_CONSTANT}) AS cfip,
-                   (COALESCE(c_xwoba_num,0) + COALESCE(lg.lg_woba,{LG_XWOBA_ALLOWED})*{K_CAREER})
-                       / (COALESCE(c_woba_den,0) + {K_CAREER}) AS prior_xwoba
+                   COALESCE(lg.cfip, {priors.fallback_fip_constant}) AS cfip,
+                   (COALESCE(c_xwoba_num,0) + {league_woba}*{priors.career_stabilization_pa})
+                       / (COALESCE(c_woba_den,0) + {priors.career_stabilization_pa}) AS prior_xwoba
             FROM rolled r LEFT JOIN lg USING (season)
         )
         SELECT
             mlbam_id, game_pk, CAST(game_date AS DATE) AS game_date, season, is_home,
-            days_rest,  -- days since this starter's previous start (pre-game fact)
+            days_rest,
             s_starts AS starts_std, round(s_ip,1) AS ip_std, c_ip AS ip_career,
-            -- IP-based rates (real innings from the boxscore; season cFIP)
             round((13*s_hr + 3*s_bb - 2*s_k) / NULLIF(s_ip,0) + cfip, 3) AS fip_std,
-            round((13*(s_fb*{LG_HR_FB}) + 3*s_bb - 2*s_k) / NULLIF(s_ip,0) + cfip, 3) AS xfip_std,
+            round((13*(s_fb*{priors.league_home_runs_per_fly_ball}) + 3*s_bb - 2*s_k) / NULLIF(s_ip,0) + cfip, 3)
+                AS xfip_std,
             round(9*s_hr / NULLIF(s_ip,0), 3) AS hr9_std,
             round((s_bb + s_h) / NULLIF(s_ip,0), 3) AS whip_std,
-            round(s_k  / NULLIF(s_ip*3 + s_h + s_bb,0), 4) AS k_pct_std,
-            round(s_bb / NULLIF(s_ip*3 + s_h + s_bb,0), 4) AS bb_pct_std,
+            round(s_k  / NULLIF({batters_faced},0), 4) AS k_pct_std,
+            round(s_bb / NULLIF({batters_faced},0), 4) AS bb_pct_std,
             round(s_str / NULLIF(s_pc,0), 4) AS str_pct_std,
-            -- Statcast contact quality
             round(s_csw / NULLIF(s_pitches,0), 4) AS csw_pct_std,
             round(s_gb  / NULLIF(s_gb+s_fb,0), 4) AS gb_pct_std,
             round(s_barrels / NULLIF(s_batted,0), 4) AS barrel_pct_allowed_std,
             round(s_xwoba_num / NULLIF(s_woba_den,0), 4) AS xwoba_allowed_std,
-            -- form (last 10 starts)
             round((13*r10_hr + 3*r10_bb - 2*r10_k) / NULLIF(r10_ip,0) + cfip, 3) AS fip_r10,
             round(r10_xwoba_num / NULLIF(r10_woba_den,0), 4) AS xwoba_allowed_r10,
-            -- career priors
             round((13*c_hr + 3*c_bb - 2*c_k) / NULLIF(c_ip,0) + cfip, 3) AS fip_career,
             round(c_xwoba_num / NULLIF(c_woba_den,0), 4) AS xwoba_allowed_career,
-            -- platoon xwOBA allowed vs L/R
             round(s_xwoba_num_vsL / NULLIF(s_woba_den_vsL,0), 4) AS xwoba_allowed_vs_L,
             round(s_xwoba_num_vsR / NULLIF(s_woba_den_vsR,0), 4) AS xwoba_allowed_vs_R,
-            -- empirical-Bayes shrunk (career→league prior; always populated)
-            round((COALESCE(s_xwoba_num,0) + prior_xwoba*{K_XWOBA}) / (COALESCE(s_woba_den,0) + {K_XWOBA}), 4) AS xwoba_allowed_eb,
-            round((COALESCE(s_k,0)  + {LG_K_PCT}*{K_KPCT})  / (COALESCE(s_ip*3 + s_h + s_bb,0) + {K_KPCT}), 4)  AS k_pct_eb,
-            round((COALESCE(s_bb,0) + {LG_BB_PCT}*{K_BBPCT}) / (COALESCE(s_ip*3 + s_h + s_bb,0) + {K_BBPCT}), 4) AS bb_pct_eb
+            round((COALESCE(s_xwoba_num,0) + prior_xwoba*{priors.xwoba_stabilization_pa})
+                  / (COALESCE(s_woba_den,0) + {priors.xwoba_stabilization_pa}), 4) AS xwoba_allowed_eb,
+            round((COALESCE(s_k,0)  + {priors.league_strikeout_rate}*{priors.strikeout_rate_stabilization_bf})
+                  / (COALESCE({batters_faced},0) + {priors.strikeout_rate_stabilization_bf}), 4) AS k_pct_eb,
+            round((COALESCE(s_bb,0) + {priors.league_walk_rate}*{priors.walk_rate_stabilization_bf})
+                  / (COALESCE({batters_faced},0) + {priors.walk_rate_stabilization_bf}), 4) AS bb_pct_eb
         FROM priored
         ORDER BY mlbam_id, season, game_date, game_pk
-    """)
-    n = con.execute("SELECT count(*) FROM gold.pitcher_game_stats").fetchone()[0]
-    record_build(con, "gold", "gold.pitcher_game_stats")
-    print(f"  gold.pitcher_game_stats  {n:>10,} rows  ({time.time()-t:.1f}s)")
-    return n
-
-
-# ---------------------------------------------------------------------------
-# Bullpen (team relief corps — quality, not just usage)
-# ---------------------------------------------------------------------------
-def build_bullpen_game_stats(con) -> int:
-    """Materialise ``gold.bullpen_game_stats`` — a team's rolling relief-corps skill.
-
-    The model already has bullpen *usage* (``bullpen_ip_*``); this adds bullpen
-    *quality*. The per-game bullpen line is the boxscore team-pitching total minus
-    the starter (the same subtraction ``add_bullpen_usage`` uses for IP), so
-    innings are real. Rolled as-of (lag=1) per (team, season): season-to-date +
-    last-30-games, FIP using the season cFIP. Grain: (team_id, game_pk).
     """
-    con.execute("CREATE SCHEMA IF NOT EXISTS gold")
-    t = time.time()
-    con.execute(f"""
-        CREATE OR REPLACE TABLE gold.bullpen_game_stats AS
-        WITH {_lg_cte()},
-        bp AS (   -- per team-game bullpen line = team pitching − starter
+
+
+def build_pitcher_game_stats(connection: duckdb.DuckDBPyConnection) -> int:
+    """Materialise ``gold.pitcher_game_stats`` and return its row count."""
+    build = TableBuild(
+        table="gold.pitcher_game_stats",
+        layer="gold",
+        sources=SOURCES,
+        depends_on=("silver.game_boxscore", "silver.games", "silver.pitches"),
+        builder=f"{BUILDER_COMMAND} --table pitcher",
+    )
+    return materialize_table(connection, build, pitcher_game_stats_sql())
+
+
+# ---------------------------------------------------------------------------
+# Bullpen
+# ---------------------------------------------------------------------------
+def _relief_line(column: str) -> SqlText:
+    """Team pitching total minus the starter's line (the same subtraction as bullpen usage)."""
+    return (
+        f"CASE WHEN tg.is_home THEN b.homePitching{column} - b.homeSP_{column} "
+        f"ELSE b.awayPitching{column} - b.awaySP_{column} END"
+    )
+
+
+def bullpen_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
+    """SELECT for ``gold.bullpen_game_stats`` — a team's rolling relief-corps quality.
+
+    Rates are NULL until the rolling relief sample reaches the minimum innings: below
+    that, a couple of home runs swing FIP wildly, and the model median-fills a NULL the
+    same way it treats early-season team features.
+    """
+    minimum_innings = priors.minimum_bullpen_innings
+    return f"""
+        WITH {league_constants_cte()},
+        bp AS (   -- per team-game bullpen line = team pitching minus starter
             SELECT tg.team_id, tg.game_pk, tg.local_date AS game_date,
                    CAST(tg.season AS SMALLINT) AS season, tg.is_home,
-                   CASE WHEN tg.is_home THEN b.homePitchingIP - b.homeSP_IP
-                        ELSE b.awayPitchingIP - b.awaySP_IP END AS bp_ip,
-                   CASE WHEN tg.is_home THEN b.homePitchingK - b.homeSP_K
-                        ELSE b.awayPitchingK - b.awaySP_K END AS bp_k,
-                   CASE WHEN tg.is_home THEN b.homePitchingBB - b.homeSP_BB
-                        ELSE b.awayPitchingBB - b.awaySP_BB END AS bp_bb,
-                   CASE WHEN tg.is_home THEN b.homePitchingHR - b.homeSP_HR
-                        ELSE b.awayPitchingHR - b.awaySP_HR END AS bp_hr,
-                   CASE WHEN tg.is_home THEN b.homePitchingH - b.homeSP_H
-                        ELSE b.awayPitchingH - b.awaySP_H END AS bp_h
+                   {_relief_line("IP")} AS bp_ip,
+                   {_relief_line("K")} AS bp_k,
+                   {_relief_line("BB")} AS bp_bb,
+                   {_relief_line("HR")} AS bp_hr,
+                   {_relief_line("H")} AS bp_h
             FROM silver.team_game tg
             JOIN silver.game_boxscore b USING (game_pk)
         ),
@@ -462,155 +499,236 @@ def build_bullpen_game_stats(con) -> int:
                              ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING)
         ),
         priored AS (
-            SELECT r.*, COALESCE(lg.cfip, {FIP_CONSTANT}) AS cfip
+            SELECT r.*, COALESCE(lg.cfip, {priors.fallback_fip_constant}) AS cfip
             FROM rolled r LEFT JOIN lg USING (season)
         )
         SELECT team_id, game_pk, CAST(game_date AS DATE) AS game_date, season, is_home,
                round(s_ip, 1) AS bp_ip_std,
-               -- season-to-date rolling quality (real innings, season cFIP). Rates
-               -- are NULL until the rolling bullpen sample reaches MIN_BP_IP innings
-               -- (below that a couple of HR make FIP wildly noisy); the model
-               -- median-fills, same as the team rolling features early in a season.
-               CASE WHEN s_ip >= {MIN_BP_IP}
+               CASE WHEN s_ip >= {minimum_innings}
                     THEN round((13*s_hr + 3*s_bb - 2*s_k) / s_ip + cfip, 3) END AS bp_fip,
-               CASE WHEN s_ip >= {MIN_BP_IP}
+               CASE WHEN s_ip >= {minimum_innings}
                     THEN round((s_k - s_bb) / NULLIF(s_ip*3 + s_h + s_bb,0), 4) END AS bp_kbb_pct,
-               CASE WHEN s_ip >= {MIN_BP_IP} THEN round(9*s_hr / s_ip, 3) END AS bp_hr9,
-               CASE WHEN s_ip >= {MIN_BP_IP} THEN round((s_bb + s_h) / s_ip, 3) END AS bp_whip,
-               -- last-30-games form
-               CASE WHEN r30_ip >= {MIN_BP_IP}
+               CASE WHEN s_ip >= {minimum_innings} THEN round(9*s_hr / s_ip, 3) END AS bp_hr9,
+               CASE WHEN s_ip >= {minimum_innings} THEN round((s_bb + s_h) / s_ip, 3) END AS bp_whip,
+               CASE WHEN r30_ip >= {minimum_innings}
                     THEN round((13*r30_hr + 3*r30_bb - 2*r30_k) / r30_ip + cfip, 3) END AS bp_fip_r30
         FROM priored
         ORDER BY team_id, season, game_date, game_pk
-    """)
-    n = con.execute("SELECT count(*) FROM gold.bullpen_game_stats").fetchone()[0]
-    record_build(con, "gold", "gold.bullpen_game_stats")
-    print(f"  gold.bullpen_game_stats  {n:>10,} rows  ({time.time()-t:.1f}s)")
-    return n
+    """
+
+
+def build_bullpen_game_stats(connection: duckdb.DuckDBPyConnection) -> int:
+    """Materialise ``gold.bullpen_game_stats`` and return its row count."""
+    build = TableBuild(
+        table="gold.bullpen_game_stats",
+        layer="gold",
+        sources=SOURCES,
+        depends_on=("silver.team_game", "silver.game_boxscore"),
+        builder=f"{BUILDER_COMMAND} --table bullpen",
+    )
+    return materialize_table(connection, build, bullpen_game_stats_sql())
 
 
 # ---------------------------------------------------------------------------
-# Data-quality
+# Data quality
 # ---------------------------------------------------------------------------
-def dq_batter(con) -> dict:
-    """Leakage + sanity checks on gold.batter_game_stats."""
-    def one(sql):
-        return con.execute(sql).fetchone()[0]
-    return {
-        "rows": one("SELECT count(*) FROM gold.batter_game_stats"),
-        "players": one("SELECT count(DISTINCT mlbam_id) FROM gold.batter_game_stats"),
-        # PK grain: one row per (player, game)
-        "dup_grain": one("SELECT count(*) FROM (SELECT mlbam_id, game_pk "
-                         "FROM gold.batter_game_stats GROUP BY 1,2 HAVING count(*)>1)"),
-        # EB columns must never be NULL (they fall back to the league prior)
-        "null_woba_eb": one("SELECT count(*) FROM gold.batter_game_stats WHERE woba_eb IS NULL"),
-        # a player's FIRST game must have NULL season-to-date (no prior data = no leak)
-        "first_game_woba_not_null": one("""
-            SELECT count(*) FROM (
-                SELECT woba_std, row_number() OVER (PARTITION BY mlbam_id
-                       ORDER BY season, game_date, game_pk) AS rn
-                FROM gold.batter_game_stats
-            ) WHERE rn = 1 AND woba_std IS NOT NULL"""),
-        # EB rates must be in a plausible wOBA range
-        "woba_eb_out_of_range": one(
-            "SELECT count(*) FROM gold.batter_game_stats WHERE woba_eb < 0.1 OR woba_eb > 0.7"),
-    }
+class BatterQualityReport(BaseModel):
+    """Leakage and sanity checks on ``gold.batter_game_stats``."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    rows: int
+    players: int
+    duplicate_grain_rows: int
+    null_woba_eb: int
+    first_game_with_season_rate: int
+    """A player's first game must have a NULL season-to-date rate (no prior data)."""
+    woba_eb_out_of_range: int
 
 
-def dq_pitcher(con) -> dict:
-    """Leakage + sanity checks on gold.pitcher_game_stats."""
-    def one(sql):
-        return con.execute(sql).fetchone()[0]
-    return {
-        "rows": one("SELECT count(*) FROM gold.pitcher_game_stats"),
-        "pitchers": one("SELECT count(DISTINCT mlbam_id) FROM gold.pitcher_game_stats"),
-        "dup_grain": one("SELECT count(*) FROM (SELECT mlbam_id, game_pk "
-                         "FROM gold.pitcher_game_stats GROUP BY 1,2 HAVING count(*)>1)"),
-        "null_xwoba_eb": one("SELECT count(*) FROM gold.pitcher_game_stats WHERE xwoba_allowed_eb IS NULL"),
-        "first_start_fip_not_null": one("""
-            SELECT count(*) FROM (
-                SELECT fip_std, row_number() OVER (PARTITION BY mlbam_id
-                       ORDER BY season, game_date, game_pk) AS rn
-                FROM gold.pitcher_game_stats
-            ) WHERE rn = 1 AND fip_std IS NOT NULL"""),
-        "xwoba_eb_out_of_range": one(
-            "SELECT count(*) FROM gold.pitcher_game_stats WHERE xwoba_allowed_eb < 0.1 OR xwoba_allowed_eb > 0.7"),
-    }
+class PitcherQualityReport(BaseModel):
+    """Leakage and sanity checks on ``gold.pitcher_game_stats``."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    rows: int
+    pitchers: int
+    duplicate_grain_rows: int
+    null_xwoba_allowed_eb: int
+    first_start_with_season_fip: int
+    xwoba_allowed_eb_out_of_range: int
 
 
-def dq_bullpen(con) -> dict:
-    """Leakage + sanity checks on gold.bullpen_game_stats."""
-    def one(sql):
-        return con.execute(sql).fetchone()[0]
-    return {
-        "rows": one("SELECT count(*) FROM gold.bullpen_game_stats"),
-        "teams": one("SELECT count(DISTINCT team_id) FROM gold.bullpen_game_stats"),
-        "dup_grain": one("SELECT count(*) FROM (SELECT team_id, game_pk "
-                         "FROM gold.bullpen_game_stats GROUP BY 1,2 HAVING count(*)>1)"),
-        # a team's FIRST game of a season must have NULL season-to-date (no leak)
-        "first_game_fip_not_null": one("""
-            SELECT count(*) FROM (
-                SELECT bp_fip, row_number() OVER (PARTITION BY team_id, season
-                       ORDER BY game_date, game_pk) AS rn
-                FROM gold.bullpen_game_stats
-            ) WHERE rn = 1 AND bp_fip IS NOT NULL"""),
-        # bullpen line must never be negative (team pitching >= starter)
-        "negative_bp_ip": one("SELECT count(*) FROM gold.bullpen_game_stats WHERE bp_ip_std < 0"),
-        # FIP in a sane range where populated (generous band: small 10-20 IP
-        # samples legitimately swing; this catches only subtraction-bug outliers)
-        "bp_fip_out_of_range": one(
-            "SELECT count(*) FROM gold.bullpen_game_stats WHERE bp_fip < 0.0 OR bp_fip > 13.0"),
-    }
+class BullpenQualityReport(BaseModel):
+    """Leakage and sanity checks on ``gold.bullpen_game_stats``."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    rows: int
+    teams: int
+    duplicate_grain_rows: int
+    first_game_with_season_fip: int
+    negative_bullpen_innings: int
+    bullpen_fip_out_of_range: int
+    """Counts only subtraction-bug outliers; small 10–20 IP samples legitimately swing."""
+
+
+BATTER_ZERO_CHECKS: Final[tuple[str, ...]] = (
+    "duplicate_grain_rows",
+    "null_woba_eb",
+    "first_game_with_season_rate",
+    "woba_eb_out_of_range",
+)
+PITCHER_ZERO_CHECKS: Final[tuple[str, ...]] = (
+    "duplicate_grain_rows",
+    "null_xwoba_allowed_eb",
+    "first_start_with_season_fip",
+    "xwoba_allowed_eb_out_of_range",
+)
+BULLPEN_ZERO_CHECKS: Final[tuple[str, ...]] = (
+    "duplicate_grain_rows",
+    "first_game_with_season_fip",
+    "negative_bullpen_innings",
+    "bullpen_fip_out_of_range",
+)
+
+
+def _duplicate_grain_rows(connection: duckdb.DuckDBPyConnection, table: str, key: str) -> int:
+    return fetch_count(
+        connection,
+        f"SELECT count(*) FROM (SELECT {key}, game_pk FROM {table} GROUP BY 1,2 HAVING count(*)>1)",
+    )
+
+
+def _first_row_with_value(
+    connection: duckdb.DuckDBPyConnection, table: str, column: str, partition: str, ordering: str
+) -> int:
+    return fetch_count(
+        connection,
+        f"""
+        SELECT count(*) FROM (
+            SELECT {column}, row_number() OVER (PARTITION BY {partition} ORDER BY {ordering}) AS rn
+            FROM {table}
+        ) WHERE rn = 1 AND {column} IS NOT NULL""",
+    )
+
+
+def batter_quality_report(connection: duckdb.DuckDBPyConnection) -> BatterQualityReport:
+    """Compute :class:`BatterQualityReport` (read-only)."""
+    table = "gold.batter_game_stats"
+    return BatterQualityReport(
+        rows=fetch_count(connection, f"SELECT count(*) FROM {table}"),
+        players=fetch_count(connection, f"SELECT count(DISTINCT mlbam_id) FROM {table}"),
+        duplicate_grain_rows=_duplicate_grain_rows(connection, table, "mlbam_id"),
+        null_woba_eb=fetch_count(connection, f"SELECT count(*) FROM {table} WHERE woba_eb IS NULL"),
+        first_game_with_season_rate=_first_row_with_value(
+            connection, table, "woba_std", "mlbam_id", "season, game_date, game_pk"
+        ),
+        woba_eb_out_of_range=fetch_count(
+            connection, f"SELECT count(*) FROM {table} WHERE woba_eb < 0.1 OR woba_eb > 0.7"
+        ),
+    )
+
+
+def pitcher_quality_report(connection: duckdb.DuckDBPyConnection) -> PitcherQualityReport:
+    """Compute :class:`PitcherQualityReport` (read-only)."""
+    table = "gold.pitcher_game_stats"
+    return PitcherQualityReport(
+        rows=fetch_count(connection, f"SELECT count(*) FROM {table}"),
+        pitchers=fetch_count(connection, f"SELECT count(DISTINCT mlbam_id) FROM {table}"),
+        duplicate_grain_rows=_duplicate_grain_rows(connection, table, "mlbam_id"),
+        null_xwoba_allowed_eb=fetch_count(
+            connection, f"SELECT count(*) FROM {table} WHERE xwoba_allowed_eb IS NULL"
+        ),
+        first_start_with_season_fip=_first_row_with_value(
+            connection, table, "fip_std", "mlbam_id", "season, game_date, game_pk"
+        ),
+        xwoba_allowed_eb_out_of_range=fetch_count(
+            connection,
+            f"SELECT count(*) FROM {table} WHERE xwoba_allowed_eb < 0.1 OR xwoba_allowed_eb > 0.7",
+        ),
+    )
+
+
+def bullpen_quality_report(connection: duckdb.DuckDBPyConnection) -> BullpenQualityReport:
+    """Compute :class:`BullpenQualityReport` (read-only)."""
+    table = "gold.bullpen_game_stats"
+    return BullpenQualityReport(
+        rows=fetch_count(connection, f"SELECT count(*) FROM {table}"),
+        teams=fetch_count(connection, f"SELECT count(DISTINCT team_id) FROM {table}"),
+        duplicate_grain_rows=_duplicate_grain_rows(connection, table, "team_id"),
+        first_game_with_season_fip=_first_row_with_value(
+            connection, table, "bp_fip", "team_id, season", "game_date, game_pk"
+        ),
+        negative_bullpen_innings=fetch_count(
+            connection, f"SELECT count(*) FROM {table} WHERE bp_ip_std < 0"
+        ),
+        bullpen_fip_out_of_range=fetch_count(
+            connection, f"SELECT count(*) FROM {table} WHERE bp_fip < 0.0 OR bp_fip > 13.0"
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
-# Orchestration
+# Orchestration and CLI
 # ---------------------------------------------------------------------------
-def build(tables=("batter", "pitcher", "bullpen")) -> None:
-    con = connect()
-    try:
-        print("Player feature tables")
+def build(tables: tuple[TableChoice, ...] = ("batter", "pitcher", "bullpen")) -> None:
+    """Build the requested tables and enforce their data-quality gates."""
+    with connect() as connection:
+        logger.info("Player feature tables")
         if "batter" in tables:
-            build_batter_game_stats(con)
-            dq = dq_batter(con)
-            print("  dq(batter): ", dq)
-            for k in ("dup_grain", "null_woba_eb", "first_game_woba_not_null", "woba_eb_out_of_range"):
-                assert dq[k] == 0, f"batter DQ failure: {k} = {dq[k]}"
+            build_batter_game_stats(connection)
+            _enforce(
+                connection,
+                "gold.batter_game_stats",
+                batter_quality_report(connection),
+                BATTER_ZERO_CHECKS,
+            )
         if "pitcher" in tables:
-            build_pitcher_game_stats(con)
-            dq = dq_pitcher(con)
-            print("  dq(pitcher):", dq)
-            for k in ("dup_grain", "null_xwoba_eb", "first_start_fip_not_null", "xwoba_eb_out_of_range"):
-                assert dq[k] == 0, f"pitcher DQ failure: {k} = {dq[k]}"
+            build_pitcher_game_stats(connection)
+            _enforce(
+                connection,
+                "gold.pitcher_game_stats",
+                pitcher_quality_report(connection),
+                PITCHER_ZERO_CHECKS,
+            )
         if "bullpen" in tables:
-            build_bullpen_game_stats(con)
-            dq = dq_bullpen(con)
-            print("  dq(bullpen):", dq)
-            for k in ("dup_grain", "first_game_fip_not_null", "negative_bp_ip", "bp_fip_out_of_range"):
-                assert dq[k] == 0, f"bullpen DQ failure: {k} = {dq[k]}"
-    finally:
-        con.close()
+            build_bullpen_game_stats(connection)
+            _enforce(
+                connection,
+                "gold.bullpen_game_stats",
+                bullpen_quality_report(connection),
+                BULLPEN_ZERO_CHECKS,
+            )
+
+
+def _enforce(
+    connection: duckdb.DuckDBPyConnection,
+    table: str,
+    report: BaseModel,
+    zero_checks: tuple[str, ...],
+) -> None:
+    logger.info("  dq(%s): %s", table, report.model_dump())
+    rules: list[QualityRule] = zero_rules(report, zero_checks)
+    enforce_quality_rules(connection, table, rules)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Build player feature tables")
-    ap.add_argument("--table", choices=["batter", "pitcher", "bullpen", "all"], default="all")
-    ap.add_argument("--check", action="store_true", help="DQ report, no writes")
-    args = ap.parse_args(argv)
-    if args.check:
-        con = connect(read_only=True)
-        try:
-            print("dq(batter): ", dq_batter(con))
-            print("dq(pitcher):", dq_pitcher(con))
-            print("dq(bullpen):", dq_bullpen(con))
-        finally:
-            con.close()
+    """Command-line entry point."""
+    parser = argparse.ArgumentParser(description="Build player and bullpen feature tables")
+    parser.add_argument("--table", choices=["batter", "pitcher", "bullpen", "all"], default="all")
+    parser.add_argument("--check", action="store_true", help="data-quality report, no writes")
+    arguments = parser.parse_args(argv)
+    if arguments.check:
+        with connect(read_only=True) as connection:
+            print("batter: ", batter_quality_report(connection).model_dump())
+            print("pitcher:", pitcher_quality_report(connection).model_dump())
+            print("bullpen:", bullpen_quality_report(connection).model_dump())
         return 0
-    if args.table == "all":
-        tables = ("batter", "pitcher", "bullpen")
-    else:
-        tables = (args.table,)
-    build(tables)
+    chosen: tuple[TableChoice, ...] = (
+        ("batter", "pitcher", "bullpen") if arguments.table == "all" else (arguments.table,)
+    )
+    build(chosen)
     return 0
 
 

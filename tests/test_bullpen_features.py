@@ -1,90 +1,138 @@
 """Tests for gold.bullpen_game_stats (src/player_features.build_bullpen_game_stats).
 
-Synthetic in-memory DuckDB, hand-checkable arithmetic. Covers the team−starter
-bullpen line, the as-of (lag=1) rolling with the minimum-innings guard, and the
-FIP formula with the season cFIP.
+Covers the team-minus-starter bullpen line, the as-of rolling with the minimum-innings
+guard, and the FIP formula with the season FIP constant.
 """
-import os
-import sys
+
+from __future__ import annotations
+
 import unittest
 
 import duckdb
 import pandas as pd
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src import player_features as pf  # noqa: E402
+from src import player_features as pf
+from tests.support import create_table, query_int
 
 
-def _boxscore():
-    """Team-1 (home) bullpen line per game = team pitching − starter.
-      G1: bp ip6 k6 bb1 hr0 h3   G2: bp ip6 k4 bb2 hr1 h4   G3: bp ip5 k4 bb0 hr0 h2
+def _box_scores() -> pd.DataFrame:
+    """Team 1 (home) bullpen line per game = team pitching minus starter.
+
+    G1: IP 6, K 6, BB 1, HR 0, H 3 · G2: IP 6, K 4, BB 2, HR 1, H 4 · G3: IP 5, K 4, BB 0, HR 0, H 2
     """
-    rows = [
-        {"game_pk": 1, "homePitchingIP": 9.0, "homePitchingK": 16, "homePitchingBB": 6,
-         "homePitchingHR": 0, "homePitchingH": 5, "homeSP_IP": 3.0, "homeSP_K": 10,
-         "homeSP_BB": 5, "homeSP_HR": 0, "homeSP_H": 2},
-        {"game_pk": 2, "homePitchingIP": 9.0, "homePitchingK": 12, "homePitchingBB": 5,
-         "homePitchingHR": 2, "homePitchingH": 8, "homeSP_IP": 3.0, "homeSP_K": 8,
-         "homeSP_BB": 3, "homeSP_HR": 1, "homeSP_H": 4},
-        {"game_pk": 3, "homePitchingIP": 9.0, "homePitchingK": 10, "homePitchingBB": 4,
-         "homePitchingHR": 1, "homePitchingH": 7, "homeSP_IP": 4.0, "homeSP_K": 6,
-         "homeSP_BB": 4, "homeSP_HR": 1, "homeSP_H": 5},
+    rows: list[dict[str, object]] = [
+        {
+            "game_pk": 1,
+            "homePitchingIP": 9.0,
+            "homePitchingK": 16,
+            "homePitchingBB": 6,
+            "homePitchingHR": 0,
+            "homePitchingH": 5,
+            "homeSP_IP": 3.0,
+            "homeSP_K": 10,
+            "homeSP_BB": 5,
+            "homeSP_HR": 0,
+            "homeSP_H": 2,
+        },
+        {
+            "game_pk": 2,
+            "homePitchingIP": 9.0,
+            "homePitchingK": 12,
+            "homePitchingBB": 5,
+            "homePitchingHR": 2,
+            "homePitchingH": 8,
+            "homeSP_IP": 3.0,
+            "homeSP_K": 8,
+            "homeSP_BB": 3,
+            "homeSP_HR": 1,
+            "homeSP_H": 4,
+        },
+        {
+            "game_pk": 3,
+            "homePitchingIP": 9.0,
+            "homePitchingK": 10,
+            "homePitchingBB": 4,
+            "homePitchingHR": 1,
+            "homePitchingH": 7,
+            "homeSP_IP": 4.0,
+            "homeSP_K": 6,
+            "homeSP_BB": 4,
+            "homeSP_HR": 1,
+            "homeSP_H": 5,
+        },
     ]
-    # away side (team 2) — valid numbers so its rows build too; not asserted on
-    for r in rows:
-        r.update({"awayPitchingIP": 9.0, "awayPitchingK": 8, "awayPitchingBB": 3,
-                  "awayPitchingHR": 1, "awayPitchingH": 7, "awaySP_IP": 5.0,
-                  "awaySP_K": 4, "awaySP_BB": 1, "awaySP_HR": 1, "awaySP_H": 4})
+    for row in rows:  # away side (team 2): valid numbers so its rows build; not asserted on
+        row.update(
+            {
+                "awayPitchingIP": 9.0,
+                "awayPitchingK": 8,
+                "awayPitchingBB": 3,
+                "awayPitchingHR": 1,
+                "awayPitchingH": 7,
+                "awaySP_IP": 5.0,
+                "awaySP_K": 4,
+                "awaySP_BB": 1,
+                "awaySP_HR": 1,
+                "awaySP_H": 4,
+            }
+        )
     return pd.DataFrame(rows)
 
 
 class TestBullpenGameStats(unittest.TestCase):
-    def setUp(self):
-        self.con = duckdb.connect(":memory:")
-        self.con.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
-        tg = []
-        for pk, d in [(1, "2023-04-01"), (2, "2023-04-02"), (3, "2023-04-03")]:
-            tg.append({"game_pk": pk, "local_date": d, "season": 2023, "team_id": 1, "is_home": True})
-            tg.append({"game_pk": pk, "local_date": d, "season": 2023, "team_id": 2, "is_home": False})
-        for name, df in [("silver.team_game", pd.DataFrame(tg)),
-                         ("silver.game_boxscore", _boxscore())]:
-            self.con.register("_t", df)
-            self.con.execute(f"CREATE TABLE {name} AS SELECT * FROM _t")
-            self.con.unregister("_t")
-        pf.build_bullpen_game_stats(self.con)
-        self.rows = {r[0]: r for r in self.con.execute(
-            "SELECT game_pk, bp_ip_std, bp_fip FROM gold.bullpen_game_stats "
-            "WHERE team_id=1 ORDER BY game_pk").fetchall()}
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
+        team_games = [
+            {
+                "game_pk": game_pk,
+                "local_date": date,
+                "season": 2023,
+                "team_id": team_id,
+                "is_home": team_id == 1,
+            }
+            for game_pk, date in [(1, "2023-04-01"), (2, "2023-04-02"), (3, "2023-04-03")]
+            for team_id in (1, 2)
+        ]
+        create_table(self.connection, "silver.team_game", pd.DataFrame(team_games))
+        create_table(self.connection, "silver.game_boxscore", _box_scores())
+        pf.build_bullpen_game_stats(self.connection)
+        rows = self.connection.execute(
+            "SELECT game_pk, bp_ip_std, bp_fip FROM gold.bullpen_game_stats WHERE team_id=1 ORDER BY game_pk"
+        ).fetchall()
+        self.row_by_game = {row[0]: row for row in rows}
 
-    def tearDown(self):
-        self.con.close()
+    def tearDown(self) -> None:
+        self.connection.close()
 
-    def test_first_game_is_null(self):
-        # No prior game -> season-to-date IP and FIP both NULL (leakage-safe).
-        self.assertIsNone(self.rows[1][1])
-        self.assertIsNone(self.rows[1][2])
+    def test_first_game_is_null(self) -> None:
+        self.assertIsNone(self.row_by_game[1][1])
+        self.assertIsNone(self.row_by_game[1][2])
 
-    def test_thin_sample_fip_is_guarded_null(self):
-        # Game 2 sees only Game 1 (6 IP < MIN_BP_IP=10) -> bp_fip NULL, but bp_ip_std=6.
-        self.assertAlmostEqual(self.rows[2][1], 6.0, places=1)
-        self.assertIsNone(self.rows[2][2])
+    def test_thin_sample_fip_is_guarded_null(self) -> None:
+        # Game 2 sees only game 1: 6 IP < the 10 IP minimum -> FIP NULL, innings still shown.
+        self.assertAlmostEqual(self.row_by_game[2][1], 6.0, places=1)
+        self.assertIsNone(self.row_by_game[2][2])
 
-    def test_fip_populates_and_matches_formula(self):
-        # Game 3 sees G1+G2: ip12 k10 bb3 hr1 -> FIP = (13*1+3*3-2*10)/12 + cFIP(2023)
-        expected = (13 * 1 + 3 * 3 - 2 * 10) / 12 + pf.LEAGUE_CONSTANTS[2023][1]
-        self.assertAlmostEqual(self.rows[3][1], 12.0, places=1)
-        self.assertAlmostEqual(self.rows[3][2], round(expected, 3), places=2)
+    def test_fip_populates_and_matches_the_formula(self) -> None:
+        # Game 3 sees G1+G2: IP 12, K 10, BB 3, HR 1
+        expected = (13 * 1 + 3 * 3 - 2 * 10) / 12 + pf.LEAGUE_SEASON_CONSTANTS[2023].fip_constant
+        self.assertAlmostEqual(self.row_by_game[3][1], 12.0, places=1)
+        self.assertAlmostEqual(self.row_by_game[3][2], round(expected, 3), places=2)
 
-    def test_grain_is_team_game(self):
-        dup = self.con.execute(
-            "SELECT count(*) FROM (SELECT team_id, game_pk FROM gold.bullpen_game_stats "
-            "GROUP BY 1,2 HAVING count(*)>1)").fetchone()[0]
-        self.assertEqual(dup, 0)
+    def test_grain_is_team_game(self) -> None:
+        duplicates = query_int(
+            self.connection,
+            "SELECT count(*) FROM (SELECT team_id, game_pk FROM gold.bullpen_game_stats GROUP BY 1,2 "
+            "HAVING count(*)>1)",
+        )
+        self.assertEqual(duplicates, 0)
 
-    def test_no_negative_bullpen_ip(self):
-        neg = self.con.execute(
-            "SELECT count(*) FROM gold.bullpen_game_stats WHERE bp_ip_std < 0").fetchone()[0]
-        self.assertEqual(neg, 0)
+    def test_no_negative_bullpen_innings(self) -> None:
+        negative = query_int(
+            self.connection, "SELECT count(*) FROM gold.bullpen_game_stats WHERE bp_ip_std < 0"
+        )
+        self.assertEqual(negative, 0)
 
 
 if __name__ == "__main__":

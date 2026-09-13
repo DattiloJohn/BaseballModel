@@ -1,78 +1,101 @@
-"""Pitch tunneling — how well a starter disguises pitch types until late in flight.
+"""Pitch tunneling — how well a starter disguises his pitch types until late in flight.
 
 Tunneling rewards pitches that look identical out of the hand and at the hitter's
-commit point, then diverge late. This module builds a pitcher-level tunneling
-feature from the Statcast 9-parameter trajectory model — no external data, all in
-DuckDB — in three steps:
+decision point, then diverge late. The scores are built from the Statcast 9-parameter
+trajectory fit, entirely in DuckDB, in three steps:
 
-  1. Reconstruct trajectories.   Statcast gives each pitch a constant-acceleration
-     fit: release point + velocity (``vx0/vy0/vz0``) and acceleration (``ax/ay/az``)
-     referenced at y = 50 ft. From those we solve, in closed form, the pitch's x/z
-     position at any distance from the plate (the Alan Nathan / Baseball Prospectus
-     method). We evaluate it at the **commit point** (23.8 ft from the plate — where
-     the hitter must decide, ~170 ms of flight left) and read the **release** and
-     **plate** positions from measured columns.
+1. **Reconstruct trajectories.** Statcast gives each pitch a constant-acceleration fit
+   (velocity ``vx0/vy0/vz0`` and acceleration ``ax/ay/az`` referenced at y = 50 ft).
+   The pitch's position is solved in closed form (the Alan Nathan / Baseball Prospectus
+   method) at the **commit point**, 23.8 ft from the plate, where the hitter must decide.
+2. **Compare average pitch shapes.** Per (pitcher, game, pitch type) the trajectory is
+   averaged, and the game's primary fastball is paired with every other pitch type:
 
-  2. Average pitch-shape pairs.   Per (pitcher, game, pitch_type) we average the
-     trajectory, then pair the game's primary fastball (the most-thrown of FF/SI/FC)
-     against every other pitch type with enough pitches. For each pair:
-       * release_dist  — 3D-ish separation of release points (small = disguised)
-       * commit_dist   — separation at the 23.8 ft commit point (small = tunneled)
-       * late_break    — extra separation from commit point to the plate (large = late)
-     The pair's raw tunnel quality is ``late_break / (release_dist + commit_dist)`` —
-     big late break relative to how distinguishable the pitches were early. This is
-     the *average-shape* formulation (stable, usage-robust), not BP's noisier
-     consecutive-sequence version.
+   * ``release_dist`` — separation of release points (small = no early tell)
+   * ``commit_dist``  — separation at the commit point (small = well tunneled)
+   * ``late_break``   — extra separation gained between commit point and plate
 
-  3. Score & roll.   Raw quality is z-scaled to **0–100 (50 = league average,
-     ~100 = elite)** per column, usage-weighted into an overall/weighted score, and
-     split into the named fastball pairs (slider/change/curve/splitter). Then rolled
-     as-of (lag=1) over the starter's last 3/5/10 starts, season-to-date, and career.
+   A pair's quality is ``late_break / (release_dist + commit_dist)``. This average-shape
+   formulation is stable and usage-robust, unlike pitch-to-pitch sequence versions.
+3. **Scale and roll.** Qualities are z-scaled to 0–100 (50 = league average), weighted by
+   usage into overall scores, split into named fastball pairings, and rolled over each
+   starter's previous 3/5/10 starts, season to date and career.
 
-Two gold tables:
-  gold.pitch_tunnel_game     one row per (starter, game STARTED): scaled scores,
-                             components, best/worst pair, pitch counts.
-  gold.pitch_tunnel_rolling  one row per (starter, game): the tunneling form the
-                             starter brings *into* the game (leakage-safe, lag=1).
+``gold.pitch_tunnel_game``     one row per (starter, game started).
+``gold.pitch_tunnel_rolling``  the tunneling form a starter brings into each start (lag 1).
 
-Leakage discipline matches ``pitch_plus`` / ``player_features``: the score is a
-physics descriptor (it never sees the win label); the win-prediction boundary is
-the lag=1 rolling, asserted by ``tests/test_pitch_tunnel.py``.
+The scores are physics descriptors that never see the win label; the leakage boundary
+for the model is the lag-1 rolling table.
 
 CLI
 ---
-    python -m src.pitch_tunnel              # build both tables
-    python -m src.pitch_tunnel --check      # DQ + benchmark report, no writes
-    python -m src.pitch_tunnel --benchmark  # correlations vs Stuff+/CSW/xwOBA
+    python -m src.pitch_tunnel                 # build both tables
+    python -m src.pitch_tunnel --rolling-only  # rebuild only the rolling table
+    python -m src.pitch_tunnel --check         # data-quality report, no writes
+    python -m src.pitch_tunnel --benchmark     # correlations with other skill metrics
 """
+
 from __future__ import annotations
 
 import argparse
 import sys
-import time
+from typing import Final
 
-from src.warehouse import connect, record_build
+import duckdb
+from pydantic import BaseModel, ConfigDict
 
-# --- physics constants ----------------------------------------------------
-REF_Y = 50.0            # y-plane (ft from plate) the 9-parameter fit is referenced to
-COMMIT_Y = 23.8         # hitter commit / "tunnel" point (Baseball Prospectus)
-PLATE_Y = 1.417         # front of home plate (17 in), where plate_x/plate_z are measured
-MIN_PAIR_PITCHES = 3    # min pitches of a type in a game before it can form a pair
-EPS = 0.10              # ft, stabilises the release+commit denominator
+from src.config import get_logger
+from src.pitch_trajectory import flight_time_sql
+from src.sql_helpers import (
+    RollingWindowSpec,
+    SqlText,
+    fetch_count,
+    fetch_optional_float,
+    rolling_table_sql,
+    sql_in_list,
+    starting_pitchers_sql,
+)
+from src.warehouse import connect
+from src.warehouse_meta import (
+    TableBuild,
+    enforce_quality_rules,
+    materialize_table,
+    range_rule,
+    zero_rules,
+)
 
-# Pitch-type roles. Anchor = the game's primary fastball; the rest are "secondaries"
-# paired against it. Groups drive the named fb_* features (overlaps resolved: FS is a
-# splitter, CH a change, ST/SV sliders, KC a curve).
-ANCHORS = ("FF", "SI", "FC")
-GROUPS = {  # secondary pitch_type -> named-feature group
-    "SL": "slider", "ST": "slider", "SV": "slider",
+logger = get_logger(__name__)
+
+SOURCES: Final[tuple[str, ...]] = (
+    "src/pitch_tunnel.py",
+    "src/pitch_trajectory.py",
+    "src/sql_helpers.py",
+)
+BUILDER_COMMAND: Final[str] = "python -m src.pitch_tunnel"
+
+# --- trajectory physics -----------------------------------------------------
+COMMIT_POINT_FT: Final[float] = 23.8
+"""Hitter's commit ("tunnel") point, ~170 ms of flight left (Baseball Prospectus)."""
+MINIMUM_PAIR_PITCHES: Final[int] = 3
+"""Pitches of a type needed in a game before it can form a pair."""
+SEPARATION_FLOOR_FT: Final[float] = 0.10
+"""Added to the release + commit separation so near-identical shapes cannot divide by ~0."""
+
+# --- pitch-type roles -------------------------------------------------------
+PRIMARY_FASTBALL_TYPES: Final[tuple[str, ...]] = ("FF", "SI", "FC")
+"""Candidates for the game's primary (anchor) fastball."""
+SECONDARY_PITCH_GROUPS: Final[dict[str, str]] = {
+    "SL": "slider",
+    "ST": "slider",
+    "SV": "slider",
     "CH": "change",
-    "CU": "curve", "KC": "curve",
+    "CU": "curve",
+    "KC": "curve",
     "FS": "splitter",
 }
+"""Secondary pitch type -> named fastball-pairing group."""
 
-# Scaled score columns (raw expr -> output name); all raws are oriented higher = better.
-SCORE_COLS = {
+SCALED_SCORES: Final[dict[str, str]] = {
     "overall_raw": "overall_tunnel_score",
     "weighted_raw": "weighted_tunnel_score",
     "slider_raw": "fb_slider_tunnel",
@@ -85,40 +108,57 @@ SCORE_COLS = {
     "best_raw": "best_tunnel_score",
     "worst_raw": "worst_tunnel_score",
 }
-# Which scaled scores get rolled into per-start form (subset feeding the model).
-ROLL_METRICS = [
-    "overall_tunnel_score", "weighted_tunnel_score",
-    "fb_slider_tunnel", "fb_change_tunnel", "fb_curve_tunnel", "fb_splitter_tunnel",
-    "release_similarity", "trajectory_similarity", "late_break_score",
+"""Raw per-game metric -> published 0–100 score (every raw metric is higher = better)."""
+
+ROLLING_METRICS: Final[list[str]] = [
+    "overall_tunnel_score",
+    "weighted_tunnel_score",
+    "fb_slider_tunnel",
+    "fb_change_tunnel",
+    "fb_curve_tunnel",
+    "fb_splitter_tunnel",
+    "release_similarity",
+    "trajectory_similarity",
+    "late_break_score",
 ]
-ROLL_STARTS = (3, 5, 10)
+"""Scores rolled into per-start form."""
+
+ROLLING_WINDOWS: Final[RollingWindowSpec] = RollingWindowSpec(
+    entity_column="pitcher_id", window_sizes=(3, 5, 10)
+)
 
 
-def _in(vals) -> str:
-    return "(" + ", ".join(f"'{v}'" for v in vals) + ")"
+# ---------------------------------------------------------------------------
+# Trajectory SQL
+# ---------------------------------------------------------------------------
+def _displacement_sql(alias: str, axis: str, flight_time: SqlText) -> SqlText:
+    """``v·t + a·t²/2`` along ``axis`` (``x`` or ``z``) for a constant-acceleration flight."""
+    return f"{alias}.v{axis}0*({flight_time}) + 0.5*{alias}.a{axis}*({flight_time})*({flight_time})"
 
 
-def _recon_xz(p: str) -> tuple[str, str]:
-    """Return (x, z) SQL expressions at COMMIT_Y for an averaged shape aliased ``p``.
+def position_at_commit_point_sql(alias: str) -> tuple[SqlText, SqlText]:
+    """``(x, z)`` SQL expressions at the commit point for an averaged shape ``alias``.
 
-    Solves the constant-acceleration flight backward from the 9-parameter reference
-    plane (y=50) to release to recover the position there, then forward to the
-    commit point. ``GREATEST(...,0)`` guards the sqrt against fit noise.
+    The position at the reference plane is recovered by solving backward from the
+    measured release point, then projected forward to the commit point.
     """
-    ay, vy0 = f"{p}.ay", f"{p}.vy0"
-    # time from y=50 to release point (small negative) and to the commit point
-    t_rel = (f"(-{vy0} - sqrt(GREATEST({vy0}*{vy0} - 2*{ay}*({REF_Y}-{p}.ry), 0))) / {ay}")
-    t_c = (f"(-{vy0} - sqrt(GREATEST({vy0}*{vy0} - 2*{ay}*({REF_Y}-{COMMIT_Y}), 0))) / {ay}")
-    # position at y=50 recovered from the measured release point
-    x0 = f"({p}.rx - ({p}.vx0*({t_rel}) + 0.5*{p}.ax*({t_rel})*({t_rel})))"
-    z0 = f"({p}.rz - ({p}.vz0*({t_rel}) + 0.5*{p}.az*({t_rel})*({t_rel})))"
-    xc = f"({x0} + {p}.vx0*({t_c}) + 0.5*{p}.ax*({t_c})*({t_c}))"
-    zc = f"({z0} + {p}.vz0*({t_c}) + 0.5*{p}.az*({t_c})*({t_c}))"
-    return xc, zc
+    time_to_release = flight_time_sql(alias, f"{alias}.ry")
+    time_to_commit = flight_time_sql(alias, COMMIT_POINT_FT)
+    # Written without extra parentheses around the forward displacement on purpose: the
+    # left-to-right evaluation order reproduces the published values bit for bit.
+    x_at_reference = f"({alias}.rx - ({_displacement_sql(alias, 'x', time_to_release)}))"
+    z_at_reference = f"({alias}.rz - ({_displacement_sql(alias, 'z', time_to_release)}))"
+    x_at_commit = f"({x_at_reference} + {_displacement_sql(alias, 'x', time_to_commit)})"
+    z_at_commit = f"({z_at_reference} + {_displacement_sql(alias, 'z', time_to_commit)})"
+    return x_at_commit, z_at_commit
 
 
-def _shape_cte() -> str:
-    """Per (pitcher, game, pitch_type) averaged trajectory + reconstructed commit x/z."""
+def pitch_shapes_cte() -> SqlText:
+    """CTEs ``raw_shape`` and ``shape``: averaged trajectory per (pitcher, game, pitch type).
+
+    ``shape`` adds the reconstructed commit-point position ``xc``/``zc``.
+    """
+    commit_x, commit_z = position_at_commit_point_sql("s")
     return f"""
         raw_shape AS (
             SELECT pitcher, game_pk, game_year AS season, pitch_type,
@@ -133,34 +173,62 @@ def _shape_cte() -> str:
             GROUP BY pitcher, game_pk, game_year, pitch_type
         ),
         shape AS (
-            SELECT s.*, {_recon_xz('s')[0]} AS xc, {_recon_xz('s')[1]} AS zc
+            SELECT s.*, {commit_x} AS xc, {commit_z} AS zc
             FROM raw_shape s
         )
     """
 
 
-def build_pitch_tunnel_game(con) -> int:
-    """Materialise ``gold.pitch_tunnel_game`` — per-start scaled tunneling scores."""
-    con.execute("CREATE SCHEMA IF NOT EXISTS gold")
-    t = time.time()
+# ---------------------------------------------------------------------------
+# gold.pitch_tunnel_game
+# ---------------------------------------------------------------------------
+def _fastball_preference_sql() -> SqlText:
+    """Rank of a primary fastball type in :data:`PRIMARY_FASTBALL_TYPES` (1 = preferred).
 
-    grp_case = " ".join(f"WHEN p.sec_type IN {_in([k for k,v in GROUPS.items() if v==g])} THEN '{g}'"
-                        for g in ("slider", "change", "curve", "splitter"))
-    # per-game raw metrics, then a stats CTE to z-scale each to 50/15
-    scale_stats = ", ".join(
-        f"avg({r}) AS {r}_m, stddev_samp({r}) AS {r}_s" for r in SCORE_COLS)
-    scale_select = ",\n            ".join(
-        f"round(LEAST(100, GREATEST(0, 50 + 15*({r} - st.{r}_m)/NULLIF(st.{r}_s,0))), 1) AS {out}"
-        for r, out in SCORE_COLS.items())
+    Breaks ties between equally used fastballs deterministically. Without it the anchor
+    (and therefore every pair score of the start) depended on DuckDB's row order.
+    """
+    whens = " ".join(
+        f"WHEN '{pitch_type}' THEN {rank}"
+        for rank, pitch_type in enumerate(PRIMARY_FASTBALL_TYPES, start=1)
+    )
+    return f"CASE pitch_type {whens} END"
 
-    con.execute(f"""
-        CREATE OR REPLACE TABLE gold.pitch_tunnel_game AS
-        WITH {_shape_cte()},
-        anchor AS (   -- the game's primary fastball (most-thrown of FF/SI/FC)
+
+def _pitch_group_case() -> SqlText:
+    groups = ("slider", "change", "curve", "splitter")
+    branches = " ".join(
+        f"WHEN p.sec_type IN {sql_in_list([t for t, g in SECONDARY_PITCH_GROUPS.items() if g == group])} "
+        f"THEN '{group}'"
+        for group in groups
+    )
+    return f"CASE {branches} ELSE 'other' END"
+
+
+def _scaled_score_columns() -> tuple[SqlText, SqlText]:
+    """``(league mean/sd select list, scaled 0–100 score select list)`` for every raw metric."""
+    statistics = ", ".join(
+        f"avg({raw}) AS {raw}_m, stddev_samp({raw}) AS {raw}_s" for raw in SCALED_SCORES
+    )
+    scaled = ",\n            ".join(
+        f"round(LEAST(100, GREATEST(0, 50 + 15*({raw} - st.{raw}_m)/NULLIF(st.{raw}_s,0))), 1) AS {score}"
+        for raw, score in SCALED_SCORES.items()
+    )
+    return statistics, scaled
+
+
+def pitch_tunnel_game_sql() -> SqlText:
+    """SELECT for ``gold.pitch_tunnel_game``: per-start scaled tunneling scores."""
+    statistics, scaled_scores = _scaled_score_columns()
+    return f"""
+        WITH {pitch_shapes_cte()},
+        anchor AS (   -- the game's primary fastball: most thrown, ties by declared preference
             SELECT pitcher, game_pk, pitch_type AS anchor_type FROM (
                 SELECT pitcher, game_pk, pitch_type,
-                       row_number() OVER (PARTITION BY pitcher, game_pk ORDER BY n DESC) rn
-                FROM shape WHERE pitch_type IN {_in(ANCHORS)}
+                       row_number() OVER (
+                           PARTITION BY pitcher, game_pk ORDER BY n DESC, {_fastball_preference_sql()}
+                       ) rn
+                FROM shape WHERE pitch_type IN {sql_in_list(PRIMARY_FASTBALL_TYPES)}
             ) WHERE rn = 1
         ),
         pairs AS (   -- primary fastball vs each other pitch type
@@ -175,13 +243,13 @@ def build_pitch_tunnel_game(con) -> int:
                           AND a.pitch_type=an.anchor_type
             JOIN shape b  ON b.pitcher=a.pitcher AND b.game_pk=a.game_pk
                           AND b.pitch_type <> a.pitch_type
-            WHERE a.n >= {MIN_PAIR_PITCHES} AND b.n >= {MIN_PAIR_PITCHES}
+            WHERE a.n >= {MINIMUM_PAIR_PITCHES} AND b.n >= {MINIMUM_PAIR_PITCHES}
         ),
         pair_scored AS (
             SELECT p.*,
                    (plate_dist - commit_dist) AS late_break,
-                   (plate_dist - commit_dist) / (release_dist + commit_dist + {EPS}) AS ratio,
-                   CASE {grp_case} ELSE 'other' END AS grp
+                   (plate_dist - commit_dist) / (release_dist + commit_dist + {SEPARATION_FLOOR_FT}) AS ratio,
+                   {_pitch_group_case()} AS grp
             FROM pairs p
         ),
         per_game AS (
@@ -197,22 +265,15 @@ def build_pitch_tunnel_game(con) -> int:
                    avg(late_break)                     AS latebreak_raw,
                    max(ratio)                          AS best_raw,
                    min(ratio)                          AS worst_raw,
-                   arg_max(sec_type, ratio)            AS best_pair,
-                   arg_min(sec_type, ratio)            AS worst_pair,
+                   first(sec_type ORDER BY ratio DESC, sec_type)
+                       FILTER (WHERE ratio IS NOT NULL) AS best_pair,
+                   first(sec_type ORDER BY ratio ASC, sec_type)
+                       FILTER (WHERE ratio IS NOT NULL) AS worst_pair,
                    count(*)                            AS n_pairs
             FROM pair_scored GROUP BY pitcher, game_pk
         ),
         totals AS (SELECT pitcher, game_pk, sum(n) AS n_pitches FROM shape GROUP BY 1,2),
-        starts AS (   -- authoritative starter identity (excludes relief)
-            SELECT g.game_pk, g.local_date AS game_date, CAST(g.season AS SMALLINT) AS season,
-                   TRUE AS is_home, b.homeSP_ID AS pitcher_id
-            FROM silver.game_boxscore b JOIN silver.games g USING (game_pk)
-            WHERE b.homeSP_ID IS NOT NULL
-            UNION ALL
-            SELECT g.game_pk, g.local_date, CAST(g.season AS SMALLINT), FALSE, b.awaySP_ID
-            FROM silver.game_boxscore b JOIN silver.games g USING (game_pk)
-            WHERE b.awaySP_ID IS NOT NULL
-        ),
+        starts AS ({starting_pitchers_sql()}),
         joined AS (
             SELECT s.pitcher_id, s.game_pk, CAST(s.game_date AS DATE) AS game_date,
                    s.season, s.is_home, pg.*, t.n_pitches
@@ -220,157 +281,231 @@ def build_pitch_tunnel_game(con) -> int:
             JOIN per_game pg ON pg.pitcher_id = s.pitcher_id AND pg.game_pk = s.game_pk
             JOIN totals t   ON t.pitcher = s.pitcher_id AND t.game_pk = s.game_pk
         ),
-        st AS (SELECT {scale_stats} FROM joined)
+        st AS (SELECT {statistics} FROM joined)
         SELECT j.pitcher_id, j.game_pk, j.game_date, j.season, j.is_home,
-            {scale_select},
+            {scaled_scores},
             j.best_pair, j.worst_pair, j.n_pairs, j.n_pitches,
             round(100*percent_rank() OVER (ORDER BY j.overall_raw), 1)  AS overall_tunnel_pctl,
             round(100*percent_rank() OVER (ORDER BY j.weighted_raw), 1) AS weighted_tunnel_pctl
         FROM joined j CROSS JOIN st
         ORDER BY j.pitcher_id, j.season, j.game_date, j.game_pk
-    """)
-    n = con.execute("SELECT count(*) FROM gold.pitch_tunnel_game").fetchone()[0]
-    record_build(con, "gold", "gold.pitch_tunnel_game")
-    print(f"  gold.pitch_tunnel_game          {n:>10,} rows  ({time.time()-t:.1f}s)")
-    return n
-
-
-def _rolling_cols() -> str:
-    parts = []
-    for m in ROLL_METRICS:
-        for w in ROLL_STARTS:
-            parts.append(f"round(avg({m}) OVER w_r{w}, 1) AS rolling_{m}_{w}")
-        parts.append(f"round(avg({m}) OVER w_season, 1) AS rolling_{m}_season")
-        parts.append(f"round(avg({m}) OVER w_career, 1) AS rolling_{m}_career")
-    return ",\n               ".join(parts)
-
-
-def build_pitch_tunnel_rolling(con) -> int:
-    """Materialise ``gold.pitch_tunnel_rolling`` — leakage-safe per-start form.
-
-    Rolling means over the starter's PRIOR starts (last 3/5/10 + season-to-date,
-    reset each season; career spans seasons). Every frame ends at ``1 PRECEDING``,
-    so the current start never enters its own feature and a first start is NULL.
     """
-    con.execute("CREATE SCHEMA IF NOT EXISTS gold")
-    t = time.time()
-    win = ",\n            ".join(
-        [f"w_r{w} AS (PARTITION BY pitcher_id, season ORDER BY game_date, game_pk "
-         f"ROWS BETWEEN {w} PRECEDING AND 1 PRECEDING)" for w in ROLL_STARTS]
-        + ["w_season AS (PARTITION BY pitcher_id, season ORDER BY game_date, game_pk "
-           "ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)",
-           "w_career AS (PARTITION BY pitcher_id ORDER BY season, game_date, game_pk "
-           "ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)"]
+
+
+def build_pitch_tunnel_game(connection: duckdb.DuckDBPyConnection) -> int:
+    """Materialise ``gold.pitch_tunnel_game`` and return its row count."""
+    build = TableBuild(
+        table="gold.pitch_tunnel_game",
+        layer="gold",
+        sources=SOURCES,
+        depends_on=("silver.pitches", "silver.game_boxscore", "silver.games"),
+        builder=BUILDER_COMMAND,
     )
-    con.execute(f"""
-        CREATE OR REPLACE TABLE gold.pitch_tunnel_rolling AS
-        SELECT pitcher_id, game_pk, game_date, season, is_home,
-               {_rolling_cols()}
-        FROM gold.pitch_tunnel_game
-        WINDOW {win}
-        ORDER BY pitcher_id, season, game_date, game_pk
-    """)
-    n = con.execute("SELECT count(*) FROM gold.pitch_tunnel_rolling").fetchone()[0]
-    record_build(con, "gold", "gold.pitch_tunnel_rolling")
-    print(f"  gold.pitch_tunnel_rolling       {n:>10,} rows  ({time.time()-t:.1f}s)")
-    return n
+    return materialize_table(connection, build, pitch_tunnel_game_sql())
+
+
+def pitch_tunnel_rolling_sql() -> SqlText:
+    """SELECT for ``gold.pitch_tunnel_rolling``: rolling means over each starter's prior starts."""
+    return rolling_table_sql(
+        "gold.pitch_tunnel_game",
+        ["pitcher_id", "game_pk", "game_date", "season", "is_home"],
+        ROLLING_METRICS,
+        ROLLING_WINDOWS,
+        round_digits=1,
+    )
+
+
+def build_pitch_tunnel_rolling(connection: duckdb.DuckDBPyConnection) -> int:
+    """Materialise ``gold.pitch_tunnel_rolling`` and return its row count."""
+    build = TableBuild(
+        table="gold.pitch_tunnel_rolling",
+        layer="gold",
+        sources=SOURCES,
+        depends_on=("gold.pitch_tunnel_game",),
+        builder=f"{BUILDER_COMMAND} --rolling-only",
+    )
+    return materialize_table(connection, build, pitch_tunnel_rolling_sql())
 
 
 # ---------------------------------------------------------------------------
-# Data-quality + benchmark
+# Data quality and benchmark
 # ---------------------------------------------------------------------------
-def dq(con) -> dict:
-    def one(sql):
-        return con.execute(sql).fetchone()[0]
-    return {
-        "game_rows": one("SELECT count(*) FROM gold.pitch_tunnel_game"),
-        "roll_rows": one("SELECT count(*) FROM gold.pitch_tunnel_rolling"),
-        "pitchers": one("SELECT count(DISTINCT pitcher_id) FROM gold.pitch_tunnel_game"),
-        "dup_game": one("SELECT count(*) FROM (SELECT pitcher_id, game_pk "
-                        "FROM gold.pitch_tunnel_game GROUP BY 1,2 HAVING count(*)>1)"),
-        "dup_roll": one("SELECT count(*) FROM (SELECT pitcher_id, game_pk "
-                        "FROM gold.pitch_tunnel_rolling GROUP BY 1,2 HAVING count(*)>1)"),
-        "first_start_not_null": one("""
+class TunnelQualityReport(BaseModel):
+    """Leakage and sanity checks on the tunneling tables."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    game_rows: int
+    rolling_rows: int
+    pitchers: int
+    duplicate_game_rows: int
+    duplicate_rolling_rows: int
+    first_start_with_rolling_value: int
+    """A starter's first career start must have NULL rolling values."""
+    season_reset_broken: int
+    """First start of a later season must have NULL season-to-date but a career value."""
+    mean_overall_score: float | None
+    score_out_of_range: int
+
+
+QUALITY_ZERO_CHECKS: Final[tuple[str, ...]] = (
+    "duplicate_game_rows",
+    "duplicate_rolling_rows",
+    "first_start_with_rolling_value",
+    "season_reset_broken",
+    "score_out_of_range",
+)
+
+
+class TunnelBenchmark(BaseModel):
+    """Correlation of season-to-date tunneling with independently built skill metrics."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    overall_vs_csw: float | None
+    overall_vs_strikeout_rate: float | None
+    overall_vs_xwoba_allowed: float | None
+    weighted_vs_csw: float | None
+    weighted_vs_xwoba_allowed: float | None
+    overall_vs_stuff_plus: float | None
+    overall_vs_location_plus: float | None
+
+
+def quality_report(connection: duckdb.DuckDBPyConnection) -> TunnelQualityReport:
+    """Compute :class:`TunnelQualityReport` (read-only)."""
+    mean_overall = fetch_optional_float(
+        connection, "SELECT avg(overall_tunnel_score) FROM gold.pitch_tunnel_game"
+    )
+    return TunnelQualityReport(
+        game_rows=fetch_count(connection, "SELECT count(*) FROM gold.pitch_tunnel_game"),
+        rolling_rows=fetch_count(connection, "SELECT count(*) FROM gold.pitch_tunnel_rolling"),
+        pitchers=fetch_count(
+            connection, "SELECT count(DISTINCT pitcher_id) FROM gold.pitch_tunnel_game"
+        ),
+        duplicate_game_rows=fetch_count(
+            connection,
+            "SELECT count(*) FROM (SELECT pitcher_id, game_pk "
+            "FROM gold.pitch_tunnel_game GROUP BY 1,2 HAVING count(*)>1)",
+        ),
+        duplicate_rolling_rows=fetch_count(
+            connection,
+            "SELECT count(*) FROM (SELECT pitcher_id, game_pk "
+            "FROM gold.pitch_tunnel_rolling GROUP BY 1,2 HAVING count(*)>1)",
+        ),
+        first_start_with_rolling_value=fetch_count(
+            connection,
+            """
             SELECT count(*) FROM (
                 SELECT rolling_overall_tunnel_score_career, row_number() OVER (
                     PARTITION BY pitcher_id ORDER BY season, game_date, game_pk) rn
                 FROM gold.pitch_tunnel_rolling
-            ) WHERE rn=1 AND rolling_overall_tunnel_score_career IS NOT NULL"""),
-        "season_reset_broken": one("""
+            ) WHERE rn=1 AND rolling_overall_tunnel_score_career IS NOT NULL""",
+        ),
+        season_reset_broken=fetch_count(
+            connection,
+            """
             SELECT count(*) FROM (
                 SELECT rolling_overall_tunnel_score_season AS s,
                        rolling_overall_tunnel_score_career  AS c,
-                       row_number() OVER (PARTITION BY pitcher_id, season
-                           ORDER BY game_date, game_pk) rn_s,
-                       row_number() OVER (PARTITION BY pitcher_id
-                           ORDER BY season, game_date, game_pk) rn_c
+                       row_number() OVER (PARTITION BY pitcher_id, season ORDER BY game_date, game_pk) rn_s,
+                       row_number() OVER (PARTITION BY pitcher_id ORDER BY season, game_date, game_pk) rn_c
                 FROM gold.pitch_tunnel_rolling
-            ) WHERE rn_s=1 AND rn_c>1 AND (s IS NOT NULL OR c IS NULL)"""),
-        "mean_overall": round(one("SELECT avg(overall_tunnel_score) FROM gold.pitch_tunnel_game"), 1),
-        "score_out_of_range": one(
+            ) WHERE rn_s=1 AND rn_c>1 AND (s IS NOT NULL OR c IS NULL)""",
+        ),
+        mean_overall_score=None if mean_overall is None else round(mean_overall, 1),
+        score_out_of_range=fetch_count(
+            connection,
             "SELECT count(*) FROM gold.pitch_tunnel_game "
-            "WHERE overall_tunnel_score < 0 OR overall_tunnel_score > 100"),
-    }
+            "WHERE overall_tunnel_score < 0 OR overall_tunnel_score > 100",
+        ),
+    )
 
 
-def benchmark(con) -> dict:
-    """Correlate rolling season tunneling with independently-built skill metrics."""
-    def corr(expr_a, tbl_b, col_b, key_b="mlbam_id"):
-        return round(con.execute(f"""
-            SELECT corr(r.{expr_a}, p.{col_b})
-            FROM gold.pitch_tunnel_rolling r JOIN {tbl_b} p
-              ON r.pitcher_id = p.{key_b} AND r.game_pk = p.game_pk
-            WHERE r.{expr_a} IS NOT NULL AND p.{col_b} IS NOT NULL""").fetchone()[0], 3)
-    m = "rolling_overall_tunnel_score_season"
-    w = "rolling_weighted_tunnel_score_season"
-    return {
-        "overall_vs_csw":      corr(m, "gold.pitcher_game_stats", "csw_pct_std"),
-        "overall_vs_kpct":     corr(m, "gold.pitcher_game_stats", "k_pct_std"),
-        "overall_vs_xwoba":    corr(m, "gold.pitcher_game_stats", "xwoba_allowed_std"),
-        "weighted_vs_csw":     corr(w, "gold.pitcher_game_stats", "csw_pct_std"),
-        "weighted_vs_xwoba":   corr(w, "gold.pitcher_game_stats", "xwoba_allowed_std"),
-        "overall_vs_stuffplus": corr(m, "gold.pitcher_rolling_plus_metrics",
-                                     "rolling_stuff_plus_season", key_b="pitcher_id"),
-        "overall_vs_locplus":   corr(m, "gold.pitcher_rolling_plus_metrics",
-                                     "rolling_location_plus_season", key_b="pitcher_id"),
-    }
+def _rolling_correlation(
+    connection: duckdb.DuckDBPyConnection,
+    rolling_column: str,
+    other_table: str,
+    other_column: str,
+    other_pitcher_column: str = "mlbam_id",
+) -> float | None:
+    value = fetch_optional_float(
+        connection,
+        f"""
+        SELECT corr(r.{rolling_column}, p.{other_column})
+        FROM gold.pitch_tunnel_rolling r JOIN {other_table} p
+          ON r.pitcher_id = p.{other_pitcher_column} AND r.game_pk = p.game_pk
+        WHERE r.{rolling_column} IS NOT NULL AND p.{other_column} IS NOT NULL""",
+    )
+    return None if value is None else round(value, 3)
+
+
+def benchmark(connection: duckdb.DuckDBPyConnection) -> TunnelBenchmark:
+    """Compute :class:`TunnelBenchmark` (read-only)."""
+    overall, weighted = (
+        "rolling_overall_tunnel_score_season",
+        "rolling_weighted_tunnel_score_season",
+    )
+    pitcher_stats, plus_metrics = "gold.pitcher_game_stats", "gold.pitcher_rolling_plus_metrics"
+    return TunnelBenchmark(
+        overall_vs_csw=_rolling_correlation(connection, overall, pitcher_stats, "csw_pct_std"),
+        overall_vs_strikeout_rate=_rolling_correlation(
+            connection, overall, pitcher_stats, "k_pct_std"
+        ),
+        overall_vs_xwoba_allowed=_rolling_correlation(
+            connection, overall, pitcher_stats, "xwoba_allowed_std"
+        ),
+        weighted_vs_csw=_rolling_correlation(connection, weighted, pitcher_stats, "csw_pct_std"),
+        weighted_vs_xwoba_allowed=_rolling_correlation(
+            connection, weighted, pitcher_stats, "xwoba_allowed_std"
+        ),
+        overall_vs_stuff_plus=_rolling_correlation(
+            connection, overall, plus_metrics, "rolling_stuff_plus_season", "pitcher_id"
+        ),
+        overall_vs_location_plus=_rolling_correlation(
+            connection, overall, plus_metrics, "rolling_location_plus_season", "pitcher_id"
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
-# Orchestration
+# Orchestration and CLI
 # ---------------------------------------------------------------------------
-def build() -> None:
-    con = connect()
-    try:
-        print("Pitch tunneling")
-        build_pitch_tunnel_game(con)
-        build_pitch_tunnel_rolling(con)
-        report = dq(con)
-        print("  dq:", report)
-        for k in ("dup_game", "dup_roll", "first_start_not_null",
-                  "season_reset_broken", "score_out_of_range"):
-            assert report[k] == 0, f"pitch_tunnel DQ failure: {k} = {report[k]}"
-        assert 45 <= report["mean_overall"] <= 55, report["mean_overall"]
-        print("  benchmark (corr vs skill metrics):", benchmark(con))
-    finally:
-        con.close()
+def build(rolling_only: bool = False) -> None:
+    """Build the tunneling tables and enforce their data-quality gates."""
+    with connect() as connection:
+        logger.info("Pitch tunneling")
+        if not rolling_only:
+            build_pitch_tunnel_game(connection)
+        build_pitch_tunnel_rolling(connection)
+        report = quality_report(connection)
+        logger.info("  dq: %s", report.model_dump())
+        rules = [
+            *zero_rules(report, QUALITY_ZERO_CHECKS),
+            range_rule("mean_overall_score", report.mean_overall_score, 45, 55),
+        ]
+        enforce_quality_rules(connection, "gold.pitch_tunnel_game", rules)
+        logger.info("  benchmark: %s", benchmark(connection).model_dump())
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Build pitch-tunneling tables")
-    ap.add_argument("--check", action="store_true", help="DQ + benchmark, no writes")
-    ap.add_argument("--benchmark", action="store_true", help="benchmark only, no writes")
-    args = ap.parse_args(argv)
-    if args.check or args.benchmark:
-        con = connect(read_only=True)
-        try:
-            if args.check:
-                print("dq:", dq(con))
-            print("benchmark:", benchmark(con))
-        finally:
-            con.close()
+    """Command-line entry point."""
+    parser = argparse.ArgumentParser(description="Build pitch-tunneling tables")
+    parser.add_argument(
+        "--rolling-only", action="store_true", help="rebuild only gold.pitch_tunnel_rolling"
+    )
+    parser.add_argument("--check", action="store_true", help="data-quality report, no writes")
+    parser.add_argument(
+        "--benchmark", action="store_true", help="correlations with skill metrics, no writes"
+    )
+    arguments = parser.parse_args(argv)
+    if arguments.check or arguments.benchmark:
+        with connect(read_only=True) as connection:
+            if arguments.check:
+                print("dq:", quality_report(connection).model_dump())
+            if arguments.benchmark:
+                print("benchmark:", benchmark(connection).model_dump())
         return 0
-    build()
+    build(rolling_only=arguments.rolling_only)
     return 0
 
 

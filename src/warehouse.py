@@ -1,304 +1,388 @@
 """Layered DuckDB warehouse — the single source of truth for the pipeline.
 
-Replaces the old ``build_warehouse.py`` mirror (which copied files into DuckDB
-one-way and silently drifted out of sync). Here DuckDB *is* the store: external
-files are ingested once into ``bronze``, and every downstream layer is derived
+External files are ingested once into ``bronze``; every downstream layer is derived
 inside the database.
 
-Layers
-------
-bronze    Raw, as-received, immutable. Only type coercion needed to load.
-silver    Cleaned/standardised/deduplicated. Conformed keys. No feature logic.
-gold      Aggregated baseball analytics. No lag/leakage semantics yet.
-platinum  Model-ready features — pre-first-pitch only, leakage-free.
-meta      Run history, ingest log, data-quality results (the freshness contract).
+========  ====================================================================
+bronze    Raw, as received. Only the type coercion needed to load.
+silver    Cleaned, conformed and deduplicated; conformed keys; no feature logic.
+gold      Aggregated baseball analytics.
+platinum  Model-ready features — information available before first pitch only.
+meta      Build provenance, run history, ingest log and data-quality results.
+========  ====================================================================
+
+This module builds the tables it owns (``silver.games`` … ``platinum.game_features``
+and the serving views). Other tables are built by their own modules; the full build
+order is documented in ARCHITECTURE.md and reported by ``--check``.
 
 CLI
 ---
     python -m src.warehouse --layers bronze silver gold
     python -m src.warehouse --layers all
+    python -m src.warehouse --check        # per-table freshness, exit 1 if anything is stale
+    python -m src.warehouse --validate     # schema, grain and key checks (read-only)
+    python -m src.warehouse --auto         # rebuild stale layers this module owns
     python -m src.warehouse --list
 """
+
 from __future__ import annotations
 
 import argparse
-import glob
 import sys
 import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Final, Literal
 
 import duckdb
+from pydantic import BaseModel, ConfigDict
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DATA_DIR = PROJECT_ROOT / "data"
-WAREHOUSE_PATH = DATA_DIR / "warehouse.duckdb"
+from src.config import get_logger, get_settings
+from src.functions import INNINGS_PITCHED_COLUMNS
+from src.sql_helpers import SqlText, count_rows, fetch_count, table_exists
+from src.warehouse_meta import (
+    LAYER_ORDER,
+    WAREHOUSE_SCHEMAS,
+    Layer,
+    TableBuild,
+    TableFreshness,
+    adopt_existing_table,
+    ensure_meta_tables,
+    freshness_report,
+    list_warehouse_tables,
+    record_build,
+    record_ingest,
+    record_layer_run,
+)
 
-LANDING_STATCAST = DATA_DIR / "raw" / "statcast" / "*.csv"
-RETRO_DIR = DATA_DIR / "processed" / "retrosheet"
+logger = get_logger(__name__)
 
-# Where each bronze table is (re)populated from — no CSV intermediates remain:
-#   bronze.statcast_pitches   Savant landing files (this module, below)
-#   bronze.mlb_boxscore       python -m src.fetch_mlb_games   (MLB Stats API)
-#   bronze.retro_*            python -m src.retrosheet.pipeline / .events
-# Odds come from the SBR scraper feed via src/odds_join.py -> silver.odds_book_lines
-# and gold.odds_by_game; there is no separate raw-odds bronze table.
+WAREHOUSE_SOURCES: Final[tuple[str, ...]] = (
+    "src/warehouse.py",
+    "src/sql_helpers.py",
+    "src/functions.py",
+)
+"""Source files that determine the silver tables built here."""
 
-SCHEMAS = ("bronze", "silver", "gold", "platinum", "meta")
+GAME_FEATURE_SOURCES: Final[tuple[str, ...]] = (
+    "src/data_pipeline.py",
+    "src/statcast_aggregates.py",
+    "src/functions.py",
+    "src/sql_helpers.py",
+    "src/teams.py",
+)
+"""Source files that determine ``platinum.game_features``."""
 
-# Layer dependency order — each layer is derived from the one before it.
-LAYER_ORDER = ("bronze", "silver", "gold", "platinum")
+GAME_FEATURE_UPSTREAMS: Final[tuple[str, ...]] = (
+    "bronze.mlb_boxscore",
+    "silver.pitches",
+    "gold.team_game_statcast",
+    "gold.team_batting_statcast",
+    "gold.sp_game_statcast",
+    "gold.sp_platoon",
+    "gold.pitcher_rolling_plus_metrics",
+    "gold.pitch_tunnel_rolling",
+    "gold.swing_decision_lineup",
+)
 
-# Source files whose contents define how silver/gold/platinum are computed. If any
-# of these changes, every derived layer is stale even though the raw data did not
-# move. This is what makes "a function changed" a rebuild trigger, not just "new
-# data arrived".
-_CODE_FILES = ("warehouse.py", "data_pipeline.py", "functions.py", "teams.py")
+RETROSHEET_PARQUET_EXCLUDED: Final[frozenset[str]] = frozenset(
+    {
+        # The crosswalk is a silver input (silver.game_crosswalk), not raw data.
+        "game_crosswalk",
+    }
+)
 
-# Which sources actually determine each layer. Scoped per layer so that editing a
-# sabermetric formula invalidates gold/platinum but NOT bronze — bronze is a raw
-# load and does not depend on functions.py. Over-triggering would force pointless
-# rebuilds of the 6.8M-row pitch table.
-_LAYER_CODE_FILES = {
-    "bronze":   ("warehouse.py",),
-    "silver":   ("warehouse.py",),
-    "gold":     ("warehouse.py", "data_pipeline.py", "functions.py", "teams.py"),
-    "platinum": ("warehouse.py", "data_pipeline.py", "functions.py", "teams.py"),
-}
+SAFE_ID_COLUMNS: Final[tuple[str, ...]] = (
+    "game_pk",
+    "game_id",
+    "gamePk",
+    "game_date",
+    "season_x",
+    "home_id",
+    "away_id",
+    "home_name",
+    "away_name",
+    "homeSP_ID",
+    "awaySP_ID",
+    "homeSP_name",
+    "awaySP_name",
+)
+"""Identifiers and scheduling facts that are known before first pitch."""
+
+EARLY_SEASON_MONTHS: Final[tuple[int, ...]] = (3, 4, 5)
+"""Months excluded from training: rolling features are still mostly empty early in a season."""
 
 
-def code_fingerprint(layer: str | None = None) -> str:
-    """Short hash over the sources that determine ``layer`` (all of them if None)."""
-    import hashlib
-    h = hashlib.sha256()
-    here = Path(__file__).parent
-    for name in sorted(_LAYER_CODE_FILES.get(layer, _CODE_FILES)):
-        p = here / name
-        if p.exists():
-            h.update(name.encode())
-            h.update(p.read_bytes())
-    return h.hexdigest()[:16]
+class WarehouseNotBuiltError(FileNotFoundError):
+    """Raised when a read-only connection is requested but the warehouse file does not exist."""
 
 
 # ---------------------------------------------------------------------------
-# Connection & bootstrap
+# Connection and bootstrap
 # ---------------------------------------------------------------------------
-def connect(read_only: bool = False, path: Path = WAREHOUSE_PATH) -> duckdb.DuckDBPyConnection:
-    """Open the warehouse. ``read_only=True`` for consumers (never blocks writers)."""
-    if read_only and not path.exists():
-        raise FileNotFoundError(f"warehouse not built yet: {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    return duckdb.connect(str(path), read_only=read_only)
+def connect(read_only: bool = False, path: Path | None = None) -> duckdb.DuckDBPyConnection:
+    """Open the warehouse.
 
+    Args:
+        read_only: Open without write access (consumers; never blocks a writer's reads).
+        path: Warehouse file; defaults to the configured warehouse path.
 
-def bootstrap(con: duckdb.DuckDBPyConnection) -> None:
-    """Create schemas, reusable macros, and the meta (contract) tables."""
-    for s in SCHEMAS:
-        con.execute(f"CREATE SCHEMA IF NOT EXISTS {s}")
-
-    # Macros replace helpers previously scattered across Python modules.
-    con.execute("CREATE OR REPLACE MACRO safe_div(n, d) AS "
-                "CASE WHEN d IS NULL OR d = 0 THEN NULL ELSE n / d END")
-    con.execute("CREATE OR REPLACE MACRO american_to_prob(o) AS "
-                "CASE WHEN o IS NULL THEN NULL WHEN o > 0 THEN 100.0/(o+100.0) "
-                "ELSE (-o)/((-o)+100.0) END")
-    con.execute("CREATE OR REPLACE MACRO american_to_decimal(o) AS "
-                "CASE WHEN o IS NULL THEN NULL WHEN o > 0 THEN 1 + o/100.0 "
-                "ELSE 1 + 100.0/(-o) END")
-    # Statcast spray angle: negative = left field, positive = right field.
-    con.execute("CREATE OR REPLACE MACRO spray_angle(hc_x, hc_y) AS "
-                "degrees(atan2(hc_x - 125.42, 198.27 - hc_y))")
-    # Innings pitched are recorded in thirds (5.1 = 5 1/3, 5.2 = 5 2/3), so the
-    # raw float is not a decimal. SQL mirror of functions.ip_to_decimal.
-    con.execute("CREATE OR REPLACE MACRO ip_to_decimal(ip) AS "
-                "CASE WHEN ip IS NULL THEN NULL "
-                "ELSE floor(ip) + round(ip - floor(ip), 1) * 10.0 / 3.0 END")
-
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS meta.pipeline_run (
-            run_id BIGINT, layer VARCHAR, table_name VARCHAR,
-            rows_out BIGINT, max_game_date DATE,
-            started_at TIMESTAMP, ended_at TIMESTAMP,
-            status VARCHAR, error VARCHAR
-        )""")
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS meta.ingest_log (
-            source VARCHAR, detail VARCHAR, rows BIGINT, loaded_at TIMESTAMP
-        )""")
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS meta.dq_results (
-            run_id BIGINT, table_name VARCHAR, check_name VARCHAR,
-            passed BOOLEAN, detail VARCHAR, checked_at TIMESTAMP
-        )""")
-    # One row per table: what it holds and which code version produced it.
-    # This is the freshness contract — see freshness_report() / ensure_fresh().
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS meta.build_state (
-            table_name VARCHAR PRIMARY KEY,
-            layer VARCHAR,
-            rows BIGINT,
-            code_fingerprint VARCHAR,
-            built_at TIMESTAMP
-        )""")
-
-
-def record_build(con, layer: str, table: str) -> None:
-    """Upsert this table's row count, code fingerprint and build time."""
-    con.execute("CREATE SCHEMA IF NOT EXISTS meta")
-    con.execute("""
-        CREATE TABLE IF NOT EXISTS meta.build_state (
-            table_name VARCHAR PRIMARY KEY, layer VARCHAR, rows BIGINT,
-            code_fingerprint VARCHAR, built_at TIMESTAMP)""")
-    n = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-    con.execute("DELETE FROM meta.build_state WHERE table_name = ?", [table])
-    con.execute("INSERT INTO meta.build_state VALUES (?,?,?,?,now())",
-                [table, layer, n, code_fingerprint(layer)])
-
-
-def freshness_report(con) -> list[dict]:
-    """Return one row per layer describing whether it is up to date.
-
-    A layer is stale when it has never been built, when the transform code has
-    changed since it was built, or when an upstream layer was rebuilt after it.
+    Raises:
+        WarehouseNotBuiltError: If ``read_only`` and the file does not exist.
     """
-    has_state = con.execute(
-        "SELECT count(*) FROM information_schema.tables "
-        "WHERE table_schema='meta' AND table_name='build_state'").fetchone()[0]
-    if not has_state:
-        return [{"layer": l, "status": "MISSING",
-                 "reason": "build tracking not initialised — run a full build"}
-                for l in LAYER_ORDER]
-    state = {}
-    for layer in LAYER_ORDER:
-        row = con.execute(
-            "SELECT min(built_at), max(built_at), "
-            "       count(*) FILTER (WHERE code_fingerprint <> ?) "
-            "FROM meta.build_state WHERE layer = ?",
-            [code_fingerprint(layer), layer]).fetchone()
-        if row and row[0] is not None:
-            state[layer] = (layer, row[0], row[1], row[2])
-    out, newest_upstream = [], None
-    for layer in LAYER_ORDER:
-        row = state.get(layer)
-        if row is None:
-            out.append({"layer": layer, "status": "MISSING",
-                        "reason": "never built (or built before tracking existed)"})
-            continue
-        _, oldest, newest, stale_code = row
-        reason, status = "", "ok"
-        if stale_code:
-            status, reason = "STALE", f"{stale_code} table(s) built with different code"
-        elif newest_upstream is not None and oldest < newest_upstream:
-            status, reason = "STALE", "upstream layer rebuilt more recently"
-        out.append({"layer": layer, "status": status, "reason": reason,
-                    "built_at": newest})
-        newest_upstream = newest if newest_upstream is None else max(newest_upstream, newest)
-    return out
+    settings = get_settings()
+    warehouse_path = path or settings.paths.warehouse_path
+    if read_only and not warehouse_path.exists():
+        raise WarehouseNotBuiltError(
+            f"warehouse not built yet: {warehouse_path}\n"
+            "Build it with: python -m src.warehouse --layers bronze silver gold"
+        )
+    warehouse_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = duckdb.connect(str(warehouse_path), read_only=read_only)
+    if settings.runtime.duckdb_threads is not None:
+        connection.execute(f"SET threads={settings.runtime.duckdb_threads}")
+    return connection
 
 
-def stale_layers(con) -> list[str]:
-    """Layers that need rebuilding, in dependency order."""
-    rep = {r["layer"]: r["status"] for r in freshness_report(con)}
-    stale, seen_stale = [], False
-    for layer in LAYER_ORDER:
-        if rep.get(layer) in ("STALE", "MISSING") or seen_stale:
-            # once a layer is stale, everything downstream of it is too
-            seen_stale = True
-            stale.append(layer)
-    return stale
+def bootstrap(connection: duckdb.DuckDBPyConnection) -> None:
+    """Create the schemas, the reusable SQL macros and the ``meta`` tables."""
+    for schema in WAREHOUSE_SCHEMAS:
+        connection.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+    # Convenience macros for ad-hoc SQL against the warehouse; ip_to_decimal is also
+    # used by the silver build (it mirrors functions.ip_to_decimal).
+    connection.execute(
+        "CREATE OR REPLACE MACRO safe_div(n, d) AS CASE WHEN d IS NULL OR d = 0 THEN NULL ELSE n / d END"
+    )
+    connection.execute(
+        "CREATE OR REPLACE MACRO american_to_prob(o) AS "
+        "CASE WHEN o IS NULL THEN NULL WHEN o > 0 THEN 100.0/(o+100.0) ELSE (-o)/((-o)+100.0) END"
+    )
+    connection.execute(
+        "CREATE OR REPLACE MACRO american_to_decimal(o) AS "
+        "CASE WHEN o IS NULL THEN NULL WHEN o > 0 THEN 1 + o/100.0 ELSE 1 + 100.0/(-o) END"
+    )
+    # Statcast spray angle: negative = left field, positive = right field.
+    connection.execute(
+        "CREATE OR REPLACE MACRO spray_angle(hc_x, hc_y) AS degrees(atan2(hc_x - 125.42, 198.27 - hc_y))"
+    )
+    # Innings are recorded in thirds (5.1 = 5 1/3), so the raw float is not a decimal.
+    connection.execute(
+        "CREATE OR REPLACE MACRO ip_to_decimal(ip) AS "
+        "CASE WHEN ip IS NULL THEN NULL ELSE floor(ip) + round(ip - floor(ip), 1) * 10.0 / 3.0 END"
+    )
+    ensure_meta_tables(connection)
 
 
-def _record(con, run_id: int, layer: str, table: str, started: float,
-            date_col: str | None = "game_date") -> None:
-    """Write a row to meta.pipeline_run — the freshness contract."""
-    n = con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-    maxd = None
-    if date_col:
-        try:
-            maxd = con.execute(
-                f"SELECT max(CAST({date_col} AS DATE)) FROM {table}").fetchone()[0]
-        except duckdb.Error:
-            maxd = None
-    con.execute(
-        "INSERT INTO meta.pipeline_run VALUES (?,?,?,?,?,?,?,?,?)",
-        [run_id, layer, table, n, maxd,
-         __import__("datetime").datetime.fromtimestamp(started),
-         __import__("datetime").datetime.now(), "success", None])
-    record_build(con, layer, table)
-    print(f"  {table:38} {n:>10,} rows  ({time.time()-started:.1f}s)")
+def _materialise(
+    connection: duckdb.DuckDBPyConnection,
+    run_id: int,
+    build: TableBuild,
+    create: Callable[[], None],
+    date_column: str | None = "game_date",
+) -> None:
+    """Run ``create``, then record the table's run history and provenance."""
+    started_at = time.time()
+    create()
+    row_count = record_layer_run(
+        connection, run_id, build.layer, build.table, started_at, date_column
+    )
+    record_build(connection, build)
+    logger.info(
+        "  %-38s %10s rows  (%.1fs)", build.table, f"{row_count:,}", time.time() - started_at
+    )
 
 
 # ---------------------------------------------------------------------------
-# BRONZE — raw, as received, ingested once
+# BRONZE — raw, as received
 # ---------------------------------------------------------------------------
-def build_bronze(con: duckdb.DuckDBPyConnection, run_id: int) -> None:
-    print("\nBRONZE (raw, as-received)")
+def build_bronze(
+    connection: duckdb.DuckDBPyConnection, run_id: int, replace_statcast: bool = False
+) -> None:
+    """Load Statcast landing files and Retrosheet parquet, and track bronze tables loaded elsewhere."""
+    logger.info("\nBRONZE (raw, as-received)")
+    load_statcast_landing_files(connection, run_id, replace_statcast)
+    load_retrosheet_parquet(connection, run_id)
+    adopt_bronze_tables_loaded_elsewhere(connection)
 
-    # Statcast landing files are disposable once ingested, so their absence means
-    # "already loaded", not "broken" — skip rather than clobber a populated table.
-    files = glob.glob(str(LANDING_STATCAST))
-    if files:
-        t = time.time()
-        con.execute(f"""
-            CREATE OR REPLACE TABLE bronze.statcast_pitches AS
-            SELECT *, CAST(game_date AS DATE) AS _game_date, now() AS _ingested_at
-            FROM read_csv_auto('{LANDING_STATCAST}', union_by_name=true, sample_size=-1)
-            ORDER BY CAST(game_date AS DATE), game_pk, at_bat_number, pitch_number
-        """)
-        _record(con, run_id, "bronze", "bronze.statcast_pitches", t)
-        con.execute("INSERT INTO meta.ingest_log SELECT 'statcast', ?, "
-                    "(SELECT COUNT(*) FROM bronze.statcast_pitches), now()",
-                    [f"{len(files)} landing files"])
+
+def _statcast_landing_select(landing_glob: str) -> SqlText:
+    return (
+        "SELECT *, CAST(game_date AS DATE) AS _game_date, now() AS _ingested_at "
+        f"FROM read_csv_auto('{landing_glob}', union_by_name=true, sample_size=-1)"
+    )
+
+
+def load_statcast_landing_files(
+    connection: duckdb.DuckDBPyConnection, run_id: int, replace_statcast: bool = False
+) -> None:
+    """Load Statcast landing CSVs into ``bronze.statcast_pitches``.
+
+    By default only games not already in bronze are appended, and columns that newer
+    Statcast files add are added to the table. The landing files are disposable and the
+    warehouse holds the only copy of historical pitches, so replacing the table with
+    whatever CSVs happen to be present (one season, say) would destroy data; that
+    requires ``replace_statcast=True``.
+    """
+    landing_dir = get_settings().paths.statcast_landing_dir
+    landing_files = sorted(landing_dir.glob("*.csv"))
+    if not landing_files:
+        logger.info(
+            "  (no Statcast landing files in %s — keeping bronze.statcast_pitches as is)",
+            landing_dir,
+        )
+        return
+    landing_glob = str(landing_dir / "*.csv")
+    build = TableBuild(
+        table="bronze.statcast_pitches",
+        layer="bronze",
+        sources=("src/statcast_download.py", "src/warehouse.py"),
+        builder="python -m src.statcast_download ... && python -m src.warehouse --layers bronze",
+    )
+    if replace_statcast or not table_exists(connection, "bronze", "statcast_pitches"):
+
+        def replace_table() -> None:
+            connection.execute(
+                "CREATE OR REPLACE TABLE bronze.statcast_pitches AS "
+                f"{_statcast_landing_select(landing_glob)} "
+                "ORDER BY CAST(game_date AS DATE), game_pk, at_bat_number, pitch_number"
+            )
+
+        _materialise(connection, run_id, build, replace_table, date_column="_game_date")
     else:
-        print(f"  (no Statcast landing files at {LANDING_STATCAST} — keeping existing table)")
-        # Landing files are disposable; an already-ingested bronze is *current*,
-        # so track it rather than leaving it permanently "never built".
-        for t in ("statcast_pitches", "mlb_boxscore"):
-            if con.execute("SELECT count(*) FROM information_schema.tables "
-                           "WHERE table_schema='bronze' AND table_name=?", [t]).fetchone()[0]:
-                record_build(con, "bronze", f"bronze.{t}")
-        for (t,) in con.execute("SELECT table_name FROM information_schema.tables "
-                                "WHERE table_schema='bronze' AND table_name LIKE 'retro_%'").fetchall():
-            record_build(con, "bronze", f"bronze.{t}")
+        _materialise(
+            connection,
+            run_id,
+            build,
+            lambda: _append_new_statcast_games(connection, landing_glob),
+            "_game_date",
+        )
+    record_ingest(
+        connection,
+        "statcast",
+        f"{len(landing_files)} landing files",
+        count_rows(connection, build.table),
+    )
 
-    # bronze.mlb_boxscore is loaded by `python -m src.fetch_mlb_games` straight from
-    # the MLB Stats API (idempotent upsert), not rebuilt from a CSV here.
 
-    # Retrosheet parquet -> bronze (parse step stays in Python; ZIP/txt is its input)
-    for p in sorted(glob.glob(str(RETRO_DIR / "*.parquet"))):
-        stem = Path(p).stem
-        if stem in {"retrosheet_games", "retrosheet_events"}:
-            continue  # duplicate aliases of games/events
-        n = con.execute(f"SELECT COUNT(*) FROM read_parquet('{p}')").fetchone()[0]
-        if n == 0:
-            print(f"  (skipping empty retrosheet table: {stem})")
+def _append_new_statcast_games(connection: duckdb.DuckDBPyConnection, landing_glob: str) -> None:
+    connection.execute(
+        f"CREATE OR REPLACE TEMP TABLE statcast_landing AS {_statcast_landing_select(landing_glob)}"
+    )
+    existing_columns = {
+        row[0] for row in connection.execute("DESCRIBE bronze.statcast_pitches").fetchall()
+    }
+    for column_name, column_type, *_ in connection.execute("DESCRIBE statcast_landing").fetchall():
+        if column_name not in existing_columns:
+            connection.execute(
+                f'ALTER TABLE bronze.statcast_pitches ADD COLUMN "{column_name}" {column_type}'
+            )
+    before = count_rows(connection, "bronze.statcast_pitches")
+    connection.execute(
+        "INSERT INTO bronze.statcast_pitches BY NAME "
+        "SELECT * FROM statcast_landing "
+        "WHERE game_pk NOT IN (SELECT DISTINCT game_pk FROM bronze.statcast_pitches) "
+        "ORDER BY _game_date, game_pk, at_bat_number, pitch_number"
+    )
+    connection.execute("DROP TABLE statcast_landing")
+    logger.info(
+        "  appended %s new pitches",
+        f"{count_rows(connection, 'bronze.statcast_pitches') - before:,}",
+    )
+
+
+def load_retrosheet_parquet(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """Load the parsed Retrosheet game-log tables written by ``src.retrosheet.pipeline``."""
+    retrosheet_dir = get_settings().paths.retrosheet_processed_dir
+    for parquet_path in sorted(retrosheet_dir.glob("*.parquet")):
+        table_stem = parquet_path.stem
+        if table_stem in RETROSHEET_PARQUET_EXCLUDED:
             continue
-        t = time.time()
-        con.execute(f"CREATE OR REPLACE TABLE bronze.retro_{stem} AS "
-                    f"SELECT * FROM read_parquet('{p}')")
-        _record(con, run_id, "bronze", f"bronze.retro_{stem}", t, date_col=None)
+        if fetch_count(connection, f"SELECT count(*) FROM read_parquet('{parquet_path}')") == 0:
+            logger.info("  (skipping empty retrosheet table: %s)", table_stem)
+            continue
+        build = TableBuild(
+            table=f"bronze.retro_{table_stem}",
+            layer="bronze",
+            sources=("src/retrosheet/parse.py", "src/warehouse.py"),
+            builder="python -m src.retrosheet.pipeline && python -m src.warehouse --layers bronze",
+        )
+
+        def load_table(path: Path = parquet_path, target: str = build.table) -> None:
+            connection.execute(
+                f"CREATE OR REPLACE TABLE {target} AS SELECT * FROM read_parquet('{path}')"
+            )
+
+        _materialise(connection, run_id, build, load_table, date_column=None)
+
+
+_BRONZE_EVENT_TABLES: Final[frozenset[str]] = frozenset(
+    {"retro_events", "retro_weather", "retro_substitutions", "retro_event_starts"}
+)
+
+
+def _bronze_build_for(table_name: str) -> TableBuild:
+    """Provenance of a bronze table loaded by another command."""
+    qualified_name = f"bronze.{table_name}"
+    if table_name == "mlb_boxscore":
+        return TableBuild(
+            table=qualified_name,
+            layer="bronze",
+            sources=("src/fetch_mlb_games.py",),
+            builder="python -m src.fetch_mlb_games --seasons <seasons>",
+        )
+    if table_name == "chadwick_register":
+        return TableBuild(
+            table=qualified_name,
+            layer="bronze",
+            sources=("src/player_xwalk.py",),
+            builder="python -m src.player_xwalk --refresh",
+        )
+    if table_name == "statcast_pitches":
+        return TableBuild(
+            table=qualified_name,
+            layer="bronze",
+            sources=("src/statcast_download.py", "src/warehouse.py"),
+            builder="python -m src.statcast_download ... && python -m src.warehouse --layers bronze",
+        )
+    if table_name in _BRONZE_EVENT_TABLES:
+        return TableBuild(
+            table=qualified_name,
+            layer="bronze",
+            sources=("src/retrosheet/events.py",),
+            builder="python -m src.retrosheet.events --seasons all",
+        )
+    return TableBuild(
+        table=qualified_name,
+        layer="bronze",
+        sources=("src/retrosheet/parse.py", "src/warehouse.py"),
+        builder="python -m src.retrosheet.pipeline && python -m src.warehouse --layers bronze",
+    )
+
+
+def adopt_bronze_tables_loaded_elsewhere(connection: duckdb.DuckDBPyConnection) -> None:
+    """Record provenance for bronze tables without moving their build time forward."""
+    for qualified_name in list_warehouse_tables(connection):
+        schema, table_name = qualified_name.split(".")
+        if schema == "bronze":
+            adopt_existing_table(connection, _bronze_build_for(table_name))
 
 
 # ---------------------------------------------------------------------------
-# SILVER — cleaned, conformed, deduplicated. No feature logic.
+# SILVER — cleaned and conformed
 # ---------------------------------------------------------------------------
-def build_silver(con: duckdb.DuckDBPyConnection, run_id: int) -> None:
-    print("\nSILVER (cleaned / conformed)")
+def _silver_build(table: str, depends_on: Sequence[str]) -> TableBuild:
+    return TableBuild(
+        table=table,
+        layer="silver",
+        sources=WAREHOUSE_SOURCES,
+        depends_on=tuple(depends_on),
+        builder="python -m src.warehouse --layers silver",
+    )
 
-    # Canonical game spine. game_pk is THE key every source maps to.
-    t = time.time()
-    con.execute("""
-        CREATE OR REPLACE TABLE silver.games (
-            game_pk INTEGER PRIMARY KEY,
-            game_date TIMESTAMP,
-            local_date DATE,
-            season SMALLINT,
-            home_team VARCHAR, away_team VARCHAR,
-            home_team_id INTEGER, away_team_id INTEGER,
-            home_score SMALLINT, away_score SMALLINT,
-            is_tie BOOLEAN
-        )""")
-    con.execute("""
-        INSERT INTO silver.games
+
+def silver_games_select() -> SqlText:
+    """Canonical game spine: one row per ``game_pk`` from the box score."""
+    return """
         SELECT game_pk,
                CAST(game_date AS TIMESTAMP)                         AS game_date,
                -- Park-local calendar date: every MLB park is behind UTC, so the
@@ -315,303 +399,588 @@ def build_silver(con: duckdb.DuckDBPyConnection, run_id: int) -> None:
             FROM bronze.mlb_boxscore
         ) WHERE rn = 1
         ORDER BY game_date, game_pk
-    """)
-    _record(con, run_id, "silver", "silver.games", t)
+    """
 
-    # Team dimension derived from the spine (franchise renames appear as rows).
-    t = time.time()
-    con.execute("""
-        CREATE OR REPLACE TABLE silver.teams AS
-        SELECT team_id, team_name, min(season) AS first_season, max(season) AS last_season
-        FROM (
-            SELECT home_team_id AS team_id, home_team AS team_name, season FROM silver.games
+
+def build_silver_games(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """``silver.games`` — the spine every source maps to (``game_pk`` is the primary key)."""
+
+    def create() -> None:
+        connection.execute("""
+            CREATE OR REPLACE TABLE silver.games (
+                game_pk INTEGER PRIMARY KEY,
+                game_date TIMESTAMP,
+                local_date DATE,
+                season SMALLINT,
+                home_team VARCHAR, away_team VARCHAR,
+                home_team_id INTEGER, away_team_id INTEGER,
+                home_score SMALLINT, away_score SMALLINT,
+                is_tie BOOLEAN
+            )""")
+        connection.execute(f"INSERT INTO silver.games {silver_games_select()}")
+
+    _materialise(connection, run_id, _silver_build("silver.games", ["bronze.mlb_boxscore"]), create)
+
+
+def build_silver_teams(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """``silver.teams`` — team dimension derived from the spine (franchise renames appear as rows)."""
+
+    def create() -> None:
+        connection.execute("""
+            CREATE OR REPLACE TABLE silver.teams AS
+            SELECT team_id, team_name, min(season) AS first_season, max(season) AS last_season
+            FROM (
+                SELECT home_team_id AS team_id, home_team AS team_name, season FROM silver.games
+                UNION ALL
+                SELECT away_team_id, away_team, season FROM silver.games
+            ) GROUP BY 1, 2 ORDER BY 1, 3
+        """)
+
+    _materialise(
+        connection,
+        run_id,
+        _silver_build("silver.teams", ["silver.games"]),
+        create,
+        date_column=None,
+    )
+
+
+def build_silver_team_game(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """``silver.team_game`` — one row per team-game, the grain team aggregates join on."""
+
+    def create() -> None:
+        connection.execute("""
+            CREATE OR REPLACE TABLE silver.team_game AS
+            SELECT game_pk, local_date, season, home_team_id AS team_id, away_team_id AS opponent_id,
+                   home_team AS team_name, away_team AS opponent_name, TRUE AS is_home,
+                   home_score AS runs_scored, away_score AS runs_allowed
+            FROM silver.games
             UNION ALL
-            SELECT away_team_id, away_team, season FROM silver.games
-        ) GROUP BY 1, 2 ORDER BY 1, 3
-    """)
-    _record(con, run_id, "silver", "silver.teams", t, date_col=None)
+            SELECT game_pk, local_date, season, away_team_id, home_team_id,
+                   away_team, home_team, FALSE,
+                   away_score, home_score
+            FROM silver.games
+            ORDER BY team_id, local_date, game_pk
+        """)
 
-    # One row per team-game — the grain every team-level aggregate joins on.
-    t = time.time()
-    con.execute("""
-        CREATE OR REPLACE TABLE silver.team_game AS
-        SELECT game_pk, local_date, season, home_team_id AS team_id, away_team_id AS opponent_id,
-               home_team AS team_name, away_team AS opponent_name, TRUE AS is_home,
-               home_score AS runs_scored, away_score AS runs_allowed
-        FROM silver.games
-        UNION ALL
-        SELECT game_pk, local_date, season, away_team_id, home_team_id,
-               away_team, home_team, FALSE,
-               away_score, home_score
-        FROM silver.games
-        ORDER BY team_id, local_date, game_pk
-    """)
-    _record(con, run_id, "silver", "silver.team_game", t, date_col="local_date")
+    _materialise(
+        connection,
+        run_id,
+        _silver_build("silver.team_game", ["silver.games"]),
+        create,
+        "local_date",
+    )
 
-    # Boxscore facts kept separate from the spine (wide, source-shaped).
-    t = time.time()
-    cols = [r[0] for r in con.execute("DESCRIBE bronze.mlb_boxscore").fetchall()]
-    keep = [c for c in cols if c.startswith(("homeSP_", "awaySP_", "homeBatting", "awayBatting",
-                                             "homePitching", "awayPitching"))]
-    # Innings pitched land in baseball .1/.2 notation; silver is the cleaned layer,
-    # so it publishes true decimal innings. Conversion is a silver concern —
-    # bronze keeps the source value verbatim.
-    from src.functions import IP_COLUMNS
-    sel = ", ".join(f'ip_to_decimal("{c}") AS "{c}"' if c in IP_COLUMNS else f'"{c}"'
-                    for c in keep)
-    con.execute(f"""
-        CREATE OR REPLACE TABLE silver.game_boxscore AS
-        SELECT game_pk, {sel}
-        FROM (SELECT *, row_number() OVER (PARTITION BY game_pk ORDER BY game_date) rn
-              FROM bronze.mlb_boxscore) WHERE rn = 1
-    """)
-    _record(con, run_id, "silver", "silver.game_boxscore", t, date_col=None)
 
-    # Statcast pitches conformed to the spine; drops spring training / postseason
-    # and any pitch whose game is not a regular-season game in silver.games.
-    t = time.time()
-    con.execute("""
-        CREATE OR REPLACE TABLE silver.pitches AS
-        SELECT p.*
-        FROM bronze.statcast_pitches p
-        JOIN silver.games g USING (game_pk)
-        ORDER BY p._game_date, p.game_pk, p.at_bat_number, p.pitch_number
-    """)
-    _record(con, run_id, "silver", "silver.pitches", t, date_col="_game_date")
+def build_silver_game_boxscore(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """``silver.game_boxscore`` — box-score lines with innings converted to true decimals."""
+    source_columns = [
+        row[0] for row in connection.execute("DESCRIBE bronze.mlb_boxscore").fetchall()
+    ]
+    box_score_prefixes = (
+        "homeSP_",
+        "awaySP_",
+        "homeBatting",
+        "awayBatting",
+        "homePitching",
+        "awayPitching",
+    )
+    kept_columns = [column for column in source_columns if column.startswith(box_score_prefixes)]
+    projection = ", ".join(
+        f'ip_to_decimal("{column}") AS "{column}"'
+        if column in INNINGS_PITCHED_COLUMNS
+        else f'"{column}"'
+        for column in kept_columns
+    )
 
-    # Retrosheet crosswalk (single copy — the old warehouse held two).
-    cw = RETRO_DIR / "game_crosswalk.parquet"
-    if cw.exists():
-        t = time.time()
-        con.execute(f"CREATE OR REPLACE TABLE silver.game_crosswalk AS "
-                    f"SELECT * FROM read_parquet('{cw}')")
-        _record(con, run_id, "silver", "silver.game_crosswalk", t, date_col=None)
+    def create() -> None:
+        connection.execute(f"""
+            CREATE OR REPLACE TABLE silver.game_boxscore AS
+            SELECT game_pk, {projection}
+            FROM (SELECT *, row_number() OVER (PARTITION BY game_pk ORDER BY game_date) rn
+                  FROM bronze.mlb_boxscore) WHERE rn = 1
+        """)
 
-    # silver.odds_book_lines is written directly by src/odds_join.py
-    # (together with gold.odds_by_game and platinum.game_odds).
+    build = _silver_build("silver.game_boxscore", ["bronze.mlb_boxscore"])
+    _materialise(connection, run_id, build, create, date_column=None)
+
+
+def build_silver_pitches(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """``silver.pitches`` — Statcast pitches of regular-season games in the spine only."""
+
+    def create() -> None:
+        connection.execute("""
+            CREATE OR REPLACE TABLE silver.pitches AS
+            SELECT p.*
+            FROM bronze.statcast_pitches p
+            JOIN silver.games g USING (game_pk)
+            ORDER BY p._game_date, p.game_pk, p.at_bat_number, p.pitch_number
+        """)
+
+    build = _silver_build("silver.pitches", ["bronze.statcast_pitches", "silver.games"])
+    _materialise(connection, run_id, build, create, date_column="_game_date")
+
+
+def build_silver_game_crosswalk(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """``silver.game_crosswalk`` — Retrosheet game id ↔ MLB ``game_pk`` (from the match step)."""
+    crosswalk_path = get_settings().paths.retrosheet_processed_dir / "game_crosswalk.parquet"
+    if not crosswalk_path.exists():
+        logger.info("  (no %s — keeping silver.game_crosswalk as is)", crosswalk_path)
+        return
+
+    def create() -> None:
+        connection.execute(
+            f"CREATE OR REPLACE TABLE silver.game_crosswalk AS SELECT * FROM read_parquet('{crosswalk_path}')"
+        )
+
+    build = TableBuild(
+        table="silver.game_crosswalk",
+        layer="silver",
+        sources=("src/warehouse.py", "src/retrosheet/match.py"),
+        depends_on=("bronze.retro_games", "silver.games"),
+        builder="python -m src.retrosheet.pipeline && python -m src.warehouse --layers silver",
+    )
+    _materialise(connection, run_id, build, create, date_column=None)
+
+
+def build_silver(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """Build every silver table owned by this module."""
+    logger.info("\nSILVER (cleaned / conformed)")
+    build_silver_games(connection, run_id)
+    build_silver_teams(connection, run_id)
+    build_silver_team_game(connection, run_id)
+    build_silver_game_boxscore(connection, run_id)
+    build_silver_pitches(connection, run_id)
+    build_silver_game_crosswalk(connection, run_id)
 
 
 # ---------------------------------------------------------------------------
-# GOLD — aggregated analytics (no lag semantics)
+# GOLD — aggregated analytics
 # ---------------------------------------------------------------------------
-def build_gold(con: duckdb.DuckDBPyConnection, run_id: int) -> None:
-    print("\nGOLD (aggregated analytics)")
+def build_gold(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """Build ``gold.team_game_statcast``; the other gold tables have their own builders."""
+    from src.statcast_aggregates import AGGREGATE_SOURCES, build_team_game_statcast
 
-    # Derived in SQL from bronze — no longer ingested from agg_game_team.csv.
-    from src import data_pipeline as dp
-    t = time.time()
-    df = dp.build_team_game_statcast(con=con)
-    con.register("_tgs", df)
-    con.execute("CREATE OR REPLACE TABLE gold.team_game_statcast AS SELECT * FROM _tgs")
-    con.unregister("_tgs")
-    _record(con, run_id, "gold", "gold.team_game_statcast", t)
+    logger.info("\nGOLD (aggregated analytics)")
+    build = TableBuild(
+        table="gold.team_game_statcast",
+        layer="gold",
+        sources=AGGREGATE_SOURCES,
+        depends_on=("silver.pitches",),
+        builder="python -m src.warehouse --layers gold",
+    )
 
-    # team_batting_statcast / sp_game_statcast / sp_platoon are materialised on
-    # demand by data_pipeline._load_gold (SQL over bronze) during the platinum
-    # build — they are no longer read from parquet.
+    def create() -> None:
+        aggregate = build_team_game_statcast(connection)
+        connection.register("_team_game_statcast", aggregate)
+        try:
+            connection.execute(
+                "CREATE OR REPLACE TABLE gold.team_game_statcast AS SELECT * FROM _team_game_statcast"
+            )
+        finally:
+            connection.unregister("_team_game_statcast")
+
+    _materialise(connection, run_id, build, create)
+
 
 # ---------------------------------------------------------------------------
-# PLATINUM — model features (pre-first-pitch only) + serving views
+# PLATINUM — model features and serving views
 # ---------------------------------------------------------------------------
-# Identifiers and scheduling facts that are known before first pitch. Everything
-# else inherited from the box score describes how the game actually went.
-SAFE_ID_COLUMNS = (
-    "game_pk", "game_id", "gamePk", "game_date", "season_x",
-    "home_id", "away_id", "home_name", "away_name",
-    "homeSP_ID", "awaySP_ID", "homeSP_name", "awaySP_name",
-)
+def feature_columns(
+    game_feature_columns: Sequence[str], raw_game_columns: Sequence[str]
+) -> list[str]:
+    """Pre-first-pitch columns of the feature frame, decided by provenance.
 
-
-def feature_columns(mlb_columns, raw_columns) -> list[str]:
-    """Split the feature frame into pre-first-pitch columns, by provenance.
-
-    Every column the feature pipeline *creates* is lagged by construction (the
-    rolling blocks shift by one game, rest/bullpen/pythagorean/SP blocks all
-    lag their inputs). Every column it *inherits* from ``bronze.mlb_boxscore``
-    describes the completed game — final scores, box-score lines, and the
-    per-game Statcast aggregates (``home_barrel_count``, ``away_total_launch_speed``
-    and ~60 siblings).
-
-    Deriving the allowlist from that provenance rule, rather than blocklisting
-    known-bad names, means a new raw column added upstream is excluded by
-    default instead of silently becoming available as a perfect predictor.
+    Every column the feature pipeline *creates* is lagged by construction. Every column
+    it *inherits* from ``bronze.mlb_boxscore`` describes the completed game (final
+    scores, box-score lines, per-game Statcast aggregates). Deriving the allowlist from
+    that rule — instead of blocklisting known-bad names — means a new raw column added
+    upstream is excluded by default rather than silently becoming a perfect predictor.
     """
-    raw = set(raw_columns)
-    engineered = [c for c in mlb_columns if c not in raw]
-    ids = [c for c in SAFE_ID_COLUMNS if c in mlb_columns]
-    return ids + engineered
+    raw_columns = set(raw_game_columns)
+    engineered = [column for column in game_feature_columns if column not in raw_columns]
+    identifiers = [column for column in SAFE_ID_COLUMNS if column in game_feature_columns]
+    return identifiers + engineered
 
 
+def _training_filter() -> SqlText:
+    months = ", ".join(str(month) for month in EARLY_SEASON_MONTHS)
+    return f"NOT g.is_tie AND month(g.local_date) NOT IN ({months})"
 
-def build_platinum(con: duckdb.DuckDBPyConnection, run_id: int) -> None:
-    """Materialise the engineered feature frame and publish serving views.
 
-    The feature maths still lives in ``data_pipeline`` (pandas); this persists
-    its output so the modelling dataset is inspectable, diffable and servable
-    instead of existing only in memory.
-    """
-    print("\nPLATINUM (model features)")
-    from src import data_pipeline as dp  # local import: heavy, builds the frame
-
-    t = time.time()
-    # Pass our connection down: DuckDB rejects a second handle to the same file
-    # with a different config, so the feature build must reuse this one.
-    arts = dp.build_dataset(con=con)
-    mlb, mlb_raw = arts["MLB"], arts["MLB_raw"]
-    con.register("_mlb_features", mlb)
-    con.execute("CREATE OR REPLACE TABLE platinum.game_features AS "
-                "SELECT *, now() AS _built_at FROM _mlb_features")
-    con.unregister("_mlb_features")
-    _record(con, run_id, "platinum", "platinum.game_features", t)
-
-    # platinum.game_features stays wide on purpose — it is the inspectable,
-    # diffable artefact, and debugging a feature means comparing it against what
-    # actually happened. The *serving* views below are the leakage boundary.
-    feats = feature_columns(list(mlb.columns), list(mlb_raw.columns))
-    feat_sql = ", ".join(f'f."{c}"' for c in feats)
-
-    # Publish the contract so it is queryable, testable, and diffable across builds
-    # instead of living only inside this function.
-    con.execute("CREATE OR REPLACE TABLE meta.feature_columns AS "
-                "SELECT * FROM (VALUES " +
-                ", ".join(f"('{c}')" for c in feats) + ") AS t(column_name)")
-
-    # Features only: no final scores, no box-score lines, no completed-game
-    # Statcast aggregates. Safe to hand to select_dtypes(np.number).
-    con.execute(f"""
+def create_serving_views(
+    connection: duckdb.DuckDBPyConnection, allowed_columns: Sequence[str]
+) -> None:
+    """Publish the feature allowlist and the leakage-safe training/inference views."""
+    connection.execute(
+        "CREATE OR REPLACE TABLE meta.feature_columns AS SELECT * FROM (VALUES "
+        + ", ".join(f"('{column}')" for column in allowed_columns)
+        + ") AS t(column_name)"
+    )
+    selected = ", ".join(f'f."{column}"' for column in allowed_columns)
+    connection.execute(f"""
         CREATE OR REPLACE VIEW platinum.training_features AS
-        SELECT {feat_sql}
+        SELECT {selected}
         FROM platinum.game_features f
         JOIN silver.games g USING (game_pk)
-        WHERE NOT g.is_tie
-          AND month(g.local_date) NOT IN (3, 4, 5)
+        WHERE {_training_filter()}
     """)
-    # Outcomes live here, joined on game_pk when you need them.
-    con.execute("""
+    connection.execute(f"""
         CREATE OR REPLACE VIEW platinum.training_labels AS
         SELECT g.game_pk,
                CAST(g.home_score > g.away_score AS TINYINT) AS is_win_home,
                g.home_score, g.away_score, g.local_date, g.season
         FROM platinum.game_features f
         JOIN silver.games g USING (game_pk)
-        WHERE NOT g.is_tie
-          AND month(g.local_date) NOT IN (3, 4, 5)
+        WHERE {_training_filter()}
     """)
-    # Kept for callers that want one frame: features + the binary label only.
-    con.execute("""
+    connection.execute("""
         CREATE OR REPLACE VIEW platinum.training_set AS
         SELECT f.*, l.is_win_home
         FROM platinum.training_features f
         JOIN platinum.training_labels l USING (game_pk)
     """)
-    con.execute(f"""
+    connection.execute(f"""
         CREATE OR REPLACE VIEW platinum.inference_set AS
-        SELECT {feat_sql}
+        SELECT {selected}
         FROM platinum.game_features f
         JOIN silver.games g USING (game_pk)
         WHERE g.local_date >= current_date
     """)
-    n = con.execute("SELECT COUNT(*) FROM platinum.training_set").fetchone()[0]
-    dropped = len(mlb.columns) - len(feats)
-    print(f"  platinum.training_features (view)       {n:>10,} rows  "
-          f"({len(feats)} cols; {dropped} post-game cols withheld)")
-    print(f"  platinum.training_labels (view)         {n:>10,} rows")
-    print(f"  platinum.training_set (view)            {n:>10,} rows")
-    print(f"  platinum.inference_set (view)           (date-filtered)")
+
+
+def build_platinum(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
+    """Materialise ``platinum.game_features`` and publish the serving views."""
+    from src.data_pipeline import build_game_features
+
+    logger.info("\nPLATINUM (model features)")
+    artifacts = build_game_features(connection=connection)
+    game_features = artifacts.game_features
+    build = TableBuild(
+        table="platinum.game_features",
+        layer="platinum",
+        sources=GAME_FEATURE_SOURCES,
+        depends_on=GAME_FEATURE_UPSTREAMS,
+        builder="python -m src.warehouse --layers platinum",
+    )
+
+    def create() -> None:
+        connection.register("_game_features", game_features)
+        try:
+            connection.execute(
+                "CREATE OR REPLACE TABLE platinum.game_features AS SELECT *, now() AS _built_at FROM _game_features"
+            )
+        finally:
+            connection.unregister("_game_features")
+
+    _materialise(connection, run_id, build, create)
+    allowed_columns = feature_columns(
+        list(game_features.columns), list(artifacts.raw_games.columns)
+    )
+    create_serving_views(connection, allowed_columns)
+    training_rows = count_rows(connection, "platinum.training_set")
+    withheld_count = len(game_features.columns) - len(allowed_columns)
+    logger.info(
+        "  platinum.training_set (view)            %10s rows  (%d feature columns; %d post-game "
+        "columns withheld)",
+        f"{training_rows:,}",
+        len(allowed_columns),
+        withheld_count,
+    )
 
 
 # ---------------------------------------------------------------------------
-# Orchestration
+# Validation
 # ---------------------------------------------------------------------------
-BUILDERS = {"bronze": build_bronze, "silver": build_silver,
-            "gold": build_gold, "platinum": build_platinum}
+class TableContract(BaseModel):
+    """A documented warehouse table or view and its uniqueness grain."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    table: str
+    kind: Literal["table", "view"] = "table"
+    grain: tuple[str, ...] = ()
+    game_key: str | None = None
+    """Column that must resolve to ``silver.games.game_pk``."""
 
 
-def build(layers=("bronze", "silver", "gold"), path: Path = WAREHOUSE_PATH,
-          auto: bool = False) -> None:
-    """Build the given layers. With ``auto=True`` only stale layers are rebuilt."""
-    con = connect(path=path)
-    bootstrap(con)
-    run_id = int(time.time())
-    if auto:
-        layers = tuple(l for l in stale_layers(con) if l in layers or True)
-        if not layers:
-            print("warehouse is up to date — nothing to rebuild")
-            summarise(con); con.close(); return
-        print(f"stale layers detected: {', '.join(layers)}")
-    print(f"Building warehouse -> {path}  (run_id={run_id})  code={code_fingerprint()}")
-    for layer in layers:
-        BUILDERS[layer](con, run_id)
-    summarise(con)
-    con.close()
+class ValidationIssue(BaseModel):
+    """One problem found by :func:`validate_warehouse`."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    table: str
+    check: str
+    detail: str
 
 
-def ensure_fresh(path: Path = WAREHOUSE_PATH) -> list[str]:
-    """Rebuild whatever is stale. Safe to call before training/inference."""
-    con = connect(read_only=True, path=path)
+def _contract(table: str, grain: str = "", game_key: str | None = None) -> TableContract:
+    columns = tuple(column.strip() for column in grain.split(",") if column.strip())
+    return TableContract(table=table, grain=columns, game_key=game_key)
+
+
+WAREHOUSE_CONTRACTS: Final[tuple[TableContract, ...]] = (
+    _contract("bronze.mlb_boxscore", "game_pk"),
+    _contract("bronze.statcast_pitches", "game_pk, at_bat_number, pitch_number"),
+    _contract("bronze.chadwick_register", "key_uuid"),
+    _contract("bronze.retro_games", "retrosheet_game_id"),
+    _contract("bronze.retro_batting"),
+    _contract("bronze.retro_fielding"),
+    _contract("bronze.retro_pitching"),
+    _contract("bronze.retro_game_info"),
+    _contract("bronze.retro_lineups"),
+    _contract("bronze.retro_parks"),
+    _contract("bronze.retro_umpires"),
+    _contract("bronze.retro_events"),
+    _contract("bronze.retro_event_starts"),
+    _contract("bronze.retro_substitutions"),
+    _contract("bronze.retro_weather"),
+    _contract("silver.games", "game_pk"),
+    _contract("silver.teams", "team_id, team_name"),
+    _contract("silver.team_game", "game_pk, team_id", game_key="game_pk"),
+    _contract("silver.game_boxscore", "game_pk", game_key="game_pk"),
+    _contract("silver.pitches", "game_pk, at_bat_number, pitch_number", game_key="game_pk"),
+    _contract("silver.game_crosswalk", "retrosheet_game_id"),
+    _contract("silver.player_xwalk", "mlbam_id"),
+    _contract("silver.lineup_actual", "game_pk, team_side, batting_order", game_key="game_pk"),
+    _contract("silver.odds_book_lines", "game_date, start_utc, home_team, away_team, sportsbook"),
+    _contract("gold.team_game_statcast", "game_pk, is_home", game_key="game_pk"),
+    _contract("gold.team_batting_statcast", "game_pk, bat_is_home", game_key="game_pk"),
+    _contract("gold.sp_game_statcast", "game_pk, pitcher", game_key="game_pk"),
+    _contract("gold.sp_platoon", "game_pk, pitcher, stand", game_key="game_pk"),
+    _contract("gold.batter_game_stats", "mlbam_id, game_pk", game_key="game_pk"),
+    _contract("gold.pitcher_game_stats", "mlbam_id, game_pk", game_key="game_pk"),
+    _contract("gold.bullpen_game_stats", "team_id, game_pk", game_key="game_pk"),
+    _contract("gold.pitcher_game_plus", "pitcher_id, game_pk", game_key="game_pk"),
+    _contract("gold.pitcher_rolling_plus_metrics", "pitcher_id, game_pk", game_key="game_pk"),
+    _contract("gold.pitch_tunnel_game", "pitcher_id, game_pk", game_key="game_pk"),
+    _contract("gold.pitch_tunnel_rolling", "pitcher_id, game_pk", game_key="game_pk"),
+    _contract("gold.swing_decision_game", "batter_id, game_pk", game_key="game_pk"),
+    _contract("gold.swing_decision_rolling", "batter_id, game_pk", game_key="game_pk"),
+    _contract("gold.swing_decision_lineup", "game_pk, is_home", game_key="game_pk"),
+    _contract("gold.odds_by_game", "game_date, start_utc, away_code, home_code"),
+    _contract("platinum.game_features", "game_pk", game_key="game_pk"),
+    _contract("platinum.lineup_features", "game_pk", game_key="game_pk"),
+    _contract("platinum.game_odds", "gamePk", game_key="gamePk"),
+    TableContract(table="platinum.training_features", kind="view"),
+    TableContract(table="platinum.training_labels", kind="view"),
+    TableContract(table="platinum.training_set", kind="view"),
+    TableContract(table="platinum.inference_set", kind="view"),
+    TableContract(table="platinum.training_set_lineup", kind="view"),
+    TableContract(table="platinum.inference_set_lineup", kind="view"),
+)
+
+
+def _contract_issues(
+    connection: duckdb.DuckDBPyConnection, contract: TableContract
+) -> list[ValidationIssue]:
+    schema, table_name = contract.table.split(".")
+    if not table_exists(connection, schema, table_name):
+        return [ValidationIssue(table=contract.table, check="exists", detail="missing")]
     try:
-        stale = stale_layers(con)
-    finally:
-        con.close()
-    if stale:
-        build(tuple(stale), path=path)
-    return stale
+        connection.execute(f"SELECT * FROM {contract.table} LIMIT 0").fetchall()
+    except duckdb.Error as error:
+        return [
+            ValidationIssue(table=contract.table, check="binds", detail=str(error).splitlines()[0])
+        ]
+    issues: list[ValidationIssue] = []
+    if contract.grain:
+        grain = ", ".join(contract.grain)
+        duplicates = fetch_count(
+            connection,
+            f"SELECT count(*) FROM (SELECT {grain} FROM {contract.table} GROUP BY ALL HAVING count(*) > 1)",
+        )
+        if duplicates:
+            issues.append(
+                ValidationIssue(
+                    table=contract.table, check="grain", detail=f"{duplicates} duplicate ({grain})"
+                )
+            )
+    if contract.game_key:
+        orphans = fetch_count(
+            connection,
+            f"SELECT count(*) FROM {contract.table} "
+            f"WHERE {contract.game_key} NOT IN (SELECT game_pk FROM silver.games)",
+        )
+        if orphans:
+            issues.append(
+                ValidationIssue(
+                    table=contract.table,
+                    check="game_key",
+                    detail=f"{orphans} rows not in silver.games",
+                )
+            )
+    return issues
 
 
-def summarise(con: duckdb.DuckDBPyConnection) -> None:
-    rows = con.execute("""
-        SELECT table_schema, count(*) AS tables
-        FROM information_schema.tables
+def validate_warehouse(connection: duckdb.DuckDBPyConnection) -> list[ValidationIssue]:
+    """Check every documented table and view: existence, binding, grain and game keys.
+
+    Tables present in the warehouse but not documented in :data:`WAREHOUSE_CONTRACTS`
+    are reported too, so the documentation cannot silently fall behind.
+    """
+    issues = [
+        issue
+        for contract in WAREHOUSE_CONTRACTS
+        for issue in _contract_issues(connection, contract)
+    ]
+    documented = {contract.table for contract in WAREHOUSE_CONTRACTS}
+    for table in list_warehouse_tables(connection):
+        if table not in documented:
+            issues.append(
+                ValidationIssue(
+                    table=table, check="documented", detail="not in WAREHOUSE_CONTRACTS"
+                )
+            )
+    return issues
+
+
+# ---------------------------------------------------------------------------
+# Orchestration and CLI
+# ---------------------------------------------------------------------------
+LAYER_BUILDERS: Final[dict[Layer, Callable[[duckdb.DuckDBPyConnection, int], None]]] = {
+    "bronze": build_bronze,
+    "silver": build_silver,
+    "gold": build_gold,
+    "platinum": build_platinum,
+}
+
+
+def build_layers(layers: Sequence[Layer], replace_statcast: bool = False) -> None:
+    """Build the given layers in order on a read-write connection."""
+    with connect() as connection:
+        bootstrap(connection)
+        run_id = int(time.time())
+        logger.info(
+            "Building warehouse -> %s  (run_id=%d)", get_settings().paths.warehouse_path, run_id
+        )
+        for layer in layers:
+            if layer == "bronze":
+                build_bronze(connection, run_id, replace_statcast)
+            else:
+                LAYER_BUILDERS[layer](connection, run_id)
+        log_layer_summary(connection)
+
+
+def log_layer_summary(connection: duckdb.DuckDBPyConnection) -> None:
+    """Log the number of tables in each schema."""
+    rows = connection.execute("""
+        SELECT table_schema, count(*) FROM information_schema.tables
         WHERE table_schema IN ('bronze','silver','gold','platinum','meta')
         GROUP BY 1 ORDER BY 1
     """).fetchall()
-    print("\nlayers:", ", ".join(f"{s}={n}" for s, n in rows))
+    logger.info("\nlayers: %s", ", ".join(f"{schema}={count}" for schema, count in rows))
 
 
-def list_tables(path: Path = WAREHOUSE_PATH) -> None:
-    con = connect(read_only=True, path=path)
-    for schema, name, ttype in con.execute("""
+def owned_layers_to_rebuild(report: Sequence[TableFreshness]) -> list[Layer]:
+    """Layers containing a stale table that ``warehouse.py`` itself rebuilds."""
+    stale_layers = {
+        verdict.layer
+        for verdict in report
+        if verdict.status == "stale"
+        and (verdict.builder or "").startswith("python -m src.warehouse")
+    }
+    return [layer for layer in LAYER_ORDER if layer in stale_layers and layer != "bronze"]
+
+
+def print_freshness(report: Sequence[TableFreshness]) -> int:
+    """Print the freshness report and return the number of stale tables."""
+    stale_count = 0
+    for verdict in report:
+        marker = {"ok": " ok  ", "stale": "STALE", "legacy": "legacy", "untracked": "untracked"}[
+            verdict.status
+        ]
+        print(f"  [{marker:9}] {verdict.table:40} {verdict.reason}")
+        if verdict.status == "stale":
+            stale_count += 1
+            print(f"               rebuild: {verdict.builder}")
+    return stale_count
+
+
+def list_tables() -> None:
+    """Print every warehouse table and view with its row count."""
+    with connect(read_only=True) as connection:
+        rows = connection.execute("""
             SELECT table_schema, table_name, table_type FROM information_schema.tables
             WHERE table_schema IN ('bronze','silver','gold','platinum','meta')
-            ORDER BY 1, 2""").fetchall():
-        n = con.execute(f'SELECT COUNT(*) FROM "{schema}"."{name}"').fetchone()[0]
-        kind = "view" if ttype == "VIEW" else ""
-        print(f"  {schema+'.'+name:44} {n:>10,} {kind}")
-    con.close()
+            ORDER BY 1, 2""").fetchall()
+        for schema, table_name, table_type in rows:
+            row_count = count_rows(connection, f'"{schema}"."{table_name}"')
+            kind = "view" if table_type == "VIEW" else ""
+            print(f"  {schema + '.' + table_name:44} {row_count:>10,} {kind}")
+
+
+def run_freshness_check() -> int:
+    """``--check``: print per-table freshness and return 1 if any table is stale."""
+    with connect(read_only=True) as connection:
+        report = freshness_report(connection)
+    stale_count = print_freshness(report)
+    print("\nup to date" if stale_count == 0 else f"\n{stale_count} stale table(s)")
+    return 1 if stale_count else 0
+
+
+def run_validation() -> int:
+    """``--validate``: print schema/grain/key issues and return 1 if any were found."""
+    with connect(read_only=True) as connection:
+        issues = validate_warehouse(connection)
+    for issue in issues:
+        print(f"  [{issue.check}] {issue.table}: {issue.detail}")
+    print("\nwarehouse valid" if not issues else f"\n{len(issues)} issue(s)")
+    return 1 if issues else 0
+
+
+def run_auto_rebuild() -> int:
+    """``--auto``: rebuild stale layers owned here and list stale tables owned elsewhere."""
+    with connect(read_only=True) as connection:
+        report = freshness_report(connection)
+    layers_to_rebuild = owned_layers_to_rebuild(report)
+    if layers_to_rebuild:
+        build_layers(layers_to_rebuild)
+    for verdict in report:
+        if verdict.status == "stale" and verdict.layer not in layers_to_rebuild:
+            print(f"  still stale: {verdict.table} — run: {verdict.builder}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Build the layered DuckDB warehouse")
-    ap.add_argument("--layers", nargs="+", default=["bronze", "silver", "gold"],
-                    choices=["bronze", "silver", "gold", "platinum", "all"])
-    ap.add_argument("--list", action="store_true")
-    ap.add_argument("--check", action="store_true",
-                    help="report which layers are stale and exit")
-    ap.add_argument("--auto", action="store_true",
-                    help="rebuild only the layers that are stale")
-    args = ap.parse_args(argv)
-    if args.list:
+    """Command-line entry point."""
+    parser = argparse.ArgumentParser(description="Build and inspect the layered DuckDB warehouse")
+    parser.add_argument(
+        "--layers",
+        nargs="+",
+        default=["bronze", "silver", "gold"],
+        choices=["bronze", "silver", "gold", "platinum", "all"],
+    )
+    parser.add_argument(
+        "--replace-statcast",
+        action="store_true",
+        help="replace bronze.statcast_pitches with the landing files instead of appending",
+    )
+    parser.add_argument("--list", action="store_true", help="list tables and row counts")
+    parser.add_argument(
+        "--check", action="store_true", help="per-table freshness; exit 1 if any is stale"
+    )
+    parser.add_argument(
+        "--validate", action="store_true", help="schema, grain and key checks (read-only)"
+    )
+    parser.add_argument(
+        "--auto", action="store_true", help="rebuild stale layers owned by this module"
+    )
+    arguments = parser.parse_args(argv)
+
+    if arguments.list:
         list_tables()
         return 0
-    if args.check:
-        con = connect(read_only=True)
-        try:
-            print(f"code fingerprint: {code_fingerprint()}\n")
-            rows = freshness_report(con)
-        finally:
-            con.close()
-        for r in rows:
-            mark = " OK  " if r["status"] == "ok" else "STALE"
-            print(f"  [{mark}] {r['layer']:9} {r.get('reason','')}")
-        stale = [r["layer"] for r in rows if r["status"] != "ok"]
-        print("\nup to date" if not stale
-              else f"\nrebuild with: python -m src.warehouse --auto")
-        return 1 if stale else 0
-    if args.auto:
-        build(tuple(LAYER_ORDER), auto=True)
-        return 0
-    layers = ["bronze", "silver", "gold", "platinum"] if "all" in args.layers else args.layers
-    build(tuple(layers))
+    if arguments.check:
+        return run_freshness_check()
+    if arguments.validate:
+        return run_validation()
+    if arguments.auto:
+        return run_auto_rebuild()
+    requested_layers: list[Layer] = (
+        list(LAYER_ORDER) if "all" in arguments.layers else list(arguments.layers)
+    )
+    build_layers(requested_layers, arguments.replace_statcast)
     return 0
 
 

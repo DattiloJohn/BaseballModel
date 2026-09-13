@@ -230,3 +230,6 @@ mlb-odds-scraper/
 
 # macOS Finder metadata
 .DS_Store
+
+# CatBoost training logs (disabled in code via allow_writing_files=False)
+catboost_info/

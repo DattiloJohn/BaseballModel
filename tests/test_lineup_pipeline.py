@@ -1,185 +1,217 @@
-"""Tests for silver.lineup_actual (src/lineup_pipeline.py).
+"""Tests for src/lineup_pipeline.py: silver.lineup_actual and platinum.lineup_features.
 
-Synthetic in-memory DuckDB — no warehouse file, no network. Covers the join
-(retro→game_pk→mlbam), the completeness gate (only clean 9-vs-9 games survive),
-and the structural DQ invariants the feature layer depends on.
+Synthetic in-memory DuckDB — no warehouse file and no network. Covers the join
+(Retrosheet → game_pk → MLBAM id), the completeness gate (only clean nine-versus-nine
+games survive), the structural invariants, and the lineup feature assembly
+(aggregation, platoon pick, matchup and home-minus-away differences).
 """
-import os
-import sys
+
+from __future__ import annotations
+
 import unittest
 
 import duckdb
 import pandas as pd
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from src import lineup_pipeline as lp  # noqa: E402
+from src import lineup_pipeline as lp
+from tests.support import create_table, query_int
+
+AMERICAN_LEAGUE_POSITIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10]
+"""Catcher through DH: no pitcher batting."""
 
 
-def _side(gid, side, team, first_retro, positions):
-    """9 lineup rows for one side. positions: list of 9 fielding positions."""
-    rows = []
-    for i in range(9):
-        rows.append({
-            "retrosheet_game_id": gid, "team_side": side, "team_code": team,
-            "batting_order": i + 1, "player_id": f"{first_retro}{i:02d}",
-            "player_name": f"{team} Batter {i+1}", "fielding_position": positions[i],
-        })
-    return rows
-
-
-# AL-style positions: catcher..DH, no pitcher batting (2..10)
-_AL_POS = [2, 3, 4, 5, 6, 7, 8, 9, 10]
-
-
-def _fixture():
-    """Two games. G1: clean 9v9 (survives). G2: one away batter unmatched in the
-    xwalk (that game must drop entirely, since its away side falls to 8)."""
-    lineups = []
-    lineups += _side("HOU2021", "home", "HOU", "hou", _AL_POS)
-    lineups += _side("HOU2021", "away", "OAK", "oak", _AL_POS)
-    lineups += _side("BOS2021", "home", "BOS", "bos", _AL_POS)
-    lineups += _side("BOS2021", "away", "NYA", "nya", _AL_POS)
-    lineups_df = pd.DataFrame(lineups)
-
-    # crosswalk maps both retro games to gamepks
-    cw = pd.DataFrame([
-        {"retrosheet_game_id": "HOU2021", "mlb_gamepk": 1001, "season": 2021,
-         "home_team": "HOU", "away_team": "OAK"},
-        {"retrosheet_game_id": "BOS2021", "mlb_gamepk": 1002, "season": 2021,
-         "home_team": "BOS", "away_team": "NYA"},
-    ])
-    games = pd.DataFrame([
-        {"game_pk": 1001, "local_date": "2021-04-01", "season": 2021},
-        {"game_pk": 1002, "local_date": "2021-04-02", "season": 2021},
-    ])
-    # xwalk: every player resolves EXCEPT one NYA batter (nya04) -> drops G2 (BOS)
-    all_retro = sorted(lineups_df["player_id"].unique())
-    xwalk = pd.DataFrame([
-        {"retro_id": r, "mlbam_id": 500000 + i}
-        for i, r in enumerate(all_retro) if r != "nya04"
-    ])
-    return lineups_df, cw, games, xwalk
+def _side_lineup(
+    retro_game_id: str, side: str, team: str, player_prefix: str
+) -> list[dict[str, object]]:
+    """Nine Retrosheet lineup rows for one side."""
+    return [
+        {
+            "retrosheet_game_id": retro_game_id,
+            "team_side": side,
+            "team_code": team,
+            "batting_order": slot,
+            "player_id": f"{player_prefix}{slot - 1:02d}",
+            "player_name": f"{team} Batter {slot}",
+            "fielding_position": AMERICAN_LEAGUE_POSITIONS[slot - 1],
+        }
+        for slot in range(1, 10)
+    ]
 
 
 class TestLineupActual(unittest.TestCase):
-    def setUp(self):
-        self.con = duckdb.connect(":memory:")
-        lu, cw, games, xwalk = _fixture()
-        self.con.execute("CREATE SCHEMA bronze; CREATE SCHEMA silver")
-        for name, df in [("bronze.retro_lineups", lu), ("silver.game_crosswalk", cw),
-                         ("silver.games", games), ("silver.player_xwalk", xwalk)]:
-            self.con.register("_t", df)
-            self.con.execute(f"CREATE TABLE {name} AS SELECT * FROM _t")
-            self.con.unregister("_t")
-        lp.build_lineup_actual(self.con)
+    """Two games: HOU is clean; one NYA batter at BOS is unresolved, so that game drops."""
 
-    def tearDown(self):
-        self.con.close()
+    def setUp(self) -> None:
+        lineups = pd.DataFrame(
+            _side_lineup("HOU2021", "home", "HOU", "hou")
+            + _side_lineup("HOU2021", "away", "OAK", "oak")
+            + _side_lineup("BOS2021", "home", "BOS", "bos")
+            + _side_lineup("BOS2021", "away", "NYA", "nya")
+        )
+        game_crosswalk = pd.DataFrame(
+            [
+                {"retrosheet_game_id": "HOU2021", "mlb_gamepk": 1001, "season": 2021},
+                {"retrosheet_game_id": "BOS2021", "mlb_gamepk": 1002, "season": 2021},
+            ]
+        )
+        games = pd.DataFrame(
+            [
+                {"game_pk": 1001, "local_date": "2021-04-01", "season": 2021},
+                {"game_pk": 1002, "local_date": "2021-04-02", "season": 2021},
+            ]
+        )
+        retro_ids = sorted(lineups["player_id"].unique())
+        player_xwalk = pd.DataFrame(
+            [
+                {"retro_id": retro_id, "mlbam_id": 500000 + index}
+                for index, retro_id in enumerate(retro_ids)
+                if retro_id != "nya04"
+            ]
+        )
+        self.connection = duckdb.connect(":memory:")
+        self.connection.execute("CREATE SCHEMA bronze; CREATE SCHEMA silver")
+        create_table(self.connection, "bronze.retro_lineups", lineups)
+        create_table(self.connection, "silver.game_crosswalk", game_crosswalk)
+        create_table(self.connection, "silver.games", games)
+        create_table(self.connection, "silver.player_xwalk", player_xwalk)
+        self.row_count = lp.build_lineup_actual(self.connection)
 
-    def test_clean_game_survives_incomplete_drops(self):
-        games = {r[0] for r in self.con.execute(
-            "SELECT DISTINCT game_pk FROM silver.lineup_actual").fetchall()}
-        self.assertEqual(games, {1001})  # HOU clean; BOS dropped (unmatched batter)
+    def tearDown(self) -> None:
+        self.connection.close()
 
-    def test_row_count_is_18_for_one_game(self):
-        n = self.con.execute("SELECT count(*) FROM silver.lineup_actual").fetchone()[0]
-        self.assertEqual(n, 18)  # 9 home + 9 away
+    def test_clean_game_survives_and_incomplete_game_drops(self) -> None:
+        games = self.connection.execute(
+            "SELECT DISTINCT game_pk FROM silver.lineup_actual"
+        ).fetchall()
+        self.assertEqual(games, [(1001,)])
 
-    def test_all_dq_invariants_hold(self):
-        dq = lp.dq_checks(self.con)
-        for k in ("sides_not_9", "dup_slots", "dup_players", "bad_order", "null_mlbam"):
-            self.assertEqual(dq[k], 0, f"{k} should be 0")
+    def test_one_game_has_eighteen_rows(self) -> None:
+        self.assertEqual(self.row_count, 18)
 
-    def test_pk_grain_is_game_side_order(self):
-        dup = self.con.execute(
-            "SELECT count(*) FROM (SELECT game_pk, team_side, batting_order "
-            "FROM silver.lineup_actual GROUP BY 1,2,3 HAVING count(*) > 1)").fetchone()[0]
-        self.assertEqual(dup, 0)
+    def test_all_structural_invariants_hold(self) -> None:
+        report = lp.lineup_actual_quality_report(self.connection)
+        for check in lp.LINEUP_ACTUAL_ZERO_CHECKS:
+            self.assertEqual(getattr(report, check), 0, check)
+        self.assertEqual(report.games, 1)
 
-    def test_is_home_flag_matches_side(self):
-        bad = self.con.execute(
-            "SELECT count(*) FROM silver.lineup_actual "
-            "WHERE is_home <> (team_side = 'home')").fetchone()[0]
-        self.assertEqual(bad, 0)
+    def test_is_home_flag_matches_side(self) -> None:
+        mismatched = query_int(
+            self.connection,
+            "SELECT count(*) FROM silver.lineup_actual WHERE is_home <> (team_side = 'home')",
+        )
+        self.assertEqual(mismatched, 0)
+
+    def test_coverage_counts_modeled_and_built_games(self) -> None:
+        coverage = lp.coverage_report(self.connection)
+        self.assertEqual((coverage.modeled_games, coverage.built_games), (2, 1))
+        self.assertEqual(coverage.coverage_pct, 50.0)
+        self.assertEqual(coverage.by_season[0].games_with_lineup, 1)
 
 
 class TestLineupFeatures(unittest.TestCase):
-    """platinum.lineup_features assembly: aggregation, platoon pick, matchup diff."""
-    def setUp(self):
-        self.con = duckdb.connect(":memory:")
-        self.con.execute("CREATE SCHEMA silver; CREATE SCHEMA gold; CREATE SCHEMA platinum")
-        # game 1: home batters 101-109 (wOBA .400), away batters 201-209 (.300)
-        la = []
-        for i in range(9):
-            la.append({"game_pk": 1, "team_side": "home", "is_home": True,
-                       "batting_order": i + 1, "mlbam_id": 101 + i})
-            la.append({"game_pk": 1, "team_side": "away", "is_home": False,
-                       "batting_order": i + 1, "mlbam_id": 201 + i})
-        bgs = []
-        for i in range(9):
-            # home hitters: overall .400, strong vs L (.450), weaker vs R (.380)
-            bgs.append({"mlbam_id": 101 + i, "game_pk": 1, "woba_eb": 0.400, "xwoba_eb": 0.400,
-                        "woba_vs_L_eb": 0.450, "woba_vs_R_eb": 0.380, "pa_std": 300})
-            # away hitters: overall .300, vs L .280, vs R .320
-            bgs.append({"mlbam_id": 201 + i, "game_pk": 1, "woba_eb": 0.300, "xwoba_eb": 0.300,
-                        "woba_vs_L_eb": 0.280, "woba_vs_R_eb": 0.320, "pa_std": 300})
-        sp_cols = {c: 3.5 for c in lp._SP_COLS}
-        pgs = [  # differ on fip_std so the home−away diff is non-trivial
-            {"mlbam_id": 301, "game_pk": 1, "is_home": True, **{**sp_cols, "fip_std": 3.0}},
-            {"mlbam_id": 302, "game_pk": 1, "is_home": False, **{**sp_cols, "fip_std": 4.5}},
-        ]
-        pitches = pd.DataFrame([
-            {"pitcher": 301, "p_throws": "R"},   # home SP throws R
-            {"pitcher": 302, "p_throws": "L"},   # away SP throws L
-        ])
-        bullpen = pd.DataFrame([  # home pen better (lower FIP) than away pen
-            {"game_pk": 1, "is_home": True,  "bp_fip": 3.5, "bp_kbb_pct": 0.15,
-             "bp_hr9": 1.0, "bp_whip": 1.20, "bp_fip_r30": 3.6},
-            {"game_pk": 1, "is_home": False, "bp_fip": 4.5, "bp_kbb_pct": 0.10,
-             "bp_hr9": 1.3, "bp_whip": 1.35, "bp_fip_r30": 4.6},
-        ])
-        for name, df in [("silver.lineup_actual", pd.DataFrame(la)),
-                         ("gold.batter_game_stats", pd.DataFrame(bgs)),
-                         ("gold.pitcher_game_stats", pd.DataFrame(pgs)),
-                         ("gold.bullpen_game_stats", bullpen),
-                         ("silver.pitches", pitches)]:
-            self.con.register("_t", df)
-            self.con.execute(f"CREATE TABLE {name} AS SELECT * FROM _t")
-            self.con.unregister("_t")
-        lp.build_lineup_features(self.con)
-        self.row = self.con.execute(
-            "SELECT home_lineup_woba, away_lineup_woba, lineup_woba_diff, "
-            "home_lineup_woba_vs_sp, away_lineup_woba_vs_sp, net_matchup_woba, "
-            "SP_fip_std_diff, bp_fip_diff "
-            "FROM platinum.lineup_features").df().iloc[0]
+    """Game 1: home hitters wOBA .400 (.450 vs L, .380 vs R), away hitters .300 (.280/.320).
 
-    def tearDown(self):
-        self.con.close()
+    The home starter throws R and the away starter throws L.
+    """
 
-    def test_pa_weighted_lineup_woba_is_constant_when_hitters_equal(self):
-        # constant wOBA -> weighted average equals it, independent of slot weights
-        self.assertAlmostEqual(self.row["home_lineup_woba"], 0.400, places=3)
-        self.assertAlmostEqual(self.row["away_lineup_woba"], 0.300, places=3)
+    def setUp(self) -> None:
+        lineup_rows: list[dict[str, object]] = []
+        batter_rows: list[dict[str, object]] = []
+        for slot in range(1, 10):
+            for is_home, first_id in ((True, 100), (False, 200)):
+                mlbam_id = first_id + slot
+                lineup_rows.append(
+                    {
+                        "game_pk": 1,
+                        "team_side": "home" if is_home else "away",
+                        "is_home": is_home,
+                        "batting_order": slot,
+                        "mlbam_id": mlbam_id,
+                    }
+                )
+                woba, versus_left, versus_right = (
+                    (0.400, 0.450, 0.380) if is_home else (0.300, 0.280, 0.320)
+                )
+                batter_rows.append(
+                    {
+                        "mlbam_id": mlbam_id,
+                        "game_pk": 1,
+                        "woba_eb": woba,
+                        "xwoba_eb": woba,
+                        "woba_vs_L_eb": versus_left,
+                        "woba_vs_R_eb": versus_right,
+                        "pa_std": 300,
+                    }
+                )
+        neutral_starter = dict.fromkeys(lp.STARTER_STAT_COLUMNS, 3.5)
+        starters = pd.DataFrame(
+            [
+                {"mlbam_id": 301, "game_pk": 1, "is_home": True, **neutral_starter, "fip_std": 3.0},
+                {
+                    "mlbam_id": 302,
+                    "game_pk": 1,
+                    "is_home": False,
+                    **neutral_starter,
+                    "fip_std": 4.5,
+                },
+            ]
+        )
+        bullpens = pd.DataFrame(
+            [
+                {"game_pk": 1, "is_home": True, "bp_fip": 3.5, "bp_kbb_pct": 0.15,
+                 "bp_hr9": 1.0, "bp_whip": 1.20, "bp_fip_r30": 3.6},
+                {"game_pk": 1, "is_home": False, "bp_fip": 4.5, "bp_kbb_pct": 0.10,
+                 "bp_hr9": 1.3, "bp_whip": 1.35, "bp_fip_r30": 4.6},
+            ]
+        )  # fmt: skip
+        pitches = pd.DataFrame(
+            [{"pitcher": 301, "p_throws": "R"}, {"pitcher": 302, "p_throws": "L"}]
+        )
+        self.connection = duckdb.connect(":memory:")
+        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold; CREATE SCHEMA platinum")
+        create_table(self.connection, "silver.lineup_actual", pd.DataFrame(lineup_rows))
+        create_table(self.connection, "gold.batter_game_stats", pd.DataFrame(batter_rows))
+        create_table(self.connection, "gold.pitcher_game_stats", starters)
+        create_table(self.connection, "gold.bullpen_game_stats", bullpens)
+        create_table(self.connection, "silver.pitches", pitches)
+        lp.build_lineup_features(self.connection)
+        self.game = (
+            self.connection.execute(
+                "SELECT home_lineup_woba, away_lineup_woba, lineup_woba_diff, "
+                "home_lineup_woba_vs_sp, away_lineup_woba_vs_sp, net_matchup_woba, "
+                "SP_fip_std_diff, bp_fip_diff FROM platinum.lineup_features"
+            )
+            .df()
+            .iloc[0]
+        )
 
-    def test_lineup_woba_diff(self):
-        self.assertAlmostEqual(self.row["lineup_woba_diff"], 0.100, places=3)
+    def tearDown(self) -> None:
+        self.connection.close()
 
-    def test_platoon_picks_split_vs_opposing_sp_hand(self):
-        # home faces away SP (throws L) -> uses woba_vs_L_eb (.450);
-        # away faces home SP (throws R) -> uses woba_vs_R_eb (.320)
-        self.assertAlmostEqual(self.row["home_lineup_woba_vs_sp"], 0.450, places=3)
-        self.assertAlmostEqual(self.row["away_lineup_woba_vs_sp"], 0.320, places=3)
+    def test_weighted_lineup_woba_equals_a_constant_hitter_woba(self) -> None:
+        self.assertAlmostEqual(self.game["home_lineup_woba"], 0.400, places=3)
+        self.assertAlmostEqual(self.game["away_lineup_woba"], 0.300, places=3)
 
-    def test_net_matchup_woba(self):
-        self.assertAlmostEqual(self.row["net_matchup_woba"], 0.130, places=3)
+    def test_lineup_woba_difference(self) -> None:
+        self.assertAlmostEqual(self.game["lineup_woba_diff"], 0.100, places=3)
 
-    def test_paired_features_emit_home_minus_away_diff(self):
-        # V1 convention: SP_fip_std_diff = home(3.0) − away(4.5) = −1.5
-        self.assertAlmostEqual(self.row["SP_fip_std_diff"], -1.5, places=3)
+    def test_platoon_split_follows_the_opposing_starter_hand(self) -> None:
+        self.assertAlmostEqual(self.game["home_lineup_woba_vs_sp"], 0.450, places=3)  # vs LHP
+        self.assertAlmostEqual(self.game["away_lineup_woba_vs_sp"], 0.320, places=3)  # vs RHP
 
-    def test_bullpen_diff_emitted(self):
-        # bp_fip_diff = home pen (3.5) − away pen (4.5) = −1.0
-        self.assertAlmostEqual(self.row["bp_fip_diff"], -1.0, places=3)
+    def test_net_matchup_woba(self) -> None:
+        self.assertAlmostEqual(self.game["net_matchup_woba"], 0.130, places=3)
+
+    def test_starter_and_bullpen_differences(self) -> None:
+        self.assertAlmostEqual(self.game["SP_fip_std_diff"], -1.5, places=3)
+        self.assertAlmostEqual(self.game["bp_fip_diff"], -1.0, places=3)
+
+    def test_quality_gates_pass_and_no_views_without_team_views(self) -> None:
+        report = lp.lineup_features_quality_report(self.connection)
+        self.assertEqual(
+            [rule for rule in lp.lineup_features_quality_rules(report) if not rule.passed], []
+        )
+        self.assertEqual(lp.build_lineup_serving_views(self.connection), [])
 
 
 if __name__ == "__main__":

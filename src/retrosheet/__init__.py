@@ -1,7 +1,5 @@
-"""Retrosheet game-log ETL and MLB gamePk crosswalk pipeline.
+"""Retrosheet game-log ETL, event-file ingest and the MLB game crosswalk.
 
-Public entry point: :func:`retrosheet.pipeline.run_pipeline`.
+Entry points: :func:`src.retrosheet.pipeline.run_pipeline` (game logs + crosswalk) and
+``python -m src.retrosheet.events`` (play-by-play).
 """
-from __future__ import annotations
-
-__all__ = ["config", "download", "parse", "validate", "match", "report", "pipeline"]
