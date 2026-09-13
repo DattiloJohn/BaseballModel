@@ -1,87 +1,127 @@
-"""Phase 6 — matching report generation."""
+"""Phase 6 — matching statistics and the matching report."""
+
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
+from pydantic import BaseModel, ConfigDict
 
-from .config import REPORTS_DIR, get_logger
-from .match import MATCH_THRESHOLD, REVIEW_THRESHOLD, CONF_EXACT, find_collisions
+from src.config import get_logger
+from src.retrosheet.config import REPORTS_DIR
+from src.retrosheet.match import (
+    CONFIDENCE_EXACT,
+    MATCH_THRESHOLD,
+    REVIEW_THRESHOLD,
+    find_collisions,
+)
 
-logger = get_logger("retrosheet.report")
+logger = get_logger("retrosheet.report", timestamped=True)
 
 
-def matching_stats(crosswalk: pd.DataFrame) -> dict:
-    """Compute Phase-6 matching statistics from the crosswalk."""
-    conf = crosswalk["confidence_score"]
+class MatchingStats(BaseModel):
+    """How the Retrosheet games resolved against the MLB games."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    total_retrosheet_games: int
+    matched_games: int
+    exact_matches: int
+    high_confidence_matches: int
+    manual_review: int
+    unmatched_in_mlb_era: int
+    no_mlb_data: int
+    duplicate_matches: int
+    potential_collisions: int
+    games_by_status: dict[str, int]
+    matched_games_by_season: dict[int, int]
+
+
+def _count(mask: pd.Series[bool]) -> int:
+    return int(mask.sum())
+
+
+def matching_stats(crosswalk: pd.DataFrame) -> MatchingStats:
+    """Compute :class:`MatchingStats` from the crosswalk."""
+    confidence = crosswalk["confidence_score"]
+    status = crosswalk["validation_status"]
     matched = crosswalk[crosswalk["mlb_gamepk"].notna()]
-    collisions = find_collisions(crosswalk)
-    dup_matches = matched[matched["mlb_gamepk"].duplicated(keep=False)]
-    return {
-        "total_retrosheet_games": int(len(crosswalk)),
-        "matched_games": int((conf >= MATCH_THRESHOLD).sum()),
-        "exact_matches": int((conf == CONF_EXACT).sum()),
-        "high_confidence_matches": int(((conf >= MATCH_THRESHOLD) & (conf < CONF_EXACT)).sum()),
-        "manual_review": int(((conf >= REVIEW_THRESHOLD) & (conf < MATCH_THRESHOLD)).sum()),
-        "unmatched_in_mlb_era": int((crosswalk["validation_status"] == "unmatched").sum()),
-        "no_mlb_data": int((crosswalk["validation_status"] == "no_mlb_data").sum()),
-        "duplicate_matches": int(len(dup_matches)),
-        "potential_collisions": int(collisions["mlb_gamepk"].nunique()),
-        "by_status": crosswalk["validation_status"].value_counts().to_dict(),
-        "by_season_matched": (
-            matched.groupby("season").size().to_dict() if len(matched) else {}
+    status_counts = status.value_counts()
+    season_counts = matched.groupby("season").size() if len(matched) else pd.Series(dtype="int64")
+    return MatchingStats(
+        total_retrosheet_games=len(crosswalk),
+        matched_games=_count(confidence >= MATCH_THRESHOLD),
+        exact_matches=_count(confidence == CONFIDENCE_EXACT),
+        high_confidence_matches=_count(
+            (confidence >= MATCH_THRESHOLD) & (confidence < CONFIDENCE_EXACT)
         ),
-    }
+        manual_review=_count((confidence >= REVIEW_THRESHOLD) & (confidence < MATCH_THRESHOLD)),
+        unmatched_in_mlb_era=_count(status == "unmatched"),
+        no_mlb_data=_count(status == "no_mlb_data"),
+        duplicate_matches=_count(matched["mlb_gamepk"].duplicated(keep=False)),
+        potential_collisions=int(find_collisions(crosswalk)["mlb_gamepk"].nunique()),
+        games_by_status=dict(
+            zip(status_counts.index.astype(str).tolist(), status_counts.tolist(), strict=True)
+        ),
+        matched_games_by_season=dict(
+            zip(season_counts.index.astype(int).tolist(), season_counts.tolist(), strict=True)
+        ),
+    )
 
 
-def render_matching_report(crosswalk: pd.DataFrame) -> str:
-    """Render matching_report.md from the crosswalk."""
-    s = matching_stats(crosswalk)
+def matching_report_markdown(stats: MatchingStats) -> str:
+    """Render :class:`MatchingStats` as the matching report markdown."""
     lines = [
         "# Retrosheet ↔ MLB Matching Report",
         "",
-        f"_Generated: {datetime.now(timezone.utc).isoformat()}_",
+        f"_Generated: {datetime.now(UTC).isoformat()}_",
         "",
         "## Totals",
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Total Retrosheet games | {s['total_retrosheet_games']} |",
-        f"| Matched (confidence ≥ {MATCH_THRESHOLD}) | {s['matched_games']} |",
-        f"| Exact matches (100) | {s['exact_matches']} |",
-        f"| High-confidence (90–99) | {s['high_confidence_matches']} |",
-        f"| Manual review ({REVIEW_THRESHOLD}–{MATCH_THRESHOLD - 1}) | {s['manual_review']} |",
-        f"| Unmatched (in MLB seasons) | {s['unmatched_in_mlb_era']} |",
-        f"| No MLB data (season not in DB) | {s['no_mlb_data']} |",
-        f"| Duplicate matches | {s['duplicate_matches']} |",
-        f"| Potential collisions | {s['potential_collisions']} |",
+        f"| Total Retrosheet games | {stats.total_retrosheet_games} |",
+        f"| Matched (confidence ≥ {MATCH_THRESHOLD}) | {stats.matched_games} |",
+        f"| Exact matches (100) | {stats.exact_matches} |",
+        f"| High-confidence (90–99) | {stats.high_confidence_matches} |",
+        f"| Manual review ({REVIEW_THRESHOLD}–{MATCH_THRESHOLD - 1}) | {stats.manual_review} |",
+        f"| Unmatched (in MLB seasons) | {stats.unmatched_in_mlb_era} |",
+        f"| No MLB data (season not in DB) | {stats.no_mlb_data} |",
+        f"| Duplicate matches | {stats.duplicate_matches} |",
+        f"| Potential collisions | {stats.potential_collisions} |",
         "",
         "## By validation status",
         "",
         "| Status | Games |",
         "|---|---|",
     ]
-    for status, n in sorted(s["by_status"].items(), key=lambda kv: -kv[1]):
-        lines.append(f"| {status} | {n} |")
-
-    if s["by_season_matched"]:
-        lines += ["", "## Matched games per season", "",
-                  "| Season | Matched |", "|---|---|"]
-        for season in sorted(s["by_season_matched"]):
-            lines.append(f"| {season} | {s['by_season_matched'][season]} |")
-
+    for status, games in sorted(stats.games_by_status.items(), key=lambda item: -item[1]):
+        lines.append(f"| {status} | {games} |")
+    if stats.matched_games_by_season:
+        lines += ["", "## Matched games per season", "", "| Season | Matched |", "|---|---|"]
+        for season in sorted(stats.matched_games_by_season):
+            lines.append(f"| {season} | {stats.matched_games_by_season[season]} |")
     lines += [
-        "", "## Notes", "",
+        "",
+        "## Notes",
+        "",
         "- Matching key: park-local date + home code + away code + doubleheader number, "
         "validated by final score and winning team.",
-        "- MLB database covers 2021–2024 only; Retrosheet 2015–2020 and 2025 games are "
+        "- MLB games come from silver.games; Retrosheet games in seasons without MLB games are "
         "labelled `no_mlb_data` (no counterpart to match, not a failure).",
         "- Start time / venue / innings are not present on the MLB side, so they are not "
         "used as validation fields.",
     ]
-    report = "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n"
+
+
+def render_matching_report(crosswalk: pd.DataFrame) -> str:
+    """Write ``matching_report.md`` and return its markdown."""
+    stats = matching_stats(crosswalk)
+    report = matching_report_markdown(stats)
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     (REPORTS_DIR / "matching_report.md").write_text(report)
-    logger.info("matching report: %d matched / %d total",
-                s["matched_games"], s["total_retrosheet_games"])
+    logger.info(
+        "matching report: %d matched / %d total", stats.matched_games, stats.total_retrosheet_games
+    )
     return report

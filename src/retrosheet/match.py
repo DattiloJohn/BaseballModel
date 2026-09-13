@@ -1,284 +1,364 @@
-"""Phase 4/5 — deterministically match Retrosheet games to MLB gamePk.
+"""Phase 4/5 — deterministically match Retrosheet games to MLB ``game_pk``.
 
-The MLB "database" is the discovered game-level CSV. Both sides are reduced to
-Retrosheet team codes + the park-local date, then matched on a tiered key. No MLB
-API calls are made.
+Both sides are reduced to Retrosheet team codes and the park-local date, then matched
+on a tiered key. The MLB side is ``silver.games``; no API calls are made.
 
 Confidence tiers
 ----------------
-100  exact   date + home + away + doubleheader + both scores agree
- 95  v.high  date + home + away + both scores agree, doubleheader differs
- 90  high    date + home + away + doubleheader agree, scores differ  (or ±1 day, all agree)
- 80  possible date + home + away agree only
- 70  review  teams + scores agree within a ±1 day window
- <70 reject
+100  exact     date + home + away + doubleheader + both scores agree
+ 95  very high date + home + away + both scores agree, doubleheader differs
+ 90  high      date + home + away + doubleheader agree, scores differ (or ±N days, scores agree)
+ 80  possible  date + home + away agree only
+ 70  review    anything weaker
 """
+
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Final, Literal, NamedTuple
 
+import duckdb
 import numpy as np
 import pandas as pd
 
-from .config import MLB_GAMES_CSV, SEASONS, fullname_to_retro, get_logger
+from src.config import get_logger
+from src.teams import fullname_to_retro
+from src.warehouse import connect
 
-logger = get_logger("retrosheet.match")
+logger = get_logger("retrosheet.match", timestamped=True)
 
-# Confidence thresholds
-CONF_EXACT = 100
-CONF_VERY_HIGH = 95
-CONF_HIGH = 90
-CONF_POSSIBLE = 80
-CONF_REVIEW = 70
-MATCH_THRESHOLD = 90     # >= this is an accepted automatic match
-REVIEW_THRESHOLD = 70    # [REVIEW_THRESHOLD, MATCH_THRESHOLD) -> manual review
+CONFIDENCE_EXACT: Final[int] = 100
+CONFIDENCE_VERY_HIGH: Final[int] = 95
+CONFIDENCE_HIGH: Final[int] = 90
+CONFIDENCE_POSSIBLE: Final[int] = 80
+CONFIDENCE_REVIEW: Final[int] = 70
+MATCH_THRESHOLD: Final[int] = 90
+"""Confidence at or above which a match is accepted automatically."""
+REVIEW_THRESHOLD: Final[int] = 70
+"""Confidence in [REVIEW_THRESHOLD, MATCH_THRESHOLD) goes to manual review."""
+SUSPENDED_GAME_MAX_GAP_DAYS: Final[int] = 3
+
+MatchStatus = Literal["matched", "manual_review", "rejected", "unmatched", "no_mlb_data"]
+
+CROSSWALK_COLUMNS: Final[list[str]] = [
+    "retrosheet_game_id", "mlb_gamepk", "confidence_score", "matched_fields",
+    "matching_method", "validation_status", "matching_timestamp",
+    "season", "game_date", "home_team", "away_team",
+]  # fmt: skip
 
 
-def load_mlb_games(path=MLB_GAMES_CSV) -> pd.DataFrame:
-    """Load the MLB game-level table and normalize to matchable keys."""
-    df = pd.read_csv(path, low_memory=False,
-                     usecols=["gamePk", "game_date", "home_name", "away_name",
-                              "home_score", "away_score", "season_x"])
-    df = df.drop_duplicates(subset=["gamePk"]).reset_index(drop=True)
+class CandidateClassification(NamedTuple):
+    """Confidence, agreeing fields and method for one Retrosheet/MLB candidate pair."""
 
-    ts = pd.to_datetime(df["game_date"], utc=True, errors="coerce")
-    # Park-local calendar date: all MLB parks are behind UTC, so converting the
-    # UTC start to US Eastern reproduces the Retrosheet local date.
-    df["local_date"] = ts.dt.tz_convert("America/New_York").dt.date
-    df["utc_start"] = ts
+    confidence: int
+    matched_fields: list[str]
+    method: str
 
-    df["home_code"] = df["home_name"].map(fullname_to_retro)
-    df["away_code"] = df["away_name"].map(fullname_to_retro)
-    df["home_score"] = pd.to_numeric(df["home_score"], errors="coerce").astype("Int64")
-    df["away_score"] = pd.to_numeric(df["away_score"], errors="coerce").astype("Int64")
-    df["season"] = df["season_x"].astype("Int64")
-    df["winning_code"] = np.where(
-        df["home_score"] > df["away_score"], df["home_code"],
-        np.where(df["away_score"] > df["home_score"], df["away_code"], None),
+
+# ---------------------------------------------------------------------------
+# MLB side
+# ---------------------------------------------------------------------------
+def _read_silver_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    return connection.execute("""
+        SELECT game_pk AS gamePk, game_date, local_date,
+               home_team AS home_name, away_team AS away_name,
+               home_score, away_score, season AS season_x
+        FROM silver.games
+    """).df()
+
+
+def load_mlb_games(connection: duckdb.DuckDBPyConnection | None = None) -> pd.DataFrame:
+    """MLB games from ``silver.games`` with Retrosheet-style matching keys.
+
+    The crosswalk and the odds join share this one spine and one park-local date.
+    Opens a read-only warehouse connection when none is given.
+    """
+    if connection is None:
+        with connect(read_only=True) as read_only_connection:
+            games = _read_silver_games(read_only_connection)
+    else:
+        games = _read_silver_games(connection)
+    games["local_date"] = pd.to_datetime(games["local_date"]).dt.date
+    games["utc_start"] = pd.to_datetime(games["game_date"], utc=True, errors="coerce")
+    games["home_code"] = games["home_name"].map(fullname_to_retro)
+    games["away_code"] = games["away_name"].map(fullname_to_retro)
+    games["home_score"] = pd.to_numeric(games["home_score"], errors="coerce").astype("Int64")
+    games["away_score"] = pd.to_numeric(games["away_score"], errors="coerce").astype("Int64")
+    games["season"] = games["season_x"].astype("Int64")
+    no_winner = np.array(None, dtype=object)
+    games["winning_code"] = np.where(
+        (games["home_score"] > games["away_score"]).to_numpy(),
+        games["home_code"].to_numpy(),
+        np.where(
+            (games["away_score"] > games["home_score"]).to_numpy(),
+            games["away_code"].to_numpy(),
+            no_winner,
+        ),
     )
-    df = _derive_doubleheader(df)
+    games = derive_doubleheader(games)
+    unmapped = games[games["home_code"].isna() | games["away_code"].isna()]
+    if len(unmapped):
+        logger.warning("%d MLB games have unmapped team names", len(unmapped))
+    logger.info(
+        "loaded %d MLB games (seasons %s)",
+        len(games),
+        sorted(games["season"].dropna().unique().tolist()),
+    )
+    return games
 
-    unknown = df[df["home_code"].isna() | df["away_code"].isna()]
-    if len(unknown):
-        logger.warning("%d MLB games have unmapped team names", len(unknown))
-    logger.info("loaded %d MLB games (seasons %s)", len(df),
-                sorted(df["season"].dropna().unique().tolist()))
-    return df
 
-
-def _derive_doubleheader(df: pd.DataFrame) -> pd.DataFrame:
+def derive_doubleheader(games: pd.DataFrame) -> pd.DataFrame:
     """Assign a Retrosheet-style doubleheader number to each MLB game.
 
     0 = single game; within a (date, home, away) pair with two games the earlier
-    gamePk becomes 1 and the later 2 (gamePk is chronological).
+    ``gamePk`` becomes 1 and the later 2 (``gamePk`` is chronological).
     """
-    df = df.sort_values(["local_date", "home_code", "away_code", "gamePk"]).copy()
-    grp = df.groupby(["local_date", "home_code", "away_code"], dropna=False)
-    size = grp["gamePk"].transform("size")
-    rank = grp["gamePk"].cumcount() + 1
-    df["doubleheader"] = pd.Series(np.where(size == 1, 0, rank), index=df.index).astype("Int64")
-    return df
+    games = games.sort_values(["local_date", "home_code", "away_code", "gamePk"]).copy()
+    pairing = games.groupby(["local_date", "home_code", "away_code"], dropna=False)
+    games_in_pairing = pairing["gamePk"].transform("size")
+    order_in_pairing = pairing["gamePk"].cumcount() + 1
+    games["doubleheader"] = pd.Series(
+        np.where(games_in_pairing == 1, 0, order_in_pairing), index=games.index
+    ).astype("Int64")
+    return games
 
 
-def _classify(dh_eq: bool, score_eq: bool, winner_eq: bool,
-              date_exact: bool) -> tuple[int, list[str], str]:
-    """Return (confidence, matched_fields, method) for a candidate pair."""
-    mf = ["date", "home_team", "away_team"]  # guaranteed by the join key
-    if dh_eq:
-        mf.append("doubleheader")
-    if score_eq:
-        mf += ["home_score", "away_score"]
-    if winner_eq:
-        mf.append("winning_team")
+# ---------------------------------------------------------------------------
+# Candidate generation and scoring
+# ---------------------------------------------------------------------------
+def classify_candidate(
+    doubleheader_agrees: bool, scores_agree: bool, winner_agrees: bool, same_date: bool
+) -> CandidateClassification:
+    """Score one candidate pair; date, home and away agree by construction of the join."""
+    matched_fields = ["date", "home_team", "away_team"]
+    if doubleheader_agrees:
+        matched_fields.append("doubleheader")
+    if scores_agree:
+        matched_fields += ["home_score", "away_score"]
+    if winner_agrees:
+        matched_fields.append("winning_team")
 
-    if date_exact and dh_eq and score_eq:
-        return CONF_EXACT, mf, "exact_key"
-    if date_exact and score_eq and not dh_eq:
-        return CONF_VERY_HIGH, mf, "key_scores_dh_diff"
-    if dh_eq and not score_eq:
-        return CONF_HIGH, mf, "key_score_mismatch"
-    if not date_exact and score_eq:
-        return CONF_HIGH, mf, "date_window_scores"
-    if date_exact and not dh_eq and not score_eq:
-        return CONF_POSSIBLE, mf, "teams_date_only"
-    return CONF_REVIEW, mf, "weak"
+    if same_date and doubleheader_agrees and scores_agree:
+        return CandidateClassification(CONFIDENCE_EXACT, matched_fields, "exact_key")
+    if same_date and scores_agree and not doubleheader_agrees:
+        return CandidateClassification(CONFIDENCE_VERY_HIGH, matched_fields, "key_scores_dh_diff")
+    if doubleheader_agrees and not scores_agree:
+        return CandidateClassification(CONFIDENCE_HIGH, matched_fields, "key_score_mismatch")
+    if not same_date and scores_agree:
+        return CandidateClassification(CONFIDENCE_HIGH, matched_fields, "date_window_scores")
+    if same_date and not doubleheader_agrees and not scores_agree:
+        return CandidateClassification(CONFIDENCE_POSSIBLE, matched_fields, "teams_date_only")
+    return CandidateClassification(CONFIDENCE_REVIEW, matched_fields, "weak")
 
 
-def _candidate_frame(retro: pd.DataFrame, mlb: pd.DataFrame,
-                     on: list[str], date_exact: bool) -> pd.DataFrame:
-    """Inner-merge retro↔mlb on ``on`` and score every candidate pair.
+def _scores_agree(candidates: pd.DataFrame) -> pd.Series[bool]:
+    return (candidates["home_score_r"] == candidates["home_score_m"]) & (
+        candidates["away_score_r"] == candidates["away_score_m"]
+    )
 
-    ``retro``/``mlb`` carry identically named key columns plus their own
-    ``home_score``/``away_score``/``doubleheader``; merge suffixes ``_r``/``_m``
-    disambiguate the non-key overlaps.
+
+def _winners_agree(candidates: pd.DataFrame) -> pd.Series[bool]:
+    # winning_code is never a join key, so it is always suffixed
+    return candidates["winning_code_r"].astype(str) == candidates["winning_code_m"].astype(str)
+
+
+def keyed_candidates(
+    retro: pd.DataFrame, mlb: pd.DataFrame, join_keys: list[str], same_date: bool
+) -> pd.DataFrame:
+    """Inner-join Retrosheet to MLB games on ``join_keys`` and score every candidate pair.
+
+    Overlapping non-key columns carry ``_r``/``_m`` suffixes.
     """
-    merged = retro.merge(mlb, on=on, how="inner", suffixes=("_r", "_m"))
-    if merged.empty:
-        return merged
-
-    # Doubleheader may be a join key (single col) or a compared field (_r/_m).
-    if "doubleheader" in merged.columns:
-        dh_eq = pd.Series(True, index=merged.index)
+    candidates = retro.merge(mlb, on=join_keys, how="inner", suffixes=("_r", "_m"))
+    if candidates.empty:
+        return candidates
+    if "doubleheader" in candidates.columns:  # doubleheader was a join key
+        doubleheader_agrees = pd.Series(True, index=candidates.index)
     else:
-        dh_eq = merged["doubleheader_r"] == merged["doubleheader_m"]
-    score_eq = ((merged["home_score_r"] == merged["home_score_m"]) &
-                (merged["away_score_r"] == merged["away_score_m"]))
-    # winning_code exists in both frames (never a key) -> always suffixed.
-    winner_eq = merged["winning_code_r"].astype(str) == merged["winning_code_m"].astype(str)
-
-    conf, fields, method = [], [], []
-    for d, s, w in zip(dh_eq, score_eq, winner_eq):
-        c, mf, m = _classify(bool(d), bool(s), bool(w), date_exact)
-        conf.append(c); fields.append("|".join(mf)); method.append(m)
-    merged["confidence"] = conf
-    merged["matched_fields"] = fields
-    merged["matching_method"] = method
-    merged["date_gap"] = 0
-    return merged
+        doubleheader_agrees = candidates["doubleheader_r"] == candidates["doubleheader_m"]
+    classifications = [
+        classify_candidate(bool(doubleheader), bool(scores), bool(winner), same_date)
+        for doubleheader, scores, winner in zip(
+            doubleheader_agrees, _scores_agree(candidates), _winners_agree(candidates), strict=True
+        )
+    ]
+    candidates["confidence"] = [classification.confidence for classification in classifications]
+    candidates["matched_fields"] = ["|".join(item.matched_fields) for item in classifications]
+    candidates["matching_method"] = [classification.method for classification in classifications]
+    candidates["date_gap"] = 0
+    return candidates
 
 
-def _date_window_candidates(retro: pd.DataFrame, mlb: pd.DataFrame,
-                            max_gap_days: int = 3) -> pd.DataFrame:
-    """Candidates for suspended/resumed games: same teams + exact score, date within a window.
+def date_window_candidates(
+    retro: pd.DataFrame, mlb: pd.DataFrame, max_gap_days: int = SUSPENDED_GAME_MAX_GAP_DAYS
+) -> pd.DataFrame:
+    """Candidates for suspended games: same teams and exact score, dates a few days apart.
 
-    Retrosheet dates a suspended game by its *original* date while MLB uses the
-    *completion* date, so these differ by a few days but the final score is
-    identical — the score is the disambiguator here.
+    Retrosheet dates a suspended game by its original date while MLB uses the completion
+    date, so the dates differ but the final score is identical and disambiguates.
     """
-    merged = retro.merge(mlb, on=["home_code", "away_code"], how="inner", suffixes=("_r", "_m"))
-    if merged.empty:
-        return merged
-    gap = (pd.to_datetime(merged["local_date_m"]) - pd.to_datetime(merged["local_date_r"])).dt.days.abs()
-    score_eq = ((merged["home_score_r"] == merged["home_score_m"]) &
-                (merged["away_score_r"] == merged["away_score_m"]))
-    keep = score_eq & (gap > 0) & (gap <= max_gap_days)
-    merged = merged[keep].copy()
-    if merged.empty:
-        return merged
-    merged["date_gap"] = gap[keep].to_numpy()
-    winner_eq = merged["winning_code_r"].astype(str) == merged["winning_code_m"].astype(str)
-    merged["confidence"] = CONF_HIGH
-    merged["matching_method"] = "date_window_scores"
-    mf = ["home_team", "away_team", "home_score", "away_score"]
-    merged["matched_fields"] = "|".join(mf)
-    merged.loc[winner_eq, "matched_fields"] = "|".join(mf + ["winning_team"])
-    return merged
+    candidates = retro.merge(mlb, on=["home_code", "away_code"], how="inner", suffixes=("_r", "_m"))
+    if candidates.empty:
+        return candidates
+    gap = (
+        pd.to_datetime(candidates["local_date_m"]) - pd.to_datetime(candidates["local_date_r"])
+    ).dt.days.abs()
+    keep = _scores_agree(candidates) & (gap > 0) & (gap <= max_gap_days)
+    candidates = candidates[keep].copy()
+    if candidates.empty:
+        return candidates
+    candidates["date_gap"] = gap[keep].to_numpy()
+    candidates["confidence"] = CONFIDENCE_HIGH
+    candidates["matching_method"] = "date_window_scores"
+    base_fields = ["home_team", "away_team", "home_score", "away_score"]
+    candidates["matched_fields"] = "|".join(base_fields)
+    candidates.loc[_winners_agree(candidates), "matched_fields"] = "|".join(
+        [*base_fields, "winning_team"]
+    )
+    return candidates
 
 
-def _greedy_assign(candidates: pd.DataFrame) -> pd.DataFrame:
-    """One-to-one assignment: no Retrosheet game or gamePk is used twice.
+def greedy_assign(candidates: pd.DataFrame) -> pd.DataFrame:
+    """One-to-one assignment: no Retrosheet game or ``gamePk`` is used twice.
 
-    Candidates are taken best-first (highest confidence, then closest date), so a
-    gamePk goes to its strongest claimant and collisions are eliminated.
+    Candidates are taken best-first (highest confidence, then smallest date gap), so each
+    ``gamePk`` goes to its strongest claimant.
     """
     if candidates.empty:
         return candidates
     ordered = candidates.sort_values(
         ["confidence", "date_gap"], ascending=[False, True]
     ).reset_index(drop=True)
-    used_retro: set[str] = set()
-    used_pk: set[int] = set()
-    keep_idx: list[int] = []
-    for idx, rid, pk in zip(ordered.index, ordered["retrosheet_game_id"], ordered["gamePk"]):
-        if rid in used_retro or pk in used_pk:
+    used_retro_ids: set[str] = set()
+    used_game_pks: set[int] = set()
+    kept_rows: list[int] = []
+    for row, retro_id, game_pk in zip(
+        ordered.index, ordered["retrosheet_game_id"], ordered["gamePk"], strict=True
+    ):
+        if retro_id in used_retro_ids or game_pk in used_game_pks:
             continue
-        used_retro.add(rid); used_pk.add(int(pk)); keep_idx.append(idx)
-    return ordered.loc[keep_idx].reset_index(drop=True)
+        used_retro_ids.add(retro_id)
+        used_game_pks.add(int(game_pk))
+        kept_rows.append(row)
+    return ordered.loc[kept_rows].reset_index(drop=True)
 
 
-def build_crosswalk(retro_games: pd.DataFrame,
-                    mlb_games: pd.DataFrame | None = None) -> pd.DataFrame:
-    """Build the Retrosheet→MLB crosswalk for all Retrosheet games.
+# ---------------------------------------------------------------------------
+# Crosswalk
+# ---------------------------------------------------------------------------
+def _validation_status(confidence: float, season: int, mlb_seasons: set[int]) -> MatchStatus:
+    if pd.isna(confidence):
+        return "unmatched" if season in mlb_seasons else "no_mlb_data"
+    if confidence >= MATCH_THRESHOLD:
+        return "matched"
+    if confidence >= REVIEW_THRESHOLD:
+        return "manual_review"
+    return "rejected"
 
-    Candidate pairs are generated by three passes (exact key; same-date ignoring
-    doubleheader; date-window + exact score for suspended games), pooled, and
-    resolved by a greedy one-to-one assignment so each MLB gamePk maps to at most
-    one Retrosheet game.
+
+def finalize_crosswalk(
+    retro: pd.DataFrame, matched: pd.DataFrame, mlb_seasons: set[int], timestamp: str
+) -> pd.DataFrame:
+    """One crosswalk row per Retrosheet game with its match and status label."""
+    match_columns = [
+        "retrosheet_game_id",
+        "gamePk",
+        "confidence",
+        "matched_fields",
+        "matching_method",
+    ]
+    if len(matched):
+        matches = matched[match_columns].rename(
+            columns={"gamePk": "mlb_gamepk", "confidence": "confidence_score"}
+        )
+    else:
+        matches = pd.DataFrame(
+            columns=[
+                "retrosheet_game_id",
+                "mlb_gamepk",
+                "confidence_score",
+                "matched_fields",
+                "matching_method",
+            ]
+        )
+    crosswalk = (
+        retro[["retrosheet_game_id", "season", "game_date", "home_code", "away_code"]]
+        .rename(columns={"home_code": "home_team", "away_code": "away_team"})
+        .merge(matches, on="retrosheet_game_id", how="left")
+    )
+    crosswalk["matching_timestamp"] = timestamp
+    in_mlb_era = crosswalk["season"].isin(mlb_seasons)
+    crosswalk["validation_status"] = [
+        _validation_status(confidence, season, mlb_seasons)
+        for confidence, season in zip(
+            crosswalk["confidence_score"], crosswalk["season"], strict=True
+        )
+    ]
+    crosswalk.loc[~in_mlb_era & crosswalk["mlb_gamepk"].isna(), "matching_method"] = "no_mlb_season"
+    crosswalk["confidence_score"] = crosswalk["confidence_score"].astype("Int64")
+    crosswalk["mlb_gamepk"] = crosswalk["mlb_gamepk"].astype("Int64")
+    return crosswalk[CROSSWALK_COLUMNS]
+
+
+def build_crosswalk(
+    retro_games: pd.DataFrame, mlb_games: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """Build the Retrosheet → MLB crosswalk for every Retrosheet game.
+
+    Candidates come from three passes — the exact key, the same date ignoring the
+    doubleheader number, and a date window with an exact score for suspended games — and
+    are resolved by :func:`greedy_assign` so each ``gamePk`` maps to at most one game.
     """
     mlb = load_mlb_games() if mlb_games is None else mlb_games
-    mlb_seasons = set(int(s) for s in mlb["season"].dropna().unique())
+    mlb_seasons = {int(season) for season in mlb["season"].dropna().unique()}
 
-    # Reduce both sides to identically named match keys + comparison fields.
     retro = retro_games.copy()
     retro["local_date"] = retro["game_date"]
-    retro = retro.rename(columns={"home_team": "home_code", "away_team": "away_code",
-                                  "winning_team": "winning_code"})
-    retro_keyed = retro[[
-        "retrosheet_game_id", "season", "game_date", "local_date",
-        "home_code", "away_code", "doubleheader",
-        "home_score", "away_score", "winning_code",
-    ]]
-    mlb_keyed = mlb[[
-        "gamePk", "local_date", "home_code", "away_code", "doubleheader",
-        "home_score", "away_score", "winning_code",
-    ]]
-
-    timestamp = datetime.now(timezone.utc).isoformat()
-
-    # Restrict to seasons the MLB DB actually covers (avoids pointless candidates).
-    retro_era = retro_keyed[retro_keyed["season"].isin(mlb_seasons)]
-
-    pool = pd.concat([
-        _candidate_frame(retro_era, mlb_keyed,
-                         on=["local_date", "home_code", "away_code", "doubleheader"], date_exact=True),
-        _candidate_frame(retro_era, mlb_keyed,
-                         on=["local_date", "home_code", "away_code"], date_exact=True),
-        _date_window_candidates(retro_era, mlb_keyed, max_gap_days=3),
-    ], ignore_index=True)
-
-    matched = _greedy_assign(pool)
-    crosswalk = _finalize(retro, matched, mlb_seasons, timestamp)
-    logger.info("crosswalk built: %d retro games, %d matched (>=%d), %d review",
-                len(crosswalk),
-                int((crosswalk["confidence_score"] >= MATCH_THRESHOLD).sum()),
-                MATCH_THRESHOLD,
-                int(((crosswalk["confidence_score"] >= REVIEW_THRESHOLD) &
-                     (crosswalk["confidence_score"] < MATCH_THRESHOLD)).sum()))
+    retro = retro.rename(
+        columns={"home_team": "home_code", "away_team": "away_code", "winning_team": "winning_code"}
+    )
+    retro_keyed = retro[
+        [
+            "retrosheet_game_id", "season", "game_date", "local_date",
+            "home_code", "away_code", "doubleheader",
+            "home_score", "away_score", "winning_code",
+        ]
+    ]  # fmt: skip
+    mlb_keyed = mlb[
+        [
+            "gamePk", "local_date", "home_code", "away_code", "doubleheader",
+            "home_score", "away_score", "winning_code",
+        ]
+    ]  # fmt: skip
+    timestamp = datetime.now(UTC).isoformat()
+    # seasons without MLB games cannot match; skip them rather than generate candidates
+    retro_in_mlb_era = retro_keyed[retro_keyed["season"].isin(mlb_seasons)]
+    candidate_pool = pd.concat(
+        [
+            keyed_candidates(
+                retro_in_mlb_era, mlb_keyed,
+                ["local_date", "home_code", "away_code", "doubleheader"], same_date=True,
+            ),
+            keyed_candidates(
+                retro_in_mlb_era, mlb_keyed, ["local_date", "home_code", "away_code"], same_date=True
+            ),
+            date_window_candidates(retro_in_mlb_era, mlb_keyed),
+        ],
+        ignore_index=True,
+    )  # fmt: skip
+    crosswalk = finalize_crosswalk(retro, greedy_assign(candidate_pool), mlb_seasons, timestamp)
+    confidence = crosswalk["confidence_score"]
+    logger.info(
+        "crosswalk built: %d retro games, %d matched (>=%d), %d review",
+        len(crosswalk),
+        int((confidence >= MATCH_THRESHOLD).sum()),
+        MATCH_THRESHOLD,
+        int(((confidence >= REVIEW_THRESHOLD) & (confidence < MATCH_THRESHOLD)).sum()),
+    )
     return crosswalk
 
 
-def _finalize(retro: pd.DataFrame, matched: pd.DataFrame,
-              mlb_seasons: set[int], timestamp: str) -> pd.DataFrame:
-    """Produce one crosswalk row per Retrosheet game with status labels."""
-    cols = ["retrosheet_game_id", "gamePk", "confidence", "matched_fields", "matching_method"]
-    if len(matched):
-        m = matched[cols].rename(columns={"gamePk": "mlb_gamepk",
-                                          "confidence": "confidence_score"})
-    else:
-        m = pd.DataFrame(columns=["retrosheet_game_id", "mlb_gamepk",
-                                  "confidence_score", "matched_fields", "matching_method"])
-
-    out = (retro[["retrosheet_game_id", "season", "game_date", "home_code", "away_code"]]
-           .rename(columns={"home_code": "home_team", "away_code": "away_team"})
-           .merge(m, on="retrosheet_game_id", how="left"))
-
-    out["matching_timestamp"] = timestamp
-    in_mlb_era = out["season"].isin(mlb_seasons)
-
-    def _status(row) -> str:
-        c = row["confidence_score"]
-        if pd.isna(c):
-            return "unmatched" if row["season"] in mlb_seasons else "no_mlb_data"
-        if c >= MATCH_THRESHOLD:
-            return "matched"
-        if c >= REVIEW_THRESHOLD:
-            return "manual_review"
-        return "rejected"
-
-    out["validation_status"] = out.apply(_status, axis=1)
-    out.loc[~in_mlb_era & out["mlb_gamepk"].isna(), "matching_method"] = "no_mlb_season"
-    out["confidence_score"] = out["confidence_score"].astype("Int64")
-    out["mlb_gamepk"] = out["mlb_gamepk"].astype("Int64")
-
-    return out[[
-        "retrosheet_game_id", "mlb_gamepk", "confidence_score", "matched_fields",
-        "matching_method", "validation_status", "matching_timestamp",
-        "season", "game_date", "home_team", "away_team",
-    ]]
-
-
 def find_collisions(crosswalk: pd.DataFrame) -> pd.DataFrame:
-    """Rows where one MLB gamePk is claimed by more than one Retrosheet game."""
+    """Rows where one MLB ``gamePk`` is claimed by more than one Retrosheet game."""
     matched = crosswalk[crosswalk["mlb_gamepk"].notna()]
-    dup = matched[matched["mlb_gamepk"].duplicated(keep=False)]
-    return dup.sort_values("mlb_gamepk")
+    return matched[matched["mlb_gamepk"].duplicated(keep=False)].sort_values("mlb_gamepk")

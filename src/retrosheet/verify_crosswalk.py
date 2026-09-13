@@ -1,108 +1,143 @@
-"""Independent verification of game_crosswalk against both source datasets.
+"""Independent verification of ``silver.game_crosswalk`` against both source datasets.
 
-This does NOT trust the pipeline's own reporting. It re-loads the Retrosheet
-games and the MLB games from disk, joins them through the crosswalk, and checks
-that every matched pair actually agrees on date / teams / score. Run:
+Does not trust the pipeline's own reporting: it re-reads the Retrosheet games
+(``bronze.retro_games``) and the MLB games (``silver.games``) from the warehouse, joins
+them through the crosswalk and checks that every matched pair agrees on teams, score and
+date. Run:
 
     python -m src.retrosheet.verify_crosswalk
 """
+
 from __future__ import annotations
 
 import sys
+from typing import Final
 
+import duckdb
 import pandas as pd
+from pydantic import BaseModel, ConfigDict
 
-from . import match
-from .config import PROCESSED_DIR, get_logger
+from src.config import get_logger
+from src.retrosheet.config import PROCESSED_DIR
+from src.retrosheet.match import CONFIDENCE_EXACT, SUSPENDED_GAME_MAX_GAP_DAYS, load_mlb_games
+from src.warehouse import connect
 
-logger = get_logger("retrosheet.verify")
+logger = get_logger("retrosheet.verify", timestamped=True)
+
+DISAGREEMENTS_CSV: Final = PROCESSED_DIR / "crosswalk_disagreements.csv"
 
 
-def verify() -> dict:
-    """Round-trip every matched crosswalk row back to both sources; return checks."""
-    cw = pd.read_parquet(PROCESSED_DIR / "game_crosswalk.parquet")
-    retro = pd.read_parquet(PROCESSED_DIR / "games.parquet")
-    mlb = match.load_mlb_games()          # normalized: local_date, home_code, ...
+class CrosswalkVerification(BaseModel):
+    """Round-trip checks of every matched crosswalk row."""
 
-    checks: dict[str, object] = {}
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
-    # 1. Structural integrity ------------------------------------------------
-    checks["rows"] = len(cw)
-    checks["unique_retro_ids"] = int(cw["retrosheet_game_id"].is_unique)
-    checks["null_retro_ids"] = int(cw["retrosheet_game_id"].isna().sum())
+    rows: int
+    retro_ids_unique: bool
+    null_retro_ids: int
+    matched: int
+    game_pk_collisions: int
+    game_pk_not_in_mlb: int
+    teams_disagree: int
+    scores_disagree: int
+    date_gap_beyond_window: int
+    exact_matches: int
+    exact_with_any_disagreement: int
+    mlb_games: int
+    mlb_games_covered: int
+    mlb_games_uncovered: int
 
-    matched = cw[cw["mlb_gamepk"].notna()].copy()
-    matched["mlb_gamepk"] = matched["mlb_gamepk"].astype(int)
-    checks["matched"] = len(matched)
+    @property
+    def passed(self) -> bool:
+        """Whether every integrity check holds."""
+        return (
+            self.retro_ids_unique
+            and self.null_retro_ids == 0
+            and self.game_pk_collisions == 0
+            and self.game_pk_not_in_mlb == 0
+            and self.teams_disagree == 0
+            and self.scores_disagree == 0
+            and self.date_gap_beyond_window == 0
+            and self.exact_with_any_disagreement == 0
+        )
 
-    # 2. No gamePk claimed twice (collisions) --------------------------------
-    checks["gamepk_collisions"] = int(matched["mlb_gamepk"].duplicated().sum())
 
-    # 3. Every mapped gamePk exists in the MLB DB ----------------------------
-    mlb_pks = set(mlb["gamePk"])
-    checks["gamepk_not_in_mlb"] = int((~matched["mlb_gamepk"].isin(mlb_pks)).sum())
-
-    # 4. Round-trip agreement on date / teams / score ------------------------
-    r = retro.rename(columns={"home_team": "r_home", "away_team": "r_away",
-                              "home_score": "r_hs", "away_score": "r_as",
-                              "game_date": "r_date"})
-    rt = matched.merge(
-        r[["retrosheet_game_id", "r_home", "r_away", "r_hs", "r_as", "r_date"]],
-        on="retrosheet_game_id", how="left",
-    ).merge(
-        mlb.rename(columns={"gamePk": "mlb_gamepk", "home_code": "m_home",
-                            "away_code": "m_away", "home_score": "m_hs",
-                            "away_score": "m_as", "local_date": "m_date"})
-        [["mlb_gamepk", "m_home", "m_away", "m_hs", "m_as", "m_date"]],
-        on="mlb_gamepk", how="left",
+def _round_trip(
+    matched: pd.DataFrame, retro_games: pd.DataFrame, mlb_games: pd.DataFrame
+) -> pd.DataFrame:
+    """Matched crosswalk rows with the Retrosheet (``r_*``) and MLB (``m_*``) facts alongside."""
+    retro_facts = retro_games.rename(
+        columns={"home_team": "r_home", "away_team": "r_away", "home_score": "r_hs",
+                 "away_score": "r_as", "game_date": "r_date"}
+    )[["retrosheet_game_id", "r_home", "r_away", "r_hs", "r_as", "r_date"]]  # fmt: skip
+    mlb_facts = mlb_games.rename(
+        columns={"gamePk": "mlb_gamepk", "home_code": "m_home", "away_code": "m_away",
+                 "home_score": "m_hs", "away_score": "m_as", "local_date": "m_date"}
+    )[["mlb_gamepk", "m_home", "m_away", "m_hs", "m_as", "m_date"]]  # fmt: skip
+    return matched.merge(retro_facts, on="retrosheet_game_id", how="left").merge(
+        mlb_facts, on="mlb_gamepk", how="left"
     )
 
-    teams_ok = (rt["r_home"] == rt["m_home"]) & (rt["r_away"] == rt["m_away"])
-    score_ok = (rt["r_hs"] == rt["m_hs"]) & (rt["r_as"] == rt["m_as"])
-    gap = (pd.to_datetime(rt["m_date"]) - pd.to_datetime(rt["r_date"])).dt.days.abs()
 
-    checks["teams_disagree"] = int((~teams_ok).sum())
-    checks["scores_disagree"] = int((~score_ok).sum())
-    checks["date_gap_gt_3"] = int((gap > 3).sum())
+def verify(connection: duckdb.DuckDBPyConnection) -> CrosswalkVerification:
+    """Round-trip every matched crosswalk row back to both sources.
 
-    # 5. Exact (100) matches must agree on everything with zero date gap -----
-    exact = rt[rt["confidence_score"] == 100]
-    exact_bad = exact[~((exact["r_home"] == exact["m_home"]) &
-                        (exact["r_away"] == exact["m_away"]) &
-                        (exact["r_hs"] == exact["m_hs"]) &
-                        (exact["r_as"] == exact["m_as"]))]
-    checks["exact_matches"] = len(exact)
-    checks["exact_with_any_disagreement"] = len(exact_bad)
+    Disagreeing rows are written to ``crosswalk_disagreements.csv`` for inspection.
+    """
+    crosswalk = connection.execute("SELECT * FROM silver.game_crosswalk").df()
+    retro_games = connection.execute("SELECT * FROM bronze.retro_games").df()
+    mlb_games = load_mlb_games(connection)
 
-    # 6. Coverage of the MLB database ---------------------------------------
-    covered = set(matched["mlb_gamepk"])
-    checks["mlb_total"] = len(mlb_pks)
-    checks["mlb_covered"] = len(covered & mlb_pks)
-    checks["mlb_uncovered"] = len(mlb_pks - covered)
+    matched = crosswalk[crosswalk["mlb_gamepk"].notna()].copy()
+    matched["mlb_gamepk"] = matched["mlb_gamepk"].astype(int)
+    mlb_game_pks = set(mlb_games["gamePk"])
 
-    # Persist any disagreements for inspection.
-    problems = rt[(~teams_ok) | (~score_ok) | (gap > 3)]
+    round_trip = _round_trip(matched, retro_games, mlb_games)
+    teams_agree = (round_trip["r_home"] == round_trip["m_home"]) & (
+        round_trip["r_away"] == round_trip["m_away"]
+    )
+    scores_agree = (round_trip["r_hs"] == round_trip["m_hs"]) & (
+        round_trip["r_as"] == round_trip["m_as"]
+    )
+    date_gap = (
+        pd.to_datetime(round_trip["m_date"]) - pd.to_datetime(round_trip["r_date"])
+    ).dt.days.abs()
+    exact = round_trip["confidence_score"] == CONFIDENCE_EXACT
+    beyond_window = date_gap > SUSPENDED_GAME_MAX_GAP_DAYS
+
+    problems = round_trip[~teams_agree | ~scores_agree | beyond_window]
     if len(problems):
-        out = PROCESSED_DIR / "crosswalk_disagreements.csv"
-        problems.to_csv(out, index=False)
-        checks["disagreements_csv"] = str(out)
+        problems.to_csv(DISAGREEMENTS_CSV, index=False)
+        logger.warning("wrote %d disagreeing rows to %s", len(problems), DISAGREEMENTS_CSV)
 
-    return checks
+    covered = set(matched["mlb_gamepk"])
+    return CrosswalkVerification(
+        rows=len(crosswalk),
+        retro_ids_unique=bool(crosswalk["retrosheet_game_id"].is_unique),
+        null_retro_ids=int(crosswalk["retrosheet_game_id"].isna().sum()),
+        matched=len(matched),
+        game_pk_collisions=int(matched["mlb_gamepk"].duplicated().sum()),
+        game_pk_not_in_mlb=int((~matched["mlb_gamepk"].isin(mlb_game_pks)).sum()),
+        teams_disagree=int((~teams_agree).sum()),
+        scores_disagree=int((~scores_agree).sum()),
+        date_gap_beyond_window=int(beyond_window.sum()),
+        exact_matches=int(exact.sum()),
+        exact_with_any_disagreement=int((exact & ~(teams_agree & scores_agree)).sum()),
+        mlb_games=len(mlb_game_pks),
+        mlb_games_covered=len(covered & mlb_game_pks),
+        mlb_games_uncovered=len(mlb_game_pks - covered),
+    )
 
 
 def main() -> int:
-    c = verify()
-    passed = (
-        c["null_retro_ids"] == 0 and c["gamepk_collisions"] == 0 and
-        c["gamepk_not_in_mlb"] == 0 and c["teams_disagree"] == 0 and
-        c["scores_disagree"] == 0 and c["date_gap_gt_3"] == 0 and
-        c["exact_with_any_disagreement"] == 0 and bool(c["unique_retro_ids"])
-    )
+    """Command-line entry point: print the checks; exit 1 if any fails."""
+    with connect(read_only=True) as connection:
+        verification = verify(connection)
     print("\n=== CROSSWALK VERIFICATION ===")
-    for k, v in c.items():
-        print(f"  {k}: {v}")
-    print(f"\n  RESULT: {'✅ PASS' if passed else '❌ FAIL'}")
-    return 0 if passed else 1
+    for name, value in verification.model_dump().items():
+        print(f"  {name}: {value}")
+    print(f"\n  RESULT: {'✅ PASS' if verification.passed else '❌ FAIL'}")
+    return 0 if verification.passed else 1
 
 
 if __name__ == "__main__":

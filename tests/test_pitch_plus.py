@@ -1,0 +1,458 @@
+"""Tests for src/pitch_plus (Stuff+ / Location+).
+
+Synthetic in-memory DuckDB with hand-checkable arithmetic — no warehouse and no
+LightGBM. Covered independently:
+
+* the leakage-safe rolling SQL: manual rolling means, first start NULL, season reset
+  while career spans, no duplicate grain;
+* the per-pitch feature SQL: handedness mirroring, the fastball reference, outcome
+  classes and the approach-angle residual;
+* run-value pricing and the per-season plus scale;
+* the starter-only per-start join and the quality gates;
+* the pipeline join (``data_pipeline.add_starter_stuff_plus``).
+"""
+
+from __future__ import annotations
+
+import unittest
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from src import data_pipeline as dp
+from src import pitch_plus as pp
+from tests.support import create_table, query_int
+
+
+# ---------------------------------------------------------------------------
+# 1. Rolling SQL
+# ---------------------------------------------------------------------------
+def _pitcher_games() -> pd.DataFrame:
+    """gold.pitcher_game_plus for one starter across two seasons plus a one-start pitcher.
+
+    Pitcher 1: 2021 stuff_plus [100, 110, 120, 130]; 2022 [200, 210]; location = stuff - 5.
+    Pitcher 2: a single 2021 start, so every rolling value is NULL.
+    """
+
+    def start(
+        pitcher_id: int, game_pk: int, game_date: pd.Timestamp, season: int, stuff: float
+    ) -> dict[str, object]:
+        return {
+            "pitcher_id": pitcher_id,
+            "game_pk": game_pk,
+            "game_date": game_date,
+            "season": season,
+            "is_home": pitcher_id == 1,
+            "stuff_plus": stuff,
+            "location_plus": stuff - 5,
+            "pitches": 90,
+        }
+
+    opening_day_2021, opening_day_2022 = pd.Timestamp("2021-04-01"), pd.Timestamp("2022-04-01")
+    rows = [
+        start(1, 100 + index, opening_day_2021 + pd.Timedelta(days=index), 2021, stuff)
+        for index, stuff in enumerate([100.0, 110.0, 120.0, 130.0])
+    ]
+    rows += [
+        start(1, 200 + index, opening_day_2022 + pd.Timedelta(days=index), 2022, stuff)
+        for index, stuff in enumerate([200.0, 210.0])
+    ]
+    rows.append(start(2, 300, opening_day_2021, 2021, 55.0))
+    return pd.DataFrame(rows)
+
+
+class TestRollingPlus(unittest.TestCase):
+    def setUp(self) -> None:
+        self.connection = duckdb.connect(":memory:")
+        self.connection.execute("CREATE SCHEMA gold")
+        create_table(self.connection, "gold.pitcher_game_plus", _pitcher_games())
+        pp.build_pitcher_rolling_plus_metrics(self.connection)
+        self.rolling = self.connection.execute(
+            "SELECT * FROM gold.pitcher_rolling_plus_metrics "
+            "ORDER BY pitcher_id, season, game_date, game_pk"
+        ).df()
+        self.first_pitcher = self.rolling[self.rolling["pitcher_id"] == 1].reset_index(drop=True)
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def _first_pitcher_column(self, column: str) -> np.ndarray[tuple[int], np.dtype[np.float64]]:
+        return self.first_pitcher[column].to_numpy(dtype=float)
+
+    def test_first_career_start_is_all_null(self) -> None:
+        for suffix in ("3", "5", "10", "season", "career"):
+            column = f"rolling_stuff_plus_{suffix}"
+            self.assertTrue(np.isnan(self._first_pitcher_column(column)[0]), column)
+
+    def test_rolling_matches_manual_means(self) -> None:
+        last_three = self._first_pitcher_column("rolling_stuff_plus_3")
+        season = self._first_pitcher_column("rolling_stuff_plus_season")
+        self.assertAlmostEqual(last_three[1], 100.0)
+        self.assertAlmostEqual(season[1], 100.0)
+        self.assertAlmostEqual(last_three[2], 105.0)
+        # start 4: last three prior starts are 100, 110, 120 (the current 130 is excluded)
+        self.assertAlmostEqual(last_three[3], 110.0)
+        self.assertAlmostEqual(season[3], 110.0)
+        self.assertLess(season[3], 130.0)
+        self.assertAlmostEqual(self._first_pitcher_column("rolling_location_plus_3")[3], 105.0)
+
+    def test_season_reset_and_career_span(self) -> None:
+        season = self._first_pitcher_column("rolling_stuff_plus_season")
+        career = self._first_pitcher_column("rolling_stuff_plus_career")
+        self.assertTrue(np.isnan(season[4]))
+        self.assertTrue(np.isnan(self._first_pitcher_column("rolling_stuff_plus_3")[4]))
+        self.assertAlmostEqual(career[4], 115.0)  # mean(100, 110, 120, 130)
+        self.assertAlmostEqual(career[5], 132.0)  # mean(100, 110, 120, 130, 200)
+        self.assertAlmostEqual(season[5], 200.0)
+
+    def test_no_duplicate_grain(self) -> None:
+        duplicates = query_int(
+            self.connection,
+            "SELECT count(*) FROM (SELECT pitcher_id, game_pk "
+            "FROM gold.pitcher_rolling_plus_metrics GROUP BY 1,2 HAVING count(*)>1)",
+        )
+        self.assertEqual(duplicates, 0)
+
+    def test_single_start_pitcher_is_null(self) -> None:
+        second_pitcher = self.rolling[self.rolling["pitcher_id"] == 2]
+        self.assertEqual(len(second_pitcher), 1)
+        self.assertTrue(second_pitcher["rolling_stuff_plus_career"].isna().all())
+
+
+# ---------------------------------------------------------------------------
+# 2. Per-pitch feature SQL
+# ---------------------------------------------------------------------------
+_SHARED_PITCH_FIELDS: dict[str, object] = {
+    "game_pk": 1,
+    "game_year": 2021,
+    "balls": 1,
+    "strikes": 2,
+    "delta_run_exp": -0.1,
+    "release_spin_rate": 2200.0,
+    "release_extension": 6.0,
+    "release_pos_z": 6.0,
+    "sz_top": 3.4,
+    "sz_bot": 1.6,
+    "description": "called_strike",
+    "estimated_woba_using_speedangle": None,
+    "vx0": 3.0,
+    "vy0": -133.0,
+    "vz0": -4.0,
+    "ax": -8.0,
+    "ay": 27.0,
+    "az": -16.0,
+}
+"""A plausible right-handed four-seamer's trajectory and outcome fields."""
+
+
+def _pitch(**fields: object) -> dict[str, object]:
+    return {**_SHARED_PITCH_FIELDS, **fields}
+
+
+def _mixed_pitches() -> list[dict[str, object]]:
+    """A RHP with two four-seamers and a LHP with a sinker (its fastball) and a changeup."""
+    columns = (
+        "pitcher", "p_throws", "stand", "pitch_type", "release_speed",
+        "pfx_x", "pfx_z", "release_pos_x", "plate_x", "plate_z",
+    )  # fmt: skip
+    rows = [
+        (10, "R", "R", "FF", 95.0, 8.0, 15.0, -2.0, 0.5, 2.5),
+        (10, "R", "R", "FF", 97.0, 10.0, 17.0, -2.0, 0.5, 2.5),
+        (20, "L", "L", "SI", 93.0, -10.0, 8.0, 2.0, -0.4, 2.0),
+        (20, "L", "L", "CH", 85.0, -14.0, 4.0, 2.0, -0.4, 2.0),
+    ]
+    return [_pitch(**dict(zip(columns, row, strict=True))) for row in rows]
+
+
+def _pitch_features(rows: list[dict[str, object]]) -> pd.DataFrame:
+    connection = duckdb.connect(":memory:")
+    connection.execute("CREATE SCHEMA silver")
+    create_table(connection, "silver.pitches", pd.DataFrame(rows))
+    features = connection.execute(pp.pitch_features_sql()).df()
+    connection.close()
+    return features
+
+
+class TestPitchFeaturesSql(unittest.TestCase):
+    def setUp(self) -> None:
+        features = _pitch_features(_mixed_pitches())
+        self.hard_four_seamer = features[
+            (features["pitch_type"] == "FF") & (features["velo"] == 97.0)
+        ].iloc[0]
+        self.changeup = features[features["pitch_type"] == "CH"].iloc[0]
+
+    def test_movement_is_mirrored_by_pitcher_hand(self) -> None:
+        self.assertAlmostEqual(self.hard_four_seamer["pfx_x_adj"], 10.0)
+        self.assertAlmostEqual(self.changeup["pfx_x_adj"], 14.0)
+
+    def test_plate_x_is_mirrored_by_batter_stand(self) -> None:
+        self.assertAlmostEqual(self.changeup["plate_x_adj"], 0.4)
+
+    def test_velocity_difference_from_own_fastball(self) -> None:
+        self.assertAlmostEqual(self.changeup["velo_diff_fb"], -8.0, places=4)  # 85 vs SI 93
+        self.assertAlmostEqual(self.hard_four_seamer["velo_diff_fb"], 1.0, places=4)  # 97 vs 96
+
+    def test_plate_height_is_normalised_to_the_zone(self) -> None:
+        self.assertAlmostEqual(self.hard_four_seamer["plate_z_norm"], 0.5, places=4)
+
+
+class TestOutcomeClasses(unittest.TestCase):
+    """Every competitive description maps to one class; non-competitive pitches drop out."""
+
+    def _classify(self, descriptions: list[str], xwoba: float | None = None) -> pd.DataFrame:
+        template = _mixed_pitches()[0]
+        rows = [
+            {**template, "description": description, "estimated_woba_using_speedangle": xwoba}
+            for description in descriptions
+        ]
+        return _pitch_features(rows)
+
+    def test_every_class_maps(self) -> None:
+        descriptions = [
+            description
+            for descriptions in pp.DESCRIPTIONS_BY_OUTCOME.values()
+            for description in descriptions
+        ]
+        features = self._classify(descriptions)
+        self.assertEqual(len(features), len(descriptions))
+        self.assertEqual(set(features["outcome_class"]), set(pp.OUTCOME_CLASSES))
+
+    def test_bunts_and_pitchouts_are_excluded(self) -> None:
+        self.assertEqual(len(self._classify(list(pp.EXCLUDED_DESCRIPTIONS))), 0)
+
+    def test_hit_by_pitch_folds_into_ball(self) -> None:
+        self.assertEqual(self._classify(["hit_by_pitch"])["outcome_class"].iloc[0], "ball")
+
+    def test_xwoba_contact_only_on_balls_in_play(self) -> None:
+        # a real xwOBA on every row exercises the CASE's THEN branch in both directions
+        features = self._classify(["called_strike", "hit_into_play"], xwoba=0.412)
+        xwoba_by_class = dict(
+            zip(features["outcome_class"], features["xwoba_contact"], strict=True)
+        )
+        self.assertTrue(pd.isna(xwoba_by_class["called_strike"]))
+        self.assertAlmostEqual(float(xwoba_by_class["in_play"]), 0.412)
+
+
+class TestApproachAngle(unittest.TestCase):
+    """VAA is a pure trajectory quantity; the residual strips its location component."""
+
+    def test_raw_vaa_is_independent_of_plate_height(self) -> None:
+        # Two rows differing only in plate_z, inside one 3-inch bin: equal raw angles in a
+        # shared bin mean both residuals are exactly zero.
+        lower = _mixed_pitches()[0] | {"plate_z": 2.50}
+        higher = _mixed_pitches()[0] | {"plate_z": 2.51}
+        features = _pitch_features([lower, higher])
+        self.assertAlmostEqual(float(features["vaa_adj"].iloc[0]), 0.0, places=12)
+        self.assertAlmostEqual(float(features["vaa_adj"].iloc[1]), 0.0, places=12)
+
+    def test_steeper_pitch_has_negative_residual(self) -> None:
+        reference = _mixed_pitches()[0] | {"plate_z": 2.50}
+        steeper = reference | {"vz0": float(str(reference["vz0"])) - 4.0}
+        features = _pitch_features([reference, steeper])
+        self.assertLess(float(features["vaa_adj"].iloc[1]), 0.0)
+
+    def test_residuals_cancel_at_the_bin_mean(self) -> None:
+        flatter = _mixed_pitches()[0] | {"plate_z": 2.5, "vz0": -3.0}
+        steeper = _mixed_pitches()[0] | {"plate_z": 2.5, "vz0": -5.0}
+        features = _pitch_features([flatter, steeper])
+        self.assertAlmostEqual(float(features["vaa_adj"].sum()), 0.0, places=9)
+        self.assertGreater(float(features["vaa_adj"].iloc[0]), 0.0)
+
+
+# ---------------------------------------------------------------------------
+# 3. Run-value pricing and the plus scale
+# ---------------------------------------------------------------------------
+def _run_value_tables() -> pp.RunValueTables:
+    by_count_rows = [
+        {"balls": balls, "strikes": strikes, "outcome_class": outcome, "run_value": value}
+        for balls, strikes, offset in ((0, 0, 0.0), (3, 0, 0.1))
+        for outcome, value in (("ball", 0.05 + offset), ("in_play", 0.02 + offset))
+    ]
+    return pp.RunValueTables(
+        by_outcome={"ball": 0.06, "in_play": 0.04},
+        by_count_and_outcome=pd.DataFrame(by_count_rows),
+        contact_intercept_by_count=pd.DataFrame(
+            {"balls": [0, 3], "strikes": [0, 0], "contact_intercept": [-0.2, -0.1]}
+        ),
+        contact_intercept=-0.18,
+        contact_slope=0.85,
+    )
+
+
+class TestRunValuePricing(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rows = pd.DataFrame({"balls": [3, 0], "strikes": [0, 0]})
+        self.tables = _run_value_tables()
+
+    def test_count_free_prices_ignore_the_count(self) -> None:
+        prices = pp.row_run_values(self.rows, ["ball", "in_play"], self.tables, count_aware=False)
+        self.assertEqual(prices.by_class["ball"].tolist(), [0.06, 0.06])
+        self.assertEqual(prices.contact_intercepts.tolist(), [-0.18, -0.18])
+
+    def test_count_aware_prices_follow_each_row_count(self) -> None:
+        prices = pp.row_run_values(self.rows, ["ball", "in_play"], self.tables, count_aware=True)
+        np.testing.assert_allclose(prices.by_class["ball"], [0.15, 0.05])
+        np.testing.assert_allclose(prices.by_class["in_play"], [0.12, 0.02])
+        np.testing.assert_allclose(prices.contact_intercepts, [-0.1, -0.2])
+
+    def test_unpriced_count_raises(self) -> None:
+        unknown_count = pd.DataFrame({"balls": [2], "strikes": [2]})
+        with self.assertRaisesRegex(ValueError, "missing run value"):
+            pp.row_run_values(unknown_count, ["ball"], self.tables, count_aware=True)
+
+    def test_graders_use_disjoint_features(self) -> None:
+        self.assertFalse(set(pp.STUFF_FEATURES) & set(pp.LOCATION_FEATURES))
+        self.assertEqual(pp.STUFF_GRADER.feature_columns()[-1], "pitch_type")
+        self.assertTrue(pp.LOCATION_GRADER.count_aware)
+        self.assertFalse(pp.STUFF_GRADER.count_aware)
+
+
+class TestSeasonPlusScale(unittest.TestCase):
+    def test_each_season_centres_at_100(self) -> None:
+        raw_grades = np.concatenate(
+            [
+                np.random.default_rng(0).normal(-0.02, 0.01, 500),
+                np.random.default_rng(1).normal(0.05, 0.02, 500),
+            ]
+        )
+        seasons = np.array([2016] * 500 + [2024] * 500)
+        scaled = pp.to_season_plus_scale(raw_grades, seasons)
+        for season in (2016, 2024):
+            self.assertAlmostEqual(scaled[seasons == season].mean(), 100.0, places=6)
+            self.assertAlmostEqual(scaled[seasons == season].std(ddof=1), 10.0, places=4)
+
+    def test_nan_grades_stay_nan(self) -> None:
+        scaled = pp.to_season_plus_scale(
+            np.array([-0.02, np.nan, 0.01, 0.03]), np.array([2021] * 4)
+        )
+        self.assertTrue(np.isnan(scaled[1]))
+        self.assertFalse(np.isnan(scaled[[0, 2, 3]]).any())
+
+
+# ---------------------------------------------------------------------------
+# 4. Per-start join and quality gates
+# ---------------------------------------------------------------------------
+class TestPitcherGamePlusSql(unittest.TestCase):
+    def test_only_starts_are_kept_with_their_side(self) -> None:
+        connection = duckdb.connect(":memory:")
+        connection.execute("CREATE SCHEMA silver")
+        create_table(
+            connection,
+            "silver.games",
+            pd.DataFrame({"game_pk": [1], "local_date": ["2021-04-01"], "season": [2021]}),
+        )
+        create_table(
+            connection,
+            "silver.game_boxscore",
+            pd.DataFrame({"game_pk": [1], "homeSP_ID": [10], "awaySP_ID": [20]}),
+        )
+        grades = pd.DataFrame(
+            {
+                "pitcher": [10, 20, 30],  # 30 pitched in relief
+                "game_pk": [1, 1, 1],
+                "stuff_plus": [101.234, 99.0, 150.0],
+                "location_plus": [98.0, 102.0, 150.0],
+                "pitches": [95, 88, 12],
+            }
+        )
+        connection.register("_grades", grades)
+        starts = connection.execute(pp.pitcher_game_plus_sql("_grades")).df()
+        connection.close()
+        self.assertEqual(starts["pitcher_id"].tolist(), [10, 20])
+        self.assertEqual(starts["is_home"].tolist(), [True, False])
+        self.assertEqual(starts["stuff_plus"].tolist(), [101.23, 99.0])
+
+
+class TestQualityRules(unittest.TestCase):
+    def _report(self, correlation: float | None) -> pp.PitchPlusQualityReport:
+        return pp.PitchPlusQualityReport(
+            game_rows=10,
+            rolling_rows=10,
+            pitchers=2,
+            duplicate_game_rows=0,
+            duplicate_rolling_rows=0,
+            first_start_with_rolling_value=0,
+            season_reset_broken=0,
+            mean_stuff_plus=100.0,
+            mean_location_plus=100.0,
+            stuff_vs_xwoba_allowed=correlation,
+            seasons_with_mean_out_of_band=0,
+        )
+
+    def _failed_checks(self, correlation: float | None) -> list[str]:
+        return [
+            rule.check_name
+            for rule in pp.quality_rules(self._report(correlation))
+            if not rule.passed
+        ]
+
+    def test_healthy_report_passes(self) -> None:
+        self.assertEqual(self._failed_checks(-0.3), [])
+
+    def test_stuff_must_track_fewer_runs_allowed(self) -> None:
+        self.assertEqual(self._failed_checks(0.0), ["stuff_vs_xwoba_allowed"])
+        self.assertEqual(self._failed_checks(None), ["stuff_vs_xwoba_allowed"])
+
+
+# ---------------------------------------------------------------------------
+# 5. Pipeline join
+# ---------------------------------------------------------------------------
+class TestAddStarterStuffPlus(unittest.TestCase):
+    def setUp(self) -> None:
+        self.connection = duckdb.connect(":memory:")
+        self.connection.execute("CREATE SCHEMA gold")
+
+        def starter(
+            pitcher_id: int, is_home: bool, stuff: float, location: float
+        ) -> dict[str, object]:
+            row: dict[str, object] = {
+                "pitcher_id": pitcher_id,
+                "game_pk": 100,
+                "game_date": pd.Timestamp("2021-04-05"),
+                "season": 2021,
+                "is_home": is_home,
+            }
+            for suffix in ("3", "5", "10", "season", "career"):
+                row[f"rolling_stuff_plus_{suffix}"] = stuff
+                row[f"rolling_location_plus_{suffix}"] = location
+            return row
+
+        create_table(
+            self.connection,
+            "gold.pitcher_rolling_plus_metrics",
+            pd.DataFrame([starter(1, True, 110.0, 105.0), starter(2, False, 90.0, 95.0)]),
+        )
+        self.raw_games = pd.DataFrame(
+            [{"game_id": "g1", "game_pk": 100, "homeSP_ID": 1, "awaySP_ID": 2}]
+        )
+        self.game_features = self.raw_games[["game_id"]].copy()
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def test_home_away_mapping_and_difference(self) -> None:
+        joined = dp.add_starter_stuff_plus(
+            self.game_features.copy(), self.raw_games, connection=self.connection
+        )
+        self.assertEqual(len(joined), 1)
+        game = joined.iloc[0]
+        self.assertAlmostEqual(game["home_SP_stuff_plus_season"], 110.0)
+        self.assertAlmostEqual(game["away_SP_stuff_plus_season"], 90.0)
+        self.assertAlmostEqual(game["SP_stuff_plus_season_diff"], 20.0)
+        self.assertAlmostEqual(game["SP_location_plus_career_diff"], 10.0)
+
+    def test_missing_table_is_a_no_op(self) -> None:
+        empty_connection = duckdb.connect(":memory:")
+        try:
+            joined = dp.add_starter_stuff_plus(
+                self.game_features.copy(), self.raw_games, connection=empty_connection
+            )
+        finally:
+            empty_connection.close()
+        self.assertNotIn("home_SP_stuff_plus_season", joined.columns)
+        self.assertEqual(len(joined), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

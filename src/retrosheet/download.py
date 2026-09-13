@@ -1,164 +1,224 @@
 """Phase 1 — download Retrosheet game-log archives.
 
 Idempotent and restartable: a season is skipped when its zip already exists, is a
-valid archive, and has been extracted. Corrupt or missing archives are (re)fetched
-with retry + exponential backoff. Every attempt is appended to ``download_log.csv``
-and failures also to ``error_log.csv``.
+valid archive and has been extracted. Corrupt or missing archives are (re)fetched with
+retries and linear backoff. Every attempt is appended to ``download_log.csv``; failures
+also go to ``error_log.csv``.
 """
+
 from __future__ import annotations
 
 import hashlib
 import time
 import zipfile
-from dataclasses import dataclass, asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Final, Literal
 
 import pandas as pd
 import requests
+from pydantic import BaseModel, ConfigDict
 
-from .config import (
-    GAMELOG_URL_TEMPLATE, RAW_DIR, PROCESSED_DIR, SEASONS,
-    ensure_dirs, get_logger,
+from src.config import get_logger
+from src.retrosheet.config import (
+    GAMELOG_URL_TEMPLATE,
+    PROCESSED_DIR,
+    RAW_DIR,
+    SEASONS,
+    ensure_dirs,
 )
 
-logger = get_logger("retrosheet.download")
+logger = get_logger("retrosheet.download", timestamped=True)
 
-DOWNLOAD_LOG = PROCESSED_DIR / "download_log.csv"
-ERROR_LOG = PROCESSED_DIR / "error_log.csv"
+DOWNLOAD_LOG: Final[Path] = PROCESSED_DIR / "download_log.csv"
+ERROR_LOG: Final[Path] = PROCESSED_DIR / "error_log.csv"
+HASH_CHUNK_BYTES: Final[int] = 1 << 20
+STREAM_CHUNK_BYTES: Final[int] = 1 << 16
+
+DownloadStatus = Literal["downloaded", "skipped", "failed"]
 
 
-@dataclass
-class DownloadResult:
+class DownloadError(OSError):
+    """Raised when a downloaded archive is truncated or unusable."""
+
+
+class DownloadResult(BaseModel):
     """One row of the download log."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
     timestamp: str
     season: int
     url: str
-    status: str            # downloaded | skipped | failed
+    status: DownloadStatus
     bytes: int
     attempts: int
     sha256: str
     message: str
 
 
+class DownloadPolicy(BaseModel):
+    """Retry and timeout settings for archive downloads."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    max_attempts: int = 4
+    backoff_seconds: float = 3.0
+    """Sleep ``backoff_seconds x attempt`` between attempts."""
+    timeout_seconds: int = 60
+
+
+DEFAULT_POLICY: Final[DownloadPolicy] = DownloadPolicy()
+
+
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(HASH_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-def _is_valid_zip(path: Path) -> bool:
-    """True if the file is a readable zip whose CRCs check out."""
+def is_valid_zip(path: Path) -> bool:
+    """Whether ``path`` is a readable, non-empty zip whose CRCs check out."""
     if not path.exists() or path.stat().st_size == 0:
         return False
     try:
-        with zipfile.ZipFile(path) as zf:
-            return zf.testzip() is None
+        with zipfile.ZipFile(path) as archive:
+            return archive.testzip() is None
     except zipfile.BadZipFile:
         return False
 
 
-def _extract_txt(zip_path: Path, dest_dir: Path) -> Path | None:
-    """Extract the GL*.TXT member; return its path (or None)."""
-    with zipfile.ZipFile(zip_path) as zf:
-        members = [m for m in zf.namelist() if m.upper().endswith(".TXT")]
-        if not members:
+def _extract_text_member(zip_path: Path, destination: Path) -> Path | None:
+    """Extract the archive and return its first ``.TXT`` member (``None`` if there is none)."""
+    with zipfile.ZipFile(zip_path) as archive:
+        text_members = [name for name in archive.namelist() if name.upper().endswith(".TXT")]
+        if not text_members:
             return None
-        zf.extractall(dest_dir)
-        return dest_dir / members[0]
+        archive.extractall(destination)
+        return destination / text_members[0]
 
 
 def season_paths(season: int) -> tuple[Path, Path]:
-    """Return (zip_path, extracted_txt_path) for a season."""
+    """Return ``(zip_path, extracted_text_path)`` for a season."""
     season_dir = RAW_DIR / str(season)
     return season_dir / f"gl{season}.zip", season_dir / f"GL{season}.TXT"
 
 
 def _append_log(result: DownloadResult) -> None:
-    df = pd.DataFrame([asdict(result)])
-    header = not DOWNLOAD_LOG.exists()
-    df.to_csv(DOWNLOAD_LOG, mode="a", header=header, index=False)
+    pd.DataFrame([result.model_dump()]).to_csv(
+        DOWNLOAD_LOG, mode="a", header=not DOWNLOAD_LOG.exists(), index=False
+    )
 
 
 def _append_error(context: str, message: str) -> None:
-    row = pd.DataFrame([{"timestamp": _now(), "phase": "download",
-                         "context": context, "error": message}])
-    header = not ERROR_LOG.exists()
-    row.to_csv(ERROR_LOG, mode="a", header=header, index=False)
+    row = {"timestamp": _now(), "phase": "download", "context": context, "error": message}
+    pd.DataFrame([row]).to_csv(ERROR_LOG, mode="a", header=not ERROR_LOG.exists(), index=False)
 
 
-def download_season(season: int, *, force: bool = False, max_retries: int = 4,
-                    backoff: float = 3.0, timeout: int = 60,
-                    session: requests.Session | None = None) -> DownloadResult:
-    """Download and extract one season's game-log archive.
+def _fetch_archive(
+    session: requests.Session, url: str, zip_path: Path, timeout_seconds: int
+) -> Path:
+    """Stream ``url`` to ``zip_path``, verify it and extract it; return the text member.
 
-    Skips work when a valid zip is already extracted (unless ``force``).
+    Raises:
+        requests.RequestException: On a transport or HTTP error.
+        DownloadError: If the archive is truncated, corrupt or has no text member.
     """
+    response = session.get(url, timeout=timeout_seconds, stream=True)
+    response.raise_for_status()
+    expected_bytes = int(response.headers.get("Content-Length", 0))
+    partial_path = zip_path.with_suffix(".zip.part")
+    with partial_path.open("wb") as handle:
+        for chunk in response.iter_content(chunk_size=STREAM_CHUNK_BYTES):
+            handle.write(chunk)
+    if expected_bytes and partial_path.stat().st_size != expected_bytes:
+        raise DownloadError(
+            f"size mismatch: got {partial_path.stat().st_size}, expected {expected_bytes}"
+        )
+    partial_path.replace(zip_path)
+    if not is_valid_zip(zip_path):
+        raise DownloadError("downloaded archive failed CRC check")
+    extracted = _extract_text_member(zip_path, zip_path.parent)
+    if extracted is None:
+        raise DownloadError("no .TXT member found in archive")
+    return extracted
+
+
+def download_season(
+    season: int,
+    *,
+    force: bool = False,
+    policy: DownloadPolicy = DEFAULT_POLICY,
+    session: requests.Session | None = None,
+) -> DownloadResult:
+    """Download and extract one season's game-log archive (skipped if already valid)."""
     ensure_dirs()
-    zip_path, txt_path = season_paths(season)
+    zip_path, text_path = season_paths(season)
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     url = GAMELOG_URL_TEMPLATE.format(season=season)
 
-    if not force and _is_valid_zip(zip_path) and txt_path.exists():
-        result = DownloadResult(_now(), season, url, "skipped", zip_path.stat().st_size,
-                                0, _sha256(zip_path), "already present and valid")
+    if not force and is_valid_zip(zip_path) and text_path.exists():
+        result = DownloadResult(
+            timestamp=_now(), season=season, url=url, status="skipped",
+            bytes=zip_path.stat().st_size, attempts=0, sha256=_sha256(zip_path),
+            message="already present and valid",
+        )  # fmt: skip
         logger.info("season %s: skipped (already present)", season)
         _append_log(result)
         return result
 
-    sess = session or requests.Session()
-    last_err = ""
-    for attempt in range(1, max_retries + 1):
+    http = session or requests.Session()
+    last_error = ""
+    for attempt in range(1, policy.max_attempts + 1):
         try:
-            logger.info("season %s: downloading %s (attempt %d/%d)", season, url, attempt, max_retries)
-            resp = sess.get(url, timeout=timeout, stream=True)
-            resp.raise_for_status()
-            expected = int(resp.headers.get("Content-Length", 0))
-            tmp = zip_path.with_suffix(".zip.part")
-            with tmp.open("wb") as fh:
-                for chunk in resp.iter_content(chunk_size=1 << 16):
-                    fh.write(chunk)
-            if expected and tmp.stat().st_size != expected:
-                raise IOError(f"size mismatch: got {tmp.stat().st_size}, expected {expected}")
-            tmp.replace(zip_path)
+            logger.info(
+                "season %s: downloading %s (attempt %d/%d)",
+                season,
+                url,
+                attempt,
+                policy.max_attempts,
+            )
+            extracted = _fetch_archive(http, url, zip_path, policy.timeout_seconds)
+        except (requests.RequestException, OSError, zipfile.BadZipFile, ValueError) as error:
+            last_error = f"{type(error).__name__}: {error}"
+            logger.warning("season %s attempt %d failed: %s", season, attempt, last_error)
+            if attempt < policy.max_attempts:
+                time.sleep(policy.backoff_seconds * attempt)
+            continue
+        result = DownloadResult(
+            timestamp=_now(), season=season, url=url, status="downloaded",
+            bytes=zip_path.stat().st_size, attempts=attempt, sha256=_sha256(zip_path),
+            message=f"extracted {extracted.name}",
+        )  # fmt: skip
+        logger.info(
+            "season %s: downloaded %d bytes, extracted %s", season, result.bytes, extracted.name
+        )
+        _append_log(result)
+        return result
 
-            if not _is_valid_zip(zip_path):
-                raise zipfile.BadZipFile("downloaded archive failed CRC check")
-            extracted = _extract_txt(zip_path, zip_path.parent)
-            if extracted is None:
-                raise IOError("no .TXT member found in archive")
-
-            result = DownloadResult(_now(), season, url, "downloaded", zip_path.stat().st_size,
-                                    attempt, _sha256(zip_path), f"extracted {extracted.name}")
-            logger.info("season %s: downloaded %d bytes, extracted %s",
-                        season, result.bytes, extracted.name)
-            _append_log(result)
-            return result
-        except Exception as exc:  # noqa: BLE001 - retry on any transport/IO error
-            last_err = f"{type(exc).__name__}: {exc}"
-            logger.warning("season %s attempt %d failed: %s", season, attempt, last_err)
-            if attempt < max_retries:
-                time.sleep(backoff * attempt)
-
-    result = DownloadResult(_now(), season, url, "failed", 0, max_retries, "", last_err)
+    result = DownloadResult(
+        timestamp=_now(), season=season, url=url, status="failed", bytes=0,
+        attempts=policy.max_attempts, sha256="", message=last_error,
+    )  # fmt: skip
     _append_log(result)
-    _append_error(f"season={season}", last_err)
-    logger.error("season %s: FAILED after %d attempts: %s", season, max_retries, last_err)
+    _append_error(f"season={season}", last_error)
+    logger.error("season %s: FAILED after %d attempts: %s", season, policy.max_attempts, last_error)
     return result
 
 
-def download_all(seasons: tuple[int, ...] = SEASONS, *, force: bool = False
-                 ) -> list[DownloadResult]:
-    """Download every requested season; returns per-season results."""
+def download_all(
+    seasons: tuple[int, ...] = SEASONS, *, force: bool = False
+) -> list[DownloadResult]:
+    """Download every requested season and return the per-season results."""
     ensure_dirs()
     session = requests.Session()
-    results = [download_season(s, force=force, session=session) for s in seasons]
-    n_ok = sum(r.status in ("downloaded", "skipped") for r in results)
-    logger.info("download complete: %d/%d seasons available", n_ok, len(results))
+    results = [download_season(season, force=force, session=session) for season in seasons]
+    available = sum(result.status in ("downloaded", "skipped") for result in results)
+    logger.info("download complete: %d/%d seasons available", available, len(results))
     return results

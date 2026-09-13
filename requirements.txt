@@ -1,0 +1,17 @@
+# Runtime dependencies, pinned to the environment the model was verified against
+# (framework Python 3.12). Install with: python3 -m pip install -r requirements.txt
+catboost==1.2.10
+certifi==2025.4.26
+duckdb==1.5.4
+lightgbm==4.6.0
+matplotlib==3.10.3
+numpy==2.2.6
+pandas==2.2.3
+plotly==6.7.0
+pyarrow==20.0.0
+pybaseball==2.2.7
+pydantic==2.13.5
+requests==2.32.3
+scikit-learn==1.6.1
+scipy==1.15.3
+xgboost==3.1.2

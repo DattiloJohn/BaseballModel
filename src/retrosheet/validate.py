@@ -1,122 +1,168 @@
-"""Phase 3 — validate parsed Retrosheet data before matching.
+"""Phase 3 — validate parsed Retrosheet games before matching.
 
-Hard errors (duplicate/missing game ids, missing dates, unknown teams) stop the
-pipeline. Soft issues (incomplete seasons, missing scores) are reported as
-warnings. Results are rendered to ``validation_report.md``.
+Hard errors (missing or duplicate game ids, unparseable dates, unknown teams) stop the
+pipeline. Soft issues (duplicate game keys, missing scores, implausible game lengths,
+incomplete seasons) are warnings. Results are rendered to ``validation_report.md``.
 """
+
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import Final
 
 import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field
 
-from .config import (
-    RETRO_TO_FULLNAME, EXPECTED_GAMES, INCOMPLETE_SEASON_TOLERANCE,
-    REPORTS_DIR, get_logger,
-)
+from src.config import get_logger
+from src.retrosheet.config import EXPECTED_GAMES, INCOMPLETE_SEASON_TOLERANCE, REPORTS_DIR
+from src.teams import RETRO_TO_FULLNAME
 
-logger = get_logger("retrosheet.validate")
+logger = get_logger("retrosheet.validate", timestamped=True)
+
+PLAUSIBLE_OUTS: Final[tuple[int, int]] = (30, 200)
+"""A nine-inning game has ~51-54 outs; extra innings go higher, but outside this is suspect."""
 
 
-@dataclass
-class ValidationResult:
-    """Outcome of validating the games table."""
+class IncompleteSeason(BaseModel):
+    """A season with noticeably fewer games than expected."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    games: int
+    expected: int
+
+
+class GameValidationStats(BaseModel):
+    """Counts behind each validation check."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    total_games: int
+    games_by_season: dict[int, int]
+    missing_game_ids: int
+    duplicate_game_ids: int
+    """Distinct ids that appear more than once."""
+    duplicate_games: int
+    """Rows sharing (date, home, away, doubleheader)."""
+    missing_dates: int
+    missing_scores: int
+    unknown_teams: int
+    corrupt_records: int
+    incomplete_seasons: dict[int, IncompleteSeason]
+
+
+class ValidationResult(BaseModel):
+    """Outcome of validating the games table, with the offending rows for inspection."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+
     passed: bool
-    stats: dict = field(default_factory=dict)
-    errors: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    tables: dict[str, pd.DataFrame] = field(default_factory=dict)
+    stats: GameValidationStats
+    errors: list[str]
+    warnings: list[str]
+    problem_rows: dict[str, pd.DataFrame] = Field(default_factory=dict)
+
+
+def _incomplete_seasons(games_by_season: dict[int, int]) -> dict[int, IncompleteSeason]:
+    incomplete: dict[int, IncompleteSeason] = {}
+    for season, game_count in games_by_season.items():
+        expected = EXPECTED_GAMES.get(season)
+        if expected and game_count < expected * (1 - INCOMPLETE_SEASON_TOLERANCE):
+            incomplete[season] = IncompleteSeason(games=game_count, expected=expected)
+    return incomplete
 
 
 def validate_games(games: pd.DataFrame) -> ValidationResult:
-    """Run all structural checks on the games table."""
+    """Run every structural check on the games table."""
     errors: list[str] = []
     warnings: list[str] = []
-    stats: dict = {}
-    tables: dict[str, pd.DataFrame] = {}
+    problem_rows: dict[str, pd.DataFrame] = {}
+    game_ids = games["retrosheet_game_id"]
 
-    stats["total_games"] = int(len(games))
-    stats["by_season"] = games.groupby("season").size().to_dict()
+    missing_ids = games[game_ids.isna() | (game_ids == "")]
+    if len(missing_ids):
+        errors.append(f"{len(missing_ids)} rows have a missing retrosheet_game_id")
 
-    # Missing game ids
-    missing_id = games[games["retrosheet_game_id"].isna() | (games["retrosheet_game_id"] == "")]
-    stats["missing_game_ids"] = int(len(missing_id))
-    if len(missing_id):
-        errors.append(f"{len(missing_id)} rows have a missing retrosheet_game_id")
+    duplicate_id_rows = games[game_ids.duplicated(keep=False)]
+    duplicate_id_count = int(duplicate_id_rows["retrosheet_game_id"].nunique())
+    problem_rows["duplicate_game_ids"] = duplicate_id_rows.sort_values("retrosheet_game_id")
+    if len(duplicate_id_rows):
+        errors.append(f"{duplicate_id_count} duplicate retrosheet_game_id values")
 
-    # Duplicate game ids
-    dup_id_mask = games["retrosheet_game_id"].duplicated(keep=False)
-    dup_ids = games[dup_id_mask]
-    stats["duplicate_game_ids"] = int(dup_ids["retrosheet_game_id"].nunique())
-    tables["duplicate_game_ids"] = dup_ids.sort_values("retrosheet_game_id")
-    if len(dup_ids):
-        errors.append(f"{dup_ids['retrosheet_game_id'].nunique()} duplicate retrosheet_game_id values")
+    game_key = ["game_date", "home_team", "away_team", "doubleheader"]
+    duplicate_games = games[games.duplicated(game_key, keep=False)]
+    problem_rows["duplicate_games"] = duplicate_games.sort_values(game_key)
+    if len(duplicate_games):
+        warnings.append(f"{len(duplicate_games)} rows share (date, home, away, doubleheader)")
 
-    # Duplicate games (same date/home/away/dh)
-    key = ["game_date", "home_team", "away_team", "doubleheader"]
-    dup_games = games[games.duplicated(key, keep=False)]
-    stats["duplicate_games"] = int(len(dup_games))
-    tables["duplicate_games"] = dup_games.sort_values(key)
-    if len(dup_games):
-        warnings.append(f"{len(dup_games)} rows share (date, home, away, doubleheader)")
+    missing_dates = games[games["game_date"].isna()]
+    if len(missing_dates):
+        errors.append(f"{len(missing_dates)} rows have an unparseable game_date")
 
-    # Missing dates
-    missing_date = games[games["game_date"].isna()]
-    stats["missing_dates"] = int(len(missing_date))
-    if len(missing_date):
-        errors.append(f"{len(missing_date)} rows have an unparseable game_date")
+    missing_scores = games[games["home_score"].isna() | games["away_score"].isna()]
+    problem_rows["missing_scores"] = missing_scores
+    if len(missing_scores):
+        warnings.append(f"{len(missing_scores)} rows have a missing score")
 
-    # Missing scores
-    missing_score = games[games["home_score"].isna() | games["away_score"].isna()]
-    stats["missing_scores"] = int(len(missing_score))
-    tables["missing_scores"] = missing_score
-    if len(missing_score):
-        warnings.append(f"{len(missing_score)} rows have a missing score")
+    known_codes = set(RETRO_TO_FULLNAME)
+    unknown_teams = games[
+        ~games["home_team"].isin(known_codes) | ~games["away_team"].isin(known_codes)
+    ]
+    problem_rows["unknown_teams"] = unknown_teams
+    if len(unknown_teams):
+        codes = sorted(
+            (set(unknown_teams["home_team"]) | set(unknown_teams["away_team"])) - known_codes
+        )
+        errors.append(f"{len(unknown_teams)} rows have unknown team codes: {codes}")
 
-    # Missing / unknown teams
-    known = set(RETRO_TO_FULLNAME)
-    bad_team = games[~games["home_team"].isin(known) | ~games["away_team"].isin(known)]
-    stats["unknown_teams"] = int(len(bad_team))
-    tables["unknown_teams"] = bad_team
-    if len(bad_team):
-        codes = sorted((set(bad_team["home_team"]) | set(bad_team["away_team"])) - known)
-        errors.append(f"{len(bad_team)} rows have unknown team codes: {codes}")
-
-    # Corrupt records: implausible length_outs (a 9-inning game ~ 51-54 outs;
-    # extras go higher, but < 30 or absurdly high is suspect).
     outs = games["length_outs"]
-    corrupt = games[outs.notna() & ((outs < 30) | (outs > 200))]
-    stats["corrupt_records"] = int(len(corrupt))
-    tables["corrupt_records"] = corrupt
+    fewest_outs, most_outs = PLAUSIBLE_OUTS
+    corrupt = games[outs.notna() & ((outs < fewest_outs) | (outs > most_outs))]
+    problem_rows["corrupt_records"] = corrupt
     if len(corrupt):
         warnings.append(f"{len(corrupt)} rows have implausible length_outs")
 
-    # Incomplete seasons
-    incomplete = {}
-    for season, n in stats["by_season"].items():
-        expected = EXPECTED_GAMES.get(int(season))
-        if expected and n < expected * (1 - INCOMPLETE_SEASON_TOLERANCE):
-            incomplete[int(season)] = {"games": int(n), "expected": expected}
-    stats["incomplete_seasons"] = incomplete
+    season_sizes = games.groupby("season").size()
+    games_by_season: dict[int, int] = dict(
+        zip(season_sizes.index.astype(int).tolist(), season_sizes.tolist(), strict=True)
+    )
+    incomplete = _incomplete_seasons(games_by_season)
     if incomplete:
-        warnings.append(f"incomplete seasons (>{int(INCOMPLETE_SEASON_TOLERANCE*100)}% short): "
-                        f"{sorted(incomplete)}")
+        warnings.append(
+            f"incomplete seasons (>{int(INCOMPLETE_SEASON_TOLERANCE * 100)}% short): {sorted(incomplete)}"
+        )
 
+    stats = GameValidationStats(
+        total_games=len(games),
+        games_by_season=games_by_season,
+        missing_game_ids=len(missing_ids),
+        duplicate_game_ids=duplicate_id_count,
+        duplicate_games=len(duplicate_games),
+        missing_dates=len(missing_dates),
+        missing_scores=len(missing_scores),
+        unknown_teams=len(unknown_teams),
+        corrupt_records=len(corrupt),
+        incomplete_seasons=incomplete,
+    )
     passed = not errors
-    logger.info("validation %s: %d errors, %d warnings",
-                "PASSED" if passed else "FAILED", len(errors), len(warnings))
-    return ValidationResult(passed=passed, stats=stats, errors=errors,
-                            warnings=warnings, tables=tables)
+    logger.info(
+        "validation %s: %d errors, %d warnings",
+        "PASSED" if passed else "FAILED",
+        len(errors),
+        len(warnings),
+    )
+    return ValidationResult(
+        passed=passed, stats=stats, errors=errors, warnings=warnings, problem_rows=problem_rows
+    )
 
 
-def render_validation_report(result: ValidationResult) -> str:
-    """Render the validation result as markdown and write validation_report.md."""
-    s = result.stats
+def validation_report_markdown(result: ValidationResult) -> str:
+    """Render the validation result as markdown."""
+    stats = result.stats
     lines = [
         "# Retrosheet Validation Report",
         "",
-        f"_Generated: {datetime.now(timezone.utc).isoformat()}_",
+        f"_Generated: {datetime.now(UTC).isoformat()}_",
         "",
         f"**Status:** {'✅ PASSED' if result.passed else '❌ FAILED'}",
         "",
@@ -124,36 +170,37 @@ def render_validation_report(result: ValidationResult) -> str:
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Total games | {s.get('total_games', 0)} |",
-        f"| Missing game IDs | {s.get('missing_game_ids', 0)} |",
-        f"| Duplicate game IDs | {s.get('duplicate_game_ids', 0)} |",
-        f"| Duplicate games (date/home/away/DH) | {s.get('duplicate_games', 0)} |",
-        f"| Missing dates | {s.get('missing_dates', 0)} |",
-        f"| Missing scores | {s.get('missing_scores', 0)} |",
-        f"| Unknown teams | {s.get('unknown_teams', 0)} |",
-        f"| Corrupt records | {s.get('corrupt_records', 0)} |",
+        f"| Total games | {stats.total_games} |",
+        f"| Missing game IDs | {stats.missing_game_ids} |",
+        f"| Duplicate game IDs | {stats.duplicate_game_ids} |",
+        f"| Duplicate games (date/home/away/DH) | {stats.duplicate_games} |",
+        f"| Missing dates | {stats.missing_dates} |",
+        f"| Missing scores | {stats.missing_scores} |",
+        f"| Unknown teams | {stats.unknown_teams} |",
+        f"| Corrupt records | {stats.corrupt_records} |",
         "",
         "## Games per season",
         "",
         "| Season | Games | Expected |",
         "|---|---|---|",
     ]
-    for season in sorted(s.get("by_season", {})):
-        n = s["by_season"][season]
-        exp = EXPECTED_GAMES.get(int(season), "—")
-        lines.append(f"| {season} | {n} | {exp} |")
-
+    for season in sorted(stats.games_by_season):
+        expected = EXPECTED_GAMES.get(season, "—")
+        lines.append(f"| {season} | {stats.games_by_season[season]} | {expected} |")
     lines += ["", "## Errors (hard-stop)", ""]
-    lines += [f"- ❌ {e}" for e in result.errors] or ["- none"]
+    lines += [f"- ❌ {error}" for error in result.errors] or ["- none"]
     lines += ["", "## Warnings", ""]
-    lines += [f"- ⚠️ {w}" for w in result.warnings] or ["- none"]
-
-    if s.get("incomplete_seasons"):
+    lines += [f"- ⚠️ {warning}" for warning in result.warnings] or ["- none"]
+    if stats.incomplete_seasons:
         lines += ["", "## Incomplete seasons", ""]
-        for season, info in sorted(s["incomplete_seasons"].items()):
-            lines.append(f"- {season}: {info['games']} games (expected ~{info['expected']})")
+        for season, shortfall in sorted(stats.incomplete_seasons.items()):
+            lines.append(f"- {season}: {shortfall.games} games (expected ~{shortfall.expected})")
+    return "\n".join(lines) + "\n"
 
-    report = "\n".join(lines) + "\n"
+
+def render_validation_report(result: ValidationResult) -> str:
+    """Write ``validation_report.md`` and return its markdown."""
+    report = validation_report_markdown(result)
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     (REPORTS_DIR / "validation_report.md").write_text(report)
     return report

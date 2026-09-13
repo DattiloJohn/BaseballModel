@@ -1,0 +1,63 @@
+# Tool configuration only — the project is run from the repository root with the
+# framework Python 3.12 interpreter (see ARCHITECTURE.md "Common commands").
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_ignores = true
+plugins = ["pydantic.mypy"]
+files = ["src", "tests"]
+explicit_package_bases = true
+mypy_path = "."
+
+[[tool.mypy.overrides]]
+# Third-party libraries that ship no type information.
+module = [
+    "catboost.*",
+    "lightgbm.*",
+    "pybaseball.*",
+    "scipy.*",
+    "sklearn.*",
+    "xgboost.*",
+]
+ignore_missing_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-include = ["*.ipynb"]
+extend-exclude = ["mlb-odds-scraper", "data", "catboost_info", "cache_dir", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "N", "D", "UP", "B", "SIM", "C90", "RUF"]
+ignore = [
+    "RUF001", "RUF002", "RUF003",  # typographic characters (−, ×, →) are deliberate in docs
+    "UP040",   # explicit `X: TypeAlias = ...` aliases are the project convention
+    "SIM108",  # an if/else block is often clearer than a long conditional expression
+]
+
+[tool.ruff.lint.pycodestyle]
+# The formatter wraps code at 100; embedded SQL and prose lines may run a little longer.
+max-line-length = 120
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D100", "D101", "D102", "D103", "D104", "D105", "D107"]
+"*.ipynb" = ["D", "E402", "E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src"]
