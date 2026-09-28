@@ -8,7 +8,8 @@ model features, in three stages:
 2. **Rolling team form** — every raw team statistic is averaged over the team's
    previous games (lag = 1, reset each season) and turned into sabermetric rates.
 3. **Game blocks** — rolling rates, rest and schedule density, Pythagorean record,
-   bullpen usage and starting-pitcher blocks are joined back onto the game row as
+   bullpen usage, starting-pitcher blocks and the cross-season team-strength priors
+   (:mod:`src.team_strength`) are joined back onto the game row as
    ``home_*`` / ``away_*`` pairs plus ``*_diff`` = home − away.
 
 Every feature describes information available before first pitch. Every merge that
@@ -355,6 +356,9 @@ LINEUP_SD_METRICS: Final[list[str]] = [
     "lineup_take_quality_plus_45",
 ]
 """Lineup Swing Decision+ columns taken from ``gold.swing_decision_lineup``."""
+
+TEAM_STRENGTH_METRICS: Final[list[str]] = ["prior_rd_pg", "strength_rd_pg", "elo_pre", "sp_adj"]
+"""Per-side columns taken from ``gold.team_strength`` (stored there as ``home_*``/``away_*``)."""
 
 NIGHT_GAME_START_HOUR_EASTERN: Final[int] = 17
 PYTHAGENPAT_EXPONENT: Final[float] = 0.287
@@ -854,9 +858,13 @@ def _games_in_trailing_days(team_schedule: pd.DataFrame, days: int) -> pd.Series
 def _recent_game_counts(
     schedule: pd.DataFrame, days: int
 ) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
-    """Games each team played in the ``days`` before each of its games, in schedule order."""
-    counts = schedule.groupby("team_name", group_keys=False).apply(
-        lambda team: _games_in_trailing_days(team[["game_date", "played"]], days)
+    """Games each team played in the ``days`` before each of its games, in schedule order.
+
+    Only the two columns the count needs are passed to ``apply``, so the grouping column
+    never reaches it (pandas deprecates applying over grouping columns).
+    """
+    counts = schedule.groupby("team_name", group_keys=False)[["game_date", "played"]].apply(
+        lambda team: _games_in_trailing_days(team, days)
     )
     return counts.to_numpy()
 
@@ -1211,6 +1219,36 @@ def add_lineup_swing_decision(
     return _add_home_minus_away(game_features, LINEUP_SD_METRICS)
 
 
+def add_team_strength(
+    game_features: pd.DataFrame,
+    raw_games: pd.DataFrame,
+    connection: duckdb.DuckDBPyConnection | None = None,
+) -> pd.DataFrame:
+    """Add the cross-season team-strength priors (no-op when the gold table is not built).
+
+    Each side's Marcel-style run-differential prior and its in-season blend, pre-game Elo
+    and starter adjustment (as ``home_*`` / ``away_*`` / ``*_diff``), plus ``elo_prob_home``.
+    Unlike the rolling blocks these are populated from each team's first game of a season.
+    """
+    side_columns = [
+        f"{side}_{metric}" for side in ("home", "away") for metric in TEAM_STRENGTH_METRICS
+    ]
+    strength_rows = load_optional_gold_table(
+        connection,
+        "team_strength",
+        ["game_pk", *side_columns, "elo_prob_home"],
+        "python -m src.team_strength",
+    )
+    if strength_rows is None:
+        return game_features
+    game_keys = raw_games[["game_id", "game_pk"]].drop_duplicates(subset=["game_id"])
+    strength_rows = game_keys.merge(strength_rows, on="game_pk", how="left").drop(columns="game_pk")
+    expected_rows = len(game_features)
+    game_features = game_features.merge(strength_rows, on="game_id", how="left")
+    assert_no_fan_out(game_features, expected_rows, "team strength")
+    return _add_home_minus_away(game_features, TEAM_STRENGTH_METRICS)
+
+
 def _rolling_platoon_xwoba(platoon_games: pd.DataFrame, window: int) -> pd.DataFrame:
     """Each starter's xwOBA allowed vs LHB and vs RHB over his previous ``window`` starts.
 
@@ -1388,6 +1426,7 @@ def build_game_features(
         game_features, rolled_team_games, raw_games, connection
     )
     game_features = add_lineup_swing_decision(game_features, raw_games, connection)
+    game_features = add_team_strength(game_features, raw_games, connection)
     return FeatureArtifacts(game_features=game_features, raw_games=raw_games, team_games=team_games)
 
 

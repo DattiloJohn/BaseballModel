@@ -13,6 +13,7 @@ and no LightGBM. Covers:
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import duckdb
 import numpy as np
@@ -21,6 +22,7 @@ import pandas as pd
 from src import data_pipeline as dp
 from src import swing_decision as sd
 from src.functions import SLOT_PA_WEIGHTS
+from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
 from tests.support import create_table, query_int
 
 
@@ -35,6 +37,8 @@ def _pitch_row(
     return {
         "batter": 1,
         "game_pk": 1,
+        "at_bat_number": 1,
+        "pitch_number": 1,
         "game_date": "2021-04-01",
         "game_year": 2021,
         "delta_run_exp": 0.1,
@@ -96,6 +100,10 @@ class TestGameAggregation(unittest.TestCase):
 
     def test_plus_scale_of_a_constant_is_100(self) -> None:
         self.assertEqual(sd.to_plus_scale(pd.Series([0.5, 0.5])).tolist(), [100.0, 100.0])
+
+    def test_plus_scale_uses_the_reference_statistics(self) -> None:
+        scaled = sd.to_plus_scale(pd.Series([1.0, 5.0]), reference=pd.Series([1.0, 2.0, 3.0]))
+        self.assertEqual(scaled.tolist(), [90.0, 130.0])
 
     def test_plus_scale_is_clipped(self) -> None:
         outlier_heavy = pd.Series([0.0] * 99 + [1000.0])
@@ -314,6 +322,49 @@ class TestAddLineupSwingDecision(unittest.TestCase):
             empty_connection.close()
         self.assertNotIn("home_lineup_decision_quality_plus_season", joined.columns)
         self.assertEqual(len(joined), 1)
+
+
+# ---------------------------------------------------------------------------
+# Frozen models: a later season never changes an earlier score
+# ---------------------------------------------------------------------------
+def _synthetic_decisions(season: int, rows: int, seed: int) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    decisions = pd.DataFrame({column: rng.normal(size=rows) for column in sd.NUMERIC_FEATURES})
+    decisions["pitch_type"] = rng.choice(["FF", "SL", "CH"], rows)
+    decisions["p_throws"] = rng.choice(["R", "L"], rows)
+    decisions["batter_id"] = rng.integers(1, 20, rows)
+    decisions["game_pk"] = season * 1000 + rng.integers(0, 30, rows)
+    decisions["game_date"] = pd.Timestamp(f"{season}-07-01")
+    decisions["season"] = season
+    decisions["target"] = rng.normal(scale=0.1, size=rows)
+    decisions["is_swing"] = rng.uniform(size=rows) < 0.5
+    decisions["in_zone"] = rng.uniform(size=rows) < 0.5
+    return decisions
+
+
+def _as_loaded(decisions: pd.DataFrame) -> pd.DataFrame:
+    """The frame as :func:`sd.load_pitch_decisions` types it."""
+    decisions = decisions.reset_index(drop=True)
+    in_training = decisions["season"] <= GRADER_LAST_TRAINING_SEASON
+    for column in sd.CATEGORICAL_FEATURES:
+        decisions[column] = frozen_categories(decisions[column], in_training)
+    return decisions
+
+
+class TestFrozenScores(unittest.TestCase):
+    def test_adding_a_later_season_leaves_earlier_scores_identical(self) -> None:
+        training = _synthetic_decisions(GRADER_LAST_TRAINING_SEASON, 2400, seed=0)
+        later = _synthetic_decisions(GRADER_LAST_TRAINING_SEASON + 4, 800, seed=1)
+        later["target"] += 0.5  # a different run environment must not rescale history
+        combined = pd.concat([later.iloc[:400], training, later.iloc[400:]])
+        with patch.object(sd, "TRAINING_SAMPLE_ROWS", 1000):
+            alone = sd.score_game_decisions(_as_loaded(training))
+            together = sd.score_game_decisions(_as_loaded(combined))
+        earlier = together[together["season"] == GRADER_LAST_TRAINING_SEASON]
+        pd.testing.assert_frame_equal(
+            earlier.sort_values(["batter_id", "game_pk"]).reset_index(drop=True),
+            alone.sort_values(["batter_id", "game_pk"]).reset_index(drop=True),
+        )
 
 
 if __name__ == "__main__":

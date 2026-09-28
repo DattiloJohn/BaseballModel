@@ -759,6 +759,7 @@ WAREHOUSE_CONTRACTS: Final[tuple[TableContract, ...]] = (
     _contract("gold.swing_decision_rolling", "batter_id, game_pk", game_key="game_pk"),
     _contract("gold.swing_decision_lineup", "game_pk, is_home", game_key="game_pk"),
     _contract("gold.odds_by_game", "game_date, start_utc, away_code, home_code"),
+    _contract("gold.team_strength", "game_pk", game_key="game_pk"),
     _contract("platinum.game_features", "game_pk", game_key="game_pk"),
     _contract("platinum.lineup_features", "game_pk", game_key="game_pk"),
     _contract("platinum.game_odds", "gamePk", game_key="gamePk"),

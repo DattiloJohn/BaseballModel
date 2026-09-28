@@ -130,9 +130,10 @@ def team_game_statcast_sql(pitches_relation: str) -> SqlText
 
 SQL for ``gold.team_game_statcast`` (one row per game and batting team).
 
-The batted-ball population is tracked exit velocity excluding fouls, and both the
-sweet-spot numerator and its denominator are restricted to it (mixing all pitches
-into the numerator once produced sweet-spot rates above 1.0).
+Teams are named as the MLB spine names them that season (the Athletics' Statcast code
+ATH is "Athletics" from 2025). The batted-ball population is tracked exit velocity
+excluding fouls, and both the sweet-spot numerator and its denominator are restricted
+to it (mixing all pitches into the numerator once produced sweet-spot rates above 1.0).
 
 ### `starter_statcast_sql`
 

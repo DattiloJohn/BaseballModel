@@ -61,7 +61,7 @@ from sklearn.model_selection import train_test_split
 from src import backtest, feature_sets, reporting
 from src.calibration_metrics import calibration_summary, calibration_table
 from src.data_pipeline import get_feature_artifacts
-from src.run_models import N_JOBS, SEED, run_all_models, walk_forward_validation
+from src.run_models import SEED, run_all_models, walk_forward_validation
 from src.warehouse import connect
 
 warnings.filterwarnings("ignore")
@@ -73,8 +73,11 @@ FEATURE_SET_VERSION = "v2"
 ## 1. Data and feature set
 
 `prepare_model_frame` drops March–May (their rolling features rest on too few games) and
-adds the `is_win_home` label. The feature set is checked against the warehouse's
-pre-first-pitch allowlist (`meta.feature_columns`) before anything is trained.
+adds the `is_win_home` label. The feature set includes the cross-season team-strength
+columns (`feature_sets.TEAM_STRENGTH_COLUMNS`: Marcel-style run-differential prior, its
+in-season blend, Elo and the Elo starter adjustment, from `gold.team_strength`). It is
+checked against the warehouse's pre-first-pitch allowlist (`meta.feature_columns`) before
+anything is trained.
 
 ### Cell 4 (code)
 
@@ -88,7 +91,9 @@ lineup_columns = feature_sets.lineup_feature_columns(lineup_features)
 print(f"loaded {len(lineup_features):,} games x {len(lineup_columns)} lineup features")
 
 model_frame = feature_sets.prepare_model_frame(game_features, lineup_features)
-feature_set = feature_sets.build_feature_set(FEATURE_SET_VERSION, lineup_columns)
+feature_set = feature_sets.build_feature_set(
+    FEATURE_SET_VERSION, lineup_columns, include_team_strength=True
+)
 feature_sets.require_pre_game_features(feature_set, allowed_columns, lineup_columns)
 columns = list(feature_set.columns)
 labels = model_frame[feature_sets.LABEL_COLUMN]
@@ -100,8 +105,9 @@ model_frame
 ## 2. Model search on a time-ordered 60/40 split
 
 `run_all_models` searches every family, calibrates each, builds the booster ensemble and
-fits base-rate shrinkage. The winner is picked on the test set, so its test Brier is
-optimistic — walk-forward (section 4) is the honest estimate.
+fits base-rate shrinkage. The winner is picked on the selection slice (the tail of the training rows), so
+every test Brier is an honest holdout score; walk-forward (section 4) is the
+season-by-season estimate.
 
 ### Cell 6 (code)
 
@@ -187,53 +193,142 @@ features that hurt).
 ### Cell 13 (code)
 
 ```python
-tree_importances = reporting.tree_feature_importances(search.models, columns)
-reporting.plot_tree_feature_importances(tree_importances)
-
-consensus = reporting.consensus_importance(tree_importances)
-reporting.report_consensus_importance(consensus)
-
-permutation_table = reporting.permutation_importance_table(
-    search.models, x_test, y_test, n_jobs=N_JOBS
-)
-harmful_features = reporting.report_permutation_importance(permutation_table)
+# from src.run_models import N_JOBS
+#
+# tree_importances = reporting.tree_feature_importances(search.models, columns)
+# reporting.plot_tree_feature_importances(tree_importances)
+#
+# consensus = reporting.consensus_importance(tree_importances)
+# reporting.report_consensus_importance(consensus)
+#
+# permutation_table = reporting.permutation_importance_table(
+#     search.models, x_test, y_test, n_jobs=N_JOBS
+# )
+# harmful_features = reporting.report_permutation_importance(permutation_table)
 ```
 
 ### Cell 14 (markdown)
 
-## 6. 2024 betting return — honest out-of-sample predictions
+## 6. 2024 and 2025 betting return — honest out-of-sample predictions
 
-Train on the seasons before 2024 and predict every 2024 game (the same protocol as the 2024
-walk-forward fold), so no 2024 game is in the training data.
+For each backtest season, train on the seasons before it and predict every game of that
+season (the same protocol as its walk-forward fold), so no game of the backtest season is in
+its training data: 2024 is predicted by a model fit on 2016–2023, 2025 by one fit on 2016–2024.
 
 ### Cell 15 (code)
 
 ```python
-backtest_settings = backtest.BacktestSettings(
-    test_season=2024,
-    stake=100.0,
-    band_low=0.4,
-    band_high=0.6,
-    min_edges=(0.0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2),
-)
-predictions = backtest.out_of_sample_predictions(
-    model_frame, columns, backtest_settings.test_season
-)
-print(f"{backtest_settings.test_season} games predicted (out-of-sample): {len(predictions)}")
+BACKTEST_SEASONS = (2024, 2025)
+backtest_settings = {
+    season: backtest.BacktestSettings(
+        test_season=season,
+        stake=100.0,
+        band_low=0.4,
+        band_high=0.6,
+        min_edges=(0.0, 0.02, 0.04, 0.06, 0.08, 0.1, 0.12, 0.14, 0.16, 0.18, 0.2),
+    )
+    for season in BACKTEST_SEASONS
+}
+predictions = {
+    season: backtest.out_of_sample_predictions(model_frame, columns, season)
+    for season in BACKTEST_SEASONS
+}
+for season, season_predictions in predictions.items():
+    print(f"{season} games predicted (out-of-sample): {len(season_predictions)}")
 ```
 
 ### Cell 16 (markdown)
 
-## 7. 2024 betting return — backtest against the consensus close
+## 7. 2024 and 2025 betting return — backtest against the consensus close
 
 For each game, bet the side whose model probability beats the book's vig-included implied
 probability by more than `min_edge`; flat stake, settled at the consensus decimal odds.
-Reported inside the band where the model is calibrated and, for contrast, over the full
-range.
+Reported per season inside the band where the model is calibrated and, for contrast, over
+the full range, then for both seasons combined.
 
 ### Cell 17 (code)
 
 ```python
-bettable = backtest.bettable_games(predictions, game_odds)
-reporting.print_backtest_report(bettable, backtest_settings)
+bettable = {
+    season: backtest.bettable_games(predictions[season], game_odds) for season in BACKTEST_SEASONS
+}
+for season in BACKTEST_SEASONS:
+    reporting.print_backtest_report(bettable[season], backtest_settings[season])
+    print()
+
+combined = pd.concat(bettable.values(), ignore_index=True)
+combined_settings = backtest_settings[BACKTEST_SEASONS[-1]]
+print(f"===== {BACKTEST_SEASONS[0]}–{BACKTEST_SEASONS[-1]} COMBINED — calibrated band =====")
+print(backtest.value_bet_table(combined, combined_settings).to_string(index=False))
+home_roi = backtest.bet_all_home_roi_pct(combined, combined_settings.stake)
+print(f"baseline  bet-all-home   ROI={home_roi:+.2f}%")
+```
+
+### Cell 18 (markdown)
+
+## 8. Elo-anchored compact model
+
+The 140-column ensemble above loses to Elo alone. `src/elo_model.py` starts from Elo instead:
+a heavily regularized logistic regression on Elo's log-odds plus twelve pre-game differences
+(blended run differential, lineup wOBA/xwOBA and matchup, the starters' xwOBA allowed, K−BB%,
+career Stuff+ and innings, bullpen FIP, rest). Each season is predicted by a model fit on every
+earlier season (all months) and scored June–September on decided games, next to Elo alone.
+The v2 walk-forward of section 4 is shown for context; it scores a slightly different game set
+(ties kept, early October included).
+
+### Cell 19 (code)
+
+```python
+from src import elo_model
+from src.calibration_metrics import paired_brier_difference
+
+with connect(read_only=True) as connection:
+    elo_frame = elo_model.load_compact_frame(connection)
+elo_predictions = elo_model.walk_forward(elo_frame)
+elo_report = elo_model.evaluation_report(elo_predictions)
+elo_report["v2_walk_forward"] = walk_forward["brier"].reindex(elo_report.index)
+print(elo_report.to_string())
+
+scored = elo_predictions[
+    pd.to_datetime(elo_predictions["local_date"]).dt.month.isin(elo_model.SCORED_MONTHS)
+]
+versus_elo = paired_brier_difference(
+    scored["label"],
+    scored["elo_prob_home"],
+    scored["probability"],
+    scored["local_date"],
+    scored["season"],
+)
+print(
+    f"Elo model − Elo alone: {versus_elo.mean_difference:+.5f} "
+    f"(95% CI {versus_elo.ci_low:+.5f} to {versus_elo.ci_high:+.5f}), "
+    f"better in {versus_elo.seasons_improved}/{len(versus_elo.season_differences)} seasons"
+)
+```
+
+### Cell 20 (markdown)
+
+### 2024 and 2025 betting return — Elo model
+
+The same backtest as section 7, on the same games, with the Elo model's out-of-sample
+probabilities (each season fit on the seasons before it) in place of the ensemble's.
+
+### Cell 21 (code)
+
+```python
+elo_bettable = {}
+for season in BACKTEST_SEASONS:
+    elo_season = elo_predictions[elo_predictions["season"] == season].rename(
+        columns={"game_pk": "gamePk", "probability": "p_home"}
+    )[["gamePk", "p_home"]]
+    elo_season = elo_season[elo_season["gamePk"].isin(predictions[season]["gamePk"])]
+    elo_bettable[season] = backtest.bettable_games(elo_season, game_odds)
+    reporting.print_backtest_report(elo_bettable[season], backtest_settings[season])
+    print()
+
+elo_combined = pd.concat(elo_bettable.values(), ignore_index=True)
+print(
+    f"===== Elo model {BACKTEST_SEASONS[0]}–{BACKTEST_SEASONS[-1]} COMBINED — calibrated band ====="
+)
+print(backtest.value_bet_table(elo_combined, combined_settings).to_string(index=False))
 ```

@@ -10,9 +10,11 @@ from __future__ import annotations
 import unittest
 
 import duckdb
+import numpy as np
 import pandas as pd
 
 from src import player_features as pf
+from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from tests.support import create_table, query_float, query_int, query_value
 
 SEASON_2023 = pf.LEAGUE_SEASON_CONSTANTS[2023]
@@ -169,15 +171,31 @@ def _starter_box_scores() -> pd.DataFrame:
     )
 
 
-class TestPitcherGameStats(unittest.TestCase):
+def _career_stuff(high: float, low: float) -> pd.DataFrame:
+    """Career Stuff+ entering each start: none on debut, then ``high`` for 100, ``low`` for 200."""
+    return pd.DataFrame(
+        {
+            "pitcher_id": [100, 100, 100, 200, 200, 200],
+            "game_pk": [1, 2, 3, 1, 2, 3],
+            "rolling_stuff_plus_career": [None, high, high, None, low, low],
+        }
+    )
+
+
+class _PitcherStatsFixture(unittest.TestCase):
+    """Builds ``gold.pitcher_game_stats`` from three starts per starter in ``season``."""
+
+    season = 2023
+    box_scores = _starter_box_scores()
+
     def setUp(self) -> None:
         self.connection = duckdb.connect()
         self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
         games = pd.DataFrame(
             [
-                {"game_pk": 1, "local_date": "2023-04-01", "season": 2023},
-                {"game_pk": 2, "local_date": "2023-04-07", "season": 2023},
-                {"game_pk": 3, "local_date": "2023-04-13", "season": 2023},
+                {"game_pk": 1, "local_date": f"{self.season}-04-01", "season": self.season},
+                {"game_pk": 2, "local_date": f"{self.season}-04-07", "season": self.season},
+                {"game_pk": 3, "local_date": f"{self.season}-04-13", "season": self.season},
             ]
         )
         # A minimal silver.pitches so the Statcast CTE runs. bb_type must be a real string
@@ -200,14 +218,19 @@ class TestPitcherGameStats(unittest.TestCase):
                 }
             ]
         )
-        create_table(self.connection, "silver.game_boxscore", _starter_box_scores())
+        create_table(self.connection, "silver.game_boxscore", self.box_scores)
         create_table(self.connection, "silver.games", games)
         create_table(self.connection, "silver.pitches", pitches)
+        create_table(
+            self.connection, "gold.pitcher_rolling_plus_metrics", _career_stuff(120.0, 80.0)
+        )
         pf.build_pitcher_game_stats(self.connection)
 
     def tearDown(self) -> None:
         self.connection.close()
 
+
+class TestPitcherGameStats(_PitcherStatsFixture):
     def test_first_start_fip_is_null(self) -> None:
         fip = query_value(
             self.connection,
@@ -243,6 +266,59 @@ class TestPitcherGameStats(unittest.TestCase):
             "SELECT days_rest FROM gold.pitcher_game_stats WHERE mlbam_id=100 AND game_pk=1",
         )
         self.assertEqual(days_rest, 5)
+
+    def test_stuff_priors_are_inert_without_training_season_starts(self) -> None:
+        # every start is after the training seasons, so no slope is fitted
+        differing = query_int(
+            self.connection,
+            "SELECT count(*) FROM gold.pitcher_game_stats WHERE k_pct_eb_stuff <> k_pct_eb "
+            "OR bb_pct_eb_stuff <> bb_pct_eb OR xwoba_allowed_eb_stuff <> xwoba_allowed_eb",
+        )
+        self.assertEqual(differing, 0)
+
+
+def _strikeout_heavy_box_scores() -> pd.DataFrame:
+    """Starter 100 strikes out far more batters than 200 in the two starts with a Stuff+ history."""
+    box_scores = _starter_box_scores()
+    box_scores.loc[box_scores["game_pk"] == 3, "homeSP_K"] = 9
+    return box_scores
+
+
+class TestStuffInformedPriors(_PitcherStatsFixture):
+    """In a training season, the high-Stuff+ starter strikes out more, so the K slope is > 0."""
+
+    season = GRADER_LAST_TRAINING_SEASON
+    box_scores = _strikeout_heavy_box_scores()
+
+    def _column(self, column: str, pitcher: int, game: int) -> float:
+        return query_float(
+            self.connection,
+            f"SELECT {column} FROM gold.pitcher_game_stats WHERE mlbam_id={pitcher} AND game_pk={game}",
+        )
+
+    def test_debut_without_stuff_history_keeps_the_league_prior(self) -> None:
+        self.assertEqual(self._column("k_pct_eb_stuff", 100, 1), self._column("k_pct_eb", 100, 1))
+
+    def test_better_stuff_raises_the_strikeout_prior(self) -> None:
+        self.assertGreater(self._column("k_pct_eb_stuff", 100, 3), self._column("k_pct_eb", 100, 3))
+        self.assertLess(self._column("k_pct_eb_stuff", 200, 3), self._column("k_pct_eb", 200, 3))
+
+
+class TestWeightedSlope(unittest.TestCase):
+    def test_matches_weighted_least_squares(self) -> None:
+        rows = pd.DataFrame(
+            {"x": [90.0, 100.0, 110.0, 105.0], "w": [20.0, 25.0, 22.0, 30.0], "c": [3, 5, 7, 8]}
+        )
+        connection = duckdb.connect()
+        slope = connection.execute(
+            f"SELECT {pf.weighted_slope_sql('x', 'w', 'c', 'w > 0')} FROM rows"
+        ).fetchone()
+        connection.close()
+        x, w, y = rows["x"].to_numpy(), rows["w"].to_numpy(), (rows["c"] / rows["w"]).to_numpy()
+        x_bar, y_bar = np.average(x, weights=w), np.average(y, weights=w)
+        expected = np.sum(w * (x - x_bar) * (y - y_bar)) / np.sum(w * (x - x_bar) ** 2)
+        assert slope is not None
+        self.assertAlmostEqual(float(slope[0]), float(expected), places=12)
 
 
 if __name__ == "__main__":

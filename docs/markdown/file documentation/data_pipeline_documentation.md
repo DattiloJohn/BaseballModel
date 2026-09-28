@@ -12,7 +12,8 @@ model features, in three stages:
 2. **Rolling team form** — every raw team statistic is averaged over the team's
    previous games (lag = 1, reset each season) and turned into sabermetric rates.
 3. **Game blocks** — rolling rates, rest and schedule density, Pythagorean record,
-   bullpen usage and starting-pitcher blocks are joined back onto the game row as
+   bullpen usage, starting-pitcher blocks and the cross-season team-strength priors
+   (:mod:`src.team_strength`) are joined back onto the game row as
    ``home_*`` / ``away_*`` pairs plus ``*_diff`` = home − away.
 
 Every feature describes information available before first pitch. Every merge that
@@ -92,6 +93,14 @@ LINEUP_SD_METRICS: Final[list[str]] = ['lineup_decision_quality_plus_season', 'l
 ```
 
 Lineup Swing Decision+ columns taken from ``gold.swing_decision_lineup``.
+
+### `TEAM_STRENGTH_METRICS`
+
+```python
+TEAM_STRENGTH_METRICS: Final[list[str]] = ['prior_rd_pg', 'strength_rd_pg', 'elo_pre', 'sp_adj']
+```
+
+Per-side columns taken from ``gold.team_strength`` (stored there as ``home_*``/``away_*``).
 
 ### `NIGHT_GAME_START_HOUR_EASTERN`
 
@@ -311,6 +320,18 @@ def add_lineup_swing_decision(game_features: pd.DataFrame, raw_games: pd.DataFra
 
 Add each side's lineup Swing Decision+ (no-op when the gold table is not built).
 
+### `add_team_strength`
+
+```python
+def add_team_strength(game_features: pd.DataFrame, raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection | None = None) -> pd.DataFrame
+```
+
+Add the cross-season team-strength priors (no-op when the gold table is not built).
+
+Each side's Marcel-style run-differential prior and its in-season blend, pre-game Elo
+and starter adjustment (as ``home_*`` / ``away_*`` / ``*_diff``), plus ``elo_prob_home``.
+Unlike the rolling blocks these are populated from each team's first game of a season.
+
 ### `add_starter_lineup_matchup`
 
 ```python
@@ -365,7 +386,9 @@ Build the feature artifacts once per process and return the cached result.
 ## Unclear / Needs Follow-up
 
 - **`PYTHAGENPAT_EXPONENT = 0.287`** (used in `add_pythagorean_win_percentage`): the
-  file gives no source or derivation for this exponent. "Pythagenpat" is a known
+  file gives no source or derivation for this exponent. (Checked 2026-09-25: 0.287 is the
+  published Smyth/"Patriot" Pythagenpat value; a one-line source comment in the code would
+  resolve this item.) "Pythagenpat" is a known
   sabermetric refinement of the classic Pythagorean win-expectancy formula (the
   exponent is estimated from runs-per-game rather than fixed at 2), and 0.287 sits in
   the range published for it, but nothing here says whose estimate this is, over what

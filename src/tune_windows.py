@@ -52,6 +52,7 @@ from src.run_models import (
     Features,
     Labels,
     build_calibrated_ensemble,
+    calibrate_prefit,
     walk_forward_validation,
 )
 from src.warehouse import connect
@@ -104,11 +105,15 @@ class WindowSweepResult(BaseModel):
 def fast_calibrated_model(
     x_fit: Features, y_fit: Labels, x_cal: Features, y_cal: Labels
 ) -> CalibratedClassifierCV:
-    """A quick, well-calibrated single model — enough to rank windows."""
+    """A quick, well-calibrated single model — enough to rank windows.
+
+    Calibrated through :func:`src.run_models.calibrate_prefit`, the project's one
+    calibration point, so it raises no scikit-learn deprecation warning.
+    """
     base_model = HistGradientBoostingClassifier(
         max_depth=3, learning_rate=0.05, max_iter=300, l2_regularization=1.0, random_state=SEED
     ).fit(x_fit, y_fit)
-    return CalibratedClassifierCV(base_model, method="sigmoid", cv="prefit").fit(x_cal, y_cal)
+    return calibrate_prefit(base_model, "sigmoid", x_cal, y_cal)
 
 
 def candidate_windows(dimension: WindowDimension, value: int) -> FeatureWindowSettings:

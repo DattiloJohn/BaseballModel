@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from src.config import get_logger
-from src.teams import fullname_to_retro
+from src.teams import fullname_to_retro, retro_franchise_code
 from src.warehouse import connect
 
 logger = get_logger("retrosheet.match", timestamped=True)
@@ -317,6 +317,9 @@ def build_crosswalk(
     retro = retro.rename(
         columns={"home_team": "home_code", "away_team": "away_code", "winning_team": "winning_code"}
     )
+    # MLB names collapse to franchise keys (both Athletics spellings are OAK); so must ATH
+    for column in ("home_code", "away_code", "winning_code"):
+        retro[column] = retro[column].map(retro_franchise_code)
     retro_keyed = retro[
         [
             "retrosheet_game_id", "season", "game_date", "local_date",

@@ -25,6 +25,7 @@ from src.run_models import (
     ModelSearchResult,
     ProbabilityModel,
     home_win_probability,
+    underlying_estimator,
 )
 
 TREE_MODEL_NAMES: Final[tuple[str, ...]] = (
@@ -180,7 +181,7 @@ def print_model_search_report(
         The leaderboard table.
     """
     best_name = result.best_model_name
-    print("\n===== BEST MODEL OVERALL (by TEST-set Brier) =====")
+    print("\n===== BEST MODEL OVERALL (by selection-slice Brier) =====")
     print(
         f"Model: {best_name}  (shrinkage weight={result.shrinkage[best_name].weight:.3f}, "
         f"base_rate={result.base_rate:.3f})"
@@ -190,8 +191,8 @@ def print_model_search_report(
         f"(selection-set Brier: {result.shrinkage[best_name].selection_brier:.5f})"
     )
     print(
-        "  NOTE: selected on the test set → this Brier is optimistically biased; "
-        "use walk_forward_validation for an unbiased estimate."
+        "  NOTE: chosen on the selection slice, so the test Brier is an honest holdout "
+        "score; walk_forward_validation gives the season-by-season estimate."
     )
     if best_name in result.search_scores:
         print("Params:", result.search_scores[best_name].best_params)
@@ -249,7 +250,7 @@ def tree_feature_importances(
 ) -> dict[str, pd.Series[float]]:
     """Raw split importances of each tree family's underlying (uncalibrated) estimator."""
     return {
-        name: pd.Series(model.estimator.feature_importances_, index=list(columns))  # type: ignore[attr-defined]  # CalibratedClassifierCV is untyped
+        name: pd.Series(underlying_estimator(model).feature_importances_, index=list(columns))  # type: ignore[attr-defined]  # untyped sklearn estimators
         for name, model in models.items()
         if name in TREE_MODEL_NAMES
     }

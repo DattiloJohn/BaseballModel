@@ -15,10 +15,13 @@ Pipeline
 1. Two LightGBM regressors on ``delta_run_exp`` (batter's perspective): one trained on
    pitches the batter swung at, one on pitches he took. Features are location (plate x
    mirrored by stance, plate z, zone-normalised height), count, movement and pitch type
-   — never the outcome. Both models score every pitch.
+   — never the outcome. Both models score every pitch. They are frozen: trained on
+   seasons up to ``GRADER_LAST_TRAINING_SEASON`` only, so a newly ingested season is
+   scored by the same models and never re-scores history.
 2. ``decision value = EV(chosen) - EV(alternative)`` per pitch, averaged per
    (batter, game) overall and for splits (chase, in-zone, two-strike, pitch class,
-   takes), then scaled to 100 = league average, +10 = one standard deviation.
+   takes), then scaled to 100 = the training seasons' average, +10 = one of their
+   standard deviations.
 3. ``gold.swing_decision_game``     per (batter, game) scores and swing/chase rates.
 4. ``gold.swing_decision_rolling``  lag-1 rolling means over each hitter's prior games.
 5. ``gold.swing_decision_lineup``   per (game, side) batting-order-weighted lineup
@@ -50,7 +53,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src.config import get_logger, get_settings
 from src.functions import SLOT_PA_WEIGHTS
-from src.lightgbm_params import LightGBMParams
+from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams, frozen_categories
 from src.sql_helpers import (
     RollingWindowSpec,
     SqlText,
@@ -179,7 +182,11 @@ UNKNOWN_SLOT_WEIGHT: Final[float] = 4.0
 # Per-pitch decisions and the run-value models
 # ---------------------------------------------------------------------------
 def pitch_decisions_sql() -> SqlText:
-    """One row per genuine swing/take decision with its model features and run value."""
+    """One row per genuine swing/take decision with its model features and run value.
+
+    Rows come back in pitch order (game, at-bat, pitch), so the training sample drawn
+    from them is reproducible.
+    """
     return f"""
         SELECT batter AS batter_id, game_pk, game_date, game_year AS season,
                {TARGET_COLUMN} AS target,
@@ -198,14 +205,19 @@ def pitch_decisions_sql() -> SqlText:
         WHERE {TARGET_COLUMN} IS NOT NULL AND plate_x IS NOT NULL AND sz_top IS NOT NULL
           AND batter IS NOT NULL
           AND description IN {sql_in_list(SWING_DECISIONS + TAKE_DECISIONS)}
+        ORDER BY game_pk, at_bat_number, pitch_number
     """
 
 
 def load_pitch_decisions(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """Load the decision frame with categorical and float32 columns to keep it lean."""
+    """Load the decision frame with categorical and float32 columns to keep it lean.
+
+    The categorical features keep only the categories seen in the training seasons.
+    """
     decisions = connection.execute(pitch_decisions_sql()).df()
+    in_training = decisions["season"] <= GRADER_LAST_TRAINING_SEASON
     for column in CATEGORICAL_FEATURES:
-        decisions[column] = decisions[column].astype("category")
+        decisions[column] = frozen_categories(decisions[column], in_training)
     float_columns = decisions.select_dtypes("float64").columns
     decisions[float_columns] = decisions[float_columns].astype("float32")
     return decisions
@@ -224,7 +236,8 @@ def fit_run_value_model(
 
     Args:
         decisions: Frame from :func:`load_pitch_decisions`.
-        training_rows: Boolean mask of the rows to train on.
+        training_rows: Boolean mask of the rows to train on. The sample is drawn by
+            position, so the same rows in the same order always give the same sample.
     """
     training_frame = decisions.loc[training_rows & has_complete_features(decisions)]
     if len(training_frame) > TRAINING_SAMPLE_ROWS:
@@ -291,16 +304,28 @@ def add_decision_splits(decisions: pd.DataFrame, values: NDArray[np.float64]) ->
     return decisions
 
 
-def to_plus_scale(raw_values: pd.Series[float]) -> pd.Series[float]:
-    """Scale to 100 = mean and +10 = one standard deviation, clipped to 40-160."""
-    mean = raw_values.mean()
-    standard_deviation = raw_values.std()
+def to_plus_scale(
+    raw_values: pd.Series[float], reference: pd.Series[float] | None = None
+) -> pd.Series[float]:
+    """Scale to 100 = mean and +10 = one standard deviation, clipped to 40-160.
+
+    Args:
+        raw_values: Values to scale.
+        reference: Values whose mean and standard deviation define the scale; defaults
+            to ``raw_values`` themselves.
+    """
+    reference = raw_values if reference is None else reference
+    mean = reference.mean()
+    standard_deviation = reference.std()
     divisor = standard_deviation if standard_deviation else 1
     return (100 + 10 * (raw_values - mean) / divisor).clip(40, 160).round(1)
 
 
 def aggregate_game_decisions(decisions: pd.DataFrame) -> pd.DataFrame:
-    """Per (batter, game): each split's mean decision value as a plus score, plus rates."""
+    """Per (batter, game): each split's mean decision value as a plus score, plus rates.
+
+    The plus scale is set by the training seasons (``GRADER_LAST_TRAINING_SEASON``).
+    """
     games = (
         decisions.groupby(["batter_id", "game_pk"], observed=True)
         .agg(
@@ -326,8 +351,10 @@ def aggregate_game_decisions(decisions: pd.DataFrame) -> pd.DataFrame:
     games["swing_rate"] = (games["swings"] / games["n_decisions"]).round(4)
     games["chase_rate"] = (games["ooz_swings"] / games["ooz"].replace(0, np.nan)).round(4)
     games["zswing_rate"] = (games["iz_swings"] / games["iz"].replace(0, np.nan)).round(4)
+    # the scale is fixed by the training seasons, so a new season never rescales history
+    in_training = games["season"] <= GRADER_LAST_TRAINING_SEASON
     for raw_column, score_column in GAME_SCORES.items():
-        games[score_column] = to_plus_scale(games[raw_column])
+        games[score_column] = to_plus_scale(games[raw_column], games.loc[in_training, raw_column])
     output_columns = [
         "batter_id",
         "game_pk",
@@ -343,11 +370,14 @@ def aggregate_game_decisions(decisions: pd.DataFrame) -> pd.DataFrame:
 
 
 def score_game_decisions(decisions: pd.DataFrame) -> pd.DataFrame:
-    """Train both run-value models on ``decisions`` and return the per-game scores."""
-    complete = has_complete_features(decisions)
+    """Train both run-value models on the training seasons and return the per-game scores."""
+    trainable = (
+        has_complete_features(decisions)
+        & (decisions["season"] <= GRADER_LAST_TRAINING_SEASON).to_numpy()
+    )
     swung = decisions["is_swing"].to_numpy()
-    swing_model = fit_run_value_model(decisions, complete & swung)
-    take_model = fit_run_value_model(decisions, complete & ~swung)
+    swing_model = fit_run_value_model(decisions, trainable & swung)
+    take_model = fit_run_value_model(decisions, trainable & ~swung)
     values = decision_values(decisions, swing_model, take_model)
     return aggregate_game_decisions(add_decision_splits(decisions, values))
 

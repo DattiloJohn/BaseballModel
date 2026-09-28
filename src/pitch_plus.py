@@ -16,10 +16,17 @@ warehouse in three steps.
    intercept), so contact quality is never flattened to one average. The grade is
    ``-xRV`` (higher = better).
 
+   The graders are frozen: they train on seasons up to ``GRADER_LAST_TRAINING_SEASON``
+   and price with run values from those seasons, so a newly ingested season is graded
+   by the same models and never re-grades history.
+
    * **Stuff+** uses physical characteristics only: velocity, spin, extension,
      movement, release point, the pitch's velocity/movement *difference from the
-     pitcher's own fastball*, and location-residual approach angles. No location,
-     count or outcome.
+     fastball the pitcher throws to that batter side*, location-residual approach
+     angles and the seam-shifted-wake pair (measured-vs-movement spin-axis deviation,
+     from 2020 on, and spin efficiency). It also sees the batter's side, but grades
+     every pitch against a fixed same-/opposite-hand mix, so a pitcher's Stuff+ does
+     not depend on the lineups he faced. No location, count or outcome.
    * **Location+** uses where the pitch ends up (plate x/z, normalised to the
      batter's zone) and the count. No velocity or movement.
 
@@ -70,6 +77,7 @@ CLI
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from collections.abc import Sequence
@@ -82,7 +90,7 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from src.config import get_logger, get_settings
-from src.lightgbm_params import LightGBMParams
+from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams, frozen_categories
 from src.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql
 from src.sql_helpers import (
     RollingWindowSpec,
@@ -129,6 +137,20 @@ PREDICT_CHUNK_ROWS: Final[int] = 1_000_000
 """Rows scored per ``predict`` call; bounds the (rows x 5) probability matrix in memory."""
 RESIDUAL_BINS_PER_FT: Final[int] = 4
 """Bins per foot of plate height/side for the approach-angle residual (3-inch bins)."""
+OBSERVED_SPIN_AXIS_FIRST_SEASON: Final[int] = 2020
+"""First season whose ``spin_axis`` is measured (Hawk-Eye) rather than derived from movement.
+
+Before it the axis is inferred from the movement itself: in 2018-19 ~89% of fastballs,
+sinkers and changeups deviate by < 0.5° from the movement-implied axis, against ~3% from
+2021 on. Seam-shifted-wake deviation is therefore NULL before this season.
+"""
+BALL_RADIUS_FT: Final[float] = 9.125 / (2 * math.pi) / 12
+"""Regulation circumference 9.125 in."""
+LIFT_CONSTANT_PER_FT: Final[float] = 0.5 * 0.0740 * math.pi * BALL_RADIUS_FT**2 / 0.3203
+"""``K = ρA/2m`` (ft⁻¹) with sea-level air density 0.0740 lb/ft³ and a 5.125 oz ball,
+so the Magnus acceleration is ``K·C_L·v²`` (Alan Nathan's trajectory model)."""
+MAX_SPIN_EFFICIENCY: Final[float] = 1.5
+"""Cap on the spin-efficiency estimate; fit noise pushes a few pure-backspin pitches past 1."""
 
 OutcomeClass = Literal["whiff", "called_strike", "ball", "foul", "in_play"]
 OUTCOME_CLASSES: Final[tuple[OutcomeClass, ...]] = (
@@ -168,7 +190,7 @@ is NULL, so the target filter already drops them.
 """
 
 # Feature sets are disjoint so Stuff+ and Location+ measure different things.
-STUFF_FEATURES: Final[tuple[str, ...]] = (
+BASE_STUFF_FEATURES: Final[tuple[str, ...]] = (
     "velo",
     "spin",
     "ext",
@@ -185,6 +207,44 @@ STUFF_FEATURES: Final[tuple[str, ...]] = (
     "mov_total",
     "bauer",
 )
+"""The original physical Stuff+ inputs (fastball reference pooled over both batter hands)."""
+SEAM_FEATURES: Final[tuple[str, ...]] = ("axis_dev", "spin_eff")
+"""Seam-shifted wake: measured-vs-movement spin-axis deviation and estimated spin efficiency."""
+HAND_SPECIFIC_FEATURES: Final[dict[str, tuple[str, str]]] = {
+    "velo_diff_fb_hand": ("velo_diff_fb_same", "velo_diff_fb_opp"),
+    "pfx_x_diff_fb_hand": ("pfx_x_diff_fb_same", "pfx_x_diff_fb_opp"),
+    "pfx_z_diff_fb_hand": ("pfx_z_diff_fb_same", "pfx_z_diff_fb_opp"),
+}
+"""Difference from the fastball the pitcher throws to *this* batter hand, and its two
+versions (vs same-handed and vs opposite-handed batters) used to grade a pitch against
+both hands."""
+ARSENAL_FEATURES: Final[tuple[str, ...]] = (
+    "arsenal_types",
+    "arsenal_velo_spread",
+    "arsenal_move_spread",
+    "nearest_move_gap",
+    "nearest_velo_gap",
+)
+"""The pitch's place in the pitcher's season arsenal (see :func:`pitch_features_sql`).
+
+Computed but not used by :data:`STUFF_GRADER`: tested 2026-09-27 on the 2022-2025 holdout,
+they barely helped the pitch-level fit (log loss 1.50318 -> 1.50274) but cut year-over-year
+Stuff+ from 0.858 to 0.814 and weakened the correlation with next
+season's xwOBA allowed (-0.400 -> -0.382) — season-level arsenal constants let the grader
+learn the pitcher-season rather than the pitch."""
+ARSENAL_MIN_SHARE: Final[float] = 0.03
+"""Usage share a pitch type needs in a pitcher-season to count as part of the arsenal."""
+ARSENAL_MIN_PITCHES: Final[int] = 20
+"""...and the pitch count, so a handful of early-season pitches cannot form a type."""
+PITCH_GROUPS: Final[dict[str, tuple[str, ...]]] = {
+    "fastball": ("FF", "SI", "FC", "FA"),
+    "breaking": ("SL", "ST", "SV", "CU", "KC", "CS"),
+}
+"""Pitch groups for per-group models; every other type (changeups, splitters, forkballs,
+screwballs, knuckleballs, eephuses, unknowns) forms the ``offspeed`` group."""
+OFFSPEED_GROUP: Final[str] = "offspeed"
+SAME_HAND_FEATURE: Final[str] = "same_hand"
+"""1 when batter and pitcher are on the same side (the platoon disadvantage for the hitter)."""
 LOCATION_FEATURES: Final[tuple[str, ...]] = (
     "plate_x_adj",
     "plate_z",
@@ -240,14 +300,57 @@ class PitchGrader(BaseModel):
     numeric_features: tuple[str, ...]
     count_aware: bool
     """Price outcomes with the count-conditional table (only valid if the count is a feature)."""
+    optional_features: tuple[str, ...] = ()
+    """Inputs that may be NULL (LightGBM routes missing values); every other one is required."""
+    hand_neutral: bool = False
+    """Grade each pitch against a fixed same-/opposite-hand batter mix rather than the batter
+    it met, so a pitcher's grade does not depend on the lineups he faced. Requires
+    :data:`SAME_HAND_FEATURE` and every :data:`HAND_SPECIFIC_FEATURES` key as inputs."""
+
+    group_models: bool = False
+    """Fit a separate model pair per pitch group (:data:`PITCH_GROUPS`) instead of one.
+
+    Off for :data:`STUFF_GRADER`: tested 2026-09-27, per-group models fit pitches better
+    (holdout log loss 1.50318 -> 1.50063) but lowered year-over-year Stuff+ from 0.858
+    to 0.826 and split-half from 0.972 to 0.965 for a marginal gain against next
+    season's xwOBA (-0.400 -> -0.405)."""
 
     def feature_columns(self) -> list[str]:
         """Numeric then categorical model inputs, in training order."""
         return [*self.numeric_features, *CATEGORICAL_FEATURES]
 
+    def required_columns(self) -> list[str]:
+        """Columns a pitch must have to be graded (the hand variants too when hand-neutral)."""
+        required = [c for c in self.feature_columns() if c not in self.optional_features]
+        if self.hand_neutral:
+            required += [column for pair in HAND_SPECIFIC_FEATURES.values() for column in pair]
+        return required
 
+
+POOLED_FASTBALL_DIFFERENCES: Final[tuple[str, ...]] = (
+    "velo_diff_fb",
+    "pfx_x_diff_fb",
+    "pfx_z_diff_fb",
+)
+STUFF_FEATURES: Final[tuple[str, ...]] = (
+    *(feature for feature in BASE_STUFF_FEATURES if feature not in POOLED_FASTBALL_DIFFERENCES),
+    *HAND_SPECIFIC_FEATURES,
+    SAME_HAND_FEATURE,
+    *SEAM_FEATURES,
+)
+"""The physical inputs with the fastball reference taken per batter hand, the batter's side
+and the seam-shifted-wake pair.
+
+Adopted 2026-09-27 over the base set on the 2022-2025 holdout (graders trained on
+2016-2021): outcome log loss 1.50733 -> 1.50318, year-over-year Stuff+ 0.858 -> 0.858,
+correlation with next season's xwOBA allowed -0.394 -> -0.400, split-half 0.975 -> 0.972.
+Seam inputs alone: 1.50565; hand alone: 1.50465."""
 STUFF_GRADER: Final[PitchGrader] = PitchGrader(
-    grade_column="stuff_plus", numeric_features=STUFF_FEATURES, count_aware=False
+    grade_column="stuff_plus",
+    numeric_features=STUFF_FEATURES,
+    count_aware=False,
+    optional_features=("axis_dev",),
+    hand_neutral=True,
 )
 LOCATION_GRADER: Final[PitchGrader] = PitchGrader(
     grade_column="location_plus", numeric_features=LOCATION_FEATURES, count_aware=True
@@ -266,23 +369,82 @@ def outcome_class_case_sql(description_column: str = "description") -> SqlText:
     return f"CASE {whens} END"
 
 
+def spin_efficiency_sql(alias: str) -> SqlText:
+    """Transverse / total spin from the mid-flight Magnus acceleration (NULL without spin).
+
+    ``alias`` must expose the mid-flight velocity ``_vx/_vy/_vz``, the gravity-free
+    acceleration ``_gx/_gy/_gz`` and the release ``_spin`` (rpm). The Magnus part is the
+    acceleration perpendicular to the velocity; ``C_L = a_M / (K v²)``, inverted through
+    ``C_L = S / (0.4 + 2.32 S)`` for the spin factor ``S = r·ω / v``.
+    """
+    speed = f"sqrt({alias}._vx*{alias}._vx + {alias}._vy*{alias}._vy + {alias}._vz*{alias}._vz)"
+    along = (
+        f"(({alias}._gx*{alias}._vx + {alias}._gy*{alias}._vy + {alias}._gz*{alias}._vz) / {speed})"
+    )
+    magnus = (
+        f"sqrt(GREATEST({alias}._gx*{alias}._gx + {alias}._gy*{alias}._gy + {alias}._gz*{alias}._gz"
+        f" - {along}*{along}, 0))"
+    )
+    lift = f"({magnus} / ({LIFT_CONSTANT_PER_FT} * {speed}*{speed}))"
+    spin_factor = f"(0.4*{lift} / NULLIF(1 - 2.32*{lift}, 0))"
+    transverse_rpm = f"({spin_factor} * {speed} / {BALL_RADIUS_FT} * 60 / (2*pi()))"
+    return (
+        f"CASE WHEN {alias}._spin > 0 THEN "
+        f"LEAST(GREATEST({transverse_rpm} / {alias}._spin, 0), {MAX_SPIN_EFFICIENCY}) END"
+    )
+
+
 def pitch_features_sql() -> SqlText:
     """One handedness-neutral feature row per gradable pitch.
 
     The fastball reference (``fb_*``) is the pitcher's mean four-seam/sinker/cutter
     velocity and movement that season; ``*_diff_fb`` is each pitch's deviation from
     it. A pitcher without a fastball that season references himself (difference 0).
+    The hand-specific reference uses only the fastballs thrown to batters of one side
+    (falling back to the pooled reference): ``*_diff_fb_same``/``*_diff_fb_opp`` are the
+    differences a pitch has against same- and opposite-handed batters, and
+    ``*_diff_fb_hand`` the one for the batter it actually met.
 
-    Two layers, because the approach-angle residual is a window over values the inner
-    layer computes: the inner layer emits raw VAA/HAA at the front of the plate, the
-    outer layer subtracts the (pitch type, location bin) mean. The reference frames
-    differ on purpose: HAA is an arm-side property (mirrored by ``p_throws``) while
-    ``plate_x_adj`` is stance-mirrored, so the HAA residual partitions on the
+    Arsenal context (per pitcher-season, both batter sides): ``arsenal_types`` counts the
+    types thrown at least ``ARSENAL_MIN_SHARE`` of the time and ``ARSENAL_MIN_PITCHES``
+    times; ``arsenal_velo_spread``/``arsenal_move_spread`` are the usage-weighted standard
+    deviations of those types' average velocity and movement (inches); ``nearest_move_gap``
+    is the movement distance from the pitch's type to the closest other arsenal type and
+    ``nearest_velo_gap`` the velocity difference to it (NULL for a one-pitch arsenal).
+
+    Seam-shifted wake: ``axis_dev`` is the measured spin axis minus the axis the movement
+    implies (both mirrored for left-handers; 180° = pure backspin), wrapped to ±180° and
+    NULL before ``OBSERVED_SPIN_AXIS_FIRST_SEASON``. ``spin_eff`` is transverse over total
+    spin, the transverse spin recovered from the Magnus acceleration at mid-flight via
+    Nathan's lift model ``C_L = S / (0.4 + 2.32·S)``.
+
+    The approach-angle residual is computed over values the inner layers produce: the
+    inner layer emits raw VAA/HAA at the front of the plate, the outer layer subtracts
+    the (pitch type, location bin) mean. The bin means come from the training seasons
+    only (``GRADER_LAST_TRAINING_SEASON``), so a new season never shifts them; a
+    (pitch type, bin) never seen in training leaves the residual NULL. The reference
+    frames differ on purpose: HAA is an arm-side property (mirrored by ``p_throws``)
+    while ``plate_x_adj`` is stance-mirrored, so the HAA residual bins on the
     pitcher-frame ``_plate_x_pit`` to avoid leaving a handedness artefact.
+
+    Rows come back in pitch order (game, at-bat, pitch), so the training sample drawn
+    from them is reproducible.
     """
     flight_time = flight_time_sql("p", PLATE_FRONT_FT)
     bins = RESIDUAL_BINS_PER_FT
     fastballs = sql_in_list(FASTBALL_TYPES)
+    arm_side = "(CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END)"
+    hand_differences = ",\n            ".join(
+        f"p.release_speed - COALESCE({ref}.fb_velo, fb.fb_velo, p.release_speed) AS velo_diff_fb_{side},\n"
+        f"            (p.pfx_x - COALESCE({ref}.fb_pfx_x, fb.fb_pfx_x, p.pfx_x)) * {arm_side}"
+        f" AS pfx_x_diff_fb_{side},\n"
+        f"            p.pfx_z - COALESCE({ref}.fb_pfx_z, fb.fb_pfx_z, p.pfx_z) AS pfx_z_diff_fb_{side}"
+        for ref, side in (("fs", "same"), ("fo", "opp"))
+    )
+    actual_hand = ",\n               ".join(
+        f"CASE WHEN b.{SAME_HAND_FEATURE} = 1 THEN b.{same} ELSE b.{opposite} END AS {feature}"
+        for feature, (same, opposite) in HAND_SPECIFIC_FEATURES.items()
+    )
     return f"""
         WITH fb AS (
             SELECT pitcher, game_year AS season,
@@ -292,9 +454,53 @@ def pitch_features_sql() -> SqlText:
             FROM silver.pitches
             GROUP BY pitcher, game_year
         ),
+        fb_hand AS (   -- the same reference, per batter side
+            SELECT pitcher, game_year AS season, stand,
+                   avg(release_speed) FILTER (WHERE pitch_type IN {fastballs}) AS fb_velo,
+                   avg(pfx_x)         FILTER (WHERE pitch_type IN {fastballs}) AS fb_pfx_x,
+                   avg(pfx_z)         FILTER (WHERE pitch_type IN {fastballs}) AS fb_pfx_z
+            FROM silver.pitches
+            GROUP BY pitcher, game_year, stand
+        ),
+        arsenal_types AS (   -- each pitch type's usage and average shape per pitcher-season
+            SELECT pitcher, game_year AS season, pitch_type, count(*) AS n,
+                   avg(release_speed) AS velo,
+                   avg(pfx_x * (CASE WHEN p_throws = 'L' THEN -1.0 ELSE 1.0 END)) AS mx,
+                   avg(pfx_z) AS mz
+            FROM silver.pitches
+            WHERE pitch_type IS NOT NULL AND release_speed IS NOT NULL
+              AND pfx_x IS NOT NULL AND pfx_z IS NOT NULL
+            GROUP BY pitcher, game_year, pitch_type
+        ),
+        arsenal AS (   -- the types that count as part of the arsenal
+            SELECT * FROM (
+                SELECT *, n / sum(n) OVER (PARTITION BY pitcher, season) AS share
+                FROM arsenal_types
+            ) WHERE share >= {ARSENAL_MIN_SHARE} AND n >= {ARSENAL_MIN_PITCHES}
+        ),
+        arsenal_spread AS (   -- usage-weighted spread of the arsenal's velocities and shapes
+            SELECT pitcher, season, count(*) AS arsenal_types,
+                   sqrt(GREATEST(sum(share*velo*velo)/sum(share)
+                                 - pow(sum(share*velo)/sum(share), 2), 0)) AS arsenal_velo_spread,
+                   12*sqrt(GREATEST(sum(share*mx*mx)/sum(share) - pow(sum(share*mx)/sum(share), 2)
+                                    + sum(share*mz*mz)/sum(share) - pow(sum(share*mz)/sum(share), 2),
+                                    0)) AS arsenal_move_spread
+            FROM arsenal GROUP BY pitcher, season
+        ),
+        nearest AS (   -- per pitch type: the closest other arsenal type by movement (inches)
+            SELECT a.pitcher, a.season, a.pitch_type,
+                   12*min(sqrt((a.mx-b.mx)*(a.mx-b.mx) + (a.mz-b.mz)*(a.mz-b.mz))) AS nearest_move_gap,
+                   first(a.velo - b.velo ORDER BY (a.mx-b.mx)*(a.mx-b.mx) + (a.mz-b.mz)*(a.mz-b.mz),
+                         b.pitch_type) AS nearest_velo_gap
+            FROM arsenal_types a
+            JOIN arsenal b ON b.pitcher = a.pitcher AND b.season = a.season
+                          AND b.pitch_type <> a.pitch_type
+            GROUP BY a.pitcher, a.season, a.pitch_type
+        ),
         base AS (
         SELECT
-            p.game_pk, p.pitcher, p.game_year AS season, {TARGET_COLUMN} AS target,
+            p.game_pk, p.at_bat_number, p.pitch_number,
+            p.pitcher, p.game_year AS season, {TARGET_COLUMN} AS target,
             {outcome_class_case_sql("p.description")} AS outcome_class,
             -- NULL off contact so the stage-two model trains on balls in play only
             CASE WHEN p.description = 'hit_into_play'
@@ -326,6 +532,23 @@ def pitch_features_sql() -> SqlText:
                               * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END)))) AS arm_slot,
             sqrt(p.pfx_x*p.pfx_x + p.pfx_z*p.pfx_z) AS mov_total,
             p.release_spin_rate / NULLIF(p.release_speed, 0) AS bauer,
+            -- batter side and the fastball reference for each side
+            CAST(p.stand = p.p_throws AS INTEGER) AS {SAME_HAND_FEATURE},
+            {hand_differences},
+            -- seam-shifted wake: measured axis minus the movement-implied axis
+            CASE WHEN p.game_year >= {OBSERVED_SPIN_AXIS_FIRST_SEASON} THEN
+                ((CASE WHEN p.p_throws = 'L' THEN 360 - p.spin_axis ELSE p.spin_axis END)
+                 - (180 + degrees(atan2(-p.pfx_x * {arm_side}, p.pfx_z)) + 360) % 360
+                 + 540) % 360 - 180
+            END AS axis_dev,
+            -- Magnus acceleration at mid-flight (gravity removed, drag = the along-velocity part)
+            p.vx0 + p.ax*{flight_time}/2 AS _vx, p.vy0 + p.ay*{flight_time}/2 AS _vy,
+            p.vz0 + p.az*{flight_time}/2 AS _vz,
+            p.ax AS _gx, p.ay AS _gy, p.az + 32.174 AS _gz,
+            p.release_spin_rate AS _spin,
+            -- the pitch's place in the pitcher's season arsenal
+            asp.arsenal_types, asp.arsenal_velo_spread, asp.arsenal_move_spread,
+            nr.nearest_move_gap, nr.nearest_velo_gap,
             p.plate_x * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END) AS _plate_x_pit,
             -- Location+ inputs (location and count only)
             p.plate_x * (CASE WHEN p.stand = 'L' THEN -1.0 ELSE 1.0 END) AS plate_x_adj,
@@ -334,25 +557,57 @@ def pitch_features_sql() -> SqlText:
             p.balls AS balls, p.strikes AS strikes
         FROM silver.pitches p
         LEFT JOIN fb ON p.pitcher = fb.pitcher AND p.game_year = fb.season
+        LEFT JOIN fb_hand fs
+               ON fs.pitcher = p.pitcher AND fs.season = p.game_year AND fs.stand = p.p_throws
+        LEFT JOIN fb_hand fo
+               ON fo.pitcher = p.pitcher AND fo.season = p.game_year AND fo.stand <> p.p_throws
+        LEFT JOIN arsenal_spread asp ON asp.pitcher = p.pitcher AND asp.season = p.game_year
+        LEFT JOIN nearest nr
+               ON nr.pitcher = p.pitcher AND nr.season = p.game_year AND nr.pitch_type = p.pitch_type
         WHERE {TARGET_COLUMN} IS NOT NULL
           AND p.description NOT IN {sql_in_list(EXCLUDED_DESCRIPTIONS)}
+        ),
+        binned AS (
+            -- the clamps pool sparse tails into the edge bin rather than letting them
+            -- self-cancel
+            SELECT *,
+                   round(LEAST(GREATEST(plate_z, 0.0), 5.0) * {bins}) AS _vaa_bin,
+                   round(LEAST(GREATEST(_plate_x_pit, -2.5), 2.5) * {bins}) AS _haa_bin
+            FROM base
+            WHERE outcome_class IS NOT NULL
+        ),
+        vaa_ref AS (
+            SELECT pitch_type, _vaa_bin, avg(vaa_raw) AS vaa_mean FROM binned
+            WHERE season <= {GRADER_LAST_TRAINING_SEASON} GROUP BY ALL
+        ),
+        haa_ref AS (
+            SELECT pitch_type, _haa_bin, avg(haa_raw) AS haa_mean FROM binned
+            WHERE season <= {GRADER_LAST_TRAINING_SEASON} GROUP BY ALL
         )
-        SELECT * EXCLUDE (vaa_raw, haa_raw, _plate_x_pit),
-               -- the clamps pool sparse tails into the edge bin rather than letting
-               -- them self-cancel
-               vaa_raw - avg(vaa_raw) OVER (PARTITION BY pitch_type,
-                   round(LEAST(GREATEST(plate_z, 0.0), 5.0) * {bins})) AS vaa_adj,
-               haa_raw - avg(haa_raw) OVER (PARTITION BY pitch_type,
-                   round(LEAST(GREATEST(_plate_x_pit, -2.5), 2.5) * {bins})) AS haa_adj
-        FROM base
-        WHERE outcome_class IS NOT NULL
+        SELECT b.* EXCLUDE (vaa_raw, haa_raw, _plate_x_pit, _vaa_bin, _haa_bin,
+                            _vx, _vy, _vz, _gx, _gy, _gz, _spin),
+               b.vaa_raw - v.vaa_mean AS vaa_adj,
+               b.haa_raw - h.haa_mean AS haa_adj,
+               {actual_hand},
+               {spin_efficiency_sql("b")} AS spin_eff
+        FROM binned b
+        LEFT JOIN vaa_ref v
+               ON v.pitch_type = b.pitch_type AND v._vaa_bin IS NOT DISTINCT FROM b._vaa_bin
+        LEFT JOIN haa_ref h
+               ON h.pitch_type = b.pitch_type AND h._haa_bin IS NOT DISTINCT FROM b._haa_bin
+        ORDER BY b.game_pk, b.at_bat_number, b.pitch_number
     """
 
 
 def load_pitch_features(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """Load the per-pitch feature frame, downcast to hold ~5.7M rows lean."""
+    """Load the per-pitch feature frame, downcast to hold ~5.7M rows lean.
+
+    ``pitch_type`` keeps only the categories seen in the training seasons.
+    """
     pitches = connection.execute(pitch_features_sql()).df()
-    pitches["pitch_type"] = pitches["pitch_type"].astype("category")
+    pitches["pitch_type"] = frozen_categories(
+        pitches["pitch_type"], pitches["season"] <= GRADER_LAST_TRAINING_SEASON
+    )
     pitches["outcome_class"] = pitches["outcome_class"].astype("category")
     float_columns = pitches.select_dtypes("float64").columns
     pitches[float_columns] = pitches[float_columns].astype("float32")
@@ -392,10 +647,15 @@ class RunValueTables(BaseModel):
     too small (~2.6k rows) to fit its own without overfitting."""
 
 
+def _training_season_filter() -> SqlText:
+    return f"game_year <= {GRADER_LAST_TRAINING_SEASON}"
+
+
 def _gradable_pitch_filter() -> SqlText:
     return (
         f"{TARGET_COLUMN} IS NOT NULL AND description IS NOT NULL "
-        f"AND description NOT IN {sql_in_list(EXCLUDED_DESCRIPTIONS)}"
+        f"AND description NOT IN {sql_in_list(EXCLUDED_DESCRIPTIONS)} "
+        f"AND {_training_season_filter()}"
     )
 
 
@@ -422,7 +682,7 @@ def _run_value_by_count_and_outcome(connection: duckdb.DuckDBPyConnection) -> pd
 
 
 def run_value_tables(connection: duckdb.DuckDBPyConnection) -> RunValueTables:
-    """Derive :class:`RunValueTables` from ``silver.pitches``.
+    """Derive :class:`RunValueTables` from the training seasons of ``silver.pitches``.
 
     The xwOBA → runs line comes from one pass: the global slope, then each count's
     intercept re-centred on that slope so its line still passes through the count's
@@ -430,7 +690,7 @@ def run_value_tables(connection: duckdb.DuckDBPyConnection) -> RunValueTables:
     """
     contact_filter = (
         f"description = 'hit_into_play' AND {TARGET_COLUMN} IS NOT NULL "
-        "AND estimated_woba_using_speedangle IS NOT NULL"
+        f"AND estimated_woba_using_speedangle IS NOT NULL AND {_training_season_filter()}"
     )
     slope = fetch_optional_float(
         connection,
@@ -462,10 +722,17 @@ def run_value_tables(connection: duckdb.DuckDBPyConnection) -> RunValueTables:
 # ---------------------------------------------------------------------------
 # Step 1c — two-stage grading
 # ---------------------------------------------------------------------------
-def _training_index(gradable_features: pd.DataFrame) -> pd.Index[int]:
-    if len(gradable_features) <= TRAINING_SAMPLE_ROWS:
-        return gradable_features.index
-    return gradable_features.sample(TRAINING_SAMPLE_ROWS, random_state=SAMPLE_RANDOM_STATE).index
+def _training_index(
+    training_features: pd.DataFrame, cap: int = TRAINING_SAMPLE_ROWS
+) -> pd.Index[int]:
+    """The rows the graders fit on: all of ``training_features``, or a fixed-seed sample.
+
+    The sample is drawn by position, so the same training rows in the same order always
+    give the same sample, whatever later seasons the full frame holds.
+    """
+    if len(training_features) <= cap:
+        return training_features.index
+    return training_features.sample(cap, random_state=SAMPLE_RANDOM_STATE).index
 
 
 def fit_outcome_model(
@@ -563,29 +830,111 @@ def expected_run_values(
     return expected
 
 
+def pitch_groups(pitch_types: pd.Series[str]) -> pd.Series[str]:
+    """Each pitch's group from :data:`PITCH_GROUPS`, ``offspeed`` for every other type."""
+    group_of = {pitch_type: group for group, types in PITCH_GROUPS.items() for pitch_type in types}
+    groups: pd.Series[str] = pitch_types.astype(str).map(group_of).fillna(OFFSPEED_GROUP)
+    return groups
+
+
+def same_hand_share(training_rows: pd.DataFrame) -> float:
+    """Share of the training pitches thrown to same-handed batters: the fixed grading mix."""
+    return float(training_rows[SAME_HAND_FEATURE].mean())
+
+
+def as_batter_side(rows: pd.DataFrame, same_side: bool, feature_columns: list[str]) -> pd.DataFrame:
+    """``rows``' model inputs as if every pitch were thrown to a same- (or opposite-) handed batter.
+
+    The side flag is set and each hand-specific fastball difference is taken against the
+    pitcher's fastball to that side.
+    """
+    side_rows = rows[feature_columns].copy()
+    side_rows[SAME_HAND_FEATURE] = int(same_side)
+    for feature, (same_column, opposite_column) in HAND_SPECIFIC_FEATURES.items():
+        side_rows[feature] = rows[same_column if same_side else opposite_column].to_numpy()
+    return side_rows
+
+
 def grade_pitches(
     pitches: pd.DataFrame, grader: PitchGrader, tables: RunValueTables
 ) -> NDArray[np.float64]:
     """Two-stage grade per pitch: ``-xRV`` (higher = better for the pitcher).
 
-    Rows missing any of the grader's features are graded ``NaN`` so they drop out of a
-    start's mean instead of distorting it. Training uses a capped random sample; every
-    complete row is graded.
+    Rows missing any of the grader's required features are graded ``NaN`` so they drop
+    out of a start's mean instead of distorting it (optional features may be missing). A
+    hand-neutral grader scores each pitch as the training seasons' mix of same- and
+    opposite-handed batters, so a pitch's grade does not depend on who was at the plate.
+    Training uses a capped random sample of the training seasons; every complete row is
+    graded. A grader with ``group_models`` fits one model pair per pitch group
+    (:data:`PITCH_GROUPS`), sharing the sample cap out by group size.
     """
-    feature_columns = grader.feature_columns()
-    complete = pitches[feature_columns].notna().all(axis=1)
-    gradable_features = pitches.loc[complete, feature_columns]
-    training_index = _training_index(gradable_features)
-    outcome_model = fit_outcome_model(gradable_features, pitches, training_index)
-    contact_model = fit_contact_model(gradable_features, pitches, training_index)
-    classes = [str(label) for label in outcome_model.classes_]
-    prices = row_run_values(pitches.loc[complete], classes, tables, grader.count_aware)
-    expected = expected_run_values(
-        gradable_features, outcome_model, contact_model, prices, tables.contact_slope
+    complete = pitches[grader.required_columns()].notna().all(axis=1)
+    gradable_rows = pitches.loc[complete]
+    in_training = (gradable_rows["season"] <= GRADER_LAST_TRAINING_SEASON).to_numpy()
+    same_share = same_hand_share(gradable_rows.loc[in_training]) if grader.hand_neutral else None
+    groups = (
+        pitch_groups(gradable_rows["pitch_type"]).to_numpy()
+        if grader.group_models
+        else np.full(len(gradable_rows), "all")
     )
+    training_rows = int(in_training.sum())
+    expected = np.zeros(len(gradable_rows), dtype="float64")
+    for group in sorted(set(groups)):
+        in_group = groups == group
+        # the sample cap is shared out by group size, so grouping never adds training rows
+        group_training_rows = int((in_group & in_training).sum())
+        cap = (
+            TRAINING_SAMPLE_ROWS
+            if training_rows <= TRAINING_SAMPLE_ROWS
+            else TRAINING_SAMPLE_ROWS * group_training_rows // training_rows
+        )
+        expected[in_group] = _expected_run_values_of(
+            gradable_rows.loc[in_group], grader, tables, same_share, cap
+        )
     grades = np.full(len(pitches), np.nan, dtype="float64")
     grades[complete.to_numpy()] = -expected
     return grades
+
+
+def _expected_run_values_of(
+    rows: pd.DataFrame,
+    grader: PitchGrader,
+    tables: RunValueTables,
+    same_share: float | None,
+    cap: int,
+) -> NDArray[np.float64]:
+    """Fit one outcome/contact model pair on ``rows``' training seasons and price every row.
+
+    With ``same_share`` (a hand-neutral grader) each row is priced as that mix of a
+    same-handed and an opposite-handed batter.
+    """
+    feature_columns = grader.feature_columns()
+    features = rows[feature_columns]
+    in_training = (rows["season"] <= GRADER_LAST_TRAINING_SEASON).to_numpy()
+    training_index = _training_index(features.loc[in_training], cap)
+    outcome_model = fit_outcome_model(features, rows, training_index)
+    contact_model = fit_contact_model(features, rows, training_index)
+    classes = [str(label) for label in outcome_model.classes_]
+    prices = row_run_values(rows, classes, tables, grader.count_aware)
+    if same_share is None:
+        return expected_run_values(
+            features, outcome_model, contact_model, prices, tables.contact_slope
+        )
+    expected: NDArray[np.float64] = sum(
+        (
+            weight
+            * expected_run_values(
+                as_batter_side(rows, same_side, feature_columns),
+                outcome_model,
+                contact_model,
+                prices,
+                tables.contact_slope,
+            )
+            for same_side, weight in ((True, same_share), (False, 1.0 - same_share))
+        ),
+        start=np.zeros(len(rows)),
+    )
+    return expected
 
 
 def to_season_plus_scale(

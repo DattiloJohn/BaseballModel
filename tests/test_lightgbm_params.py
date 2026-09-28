@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import unittest
 
+import pandas as pd
 from pydantic import ValidationError
 
-from src.lightgbm_params import LightGBMParams
+from src.lightgbm_params import LightGBMParams, frozen_categories
 
 
 def _params(**overrides: object) -> LightGBMParams:
@@ -53,16 +54,35 @@ class TestEstimators(unittest.TestCase):
         self.assertEqual(parameters["n_jobs"], 2)
         self.assertEqual(parameters["verbose"], -1)
         self.assertNotIn("num_class", parameters)
+        self.assertTrue(parameters["deterministic"])
+        self.assertTrue(parameters["force_row_wise"])
 
     def test_classifier_passes_num_class(self) -> None:
         classifier = _params(objective="multiclass", num_class=5).classifier(n_jobs=1)
         self.assertEqual(classifier.get_params()["num_class"], 5)
+
+    def test_binary_classifier_needs_no_num_class(self) -> None:
+        classifier = _params(objective="binary").classifier(n_jobs=1)
+        self.assertEqual(classifier.get_params()["objective"], "binary")
+        self.assertNotIn("num_class", classifier.get_params())
+        with self.assertRaises(ValueError):
+            _params(objective="binary").regressor(n_jobs=1)
 
     def test_estimator_kind_must_match_objective(self) -> None:
         with self.assertRaises(ValueError):
             _params(objective="multiclass", num_class=5).regressor(n_jobs=1)
         with self.assertRaises(ValueError):
             _params().classifier(n_jobs=1)
+
+
+class TestFrozenCategories(unittest.TestCase):
+    def test_only_training_categories_survive(self) -> None:
+        values = pd.Series(["SL", "FF", "XX", "FF"])
+        training_rows = pd.Series([True, True, False, False])
+        categories = frozen_categories(values, training_rows)
+        self.assertEqual(list(categories.cat.categories), ["FF", "SL"])
+        self.assertEqual(categories.isna().tolist(), [False, False, True, False])
+        self.assertEqual(categories.iloc[3], "FF")
 
 
 if __name__ == "__main__":

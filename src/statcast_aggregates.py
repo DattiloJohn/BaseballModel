@@ -30,7 +30,7 @@ import pandas as pd
 from src.config import get_logger, get_settings
 from src.functions import BARREL_CODE, HARD_HIT_MPH, SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS
 from src.sql_helpers import SqlText, sql_in_list, table_exists
-from src.teams import STATCAST_ABBR_TO_FULLNAME
+from src.teams import ATHLETICS_RENAME_SEASON, ATHLETICS_RENAMED, STATCAST_ABBR_TO_FULLNAME
 from src.warehouse_meta import TableBuild, read_build_state, record_build, source_fingerprint
 
 logger = get_logger(__name__)
@@ -339,9 +339,10 @@ def _team_game_split_expressions(suffix: str, hand: str) -> list[str]:
 def team_game_statcast_sql(pitches_relation: str) -> SqlText:
     """SQL for ``gold.team_game_statcast`` (one row per game and batting team).
 
-    The batted-ball population is tracked exit velocity excluding fouls, and both the
-    sweet-spot numerator and its denominator are restricted to it (mixing all pitches
-    into the numerator once produced sweet-spot rates above 1.0).
+    Teams are named as the MLB spine names them that season (the Athletics' Statcast code
+    ATH is "Athletics" from 2025). The batted-ball population is tracked exit velocity
+    excluding fouls, and both the sweet-spot numerator and its denominator are restricted
+    to it (mixing all pitches into the numerator once produced sweet-spot rates above 1.0).
     """
     team_values = ", ".join(
         f"('{abbreviation}', '{name}')" for abbreviation, name in STATCAST_ABBR_TO_FULLNAME.items()
@@ -357,6 +358,7 @@ def team_game_statcast_sql(pitches_relation: str) -> SqlText:
         for suffix, hand in PITCHER_HANDS
         for expression in _team_game_split_expressions(suffix, hand)
     )
+    renamed = f"AND year(b.game_date) >= {ATHLETICS_RENAME_SEASON} THEN '{ATHLETICS_RENAMED}'"
     return f"""
     WITH tmap(abbr, full_name) AS (VALUES {team_values}),
     base AS (
@@ -371,8 +373,10 @@ def team_game_statcast_sql(pitches_relation: str) -> SqlText:
         FROM {pitches_relation}
     )
     SELECT game_date, game_pk,
-           coalesce(t.full_name, b.team_abbr) AS team,
-           coalesce(o.full_name, b.opp_abbr)  AS opponent,
+           CASE WHEN b.team_abbr = 'ATH' {renamed}
+                ELSE coalesce(t.full_name, b.team_abbr) END AS team,
+           CASE WHEN b.opp_abbr = 'ATH' {renamed}
+                ELSE coalesce(o.full_name, b.opp_abbr) END  AS opponent,
            CAST(bat_is_home AS INTEGER)       AS is_home,
            COUNT(pitch_number)                                        AS pitch_count,
            COUNT(*) FILTER (WHERE description IN {swings})            AS swing_count,

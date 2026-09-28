@@ -4,7 +4,8 @@
 per-bin counts and silently omits empty bins. Predicted win probabilities pile up near
 0.5, so an eye-catching gap at 0.8 often rests on a handful of games; these tables keep
 the counts and a binomial standard error so real miscalibration can be told apart from
-small-sample noise.
+small-sample noise. :func:`calibration_slope_intercept` summarises calibration in two
+numbers (1 and 0 when calibrated).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike, NDArray
 from pydantic import BaseModel, ConfigDict
+from sklearn.linear_model import LogisticRegression
 
 from src.run_models import Features, ProbabilityModel, home_win_probability
 
@@ -212,3 +214,88 @@ def calibration_summary(
         )
     frame = pd.DataFrame([summary.model_dump() for summary in summaries])
     return frame.sort_values("brier").reset_index(drop=True)
+
+
+class CalibrationLine(BaseModel):
+    """Logistic recalibration ``logit(P(y=1)) = intercept + slope * logit(p)``."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    slope: float
+    """< 1: predictions too extreme (overconfident); > 1: too timid."""
+    intercept: float
+    """> 0: home wins under-predicted overall; < 0: over-predicted."""
+
+
+def calibration_slope_intercept(labels: ArrayLike, probabilities: ArrayLike) -> CalibrationLine:
+    """Fit the calibration line by unpenalised logistic regression on the predicted log-odds.
+
+    Probabilities are clipped to ``[1e-6, 1 - 1e-6]`` so certain predictions stay finite.
+    """
+    clipped = np.clip(np.asarray(probabilities, dtype=float), 1e-6, 1 - 1e-6)
+    log_odds = np.log(clipped / (1 - clipped)).reshape(-1, 1)
+    fitted = LogisticRegression(penalty=None).fit(log_odds, np.asarray(labels))
+    return CalibrationLine(slope=float(fitted.coef_[0][0]), intercept=float(fitted.intercept_[0]))
+
+
+class PairedBrierComparison(BaseModel):
+    """Candidate-minus-baseline Brier on identical games (negative = candidate better)."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    games: int
+    mean_difference: float
+    ci_low: float
+    ci_high: float
+    """Bootstrap interval of the mean difference, resampling whole game dates."""
+    season_differences: dict[int, float]
+    seasons_improved: int
+
+    def meets_adoption_rule(
+        self, min_seasons_share: float = 6 / 7, min_gain: float = 0.0003
+    ) -> bool:
+        """Whether the pre-registered adoption rule holds.
+
+        The interval excludes 0, or nearly every season improves and the mean gain is at
+        least ``min_gain``.
+        """
+        seasons = len(self.season_differences)
+        consistent = self.seasons_improved >= min_seasons_share * seasons
+        return self.ci_high < 0 or (consistent and self.mean_difference <= -min_gain)
+
+
+def paired_brier_difference(
+    labels: ArrayLike,
+    baseline: ArrayLike,
+    candidate: ArrayLike,
+    dates: ArrayLike,
+    seasons: ArrayLike,
+    n_resamples: int = 2000,
+    seed: int = 0,
+    confidence: float = 0.95,
+) -> PairedBrierComparison:
+    """Compare two sets of probabilities on the same games.
+
+    Games on one date share conditions (and doubleheaders share teams), so the bootstrap
+    resamples dates, not games.
+    """
+    outcome = np.asarray(labels, dtype=float)
+    difference = (np.asarray(candidate, dtype=float) - outcome) ** 2 - (
+        np.asarray(baseline, dtype=float) - outcome
+    ) ** 2
+    date_codes, _ = pd.factorize(pd.Series(np.asarray(dates)))
+    date_sums = np.bincount(date_codes, weights=difference)
+    date_counts = np.bincount(date_codes).astype(float)
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, len(date_sums), size=(n_resamples, len(date_sums)))
+    resampled = date_sums[draws].sum(axis=1) / date_counts[draws].sum(axis=1)
+    tail = (1 - confidence) / 2
+    by_season = pd.Series(difference).groupby(np.asarray(seasons)).mean()
+    return PairedBrierComparison(
+        games=len(difference),
+        mean_difference=float(difference.mean()),
+        ci_low=float(np.quantile(resampled, tail)),
+        ci_high=float(np.quantile(resampled, 1 - tail)),
+        season_differences={int(season): float(value) for season, value in by_season.items()},
+        seasons_improved=int((by_season < 0).sum()),
+    )

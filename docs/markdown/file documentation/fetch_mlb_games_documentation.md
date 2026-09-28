@@ -216,6 +216,7 @@ A pitcher's or a team's pitching line (only the fields the pipeline stores).
 - `home_runs: int | None = None`
 - `number_of_pitches: int | None = None`
 - `strikes: int | None = None`
+- `games_started: int | None = None` — 1 for the pitcher credited with the game start (only on player lines).
 
 ### `BattingLine`
 
@@ -254,26 +255,6 @@ A player's identity.
 
 - `full_name: str | None = None`
 
-### `PlayerPosition`
-
-A player's listed position (``"1"`` = pitcher).
-
-*Bases:* `StatsApiModel`
-
-**Fields:**
-
-- `code: str | None = None`
-
-### `PlayerGameStatus`
-
-A player's in-game status flags.
-
-*Bases:* `StatsApiModel`
-
-**Fields:**
-
-- `is_starter: bool | None = None`
-
 ### `BoxscorePlayer`
 
 A player entry in a team's boxscore.
@@ -283,9 +264,7 @@ A player entry in a team's boxscore.
 **Fields:**
 
 - `person: PlayerPerson = PlayerPerson()`
-- `position: PlayerPosition = PlayerPosition()`
 - `stats: PlayerStats = PlayerStats()`
-- `game_status: PlayerGameStatus = PlayerGameStatus()`
 
 ### `TeamStats`
 
@@ -401,6 +380,9 @@ def schedule_frame(schedule: ScheduleResponse, season: int) -> pd.DataFrame
 
 One row per Final regular-season game.
 
+A game suspended and resumed on a later day is listed under both dates; it is kept
+once, under the date it started (the dates arrive in order).
+
 ### `fetch_schedule`
 
 ```python
@@ -419,11 +401,12 @@ Raises:
 def identify_starter(team: BoxscoreTeam) -> StartingPitcher
 ```
 
-A side's starting pitcher, by the first strategy that finds one.
+A side's starting pitcher: the one credited with the game start.
 
-1. a player flagged ``isStarter`` who has a pitching line;
-2. the pitcher with the most innings pitched;
-3. the first pitcher in the team's appearance list.
+The pitcher whose line has ``gamesStarted == 1`` (first in appearance order if more
+than one), else the first pitcher to appear. Never the longest outing: that swaps in
+the reliever whenever a starter is knocked out early, which ties the starter's
+identity to the game's outcome. The API does not send ``isStarter`` for pitchers.
 
 ### `boxscore_record`
 

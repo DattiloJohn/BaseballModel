@@ -7,7 +7,15 @@ Flatten the SBR moneyline feed and join it to the MLB games.
 The odds feed (``mlb-odds-scraper/my_data.json``) carries no game id, so games are
 matched to ``game_pk`` the way the Retrosheet crosswalk matches: both sides are reduced
 to franchise codes and the park-local date, joined on ``(local_date, home_code,
-away_code)``, and doubleheaders are disambiguated by the final score the feed carries.
+away_code)``, and a doubleheader's two games are told apart by start time (then score).
+
+A book's "closing" line is its latest price when the scraper ran, which for some games
+was after first pitch. Lines that moved further from the book's own opening price than
+any pre-game move does are flagged ``close_in_game`` and left out of the consensus.
+Price pairs that are not a real two-sided price (placeholders such as -10000/-10000, a
+side recorded as 0, implied probabilities summing outside 1.00-1.10) are flagged
+``open_invalid`` / ``close_invalid``; a book whose open or close is invalid stays out of
+the closing consensus, and so out of the backtest.
 
 Writes three warehouse tables:
 
@@ -66,6 +74,47 @@ MATCH_UNMATCHED: Final[MatchConfidence] = 'unmatched'
 ```
 
 No odds attached.
+
+### `MAX_PREGAME_LINE_MOVE`
+
+```python
+MAX_PREGAME_LINE_MOVE: Final[float] = 0.15
+```
+
+Largest open-to-close move in a book's no-vig home probability accepted as pre-game.
+
+Measured on the 2021-2024 feed: the direction of moves up to 0.15 matches the winner about
+half the time, as a pre-game move should; moves beyond 0.20 match it 79-91% of the time
+(prices like -5500/+1700), because the game was already under way.
+
+### `VALID_OVERROUND`
+
+```python
+VALID_OVERROUND: Final[tuple[float, float]] = (1.0, 1.1)
+```
+
+Range a book's two implied probabilities must sum to for the pair to be a real price.
+
+Real moneylines sum to about 1.02-1.07. Everything outside was a data fault: placeholders
+posted before a market opens (BetMGM opens of -10000/-10000, one FanDuel close of
+-100000/-100000, summing far above 1), Caesars 2021 opens with one side recorded as 0
+(summing below 1, which no single book can post) and three garbled pairs at 1.12-1.18.
+
+### `MIN_AMERICAN_ODDS`
+
+```python
+MIN_AMERICAN_ODDS: Final[int] = 100
+```
+
+American odds are at least 100 in absolute value; 0 marks a missing side.
+
+### `SBR_TEAM_NAME_ALIASES`
+
+```python
+SBR_TEAM_NAME_ALIASES: Final[dict[str, str]] = {'Athletics Athletics': 'Athletics'}
+```
+
+SBR spellings that differ from MLB's (the 2025 Athletics), mapped before code lookup.
 
 ### `PARK_TIME_ZONE`
 
@@ -215,6 +264,14 @@ Raises:
     FileNotFoundError: If the feed file does not exist.
     pydantic.ValidationError: If the feed has an unexpected shape.
 
+### `sbr_team_code`
+
+```python
+def sbr_team_code(name: str | None) -> str | None
+```
+
+Retrosheet franchise code for an SBR team name.
+
 ### `flatten_book_lines`
 
 ```python
@@ -223,6 +280,11 @@ def flatten_book_lines(feed: OddsFeed) -> pd.DataFrame
 
 One tidy row per (game, sportsbook) with implied probabilities and decimal payouts.
 
+An invalid price pair (see :data:`VALID_OVERROUND`) is flagged ``open_invalid`` /
+``close_invalid`` and gets no derived values; ``close_usable`` marks the closes the
+consensus (and so the backtest) may use: a valid close, a valid open to check it
+against, and no in-game move.
+
 ### `consensus_by_game`
 
 ```python
@@ -230,6 +292,12 @@ def consensus_by_game(book_lines: pd.DataFrame) -> pd.DataFrame
 ```
 
 Collapse the per-book rows to one median-consensus row per game.
+
+The closing columns use only the books whose close is ``close_usable``; ``n_books``
+counts those books. A game without one keeps its opening consensus and has no
+closing line, so the backtest skips it. ``open_home_prob_novig`` is the median of
+every valid opening price with the margin removed — posted before the game, so it can
+serve as a pre-game input (unlike any closing column).
 
 ### `load_mlb_games`
 
@@ -248,7 +316,11 @@ crosswalk share one definition of the park-local date.
 def join_to_mlb(mlb_games: pd.DataFrame, odds_by_game: pd.DataFrame) -> pd.DataFrame
 ```
 
-Left-join odds onto every MLB game, preferring the candidate whose score agrees.
+Left-join odds onto every MLB game, one feed game per MLB game.
+
+Candidates share the park-local date and both franchise codes. The nearest start
+time wins, then an agreeing final score: the feed's scores are sometimes a run off,
+while its start times separate a doubleheader's two games reliably.
 
 ### `write_odds_tables`
 

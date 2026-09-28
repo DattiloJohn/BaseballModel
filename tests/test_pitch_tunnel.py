@@ -20,6 +20,7 @@ from numpy.typing import NDArray
 
 from src import data_pipeline as dp
 from src import pitch_tunnel as pt
+from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.pitch_trajectory import REFERENCE_PLANE_FT
 from tests.support import create_table, query_int
 
@@ -282,6 +283,105 @@ class TestAddStarterTunneling(unittest.TestCase):
             self.assertEqual(len(features), 1)
         finally:
             empty_connection.close()
+
+
+# ---------------------------------------------------------------------------
+# 5. Frozen scale: later seasons never move an earlier start's scores
+# ---------------------------------------------------------------------------
+LATER_SEASON = GRADER_LAST_TRAINING_SEASON + 4
+
+
+def _start_pitches(game_pk: int, season: int, shape: int) -> list[dict[str, object]]:
+    """A four-seamer and a slider whose plate location varies with ``shape``."""
+    rows: list[dict[str, object]] = []
+    for pitch_type, release_x, plate_x, plate_z in (
+        ("FF", -1.8, 0.2, 2.8),
+        ("SL", -1.9, -0.3 - 0.15 * shape, 1.8 + 0.07 * shape),
+    ):
+        rows += [
+            {
+                "pitcher": 100 + game_pk, "game_pk": game_pk, "game_year": season,
+                "pitch_type": pitch_type,
+                "release_pos_x": release_x, "release_pos_y": 54.0, "release_pos_z": 6.0,
+                "vx0": 5.0 * (release_x + 2.0), "vy0": -135.0, "vz0": -5.0,
+                "ax": 3.0 * plate_x, "ay": 28.0, "az": -15.0 + 2.0 * plate_z,
+                "plate_x": plate_x, "plate_z": plate_z,
+            }
+            for _ in range(3)
+        ]  # fmt: skip
+    return rows
+
+
+def _scored_starts(starts: list[tuple[int, int, int]]) -> pd.DataFrame:
+    """``gold.pitch_tunnel_game`` rows for ``(game_pk, season, shape)`` home starts."""
+    connection = duckdb.connect()
+    connection.execute("CREATE SCHEMA silver")
+    pitches = [
+        row for game_pk, season, shape in starts for row in _start_pitches(game_pk, season, shape)
+    ]
+    create_table(connection, "silver.pitches", pd.DataFrame(pitches))
+    create_table(
+        connection,
+        "silver.games",
+        pd.DataFrame(
+            {
+                "game_pk": [game_pk for game_pk, _, _ in starts],
+                "local_date": [f"{season}-06-01" for _, season, _ in starts],
+                "season": [season for _, season, _ in starts],
+            }
+        ),
+    )
+    create_table(
+        connection,
+        "silver.game_boxscore",
+        pd.DataFrame(
+            {
+                "game_pk": [game_pk for game_pk, _, _ in starts],
+                "homeSP_ID": [100 + game_pk for game_pk, _, _ in starts],
+                "awaySP_ID": [None] * len(starts),
+            }
+        ),
+    )
+    game = connection.execute(pt.pitch_tunnel_game_sql()).df()
+    connection.close()
+    return game.set_index("game_pk").sort_index()
+
+
+REFERENCE_STARTS: list[tuple[int, int, int]] = [
+    (game_pk, GRADER_LAST_TRAINING_SEASON, shape)
+    for game_pk, shape in ((1, 0), (2, 3), (3, 1), (4, 5), (5, 2))
+]
+
+
+class TestFrozenTunnelScale(unittest.TestCase):
+    def setUp(self) -> None:
+        self.reference = _scored_starts(REFERENCE_STARTS)
+
+    def test_later_seasons_leave_earlier_starts_identical(self) -> None:
+        later = [(6, LATER_SEASON, 12), (7, LATER_SEASON, -4), (8, LATER_SEASON, 4)]
+        combined = _scored_starts(REFERENCE_STARTS + later)
+        pd.testing.assert_frame_equal(combined.loc[self.reference.index], self.reference)
+
+    def test_reference_percentiles_are_percent_ranks(self) -> None:
+        for raw_rank in ("overall_tunnel_score", "weighted_tunnel_score"):
+            ranks = self.reference[raw_rank].rank(method="min") - 1
+            expected = (100 * ranks / (len(ranks) - 1)).round(1)
+            percentile = raw_rank.replace("_score", "_pctl")
+            np.testing.assert_allclose(self.reference[percentile], expected)
+
+    def test_later_start_is_placed_against_the_reference(self) -> None:
+        best = int(self.reference["overall_tunnel_score"].idxmax())
+        worst = int(self.reference["overall_tunnel_score"].idxmin())
+        shapes = {game_pk: shape for game_pk, _, shape in REFERENCE_STARTS}
+        later = [(6, LATER_SEASON, shapes[best]), (7, LATER_SEASON, shapes[worst])]
+        combined = _scored_starts(REFERENCE_STARTS + later)
+        self.assertEqual(combined.loc[6, "overall_tunnel_pctl"], 100.0)
+        self.assertEqual(combined.loc[7, "overall_tunnel_pctl"], 0.0)
+        # a copy of a reference start gets that start's score: same raw value, same scale
+        self.assertEqual(
+            combined.loc[6, "overall_tunnel_score"],
+            self.reference.loc[best, "overall_tunnel_score"],
+        )
 
 
 if __name__ == "__main__":

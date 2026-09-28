@@ -17,7 +17,6 @@ import duckdb
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
-from sklearn.model_selection import train_test_split
 
 from src.feature_sets import GAME_ID_COLUMN, LABEL_COLUMN, SEASON_COLUMN
 from src.odds_join import MATCH_UNMATCHED
@@ -25,8 +24,7 @@ from src.run_models import (
     CALIBRATION_FRACTION,
     EstimatorBuilder,
     build_calibrated_ensemble,
-    fill_with_training_medians,
-    home_win_probability,
+    fold_probabilities,
 )
 
 ODDS_COLUMNS: Final[list[str]] = [
@@ -78,18 +76,14 @@ def out_of_sample_predictions(
     seasons = model_frame[SEASON_COLUMN].reset_index(drop=True)
     game_ids = model_frame[GAME_ID_COLUMN].reset_index(drop=True)
     earlier = seasons < test_season
-    x_fit, x_cal, y_fit, y_cal = train_test_split(
-        features[earlier], labels[earlier], test_size=CALIBRATION_FRACTION, shuffle=False
+    probabilities = fold_probabilities(
+        (features[earlier], labels[earlier]),
+        features[seasons == test_season],
+        estimator_builder,
+        CALIBRATION_FRACTION,
     )
-    x_fit, x_cal, x_test = fill_with_training_medians(
-        x_fit, x_cal, features[seasons == test_season]
-    )
-    model = estimator_builder(x_fit, y_fit, x_cal, y_cal)
     return pd.DataFrame(
-        {
-            "gamePk": game_ids[seasons == test_season].values,
-            "p_home": home_win_probability(model, x_test),
-        }
+        {"gamePk": game_ids[seasons == test_season].values, "p_home": probabilities}
     )
 
 

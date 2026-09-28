@@ -23,10 +23,15 @@ from typing import Final
 # Statcast abbreviation -> MLB full name
 # ---------------------------------------------------------------------------
 # Statcast uses ATH for the Athletics in every season, while the MLB spine names them
-# "Oakland Athletics" for 2016-2024, so ATH maps to "Oakland Athletics" to make the
-# team-name join succeed for the modelled era. The franchise became plain "Athletics"
-# (Sacramento) in 2025, so ingesting 2025+ MLB data needs an era-aware rule here.
-# Retrosheet likewise uses OAK through 2024 and ATH from 2025.
+# "Oakland Athletics" for 2016-2024 and plain "Athletics" (Sacramento) from
+# ATHLETICS_RENAME_SEASON. ATH maps to "Oakland Athletics" here; code that names a
+# Statcast team for a specific game applies the rename season on top (see
+# statcast_aggregates.team_game_statcast_sql). Retrosheet uses OAK through 2024 and ATH
+# from 2025; matching keys use RETRO_FRANCHISE_CODES.
+ATHLETICS_RENAME_SEASON: Final[int] = 2025
+"""First season the franchise is "Athletics" (MLB) and ATH (Retrosheet)."""
+ATHLETICS_RENAMED: Final[str] = "Athletics"
+
 STATCAST_ABBR_TO_FULLNAME: Final[dict[str, str]] = {
     "ARI": "Arizona Diamondbacks",
     "ATH": "Oakland Athletics",
@@ -129,6 +134,14 @@ def _build_fullname_to_retro() -> dict[str, str]:
 
 
 FULLNAME_TO_RETRO: Final[dict[str, str]] = _build_fullname_to_retro()
+
+RETRO_FRANCHISE_CODES: Final[dict[str, str]] = {"ATH": "OAK"}
+"""Retrosheet codes that are a renamed existing franchise, mapped to its matching key."""
+
+
+def retro_franchise_code(code: object) -> object:
+    """The franchise key for a Retrosheet team code (``ATH`` -> ``OAK``); others unchanged."""
+    return RETRO_FRANCHISE_CODES.get(code, code) if isinstance(code, str) else code
 
 
 def fullname_to_retro(name: object) -> str | None:

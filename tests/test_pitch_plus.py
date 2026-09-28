@@ -15,13 +15,16 @@ LightGBM. Covered independently:
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import duckdb
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from src import data_pipeline as dp
 from src import pitch_plus as pp
+from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
 from tests.support import create_table, query_int
 
 
@@ -125,11 +128,13 @@ class TestRollingPlus(unittest.TestCase):
 # ---------------------------------------------------------------------------
 _SHARED_PITCH_FIELDS: dict[str, object] = {
     "game_pk": 1,
+    "at_bat_number": 1,
     "game_year": 2021,
     "balls": 1,
     "strikes": 2,
     "delta_run_exp": -0.1,
     "release_spin_rate": 2200.0,
+    "spin_axis": 210.0,
     "release_extension": 6.0,
     "release_pos_z": 6.0,
     "sz_top": 3.4,
@@ -166,9 +171,13 @@ def _mixed_pitches() -> list[dict[str, object]]:
 
 
 def _pitch_features(rows: list[dict[str, object]]) -> pd.DataFrame:
+    """Feature rows for ``rows``, which are numbered as consecutive pitches of one at-bat."""
     connection = duckdb.connect(":memory:")
     connection.execute("CREATE SCHEMA silver")
-    create_table(connection, "silver.pitches", pd.DataFrame(rows))
+    pitches = pd.DataFrame(rows)
+    if "pitch_number" not in pitches:
+        pitches["pitch_number"] = range(1, len(pitches) + 1)
+    create_table(connection, "silver.pitches", pitches)
     features = connection.execute(pp.pitch_features_sql()).df()
     connection.close()
     return features
@@ -195,6 +204,61 @@ class TestPitchFeaturesSql(unittest.TestCase):
 
     def test_plate_height_is_normalised_to_the_zone(self) -> None:
         self.assertAlmostEqual(self.hard_four_seamer["plate_z_norm"], 0.5, places=4)
+
+
+class TestArsenalFeatures(unittest.TestCase):
+    """30 four-seamers and 20 changeups form the arsenal; a lone slider is too rare to count."""
+
+    def setUp(self) -> None:
+        template = _mixed_pitches()[0]
+        rows = (
+            [template | {"pitch_type": "FF", "release_speed": 95.0, "pfx_x": 0.5, "pfx_z": 1.3}]
+            * 30
+            + [template | {"pitch_type": "CH", "release_speed": 86.0, "pfx_x": 1.2, "pfx_z": 0.5}]
+            * 20
+            + [template | {"pitch_type": "SL", "release_speed": 85.0, "pfx_x": -0.2, "pfx_z": 0.1}]
+        )
+        features = _pitch_features(rows)
+        self.four_seamer = features[features["pitch_type"] == "FF"].iloc[0]
+        self.slider = features[features["pitch_type"] == "SL"].iloc[0]
+
+    def test_rare_types_do_not_join_the_arsenal(self) -> None:
+        self.assertEqual(self.four_seamer["arsenal_types"], 2)
+
+    def test_spreads_are_usage_weighted(self) -> None:
+        # velocity: 60% at 95, 40% at 86 -> sd = 9 * sqrt(0.6 * 0.4)
+        self.assertAlmostEqual(
+            float(self.four_seamer["arsenal_velo_spread"]), 9 * 0.24**0.5, places=4
+        )
+        movement = 12 * (0.24 * (0.7**2 + 0.8**2)) ** 0.5
+        self.assertAlmostEqual(float(self.four_seamer["arsenal_move_spread"]), movement, places=4)
+
+    def test_nearest_other_type(self) -> None:
+        self.assertAlmostEqual(
+            float(self.four_seamer["nearest_move_gap"]), 12 * (0.7**2 + 0.8**2) ** 0.5, places=4
+        )
+        self.assertAlmostEqual(float(self.four_seamer["nearest_velo_gap"]), 9.0, places=4)
+        # the rare slider is still placed against the arsenal: closest by movement (1.39 ft vs
+        # 1.46 ft to the changeup) is the four-seamer
+        self.assertAlmostEqual(float(self.slider["nearest_velo_gap"]), -10.0, places=4)
+
+
+class TestPitchGroups(unittest.TestCase):
+    def test_types_map_to_their_group_and_the_rest_to_offspeed(self) -> None:
+        groups = pp.pitch_groups(pd.Series(["FF", "SI", "ST", "KC", "CH", "FS", "KN", "UN"]))
+        self.assertEqual(
+            groups.tolist(),
+            [
+                "fastball",
+                "fastball",
+                "breaking",
+                "breaking",
+                "offspeed",
+                "offspeed",
+                "offspeed",
+                "offspeed",
+            ],
+        )
 
 
 class TestOutcomeClasses(unittest.TestCase):
@@ -452,6 +516,175 @@ class TestAddStarterStuffPlus(unittest.TestCase):
             empty_connection.close()
         self.assertNotIn("home_SP_stuff_plus_season", joined.columns)
         self.assertEqual(len(joined), 1)
+
+
+# ---------------------------------------------------------------------------
+# 6. Frozen graders: a later season never changes an earlier grade
+# ---------------------------------------------------------------------------
+LATER_SEASON = GRADER_LAST_TRAINING_SEASON + 4
+
+
+class TestFrozenResidualReference(unittest.TestCase):
+    def setUp(self) -> None:
+        self.flatter = _mixed_pitches()[0] | {"plate_z": 2.5, "vz0": -3.0}
+        self.steeper = _mixed_pitches()[0] | {"plate_z": 2.5, "vz0": -5.0}
+
+    def test_a_later_season_never_moves_the_training_residuals(self) -> None:
+        later = self.flatter | {"game_pk": 2, "game_year": LATER_SEASON, "vz0": -9.0}
+        training_only = _pitch_features([self.flatter, self.steeper])
+        with_later = _pitch_features([self.flatter, self.steeper, later])
+        np.testing.assert_array_equal(
+            with_later["vaa_adj"].to_numpy()[:2], training_only["vaa_adj"].to_numpy()
+        )
+        # the later pitch is measured against the training-season bin mean
+        self.assertLess(float(with_later["vaa_adj"].iloc[2]), float(training_only["vaa_adj"].min()))
+
+    def test_a_bin_never_seen_in_training_has_no_residual(self) -> None:
+        later_sweeper = self.flatter | {"game_pk": 2, "game_year": LATER_SEASON, "pitch_type": "ST"}
+        features = _pitch_features([self.flatter, self.steeper, later_sweeper])
+        self.assertTrue(pd.isna(features["vaa_adj"].iloc[2]))
+        self.assertTrue(pd.isna(features["haa_adj"].iloc[2]))
+
+
+def _run_value_pitches(season: int, run_value_shift: float) -> pd.DataFrame:
+    rows = [
+        ("swinging_strike", -0.05, None),
+        ("called_strike", -0.04, None),
+        ("ball", 0.03, None),
+        ("foul", -0.02, None),
+        ("hit_into_play", -0.10, 0.2),
+        ("hit_into_play", 0.40, 0.8),
+    ]
+    return pd.DataFrame(
+        {
+            "game_year": season,
+            "balls": 0,
+            "strikes": 0,
+            "description": [description for description, _, _ in rows],
+            "delta_run_exp": [value + run_value_shift for _, value, _ in rows],
+            "estimated_woba_using_speedangle": [xwoba for _, _, xwoba in rows],
+        }
+    )
+
+
+class TestFrozenRunValueTables(unittest.TestCase):
+    def _tables(self, pitches: pd.DataFrame) -> pp.RunValueTables:
+        connection = duckdb.connect(":memory:")
+        connection.execute("CREATE SCHEMA silver")
+        create_table(connection, "silver.pitches", pitches)
+        tables = pp.run_value_tables(connection)
+        connection.close()
+        return tables
+
+    def test_later_seasons_do_not_move_the_prices(self) -> None:
+        training = _run_value_pitches(GRADER_LAST_TRAINING_SEASON, 0.0)
+        later = _run_value_pitches(LATER_SEASON, 1.0)
+        alone = self._tables(training)
+        combined = self._tables(pd.concat([training, later], ignore_index=True))
+        self.assertEqual(combined.by_outcome, alone.by_outcome)
+        self.assertEqual(combined.contact_slope, alone.contact_slope)
+        self.assertEqual(combined.contact_intercept, alone.contact_intercept)
+        self.assertAlmostEqual(alone.by_outcome["ball"], 0.03)
+
+
+def _synthetic_pitches(season: int, rows: int, seed: int) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    pitches = pd.DataFrame({column: rng.normal(size=rows) for column in pp.STUFF_FEATURES})
+    pitches[pp.SAME_HAND_FEATURE] = rng.integers(0, 2, rows)
+    for feature, (same_column, opposite_column) in pp.HAND_SPECIFIC_FEATURES.items():
+        pitches[same_column] = rng.normal(size=rows)
+        pitches[opposite_column] = rng.normal(size=rows)
+        pitches[feature] = np.where(
+            pitches[pp.SAME_HAND_FEATURE] == 1, pitches[same_column], pitches[opposite_column]
+        )
+    pitches.loc[pitches.index % 7 == 0, "axis_dev"] = np.nan  # e.g. no measured spin axis
+    pitches["pitch_type"] = rng.choice(["FF", "SL", "CH"], rows)
+    pitches["season"] = season
+    pitches["outcome_class"] = rng.choice(pp.OUTCOME_CLASSES, rows)
+    pitches["xwoba_contact"] = np.where(
+        pitches["outcome_class"] == "in_play", rng.uniform(0, 1, rows), np.nan
+    )
+    return pitches
+
+
+def _as_loaded(pitches: pd.DataFrame) -> pd.DataFrame:
+    """The frame as :func:`pp.load_pitch_features` types it."""
+    pitches = pitches.reset_index(drop=True)
+    pitches["pitch_type"] = frozen_categories(
+        pitches["pitch_type"], pitches["season"] <= GRADER_LAST_TRAINING_SEASON
+    )
+    pitches["outcome_class"] = pitches["outcome_class"].astype("category")
+    return pitches
+
+
+def _count_free_tables() -> pp.RunValueTables:
+    return pp.RunValueTables(
+        by_outcome=dict(zip(pp.OUTCOME_CLASSES, (-0.1, -0.06, 0.05, -0.03, 0.0), strict=True)),
+        by_count_and_outcome=pd.DataFrame(),
+        contact_intercept_by_count=pd.DataFrame(),
+        contact_intercept=-0.18,
+        contact_slope=0.85,
+    )
+
+
+def _flip_batter_side(pitches: pd.DataFrame) -> pd.DataFrame:
+    """The same pitches, as if each had met a batter from the other side."""
+    flipped = pitches.copy()
+    flipped[pp.SAME_HAND_FEATURE] = 1 - flipped[pp.SAME_HAND_FEATURE]
+    for feature, (same_column, opposite_column) in pp.HAND_SPECIFIC_FEATURES.items():
+        flipped[feature] = np.where(
+            flipped[pp.SAME_HAND_FEATURE] == 1, flipped[same_column], flipped[opposite_column]
+        )
+    return flipped
+
+
+class TestHandNeutralGrades(unittest.TestCase):
+    def setUp(self) -> None:
+        self.training = _synthetic_pitches(GRADER_LAST_TRAINING_SEASON, 1500, seed=0)
+        self.later = _synthetic_pitches(LATER_SEASON, 300, seed=1)
+
+    def _grades(self, later: pd.DataFrame) -> NDArray[np.float64]:
+        with patch.object(pp, "TRAINING_SAMPLE_ROWS", 1000):
+            grades = pp.grade_pitches(
+                _as_loaded(pd.concat([self.training, later])), pp.STUFF_GRADER, _count_free_tables()
+            )
+        return grades[len(self.training) :]
+
+    def test_a_pitch_grades_the_same_whichever_batter_it_met(self) -> None:
+        np.testing.assert_allclose(
+            self._grades(_flip_batter_side(self.later)), self._grades(self.later)
+        )
+
+    def test_a_pitch_without_a_measured_spin_axis_is_still_graded(self) -> None:
+        grades = self._grades(self.later)
+        self.assertTrue(self.later["axis_dev"].isna().any())
+        self.assertFalse(np.isnan(grades).any())
+
+
+class TestFrozenGrades(unittest.TestCase):
+    def test_adding_a_later_season_leaves_earlier_grades_identical(self) -> None:
+        tables = _count_free_tables()
+        training = _synthetic_pitches(GRADER_LAST_TRAINING_SEASON, 1500, seed=0)
+        later = _synthetic_pitches(LATER_SEASON, 500, seed=1)
+        later.loc[:49, "pitch_type"] = "XX"  # a pitch type first seen after training
+        # later rows on both sides shift every training row's position in the frame
+        combined = pd.concat([later.iloc[:250], training, later.iloc[250:]])
+        with patch.object(pp, "TRAINING_SAMPLE_ROWS", 1000):
+            alone = pp.grade_pitches(_as_loaded(training), pp.STUFF_GRADER, tables)
+            together = pp.grade_pitches(_as_loaded(combined), pp.STUFF_GRADER, tables)
+        np.testing.assert_array_equal(together[250:1750], alone)
+        self.assertTrue(np.isnan(together[:50]).all())  # unseen type: ungraded
+        self.assertFalse(np.isnan(together[50:250]).any())
+
+    def test_per_group_models_are_frozen_too(self) -> None:
+        training = _synthetic_pitches(GRADER_LAST_TRAINING_SEASON, 1500, seed=0)
+        later = _synthetic_pitches(LATER_SEASON, 500, seed=1)
+        combined = pd.concat([later.iloc[:250], training, later.iloc[250:]])
+        grouped = pp.STUFF_GRADER.model_copy(update={"group_models": True})
+        with patch.object(pp, "TRAINING_SAMPLE_ROWS", 1000):
+            alone = pp.grade_pitches(_as_loaded(training), grouped, _count_free_tables())
+            together = pp.grade_pitches(_as_loaded(combined), grouped, _count_free_tables())
+        np.testing.assert_array_equal(together[250:1750], alone)
 
 
 if __name__ == "__main__":

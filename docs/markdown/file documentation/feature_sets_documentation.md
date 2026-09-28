@@ -12,8 +12,11 @@ Two sets are maintained:
     bullpen usage, starter Statcast, the starter-vs-lineup matchup, Pythagenpat, starter
     Stuff+/Location+ and tunneling, and the full lineup Swing Decision+ block.
 ``v2`` (``src/notebooks/BaseballModelV2.ipynb``)
-    ``v1`` without the starter-rest feature and the season/10-game Swing Decision+
-    columns, plus every numeric column of ``platinum.lineup_features``.
+    ``v1`` without the starter-rest feature, the season/10-game Swing Decision+ columns
+    and the starter tunneling scores, plus every numeric column of
+    ``platinum.lineup_features``. Tunneling was dropped on 2026-09-27 after the
+    pitch-level gate (``src.tunnel_gate``) found that tunnel geometry predicts no
+    outcome beyond the pitch itself and plain sequencing.
 
 Both are assembled from named groups so a group can be inspected or swapped on its own,
 and parameterised by the swept windows so ``tune_windows`` scores the same set.
@@ -115,6 +118,15 @@ LINEUP_SWING_DECISION_SHORT_COLUMNS: Final[tuple[str, ...]] = ('home_lineup_deci
 
 Lineup Swing Decision+ over the season and 10 games (``v1`` only).
 
+### `TEAM_STRENGTH_COLUMNS`
+
+```python
+TEAM_STRENGTH_COLUMNS: Final[tuple[str, ...]] = ('prior_rd_pg_diff', 'strength_rd_pg_diff', 'elo_pre_diff', 'sp_adj_diff', 'elo_prob_home')
+```
+
+Cross-season team strength (:mod:`src.team_strength`): Marcel prior, its in-season blend,
+Elo and the Elo starter adjustment. Opt-in via ``include_team_strength``.
+
 ### `LINEUP_SWING_DECISION_LONG_COLUMNS`
 
 ```python
@@ -201,7 +213,7 @@ Numeric ``platinum.lineup_features`` columns (drops the key and the hand strings
 ### `build_feature_set`
 
 ```python
-def build_feature_set(version: FeatureSetVersion, lineup_columns: Sequence[str] = (), bullpen_window: int = MODELED_BULLPEN_WINDOW, rest_windows: Sequence[int] = DEFAULT_FEATURE_WINDOWS.rest_windows) -> FeatureSet
+def build_feature_set(version: FeatureSetVersion, lineup_columns: Sequence[str] = (), bullpen_window: int = MODELED_BULLPEN_WINDOW, rest_windows: Sequence[int] = DEFAULT_FEATURE_WINDOWS.rest_windows, include_team_strength: bool = False) -> FeatureSet
 ```
 
 Assemble a feature set.
@@ -211,6 +223,7 @@ Args:
     lineup_columns: ``v2`` only — from :func:`lineup_feature_columns`.
     bullpen_window: Bullpen-usage window whose difference is used.
     rest_windows: Game-density windows whose differences are used.
+    include_team_strength: Append :data:`TEAM_STRENGTH_COLUMNS`.
 
 Raises:
     ValueError: If ``lineup_columns`` is given for ``v1``.
@@ -218,12 +231,12 @@ Raises:
 ### `prepare_model_frame`
 
 ```python
-def prepare_model_frame(game_features: pd.DataFrame, lineup_features: pd.DataFrame | None = None) -> pd.DataFrame
+def prepare_model_frame(game_features: pd.DataFrame, lineup_features: pd.DataFrame | None = None, exclude_months: Sequence[int] = EARLY_SEASON_MONTHS) -> pd.DataFrame
 ```
 
 The modeled games with the label attached.
 
-Drops March-May, whose rolling features rest on too few games, and adds
-:data:`LABEL_COLUMN`. With ``lineup_features`` the lineup block is joined by
-``game_pk`` (skipped when it is already present). Ties are kept, as the notebooks
+Drops ``exclude_months`` (default March-May, whose rolling features rest on too few
+games) and adds :data:`LABEL_COLUMN`. With ``lineup_features`` the lineup block is
+joined by ``game_pk`` (skipped when it is already present). Ties are kept, as the notebooks
 always have; ``platinum.training_set`` excludes them.

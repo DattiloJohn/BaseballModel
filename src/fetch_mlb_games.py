@@ -130,6 +130,8 @@ class PitchingLine(StatsApiModel):
     home_runs: int | None = None
     number_of_pitches: int | None = None
     strikes: int | None = None
+    games_started: int | None = None
+    """1 for the pitcher credited with the game start (only on player lines)."""
 
 
 class BattingLine(StatsApiModel):
@@ -163,25 +165,11 @@ class PlayerPerson(StatsApiModel):
     full_name: str | None = None
 
 
-class PlayerPosition(StatsApiModel):
-    """A player's listed position (``"1"`` = pitcher)."""
-
-    code: str | None = None
-
-
-class PlayerGameStatus(StatsApiModel):
-    """A player's in-game status flags."""
-
-    is_starter: bool | None = None
-
-
 class BoxscorePlayer(StatsApiModel):
     """A player entry in a team's boxscore."""
 
     person: PlayerPerson = PlayerPerson()
-    position: PlayerPosition = PlayerPosition()
     stats: PlayerStats = PlayerStats()
-    game_status: PlayerGameStatus = PlayerGameStatus()
 
 
 class TeamStats(StatsApiModel):
@@ -289,7 +277,11 @@ def schedule_url(season: int) -> str:
 
 
 def schedule_frame(schedule: ScheduleResponse, season: int) -> pd.DataFrame:
-    """One row per Final regular-season game."""
+    """One row per Final regular-season game.
+
+    A game suspended and resumed on a later day is listed under both dates; it is kept
+    once, under the date it started (the dates arrive in order).
+    """
     rows = [
         {
             "game_id": game.game_pk,
@@ -304,7 +296,7 @@ def schedule_frame(schedule: ScheduleResponse, season: int) -> pd.DataFrame:
         for game in scheduled_date.games
         if game.is_final_regular_season()
     ]
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows).drop_duplicates(subset="game_id", keep="first").reset_index(drop=True)
 
 
 def fetch_schedule(season: int) -> pd.DataFrame:
@@ -320,63 +312,30 @@ def fetch_schedule(season: int) -> pd.DataFrame:
     return schedule_frame(ScheduleResponse.model_validate(payload), season)
 
 
-def _flagged_starter(team: BoxscoreTeam) -> StartingPitcher | None:
-    for player_key, player in team.players.items():
-        if player.game_status.is_starter is True and player.stats.pitching is not None:
-            return StartingPitcher(
-                player_id=player_key[2:],
-                name=player.person.full_name,
-                pitching=player.stats.pitching,
-            )
-    return None
-
-
-def _longest_outing(team: BoxscoreTeam) -> StartingPitcher | None:
-    """The pitcher with the most innings; ties keep the API's player order (stable sort)."""
-    outings: list[tuple[float, StartingPitcher]] = []
-    for player_key, player in team.players.items():
-        pitching = player.stats.pitching
-        if (
-            player.position.code not in ("1", "P")
-            or pitching is None
-            or not pitching.innings_pitched
-        ):
-            continue
-        try:
-            innings = float(pitching.innings_pitched)
-        except ValueError:
-            continue
-        starter = StartingPitcher(
-            player_id=player_key[2:], name=player.person.full_name, pitching=pitching
-        )
-        outings.append((innings, starter))
-    if not outings:
-        return None
-    outings.sort(reverse=True, key=lambda outing: outing[0])
-    return outings[0][1]
-
-
-def _first_listed_pitcher(team: BoxscoreTeam) -> StartingPitcher | None:
-    if not team.pitchers or f"ID{team.pitchers[0]}" not in team.players:
-        return None
-    player = team.players[f"ID{team.pitchers[0]}"]
+def _appearance(team: BoxscoreTeam, pitcher_id: int) -> StartingPitcher:
+    player = team.players[f"ID{pitcher_id}"]
     return StartingPitcher(
-        player_id=str(team.pitchers[0]),
+        player_id=str(pitcher_id),
         name=player.person.full_name,
         pitching=player.stats.pitching or PitchingLine(),
     )
 
 
 def identify_starter(team: BoxscoreTeam) -> StartingPitcher:
-    """A side's starting pitcher, by the first strategy that finds one.
+    """A side's starting pitcher: the one credited with the game start.
 
-    1. a player flagged ``isStarter`` who has a pitching line;
-    2. the pitcher with the most innings pitched;
-    3. the first pitcher in the team's appearance list.
+    The pitcher whose line has ``gamesStarted == 1`` (first in appearance order if more
+    than one), else the first pitcher to appear. Never the longest outing: that swaps in
+    the reliever whenever a starter is knocked out early, which ties the starter's
+    identity to the game's outcome. The API does not send ``isStarter`` for pitchers.
     """
-    return (
-        _flagged_starter(team) or _longest_outing(team) or _first_listed_pitcher(team) or NO_STARTER
-    )
+    for pitcher_id in team.pitchers:
+        player = team.players.get(f"ID{pitcher_id}")
+        if player and player.stats.pitching and player.stats.pitching.games_started == 1:
+            return _appearance(team, pitcher_id)
+    if team.pitchers and f"ID{team.pitchers[0]}" in team.players:
+        return _appearance(team, team.pitchers[0])
+    return NO_STARTER
 
 
 STARTER_LINE_FIELDS: Final[dict[str, str]] = {

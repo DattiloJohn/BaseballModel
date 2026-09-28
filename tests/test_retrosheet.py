@@ -16,7 +16,7 @@ import pandas as pd
 
 from src.retrosheet import download, events, match, parse, pipeline, report, validate
 from src.retrosheet.verify_crosswalk import verify
-from src.teams import RETRO_TO_FULLNAME, fullname_to_retro
+from src.teams import RETRO_TO_FULLNAME, fullname_to_retro, retro_franchise_code
 from tests.support import create_table
 
 GAMELOG_FIELD_COUNT = 161
@@ -58,6 +58,12 @@ class TestTeamMapping(unittest.TestCase):
 
     def test_unknown_name_returns_none(self) -> None:
         self.assertIsNone(fullname_to_retro("Montreal Expos"))
+
+    def test_both_athletics_names_and_codes_share_one_franchise_key(self) -> None:
+        self.assertEqual(fullname_to_retro("Athletics"), "OAK")
+        self.assertEqual(fullname_to_retro("Oakland Athletics"), "OAK")
+        self.assertEqual(retro_franchise_code("ATH"), "OAK")
+        self.assertEqual(retro_franchise_code("NYA"), "NYA")
 
 
 class TestParsing(unittest.TestCase):
@@ -184,6 +190,17 @@ class TestMatching(unittest.TestCase):
         matched = crosswalk[crosswalk["mlb_gamepk"].notna()]
         self.assertEqual(matched["mlb_gamepk"].nunique(), len(matched))
         self.assertEqual(report.matching_stats(crosswalk).potential_collisions, 0)
+
+    def test_2025_athletics_code_matches_the_mlb_athletics_name(self) -> None:
+        mlb = _mlb_games()
+        mlb.loc[mlb["gamePk"] == 1001, "home_name"] = "Athletics"
+        mlb["home_code"] = mlb["home_name"].map(fullname_to_retro)
+        mlb["winning_code"] = np.where(
+            mlb["home_score"] > mlb["away_score"], mlb["home_code"], mlb["away_code"]
+        )
+        crosswalk = match.build_crosswalk(_games([_gamelog_row(home="ATH")]), mlb)
+        self.assertEqual(crosswalk["mlb_gamepk"].tolist(), [1001])
+        self.assertEqual(crosswalk["validation_status"].tolist(), ["matched"])
 
     def test_season_without_mlb_games_is_no_mlb_data(self) -> None:
         crosswalk = match.build_crosswalk(

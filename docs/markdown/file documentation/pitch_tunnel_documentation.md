@@ -25,6 +25,10 @@ trajectory fit, entirely in DuckDB, in three steps:
    usage into overall scores, split into named fastball pairings, and rolled over each
    starter's previous 3/5/10 starts, season to date and career.
 
+   The scale is frozen like the pitch graders: the league mean and standard deviation,
+   and the percentile ranks, come from the starts of seasons up to
+   ``GRADER_LAST_TRAINING_SEASON``, so a newly ingested season never rescales history.
+
 ``gold.pitch_tunnel_game``     one row per (starter, game started).
 ``gold.pitch_tunnel_rolling``  the tunneling form a starter brings into each start (lag 1).
 
@@ -49,7 +53,7 @@ logger = get_logger(__name__)
 ### `SOURCES`
 
 ```python
-SOURCES: Final[tuple[str, ...]] = ('src/pitch_tunnel.py', 'src/pitch_trajectory.py', 'src/sql_helpers.py')
+SOURCES: Final[tuple[str, ...]] = ('src/pitch_tunnel.py', 'src/lightgbm_params.py', 'src/pitch_trajectory.py', 'src/sql_helpers.py')
 ```
 
 ### `BUILDER_COMMAND`
@@ -105,6 +109,14 @@ SCALED_SCORES: Final[dict[str, str]] = {'overall_raw': 'overall_tunnel_score', '
 ```
 
 Raw per-game metric -> published 0–100 score (every raw metric is higher = better).
+
+### `PERCENTILE_SCORES`
+
+```python
+PERCENTILE_SCORES: Final[dict[str, str]] = {'overall_raw': 'overall_tunnel_pctl', 'weighted_raw': 'weighted_tunnel_pctl'}
+```
+
+Raw per-game metric -> published percentile among the reference seasons' starts.
 
 ### `ROLLING_METRICS`
 
@@ -192,6 +204,9 @@ def pitch_tunnel_game_sql() -> SqlText
 ```
 
 SELECT for ``gold.pitch_tunnel_game``: per-start scaled tunneling scores.
+
+Scores and percentiles are placed against the ``reference`` starts (seasons up to
+``GRADER_LAST_TRAINING_SEASON``), so later seasons never move an earlier start's values.
 
 ### `build_pitch_tunnel_game`
 

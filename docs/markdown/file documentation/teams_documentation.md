@@ -20,6 +20,20 @@ Statcast features again.
 
 ## Constants
 
+### `ATHLETICS_RENAME_SEASON`
+
+```python
+ATHLETICS_RENAME_SEASON: Final[int] = 2025
+```
+
+First season the franchise is "Athletics" (MLB) and ATH (Retrosheet).
+
+### `ATHLETICS_RENAMED`
+
+```python
+ATHLETICS_RENAMED: Final[str] = 'Athletics'
+```
+
 ### `STATCAST_ABBR_TO_FULLNAME`
 
 ```python
@@ -38,11 +52,27 @@ RETRO_TO_FULLNAME: Final[dict[str, str]] = {'ANA': 'Los Angeles Angels', 'ARI': 
 FULLNAME_TO_RETRO: Final[dict[str, str]] = _build_fullname_to_retro()
 ```
 
+### `RETRO_FRANCHISE_CODES`
+
+```python
+RETRO_FRANCHISE_CODES: Final[dict[str, str]] = {'ATH': 'OAK'}
+```
+
+Retrosheet codes that are a renamed existing franchise, mapped to its matching key.
+
 ## Classes
 
 *(none)*
 
 ## Functions
+
+### `retro_franchise_code`
+
+```python
+def retro_franchise_code(code: object) -> object
+```
+
+The franchise key for a Retrosheet team code (``ATH`` -> ``OAK``); others unchanged.
 
 ### `fullname_to_retro`
 

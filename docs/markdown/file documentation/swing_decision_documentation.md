@@ -19,10 +19,13 @@ Pipeline
 1. Two LightGBM regressors on ``delta_run_exp`` (batter's perspective): one trained on
    pitches the batter swung at, one on pitches he took. Features are location (plate x
    mirrored by stance, plate z, zone-normalised height), count, movement and pitch type
-   — never the outcome. Both models score every pitch.
+   — never the outcome. Both models score every pitch. They are frozen: trained on
+   seasons up to ``GRADER_LAST_TRAINING_SEASON`` only, so a newly ingested season is
+   scored by the same models and never re-scores history.
 2. ``decision value = EV(chosen) - EV(alternative)`` per pitch, averaged per
    (batter, game) overall and for splits (chase, in-zone, two-strike, pitch class,
-   takes), then scaled to 100 = league average, +10 = one standard deviation.
+   takes), then scaled to 100 = the training seasons' average, +10 = one of their
+   standard deviations.
 3. ``gold.swing_decision_game``     per (batter, game) scores and swing/chase rates.
 4. ``gold.swing_decision_rolling``  lag-1 rolling means over each hitter's prior games.
 5. ``gold.swing_decision_lineup``   per (game, side) batting-order-weighted lineup
@@ -247,6 +250,9 @@ def pitch_decisions_sql() -> SqlText
 
 One row per genuine swing/take decision with its model features and run value.
 
+Rows come back in pitch order (game, at-bat, pitch), so the training sample drawn
+from them is reproducible.
+
 ### `load_pitch_decisions`
 
 ```python
@@ -254,6 +260,8 @@ def load_pitch_decisions(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
 ```
 
 Load the decision frame with categorical and float32 columns to keep it lean.
+
+The categorical features keep only the categories seen in the training seasons.
 
 ### `has_complete_features`
 
@@ -273,7 +281,8 @@ Fit a run-value regressor on the selected rows (swings or takes).
 
 Args:
     decisions: Frame from :func:`load_pitch_decisions`.
-    training_rows: Boolean mask of the rows to train on.
+    training_rows: Boolean mask of the rows to train on. The sample is drawn by
+        position, so the same rows in the same order always give the same sample.
 
 ### `decision_values`
 
@@ -298,10 +307,15 @@ A split column is ``NaN`` outside its split so the per-game mean skips it.
 ### `to_plus_scale`
 
 ```python
-def to_plus_scale(raw_values: pd.Series[float]) -> pd.Series[float]
+def to_plus_scale(raw_values: pd.Series[float], reference: pd.Series[float] | None = None) -> pd.Series[float]
 ```
 
 Scale to 100 = mean and +10 = one standard deviation, clipped to 40-160.
+
+Args:
+    raw_values: Values to scale.
+    reference: Values whose mean and standard deviation define the scale; defaults
+        to ``raw_values`` themselves.
 
 ### `aggregate_game_decisions`
 
@@ -311,13 +325,15 @@ def aggregate_game_decisions(decisions: pd.DataFrame) -> pd.DataFrame
 
 Per (batter, game): each split's mean decision value as a plus score, plus rates.
 
+The plus scale is set by the training seasons (``GRADER_LAST_TRAINING_SEASON``).
+
 ### `score_game_decisions`
 
 ```python
 def score_game_decisions(decisions: pd.DataFrame) -> pd.DataFrame
 ```
 
-Train both run-value models on ``decisions`` and return the per-game scores.
+Train both run-value models on the training seasons and return the per-game scores.
 
 ### `build_swing_decision_game`
 

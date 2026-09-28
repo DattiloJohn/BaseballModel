@@ -21,6 +21,10 @@ trajectory fit, entirely in DuckDB, in three steps:
    usage into overall scores, split into named fastball pairings, and rolled over each
    starter's previous 3/5/10 starts, season to date and career.
 
+   The scale is frozen like the pitch graders: the league mean and standard deviation,
+   and the percentile ranks, come from the starts of seasons up to
+   ``GRADER_LAST_TRAINING_SEASON``, so a newly ingested season never rescales history.
+
 ``gold.pitch_tunnel_game``     one row per (starter, game started).
 ``gold.pitch_tunnel_rolling``  the tunneling form a starter brings into each start (lag 1).
 
@@ -45,6 +49,7 @@ import duckdb
 from pydantic import BaseModel, ConfigDict
 
 from src.config import get_logger
+from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.pitch_trajectory import flight_time_sql
 from src.sql_helpers import (
     RollingWindowSpec,
@@ -68,6 +73,7 @@ logger = get_logger(__name__)
 
 SOURCES: Final[tuple[str, ...]] = (
     "src/pitch_tunnel.py",
+    "src/lightgbm_params.py",
     "src/pitch_trajectory.py",
     "src/sql_helpers.py",
 )
@@ -109,6 +115,12 @@ SCALED_SCORES: Final[dict[str, str]] = {
     "worst_raw": "worst_tunnel_score",
 }
 """Raw per-game metric -> published 0–100 score (every raw metric is higher = better)."""
+
+PERCENTILE_SCORES: Final[dict[str, str]] = {
+    "overall_raw": "overall_tunnel_pctl",
+    "weighted_raw": "weighted_tunnel_pctl",
+}
+"""Raw per-game metric -> published percentile among the reference seasons' starts."""
 
 ROLLING_METRICS: Final[list[str]] = [
     "overall_tunnel_score",
@@ -206,9 +218,14 @@ def _pitch_group_case() -> SqlText:
 
 
 def _scaled_score_columns() -> tuple[SqlText, SqlText]:
-    """``(league mean/sd select list, scaled 0–100 score select list)`` for every raw metric."""
+    """``(reference statistics select list, scaled 0–100 score select list)``.
+
+    The statistics (mean, sd and non-null count of every raw metric) are taken over the
+    ``reference`` starts.
+    """
     statistics = ", ".join(
-        f"avg({raw}) AS {raw}_m, stddev_samp({raw}) AS {raw}_s" for raw in SCALED_SCORES
+        f"avg({raw}) AS {raw}_m, stddev_samp({raw}) AS {raw}_s, count({raw}) AS {raw}_n"
+        for raw in SCALED_SCORES
     )
     scaled = ",\n            ".join(
         f"round(LEAST(100, GREATEST(0, 50 + 15*({raw} - st.{raw}_m)/NULLIF(st.{raw}_s,0))), 1) AS {score}"
@@ -217,9 +234,45 @@ def _scaled_score_columns() -> tuple[SqlText, SqlText]:
     return statistics, scaled
 
 
+def _reference_rank_ctes() -> SqlText:
+    """Per percentile metric, each distinct reference value with the reference starts at or below it."""
+    return ",\n        ".join(
+        f"""{raw}_rank AS (
+            SELECT {raw} AS raw, max(rn) AS at_or_below FROM (
+                SELECT {raw}, row_number() OVER (ORDER BY {raw}) AS rn
+                FROM reference WHERE {raw} IS NOT NULL
+            ) GROUP BY {raw}
+        )"""
+        for raw in PERCENTILE_SCORES
+    )
+
+
+def _reference_percentile_columns() -> tuple[SqlText, SqlText]:
+    """``(ASOF joins, percentile select list)`` placing each start among the reference starts.
+
+    A start's percentile is the share of reference starts strictly below it, over
+    ``n - 1``: exactly ``percent_rank`` for the reference starts themselves, capped at
+    100 for a later start beyond the reference maximum.
+    """
+    joins = "\n        ".join(
+        f"ASOF LEFT JOIN {raw}_rank ON j.{raw} > {raw}_rank.raw" for raw in PERCENTILE_SCORES
+    )
+    percentiles = ",\n            ".join(
+        f"CASE WHEN j.{raw} IS NOT NULL THEN round(100*LEAST(1.0, "
+        f"coalesce({raw}_rank.at_or_below, 0) / GREATEST(st.{raw}_n - 1, 1)), 1) END AS {pctl}"
+        for raw, pctl in PERCENTILE_SCORES.items()
+    )
+    return joins, percentiles
+
+
 def pitch_tunnel_game_sql() -> SqlText:
-    """SELECT for ``gold.pitch_tunnel_game``: per-start scaled tunneling scores."""
+    """SELECT for ``gold.pitch_tunnel_game``: per-start scaled tunneling scores.
+
+    Scores and percentiles are placed against the ``reference`` starts (seasons up to
+    ``GRADER_LAST_TRAINING_SEASON``), so later seasons never move an earlier start's values.
+    """
     statistics, scaled_scores = _scaled_score_columns()
+    percentile_joins, percentiles = _reference_percentile_columns()
     return f"""
         WITH {pitch_shapes_cte()},
         anchor AS (   -- the game's primary fastball: most thrown, ties by declared preference
@@ -281,13 +334,15 @@ def pitch_tunnel_game_sql() -> SqlText:
             JOIN per_game pg ON pg.pitcher_id = s.pitcher_id AND pg.game_pk = s.game_pk
             JOIN totals t   ON t.pitcher = s.pitcher_id AND t.game_pk = s.game_pk
         ),
-        st AS (SELECT {statistics} FROM joined)
+        reference AS (SELECT * FROM joined WHERE season <= {GRADER_LAST_TRAINING_SEASON}),
+        st AS (SELECT {statistics} FROM reference),
+        {_reference_rank_ctes()}
         SELECT j.pitcher_id, j.game_pk, j.game_date, j.season, j.is_home,
             {scaled_scores},
             j.best_pair, j.worst_pair, j.n_pairs, j.n_pitches,
-            round(100*percent_rank() OVER (ORDER BY j.overall_raw), 1)  AS overall_tunnel_pctl,
-            round(100*percent_rank() OVER (ORDER BY j.weighted_raw), 1) AS weighted_tunnel_pctl
+            {percentiles}
         FROM joined j CROSS JOIN st
+        {percentile_joins}
         ORDER BY j.pitcher_id, j.season, j.game_date, j.game_pk
     """
 

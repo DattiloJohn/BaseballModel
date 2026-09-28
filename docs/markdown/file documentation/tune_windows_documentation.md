@@ -105,6 +105,9 @@ def fast_calibrated_model(x_fit: Features, y_fit: Labels, x_cal: Features, y_cal
 
 A quick, well-calibrated single model — enough to rank windows.
 
+Calibrated through :func:`src.run_models.calibrate_prefit`, the project's one
+calibration point, so it raises no scikit-learn deprecation warning.
+
 ### `candidate_windows`
 
 ```python

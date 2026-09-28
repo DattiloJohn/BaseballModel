@@ -8,7 +8,8 @@ Reliability tables and the Brier-score decomposition for home-win probabilities.
 per-bin counts and silently omits empty bins. Predicted win probabilities pile up near
 0.5, so an eye-catching gap at 0.8 often rests on a handful of games; these tables keep
 the counts and a binomial standard error so real miscalibration can be told apart from
-small-sample noise.
+small-sample noise. :func:`calibration_slope_intercept` summarises calibration in two
+numbers (1 and 0 when calibrated).
 
 ## Constants
 
@@ -72,6 +73,43 @@ Brier score, its Murphy decomposition, ECE and MCE for one model.
 - `base_rate: float`
 - `n_bins_used: int`
 
+### `CalibrationLine`
+
+Logistic recalibration ``logit(P(y=1)) = intercept + slope * logit(p)``.
+
+*Bases:* `BaseModel`
+
+**Fields:**
+
+- `slope: float` — < 1: predictions too extreme (overconfident); > 1: too timid.
+- `intercept: float` — > 0: home wins under-predicted overall; < 0: over-predicted.
+
+### `PairedBrierComparison`
+
+Candidate-minus-baseline Brier on identical games (negative = candidate better).
+
+*Bases:* `BaseModel`
+
+**Fields:**
+
+- `games: int`
+- `mean_difference: float`
+- `ci_low: float`
+- `ci_high: float` — Bootstrap interval of the mean difference, resampling whole game dates.
+- `season_differences: dict[int, float]`
+- `seasons_improved: int`
+
+#### `meets_adoption_rule`
+
+```python
+def meets_adoption_rule(self, min_seasons_share: float = 6 / 7, min_gain: float = 0.0003) -> bool
+```
+
+Whether the pre-registered adoption rule holds.
+
+The interval excludes 0, or nearly every season improves and the mean gain is at
+least ``min_gain``.
+
 ## Functions
 
 ### `probability_columns`
@@ -117,3 +155,24 @@ One :class:`CalibrationSummary` row per model, sorted by Brier score.
 calibration curve shows at once. A well-calibrated model with near-zero resolution
 scores almost exactly the base-rate Brier while looking perfect on a reliability
 diagram. ``ece`` is the count-weighted mean |gap|; ``mce`` the worst bin.
+
+### `calibration_slope_intercept`
+
+```python
+def calibration_slope_intercept(labels: ArrayLike, probabilities: ArrayLike) -> CalibrationLine
+```
+
+Fit the calibration line by unpenalised logistic regression on the predicted log-odds.
+
+Probabilities are clipped to ``[1e-6, 1 - 1e-6]`` so certain predictions stay finite.
+
+### `paired_brier_difference`
+
+```python
+def paired_brier_difference(labels: ArrayLike, baseline: ArrayLike, candidate: ArrayLike, dates: ArrayLike, seasons: ArrayLike, n_resamples: int = 2000, seed: int = 0, confidence: float = 0.95) -> PairedBrierComparison
+```
+
+Compare two sets of probabilities on the same games.
+
+Games on one date share conditions (and doubleheaders share teams), so the bootstrap
+resamples dates, not games.

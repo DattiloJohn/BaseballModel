@@ -88,8 +88,9 @@ model_frame
 ## 2. Model search on a time-ordered 60/40 split
 
 `run_all_models` searches every family, calibrates each, builds the booster ensemble and
-fits base-rate shrinkage. The winner is picked on the test set, so its test Brier is
-optimistic — walk-forward (section 4) is the honest estimate.
+fits base-rate shrinkage. The winner is picked on the selection slice (the tail of the training rows), so
+every test Brier is an honest holdout score; walk-forward (section 4) is the
+season-by-season estimate.
 
 ### Cell 6 (code)
 

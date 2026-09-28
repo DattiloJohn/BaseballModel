@@ -19,8 +19,9 @@ from tests.support import query_int, query_value
 JsonObject = dict[str, object]
 
 
-def _pitching(innings: str, hits: int = 5) -> JsonObject:
+def _pitching(innings: str, hits: int = 5, games_started: int = 0) -> JsonObject:
     return {
+        "gamesStarted": games_started,
         "inningsPitched": innings,
         "hits": hits,
         "runs": 2,
@@ -34,17 +35,12 @@ def _pitching(innings: str, hits: int = 5) -> JsonObject:
     }
 
 
-def _player(
-    name: str, position_code: str, pitching: JsonObject | None = None, is_starter: bool = False
-) -> JsonObject:
-    game_status: JsonObject = {"isCurrentBatter": False}
-    if is_starter:
-        game_status["isStarter"] = True
+def _player(name: str, position_code: str, pitching: JsonObject | None = None) -> JsonObject:
     return {
         "person": {"fullName": name},
         "position": {"code": position_code},
         "stats": {"pitching": pitching or {}, "batting": {}},
-        "gameStatus": game_status,
+        "gameStatus": {"isCurrentBatter": False},
     }
 
 
@@ -61,22 +57,19 @@ def _team(
     starter_id: int,
     reliever_id: int,
     *,
-    flag_reliever_as_starter: bool = False,
-    innings_recorded: bool = True,
+    starter_innings: str = "6.2",
+    credit_start: bool = True,
     has_pitchers: bool = True,
     has_team_stats: bool = True,
 ) -> JsonObject:
-    """One boxscore side: a position player, a reliever (2.1 IP) and a starter (6.2 IP)."""
+    """One boxscore side: a position player, the starter and then a reliever (2.1 IP)."""
     players: JsonObject = {"ID100": _player("Center Fielder", "8")}
     if has_pitchers:
-        reliever_innings, starter_innings = ("2.1", "6.2") if innings_recorded else ("", "")
-        players[f"ID{reliever_id}"] = _player(
-            "Reliever",
-            "1",
-            _pitching(reliever_innings, hits=1),
-            is_starter=flag_reliever_as_starter,
+        # the reliever precedes the starter in ``players``, which is not appearance order
+        players[f"ID{reliever_id}"] = _player("Reliever", "1", _pitching("2.1", hits=1))
+        players[f"ID{starter_id}"] = _player(
+            "Starter", "1", _pitching(starter_innings, games_started=int(credit_start))
         )
-        players[f"ID{starter_id}"] = _player("Starter", "1", _pitching(starter_innings))
     team: JsonObject = {
         "team": {"id": team_id, "name": f"Team {team_id}"},
         "players": players,
@@ -116,19 +109,24 @@ class TestBoxscoreRecord(unittest.TestCase):
         self.assertEqual(record["awayBatting2B"], 2)
         self.assertEqual(record["homePitchingIP"], "9.0")
 
-    def test_starter_is_the_longest_outing_without_a_flag(self) -> None:
+    def test_starter_is_the_pitcher_credited_with_the_start(self) -> None:
         record = _record(_boxscore())
         self.assertEqual((record["awaySP_ID"], record["awaySP_name"]), ("501", "Starter"))
         self.assertEqual(record["awaySP_IP"], "6.2")
         self.assertEqual(record["awaySP_PC"], 95)
 
-    def test_is_starter_flag_wins(self) -> None:
-        flagged = _team(147, 601, 602, flag_reliever_as_starter=True)
-        self.assertEqual(_record(_boxscore(home=flagged))["homeSP_ID"], "602")
+    def test_opener_is_the_starter_even_when_a_reliever_pitches_longer(self) -> None:
+        opener = _team(147, 601, 602, starter_innings="1.0")
+        self.assertEqual(_record(_boxscore(home=opener))["homeSP_ID"], "601")
 
-    def test_first_listed_pitcher_when_no_innings_are_recorded(self) -> None:
-        unrecorded = _team(110, 501, 502, innings_recorded=False)
-        self.assertEqual(_record(_boxscore(away=unrecorded))["awaySP_ID"], "501")
+    def test_start_credit_beats_appearance_order(self) -> None:
+        team = _team(147, 601, 602)
+        team["pitchers"] = [602, 601]
+        self.assertEqual(_record(_boxscore(home=team))["homeSP_ID"], "601")
+
+    def test_first_listed_pitcher_without_a_start_credit(self) -> None:
+        uncredited = _team(110, 501, 502, starter_innings="1.0", credit_start=False)
+        self.assertEqual(_record(_boxscore(away=uncredited))["awaySP_ID"], "501")
 
     def test_side_without_any_pitcher_has_no_starter(self) -> None:
         record = _record(_boxscore(away=_team(110, 501, 502, has_pitchers=False)))
@@ -186,6 +184,31 @@ class TestPayloadValidation(unittest.TestCase):
         frame = fmg.schedule_frame(schedule, 2024)
         self.assertEqual(frame["game_id"].tolist(), [1])
         self.assertEqual(frame["season"].tolist(), [2024])
+
+    def test_a_suspended_game_is_kept_once_under_its_start_date(self) -> None:
+        def final_game(game_date: str) -> JsonObject:
+            return {
+                "gamePk": 7,
+                "gameDate": game_date,
+                "gameType": "R",
+                "status": {"detailedState": "Final"},
+                "teams": {
+                    "away": {"team": {"id": 1, "name": "Away"}},
+                    "home": {"team": {"id": 2, "name": "Home"}},
+                },
+            }
+
+        schedule = fmg.ScheduleResponse.model_validate(
+            {
+                "dates": [
+                    {"games": [final_game("2025-05-19T23:40:00Z")]},
+                    {"games": [final_game("2025-05-21T17:10:00Z")]},
+                ]
+            }
+        )
+        frame = fmg.schedule_frame(schedule, 2025)
+        self.assertEqual(len(frame), 1)
+        self.assertEqual(frame["game_date"].iloc[0], "2025-05-19T23:40:00Z")
 
 
 class TestLoadInto(unittest.TestCase):

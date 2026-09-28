@@ -23,6 +23,15 @@ rookie's to league average, and ``*_eb`` is always populated. FIP/xFIP use the
 season-correct FIP constant. The paired ``*_pa`` sample sizes let the model discount thin
 splits.
 
+**Stuff-informed starter priors.** ``xwoba_allowed_eb_stuff``, ``k_pct_eb_stuff`` and
+``bb_pct_eb_stuff`` repeat the starter shrinkage with a prior mean moved by the starter's
+career Stuff+ entering the start (``gold.pitcher_rolling_plus_metrics``, lag 1): league
+rate + slope × (Stuff+ − average starter Stuff+). The slopes are weighted least squares
+on starts from seasons up to ``GRADER_LAST_TRAINING_SEASON``, so a new season never moves
+them. Stuff+ stabilises far faster than results, so the prior matters most where the
+results are thin (a debut, a season opener). Without a Stuff+ history the prior is the
+plain league rate.
+
 CLI
 ---
     python -m src.player_features                   # build all three tables
@@ -40,7 +49,7 @@ logger = get_logger(__name__)
 ### `SOURCES`
 
 ```python
-SOURCES: Final[tuple[str, ...]] = ('src/player_features.py', 'src/sql_helpers.py', 'src/functions.py')
+SOURCES: Final[tuple[str, ...]] = ('src/player_features.py', 'src/sql_helpers.py', 'src/functions.py', 'src/lightgbm_params.py')
 ```
 
 ### `BUILDER_COMMAND`
@@ -200,6 +209,17 @@ def build_batter_game_stats(connection: duckdb.DuckDBPyConnection) -> int
 
 Materialise ``gold.batter_game_stats`` and return its row count.
 
+### `weighted_slope_sql`
+
+```python
+def weighted_slope_sql(x: str, weight: str, count: str, row_filter: str) -> SqlText
+```
+
+Aggregate SQL for the weighted least-squares slope of ``count / weight`` on ``x``.
+
+Each row is a rate ``count / weight`` observed on ``weight`` trials, so the weighted
+sums need only ``count``: ``Σw·y = Σcount`` and ``Σw·x·y = Σx·count``.
+
 ### `pitcher_game_stats_sql`
 
 ```python
@@ -211,7 +231,8 @@ SELECT for ``gold.pitcher_game_stats`` (one row per starter per game started).
 Innings-based rates (FIP, xFIP, HR/9, WHIP, K%, BB%) come from the box-score starter
 line — real innings, no approximation; Statcast supplies contact quality and the
 platoon split. Windows are per start: season-to-date and last 10 reset by season,
-career spans seasons.
+career spans seasons. The ``*_eb_stuff`` columns shift the shrinkage prior by the
+starter's career Stuff+ (see the module docstring).
 
 ### `build_pitcher_game_stats`
 

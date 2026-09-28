@@ -4,12 +4,20 @@
 LightGBM models on millions of pitches. Their hyper-parameters are declared as
 :class:`LightGBMParams` so a typo or wrong type fails at import time rather than being
 silently ignored by LightGBM's ``**kwargs``.
+
+The graders are **frozen**: they learn only from seasons up to
+:data:`GRADER_LAST_TRAINING_SEASON`, and every reference statistic they grade against
+(run-value prices, approach-angle residual means, plus scales, category lists) comes
+from those seasons too. Ingesting a new season therefore grades it with the same
+models and never rewrites the grades of games already in the warehouse, and training
+is deterministic, so a rebuild reproduces them.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Final, Literal, Self
 
+import pandas as pd
 from pydantic import BaseModel, ConfigDict, model_validator
 
 if TYPE_CHECKING:
@@ -18,13 +26,34 @@ if TYPE_CHECKING:
 SILENT: Literal[-1] = -1
 """LightGBM ``verbose`` level that suppresses training output."""
 
+GRADER_LAST_TRAINING_SEASON: Final[int] = 2021
+"""Last season the graders train on and take their reference statistics from.
+
+``pitch_tunnel`` fixes its 0–100 scale and percentiles on the same seasons.
+
+Matches the project's tuning cutoff, so grades for 2022 onward are out-of-sample.
+Changing it retrains the graders and rewrites every grade.
+"""
+
+
+def frozen_categories(
+    values: pd.Series[str], training_rows: pd.Series[bool]
+) -> pd.Series[pd.CategoricalDtype]:
+    """``values`` as a categorical whose categories are those seen in the training rows.
+
+    A value first seen after the training seasons becomes ``NaN`` (so the row is left
+    ungraded) instead of adding a category that would renumber the others.
+    """
+    categories = sorted(values[training_rows].dropna().unique())
+    return pd.Series(pd.Categorical(values, categories=categories), index=values.index)
+
 
 class LightGBMParams(BaseModel):
     """Hyper-parameters shared by the grader regressors and classifiers."""
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
-    objective: Literal["regression", "multiclass"]
+    objective: Literal["regression", "multiclass", "binary"]
     n_estimators: int
     learning_rate: float
     num_leaves: int
@@ -35,7 +64,8 @@ class LightGBMParams(BaseModel):
     reg_lambda: float
     random_state: int
     num_class: int | None = None
-    """Number of outcome classes; required for, and only used by, ``multiclass``."""
+    """Number of outcome classes; required for, and only used by, ``multiclass``
+    (``binary`` needs none)."""
 
     @model_validator(mode="after")
     def _num_class_matches_objective(self) -> Self:
@@ -47,8 +77,8 @@ class LightGBMParams(BaseModel):
         """A new, unfitted ``LGBMRegressor`` with these parameters."""
         import lightgbm as lgb  # deferred: only model training needs LightGBM loaded
 
-        if self.num_class is not None:
-            raise ValueError("a multiclass parameter set cannot build a regressor")
+        if self.objective != "regression":
+            raise ValueError(f"a {self.objective} parameter set cannot build a regressor")
         return lgb.LGBMRegressor(
             objective=self.objective,
             n_estimators=self.n_estimators,
@@ -62,17 +92,20 @@ class LightGBMParams(BaseModel):
             n_jobs=n_jobs,
             random_state=self.random_state,
             verbose=SILENT,
+            # reproducible fits: the same rows and parameters give the same model
+            # (``force_row_wise`` pins the histogram layout LightGBM would pick by timing)
+            deterministic=True,
+            force_row_wise=True,
         )
 
     def classifier(self, n_jobs: int) -> lgb.LGBMClassifier:
-        """A new, unfitted multiclass ``LGBMClassifier`` with these parameters."""
+        """A new, unfitted ``LGBMClassifier`` (multiclass or binary) with these parameters."""
         import lightgbm as lgb  # deferred: only model training needs LightGBM loaded
 
-        if self.num_class is None:
-            raise ValueError("a classifier needs a multiclass parameter set with num_class")
-        return lgb.LGBMClassifier(
+        if self.objective == "regression":
+            raise ValueError("a regression parameter set cannot build a classifier")
+        classifier = lgb.LGBMClassifier(
             objective=self.objective,
-            num_class=self.num_class,
             n_estimators=self.n_estimators,
             learning_rate=self.learning_rate,
             num_leaves=self.num_leaves,
@@ -84,4 +117,11 @@ class LightGBMParams(BaseModel):
             n_jobs=n_jobs,
             random_state=self.random_state,
             verbose=SILENT,
+            # reproducible fits: the same rows and parameters give the same model
+            # (``force_row_wise`` pins the histogram layout LightGBM would pick by timing)
+            deterministic=True,
+            force_row_wise=True,
         )
+        if self.num_class is not None:
+            classifier.set_params(num_class=self.num_class)
+        return classifier

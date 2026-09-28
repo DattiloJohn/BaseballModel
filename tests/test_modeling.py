@@ -7,11 +7,19 @@ walk-forward are verified against recorded results outside the unit suite.
 from __future__ import annotations
 
 import unittest
+import warnings
+from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 from pydantic import ValidationError
+from scipy.optimize import OptimizeResult
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.frozen import FrozenEstimator
 from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 
 from src import backtest, calibration_metrics, feature_sets, run_models, tune_windows
 from src.data_pipeline import ROLLING_TEAM_METRICS
@@ -29,7 +37,25 @@ class TestFeatureSets(unittest.TestCase):
         self.assertNotIn("home_lineup_decision_quality_plus_season", v2.columns)
         self.assertEqual(v2.columns[-1], "net_matchup_woba")
         v1_count = len(feature_sets.build_feature_set("v1").columns)
-        self.assertEqual(len(v2.columns), v1_count - 1 - 10 + 1)
+        tunnel_count = len(feature_sets.STARTER_TUNNEL_COLUMNS)
+        self.assertEqual(len(v2.columns), v1_count - 1 - 10 - tunnel_count + 1)
+
+    def test_only_v1_keeps_the_tunnel_scores(self) -> None:
+        v1 = feature_sets.build_feature_set("v1").columns
+        v2 = feature_sets.build_feature_set("v2", ["net_matchup_woba"]).columns
+        self.assertTrue(set(feature_sets.STARTER_TUNNEL_COLUMNS) <= set(v1))
+        self.assertFalse(set(feature_sets.STARTER_TUNNEL_COLUMNS) & set(v2))
+
+    def test_team_strength_is_opt_in(self) -> None:
+        plain = feature_sets.build_feature_set("v2", ["net_matchup_woba"]).columns
+        with_strength = feature_sets.build_feature_set(
+            "v2", ["net_matchup_woba"], include_team_strength=True
+        ).columns
+        self.assertFalse(set(plain) & set(feature_sets.TEAM_STRENGTH_COLUMNS))
+        self.assertEqual(
+            with_strength[-len(feature_sets.TEAM_STRENGTH_COLUMNS) :],
+            feature_sets.TEAM_STRENGTH_COLUMNS,
+        )
 
     def test_dropped_team_columns_are_excluded(self) -> None:
         kept = feature_sets.team_rolling_columns()
@@ -146,6 +172,260 @@ class TestModelHelpers(unittest.TestCase):
         self.assertTrue(((folds["brier"] > 0) & (folds["brier"] < 0.25)).all())
 
 
+class TestWalkForwardPredictions(unittest.TestCase):
+    def test_per_game_predictions_reproduce_the_fold_briers(self) -> None:
+        features, labels, seasons = _synthetic_games()
+        folds = run_models.walk_forward_validation(
+            features, labels, seasons, estimator_builder=_logistic_builder
+        )
+        games = run_models.walk_forward_predictions(
+            features, labels, seasons, estimator_builder=_logistic_builder
+        )
+        self.assertEqual(sorted(games["season"].unique()), [2022, 2023])
+        self.assertTrue(games.index.isin(features.index[seasons > 2021]).all())
+        briers = ((games["probability"] - games["label"]) ** 2).groupby(games["season"]).mean()
+        np.testing.assert_allclose(briers.to_numpy(), folds["brier"].to_numpy())
+
+
+# ---------------------------------------------------------------------------
+# Search, calibration, selection and shrinkage (run_models)
+# ---------------------------------------------------------------------------
+class CountingLogistic(LogisticRegression):  # type: ignore[misc]  # sklearn is untyped
+    """A logistic regression that counts its fits, to prove a model is not refit."""
+
+    fits = 0
+
+    def fit(self, *args: Any, **kwargs: Any) -> CountingLogistic:
+        CountingLogistic.fits += 1
+        fitted: CountingLogistic = super().fit(*args, **kwargs)
+        return fitted
+
+
+class FixedProbabilities:
+    """A 'model' that returns the same home-win probability for every row."""
+
+    def __init__(self, home: float) -> None:
+        self.home = home
+
+    def predict_proba(self, features: pd.DataFrame) -> NDArray[np.float64]:
+        home = np.full(len(features), self.home)
+        return np.column_stack([1 - home, home])
+
+
+def _tiny_registry() -> dict[str, run_models.ModelSpec]:
+    return {
+        "Strong": run_models.ModelSpec(
+            estimator=LogisticRegression(), parameter_space={"C": [1.0]}, search_iterations=None
+        ),
+        "Crushed": run_models.ModelSpec(
+            estimator=LogisticRegression(), parameter_space={"C": [1e-6]}, search_iterations=None
+        ),
+    }
+
+
+class TestCalibration(unittest.TestCase):
+    def setUp(self) -> None:
+        features, labels, _ = _synthetic_games(rows=900)
+        self.splits = run_models.split_for_selection(features, labels)
+        self.search = GridSearchCV(
+            CountingLogistic(), {"C": [0.1, 1.0]}, scoring=run_models.SCORING,
+            cv=TimeSeriesSplit(n_splits=3),
+        ).fit(self.splits.x_fit, self.splits.y_fit)  # fmt: skip
+
+    def test_the_searched_estimator_is_calibrated_without_a_refit(self) -> None:
+        fits_before = CountingLogistic.fits
+        models = run_models.calibrate_best_estimators({"lr": self.search}, self.splits)
+        self.assertEqual(CountingLogistic.fits, fits_before)
+        self.assertIs(run_models.underlying_estimator(models["lr"]), self.search.best_estimator_)
+
+    def test_keeps_the_method_with_the_lower_selection_brier(self) -> None:
+        chosen = run_models.calibrate_best_estimators({"lr": self.search}, self.splits)["lr"]
+        briers = {
+            method: float(
+                np.mean(
+                    (
+                        run_models.home_win_probability(
+                            run_models.calibrate_prefit(
+                                self.search.best_estimator_,
+                                method,
+                                self.splits.x_cal,
+                                self.splits.y_cal,
+                            ),
+                            self.splits.x_sel,
+                        )
+                        - self.splits.y_sel
+                    )
+                    ** 2
+                )
+            )
+            for method in run_models.CALIBRATION_METHODS
+        }
+        self.assertEqual(chosen.method, min(briers, key=lambda method: briers[method]))
+
+    def test_calibration_raises_no_deprecation_warning(self) -> None:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            run_models.calibrate_prefit(
+                self.search.best_estimator_, "sigmoid", self.splits.x_cal, self.splits.y_cal
+            )
+        self.assertEqual([str(warning.message) for warning in caught], [])
+
+    def test_frozen_estimator_is_a_near_identical_replacement(self) -> None:
+        # the scikit-learn 1.8 migration path stays within float tolerance
+        estimator = self.search.best_estimator_
+        for method in run_models.CALIBRATION_METHODS:
+            frozen = CalibratedClassifierCV(FrozenEstimator(estimator), method=method).fit(
+                self.splits.x_cal, self.splits.y_cal
+            )
+            current = run_models.calibrate_prefit(
+                estimator, method, self.splits.x_cal, self.splits.y_cal
+            )
+            np.testing.assert_allclose(
+                frozen.predict_proba(self.splits.x_sel),
+                current.predict_proba(self.splits.x_sel),
+                atol=1e-6,
+            )
+
+
+class TestRunAllModels(unittest.TestCase):
+    def setUp(self) -> None:
+        features, labels, _ = _synthetic_games(rows=900)
+        self.x_train, self.x_test = features.iloc[:600], features.iloc[600:]
+        self.y_train, self.y_test = labels.iloc[:600], labels.iloc[600:]
+
+    def _run(self, y_test: pd.Series[int]) -> run_models.ModelSearchResult:
+        return run_models.run_all_models(
+            self.x_train, self.x_test, self.y_train, y_test, registry=_tiny_registry()
+        )
+
+    def test_the_winner_is_chosen_on_the_selection_slice(self) -> None:
+        result = self._run(self.y_test)
+        selection = {name: fit.selection_brier for name, fit in result.shrinkage.items()}
+        self.assertEqual(result.best_model_name, min(selection, key=lambda name: selection[name]))
+        self.assertEqual(result.best_model_name, "Strong")
+        self.assertEqual(set(result.test_brier), {"Strong", "Crushed"})
+
+    def test_the_test_labels_never_change_the_choice(self) -> None:
+        # inverted test labels make the near-constant model the test-set winner; the
+        # selection must not follow it
+        inverted = self._run(1 - self.y_test)
+        self.assertLess(inverted.test_brier["Crushed"], inverted.test_brier["Strong"])
+        self.assertEqual(inverted.best_model_name, "Strong")
+        self.assertEqual(inverted.shrinkage, self._run(self.y_test).shrinkage)
+
+
+class TestShrinkageAndEnsembles(unittest.TestCase):
+    def setUp(self) -> None:
+        features, labels, _ = _synthetic_games(rows=100)
+        self.splits = run_models.split_for_selection(features, labels)
+
+    def test_overconfident_models_are_wrapped_and_the_rest_pass_through(self) -> None:
+        models = {"overconfident": FixedProbabilities(0.95), "exact": FixedProbabilities(0.5)}
+        shrinkage = run_models.fit_shrinkage(models, self.splits, base_rate=0.5)
+        shrinkage["exact"] = run_models.ShrinkageFit(weight=1.0, selection_brier=0.25)
+        deployed = run_models.deploy_with_shrinkage(models, shrinkage, 0.5, self.splits)
+        self.assertLess(shrinkage["overconfident"].weight, run_models.SHRINKAGE_IDENTITY_THRESHOLD)
+        self.assertIsInstance(deployed["overconfident"], run_models.ShrinkageWrapper)
+        self.assertIs(deployed["exact"], models["exact"])
+
+    def test_no_booster_ensemble_without_two_members(self) -> None:
+        models = {"XGBoost": FixedProbabilities(0.6), "LDA": FixedProbabilities(0.5)}
+        self.assertIsNone(run_models.weighted_booster_ensemble(models, self.splits))
+
+    def test_an_empty_ensemble_refuses_to_predict(self) -> None:
+        with self.assertRaises(ValueError):
+            run_models.ProbabilityEnsemble([]).predict_proba(self.splits.x_sel)
+
+    def test_building_the_ensemble_leaves_the_callers_estimators_unfitted(self) -> None:
+        features, labels, _ = _synthetic_games()
+        estimators = {"a": LogisticRegression(), "b": LogisticRegression(C=0.1)}
+        ensemble = run_models.build_calibrated_ensemble(
+            features[:400], labels[:400], features[400:], labels[400:], estimators
+        )
+        self.assertFalse(any(hasattr(estimator, "coef_") for estimator in estimators.values()))
+        self.assertEqual(ensemble.predict_proba(features).shape, (len(features), 2))
+
+    def test_weight_optimiser_falls_back_to_equal_weights_with_a_warning(self) -> None:
+        failure = OptimizeResult(x=np.array([1.0, 0.0]), success=False, message="forced failure")
+        with (
+            patch.object(run_models, "minimize", return_value=failure),
+            self.assertLogs(run_models.logger, level="WARNING"),
+        ):
+            weights = run_models.optimize_ensemble_weights(
+                [np.full(4, 0.6), np.full(4, 0.4)], pd.Series([1, 0, 1, 0])
+            )
+        np.testing.assert_allclose(weights, [0.5, 0.5])
+
+
+class TestEdgeCases(unittest.TestCase):
+    def test_too_few_rows_for_the_selection_slices(self) -> None:
+        features, labels, _ = _synthetic_games(rows=3)
+        with self.assertRaises(ValueError):
+            run_models.split_for_selection(features, labels)
+
+    def test_walk_forward_without_a_scorable_season(self) -> None:
+        features, labels, seasons = _synthetic_games()
+        with self.assertRaises(ValueError):
+            run_models.walk_forward_validation(
+                features, labels, seasons, estimator_builder=_logistic_builder, min_train_seasons=3
+            )
+
+    def test_hist_gradient_boosting_never_stops_early(self) -> None:
+        estimator = run_models.build_model_registry()["HistGradientBoosting"].estimator
+        self.assertFalse(estimator.get_params()["early_stopping"])  # type: ignore[attr-defined]  # untyped estimator
+
+    def test_search_iterations_must_be_positive(self) -> None:
+        with self.assertRaises(ValidationError):
+            run_models.ModelSpec(
+                estimator=LogisticRegression(), parameter_space={"C": [1.0]}, search_iterations=0
+            )
+
+
+class TestBacktestFold(unittest.TestCase):
+    def test_season_predictions_match_the_walk_forward_fold(self) -> None:
+        features, labels, seasons = _synthetic_games()
+        frame = features.copy()
+        frame[feature_sets.LABEL_COLUMN] = labels
+        frame[feature_sets.SEASON_COLUMN] = seasons
+        frame[feature_sets.GAME_ID_COLUMN] = np.arange(len(features))
+        season_games = backtest.out_of_sample_predictions(
+            frame, list(features.columns), 2023, estimator_builder=_logistic_builder
+        )
+        walk_forward = run_models.walk_forward_predictions(
+            features, labels, seasons, estimator_builder=_logistic_builder
+        )
+        np.testing.assert_array_equal(
+            season_games["p_home"].to_numpy(),
+            walk_forward.loc[walk_forward["season"] == 2023, "probability"].to_numpy(),
+        )
+
+
+class TestPairedBrierDifference(unittest.TestCase):
+    def setUp(self) -> None:
+        rng = np.random.default_rng(3)
+        self.labels = rng.integers(0, 2, 400)
+        self.baseline = np.full(400, 0.5)
+        self.dates = np.repeat(np.arange(100), 4)
+        self.seasons = np.repeat([2022, 2023], 200)
+
+    def test_identical_predictions_have_no_difference(self) -> None:
+        result = calibration_metrics.paired_brier_difference(
+            self.labels, self.baseline, self.baseline, self.dates, self.seasons
+        )
+        self.assertEqual((result.mean_difference, result.ci_low, result.ci_high), (0.0, 0.0, 0.0))
+        self.assertFalse(result.meets_adoption_rule())
+
+    def test_a_better_candidate_is_negative_and_adopted(self) -> None:
+        candidate = np.where(self.labels == 1, 0.6, 0.4)
+        result = calibration_metrics.paired_brier_difference(
+            self.labels, self.baseline, candidate, self.dates, self.seasons
+        )
+        self.assertAlmostEqual(result.mean_difference, 0.16 - 0.25)
+        self.assertLess(result.ci_high, 0)
+        self.assertEqual(result.seasons_improved, 2)
+        self.assertTrue(result.meets_adoption_rule())
+
+
 class TestCalibrationMetrics(unittest.TestCase):
     def test_perfectly_calibrated_bins_have_no_gap(self) -> None:
         probabilities = np.array([0.2] * 10 + [0.8] * 10)
@@ -236,6 +516,22 @@ class TestWindowCandidates(unittest.TestCase):
         self.assertEqual(tune_windows.candidate_windows("bullpen", 7).bullpen_windows, (7,))
         self.assertEqual(tune_windows.candidate_windows("rest", 3).rest_windows, (3,))
         self.assertEqual(baseline.bullpen_windows, (feature_sets.MODELED_BULLPEN_WINDOW,))
+
+    def test_the_fast_model_calibrates_without_warnings(self) -> None:
+        features, labels, _ = _synthetic_games()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            model = tune_windows.fast_calibrated_model(
+                features[:400], labels[:400], features[400:], labels[400:]
+            )
+        self.assertEqual([str(warning.message) for warning in caught], [])
+        # the same calibration as the direct (deprecated) prefit call it replaced
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            direct = CalibratedClassifierCV(
+                run_models.underlying_estimator(model), method="sigmoid", cv="prefit"
+            ).fit(features[400:], labels[400:])
+        np.testing.assert_array_equal(model.predict_proba(features), direct.predict_proba(features))
 
 
 if __name__ == "__main__":
