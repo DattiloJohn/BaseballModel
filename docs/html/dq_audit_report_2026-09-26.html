@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Data Quality Audit Report — BaseballModel warehouse, 2026-09-26</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; max-width: 960px; margin: 0 auto; padding: 32px 24px; color: #1a1a1a; }
+  h1 { font-size: 1.6rem; font-weight: 700; margin-bottom: 4px; }
+  h2 { font-size: 1.1rem; font-weight: 600; margin-top: 32px; margin-bottom: 8px; border-bottom: 2px solid #e5e5e5; padding-bottom: 4px; }
+  h3 { font-size: 0.95rem; font-weight: 600; margin-top: 20px; color: #444; }
+  .meta { font-size: 0.85rem; color: #666; margin-bottom: 24px; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 0.75rem; font-weight: 600; }
+  .pass  { background: #d1fae5; color: #065f46; }
+  .warn  { background: #fef3c7; color: #92400e; }
+  .fail  { background: #fee2e2; color: #991b1b; }
+  .skip  { background: #f3f4f6; color: #6b7280; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.85rem; margin-top: 8px; }
+  th { background: #f4f4f4; font-weight: 600; padding: 8px 10px; text-align: left; border: 1px solid #ddd; }
+  td { padding: 6px 10px; border: 1px solid #eee; vertical-align: top; }
+  tr:nth-child(even) { background: #fafafa; }
+  .score-box { display: flex; gap: 12px; flex-wrap: wrap; margin: 12px 0; }
+  .score-card { border: 1px solid #e5e5e5; border-radius: 8px; padding: 12px 16px; min-width: 130px; text-align: center; }
+  .score-card .label { font-size: 0.75rem; color: #666; margin-bottom: 4px; }
+  .score-card .value { font-size: 1.8rem; font-weight: 700; }
+  .overall { background: #f0f9ff; border-color: #bae6fd; }
+  .note { font-size: 0.85rem; color: #444; }
+</style>
+</head>
+<body>
+
+<h1>Data Quality Audit Report</h1>
+<p><em><strong>Status update, 2026-09-27.</strong> This report is the assessment as of 2026-09-26. Since then, the 2025 season has been ingested and validated, and the pitch-level graders (Stuff+/Location+, Swing Decision+, the tunneling scale) are frozen on seasons &le; 2021 and retrain reproducibly. The odds tables also carry the no-vig opening line. See <code>docs/markdown/dq_scorecard_2026-09-26.md</code> and <code>docs/markdown/README.md</code> for the current state.</em></p>
+<div class="meta">
+  <strong>Dataset:</strong> data/warehouse.duckdb: 11 model and odds tables (silver.games, teams, team_game, game_boxscore, player_xwalk, lineup_actual, pitches, odds_book_lines; gold.team_strength; platinum.lineup_features, game_odds) &nbsp;|&nbsp;
+  <strong>Assessed by:</strong> Claude (data-quality-audit skill) &nbsp;|&nbsp;
+  <strong>Date:</strong> 2026-09-26 &nbsp;|&nbsp;
+  <strong>Rows assessed:</strong> 6,303,530 (full tables, seasons 2016–2024)
+</div>
+<p class="note">The skill's scripts were run on temporary Parquet copies, deleted afterwards. The findings also draw on the 2026-09-25 validation against the MLB Stats API, Retrosheet, FanGraphs, SportsbookReviewsOnline, Covers.com and live SBR pages.</p>
+
+<!-- ===================== OVERALL SCORE ===================== -->
+<h2>Overall Quality Score</h2>
+<div class="score-box">
+  <div class="score-card overall">
+    <div class="label">Overall</div>
+    <div class="value" style="color:#1d4ed8">8.5</div>
+    <div class="label">/ 10</div>
+  </div>
+  <div class="score-card">
+    <div class="label">Completeness</div>
+    <div class="value">8.5</div>
+  </div>
+  <div class="score-card">
+    <div class="label">Accuracy</div>
+    <div class="value">8.5</div>
+  </div>
+  <div class="score-card">
+    <div class="label">Consistency</div>
+    <div class="value">9.0</div>
+  </div>
+  <div class="score-card">
+    <div class="label">Timeliness</div>
+    <div class="value">6.0</div>
+  </div>
+  <div class="score-card">
+    <div class="label">Uniqueness</div>
+    <div class="value">10</div>
+  </div>
+  <div class="score-card">
+    <div class="label">Validity</div>
+    <div class="value">9.0</div>
+  </div>
+</div>
+
+<p><strong>Verdict:</strong> <span class="badge pass">PASS: approved for model training and research, with documented caveats</span> &nbsp;<span class="badge warn">Not for pricing live games until the 2025 season is loaded</span></p>
+
+<!-- ===================== CHECK RESULTS ===================== -->
+<h2>Check Results</h2>
+
+<h3>1. Completeness — Null Audit</h3>
+<table>
+  <tr><th>Table / column</th><th>Null %</th><th>Threshold</th><th>Status</th><th>Notes</th></tr>
+  <tr><td>silver.games, team_game, game_boxscore, lineup_actual, odds_book_lines; gold.team_strength (all columns)</td><td>0%</td><td>0%</td><td><span class="badge pass">PASS</span></td><td>No nulls in any mandatory column.</td></tr>
+  <tr><td>silver.pitches.release_speed / plate_x / zone</td><td>0.52%</td><td>2%</td><td><span class="badge pass">PASS</span></td><td>Pitches at venues without Statcast tracking.</td></tr>
+  <tr><td>silver.pitches.launch_speed (balls in play)</td><td>1.09%</td><td>n/a</td><td><span class="badge pass">PASS</span></td><td>Only populated on contact, so null otherwise by design.</td></tr>
+  <tr><td>silver.player_xwalk.name_first</td><td>1.30%</td><td>1% warn</td><td><span class="badge warn">WARN</span></td><td>19th-century players with no recorded first name. No effect on the model.</td></tr>
+  <tr><td>platinum.lineup_features SP_*_std_diff (11 columns)</td><td>11.6%</td><td>5%</td><td><span class="badge warn">EXPECTED</span></td><td>Season-to-date stats are null at each starter's first start of the season. This matched exactly in 19,385 of 19,385 games.</td></tr>
+  <tr><td>platinum.lineup_features bp_*_diff (5 columns)</td><td>2.2%</td><td>1% warn</td><td><span class="badge warn">EXPECTED</span></td><td>Below the 10-relief-inning floor early in the season.</td></tr>
+  <tr><td>Record completeness: silver.games vs MLB schedule</td><td>0.24%</td><td>0%</td><td><span class="badge fail">FAIL</span></td><td>46 official rain-shortened ("Completed Early") games are missing.</td></tr>
+</table>
+
+<h3>2. Uniqueness — Duplicate Detection</h3>
+<table>
+  <tr><th>Check</th><th>Count</th><th>%</th><th>Status</th><th>Notes</th></tr>
+  <tr><td>Full-row duplicates (10 tables)</td><td>0</td><td>0%</td><td><span class="badge pass">PASS</span></td><td></td></tr>
+  <tr><td>Grain duplicates: games, team_game (game_pk, team_id), game_boxscore, lineup_actual (game, side, slot), player_xwalk, pitches (game, at-bat, pitch), team_strength, lineup_features, game_odds, odds_book_lines</td><td>0</td><td>0%</td><td><span class="badge pass">PASS</span></td><td>Each table checked on its warehouse-contract grain.</td></tr>
+  <tr><td>Odds feed game matched to more than one MLB game</td><td>0</td><td>0%</td><td><span class="badge pass">PASS</span></td><td>One-to-one since the doubleheader fix.</td></tr>
+</table>
+
+<h3>3. Consistency — Referential Integrity</h3>
+<table>
+  <tr><th>Relationship</th><th>Orphan rows</th><th>Orphan %</th><th>Status</th></tr>
+  <tr><td>team_game, game_boxscore, lineup_actual, pitches, team_strength, lineup_features, game_odds → silver.games.game_pk (7)</td><td>0</td><td>0%</td><td><span class="badge pass">PASS</span></td></tr>
+  <tr><td>lineup_actual.mlbam_id, pitches.pitcher, pitches.batter, box-score starters → silver.player_xwalk.mlbam_id (4)</td><td>0</td><td>0%</td><td><span class="badge pass">PASS</span></td></tr>
+  <tr><td>games home/away team ids → silver.teams.team_id</td><td>0</td><td>0%</td><td><span class="badge pass">PASS</span></td></tr>
+  <tr><td>silver.games → gold.team_strength (coverage)</td><td>0</td><td>0%</td><td><span class="badge pass">PASS</span></td></tr>
+  <tr><td>silver.games → platinum.lineup_features (coverage)</td><td>5</td><td>0.03%</td><td><span class="badge fail">FAIL</span></td></tr>
+  <tr><td>Cross-field rules: runs = score (team_game, box score), 2 team rows per game, label = score, 9 batters per side, home ≠ away (6 more)</td><td>0</td><td>0%</td><td><span class="badge pass">PASS</span></td></tr>
+</table>
+
+<h3>4. Accuracy / Validity — Value Range Validation</h3>
+<table>
+  <tr><th>Column</th><th>Rule</th><th>Violations</th><th>Status</th><th>Notes</th></tr>
+  <tr><td>games scores, season, date; box-score starter IP/PC/ER, team runs; lineup slot, position, side; lineup wOBA, matchup; odds probability, prices, match status (26 rules)</td><td>business ranges / enums</td><td>0</td><td><span class="badge pass">PASS</span></td><td></td></tr>
+  <tr><td>silver.pitches.release_speed</td><td>min 35</td><td>28</td><td><span class="badge pass">EXPECTED</span></td><td>Position players pitching (about 30 mph).</td></tr>
+  <tr><td>silver.pitches.plate_x / plate_z</td><td>±6 ft / −4–9 ft</td><td>240</td><td><span class="badge warn">LOW</span></td><td>195 are 2016 intentional balls (real). About 40 are tracking glitches or wild pitches (0.001%).</td></tr>
+  <tr><td>gold.team_strength home/away_elo_pre</td><td>1350–1650</td><td>33</td><td><span class="badge pass">EXPECTED</span></td><td>Real extremes (2019 DET 1,343; 2022 LAD 1,655). The rule was too tight.</td></tr>
+  <tr><td>platinum.game_odds.n_books</td><td>min 1</td><td>1</td><td><span class="badge pass">EXPECTED</span></td><td>A game with only in-game lines, correctly unmatched.</td></tr>
+  <tr><td>silver.odds_book_lines.game_type</td><td>allowed R/S/D/L/W/F/A</td><td>655</td><td><span class="badge warn">LOW</span></td><td>"Unknown" on every Cleveland 2021 date (Guardians/Indians name mismatch).</td></tr>
+  <tr><td>External accuracy (2026-09-25)</td><td>vs MLB, Retrosheet, FanGraphs, SBRO, Covers</td><td>—</td><td><span class="badge pass">PASS</span></td><td>Scores match in 100% of games. Standings: 240/240 after the missing games. Starter pitch counts: 100%. League constants exact. Odds: median gap 0.004.</td></tr>
+</table>
+
+<h3>5. Timeliness — Freshness</h3>
+<table>
+  <tr><th>Timestamp column</th><th>Latest record</th><th>Lag</th><th>SLA</th><th>Status</th></tr>
+  <tr><td>silver.games.game_date</td><td>2024-09-30 13:15 ET</td><td>17,435 h</td><td>8,760 h (latest completed season loaded)</td><td><span class="badge fail">FAIL</span></td></tr>
+  <tr><td>meta.build_state.built_at</td><td>2026-09-25 15:03 UTC</td><td>33 h</td><td>n/a (rebuilt on demand)</td><td><span class="badge skip">N/A</span></td></tr>
+  <tr><td>Build provenance (<code>--check</code>)</td><td>—</td><td>—</td><td>every table newer than its sources</td><td><span class="badge pass">PASS</span></td></tr>
+</table>
+
+<!-- ===================== FINDINGS ===================== -->
+<h2>Findings &amp; Recommendations</h2>
+<table>
+  <tr><th>#</th><th>Severity</th><th>Dimension</th><th>Finding</th><th>Recommendation</th><th>Owner</th></tr>
+  <tr><td>R1</td><td><span class="badge pass">RESOLVED</span></td><td>Accuracy</td><td>The recorded starter was the longest outing: 2,641 team-games (6.8%) had the wrong starter, which leaked results into the starter features.</td><td>Fixed 2026-09-25: starter taken from <code>gamesStarted</code>, box scores re-fetched, pipeline rebuilt.</td><td>Pipeline</td></tr>
+  <tr><td>R2</td><td><span class="badge pass">RESOLVED</span></td><td>Accuracy</td><td>In-game "closing" odds (706 lines); doubleheader odds overwrite (about 160 games); invalid and placeholder prices (72 pairs).</td><td>Fixed 2026-09-25: flagged and excluded from the consensus, scraper keyed by game ID, feed patched.</td><td>Odds</td></tr>
+  <tr><td>1</td><td><span class="badge fail">HIGH</span></td><td>Completeness</td><td>46 official rain-shortened games ("Completed Early") are never ingested.</td><td>Accept <code>Completed Early</code> in <code>is_final_regular_season</code>, re-fetch and rebuild.</td><td>Pipeline</td></tr>
+  <tr><td>2</td><td><span class="badge warn">MEDIUM</span></td><td>Timeliness</td><td>The 2025 season is not loaded, although its Statcast data and Retrosheet logs are already in bronze. 2026 is not ingested.</td><td>Fetch the 2025 box scores and odds, rebuild, then re-run walk-forward with 2025 as a new holdout.</td><td>Pipeline</td></tr>
+  <tr><td>3</td><td><span class="badge warn">MEDIUM</span></td><td>Consistency</td><td>5 home/away-swapped games have no lineup features.</td><td>Let the crosswalk match on date + unordered team pair when home/away disagree.</td><td>Pipeline</td></tr>
+  <tr><td>4</td><td><span class="badge warn">MEDIUM</span></td><td>Accuracy</td><td>The wOBA prior mixes scales (Savant vs FanGraphs, about 0.012); FIP omits HBP; automatic balls/strikes are counted in rate denominators.</td><td>Fix each and keep only if the paired Brier test shows no harm.</td><td>Features</td></tr>
+  <tr><td>5</td><td><span class="badge skip">LOW</span></td><td>Completeness</td><td>23 games in 2024 have no closing odds (source gaps and unmatched games).</td><td>Optionally fill 2024-03-29 from Covers; match rescheduled games.</td><td>Odds</td></tr>
+  <tr><td>6</td><td><span class="badge skip">LOW</span></td><td>Validity</td><td>655 odds lines have game type "Unknown" (Cleveland 2021).</td><td>Map game type by date and franchise code in the scraper.</td><td>Odds</td></tr>
+  <tr><td>7</td><td><span class="badge skip">LOW</span></td><td>Accuracy</td><td>About 14 doubleheader games have lines cross-assigned by SBR itself.</td><td>Document; exclude from the backtest if needed.</td><td>Odds</td></tr>
+  <tr><td>8</td><td><span class="badge skip">LOW</span></td><td>Accuracy</td><td>About 40 Statcast pitches have implausible locations (0.001%).</td><td>Null locations beyond ±6 ft in silver, or leave as is.</td><td>Pipeline</td></tr>
+  <tr><td>9</td><td><span class="badge skip">LOW</span></td><td>Consistency</td><td>The freshness fingerprint hashes whole files, so doc or contract edits mark the whole pipeline stale.</td><td>Fingerprint normalized code; move the contract list out of <code>warehouse.py</code>.</td><td>Tooling</td></tr>
+</table>
+
+<p style="font-size:0.75rem;color:#aaa;margin-top:32px">
+  Generated by the data-quality-audit skill on 2026-09-26. Scorecard: docs/markdown/dq_scorecard_2026-09-26.md. Previous audit: dq_audit_report.html (2026-08-18).
+</p>
+</body>
+</html>
