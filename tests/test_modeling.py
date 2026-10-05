@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 from pydantic import ValidationError
 from scipy.optimize import OptimizeResult
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.dummy import DummyClassifier
 from sklearn.frozen import FrozenEstimator
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
@@ -153,8 +154,9 @@ class TestModelHelpers(unittest.TestCase):
     def test_selection_splits_are_time_ordered_and_exhaustive(self) -> None:
         features, labels, _ = _synthetic_games(rows=100)
         splits = run_models.split_for_selection(features, labels)
-        self.assertEqual((len(splits.x_fit), len(splits.x_cal), len(splits.x_sel)), (70, 15, 15))
-        self.assertEqual(splits.x_sel.index[0], 85)
+        # 60 / 20 / 20 with 0.2 calibration and 0.2 selection slices
+        self.assertEqual((len(splits.x_fit), len(splits.x_cal), len(splits.x_sel)), (60, 20, 20))
+        self.assertEqual(splits.x_sel.index[0], 80)
 
     def test_registry_catboost_does_not_write_training_files(self) -> None:
         registry = run_models.build_model_registry()
@@ -217,8 +219,12 @@ def _tiny_registry() -> dict[str, run_models.ModelSpec]:
         "Strong": run_models.ModelSpec(
             estimator=LogisticRegression(), parameter_space={"C": [1.0]}, search_iterations=None
         ),
+        # constant base-rate predictions: calibration can't rescale them into the signal, as it
+        # did for a heavily regularised logistic (C=1e-6), which tied "Strong" within 1e-4 Brier
         "Crushed": run_models.ModelSpec(
-            estimator=LogisticRegression(), parameter_space={"C": [1e-6]}, search_iterations=None
+            estimator=DummyClassifier(strategy="prior"),
+            parameter_space={"strategy": ["prior"]},
+            search_iterations=None,
         ),
     }
 
@@ -359,7 +365,8 @@ class TestShrinkageAndEnsembles(unittest.TestCase):
 
 class TestEdgeCases(unittest.TestCase):
     def test_too_few_rows_for_the_selection_slices(self) -> None:
-        features, labels, _ = _synthetic_games(rows=3)
+        # 2 rows: fit ends at int(1.2) = 1 and calibration at int(1.6) = 1, so it is empty
+        features, labels, _ = _synthetic_games(rows=2)
         with self.assertRaises(ValueError):
             run_models.split_for_selection(features, labels)
 

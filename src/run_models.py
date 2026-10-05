@@ -64,9 +64,9 @@ logger = get_logger(__name__)
 SEED: Final[int] = 2025
 CV_SPLITS: Final[int] = 5
 SCORING: Final[str] = "neg_brier_score"
-CALIBRATION_SLICE_FRACTION: Final[float] = 0.15
+CALIBRATION_SLICE_FRACTION: Final[float] = 0.2
 """Share of the training rows (after the fit slice) used to fit calibrators."""
-SELECTION_SLICE_FRACTION: Final[float] = 0.15
+SELECTION_SLICE_FRACTION: Final[float] = 0.2
 """Final share of the training rows used to choose calibration, weights and shrinkage."""
 CALIBRATION_FRACTION: Final[float] = 0.2
 """Tail share of the training seasons used for calibration in walk-forward evaluation."""
@@ -312,7 +312,7 @@ def _booster_specs() -> dict[str, ModelSpec]:
             parameter_space={
                 "n_estimators": [200, 400, 800, 2000],
                 "max_depth": [1, 2, 3, None],  # depth 1 = additive stumps
-                "learning_rate": [0.005, 0.01, 0.02, 0.03],
+                "learning_rate": [0.001, 0.005, 0.01, 0.02, 0.03],
                 "subsample": [0.5, 0.6, 0.7],
                 "colsample_bytree": [0.3, 0.4, 0.5],
                 "colsample_bylevel": [0.5, 0.7, 1.0],
@@ -374,7 +374,7 @@ def _tree_specs() -> dict[str, ModelSpec]:
         "Random Forest": ModelSpec(
             estimator=RandomForestClassifier(random_state=SEED, n_jobs=1),
             parameter_space={
-                "n_estimators": [300, 500, 1000],
+                "n_estimators": [300, 500, 1000, 2000],
                 # unlimited depth grew pure leaves: train Brier 0.2253, worst test Brier
                 "max_depth": [3, 4, 6, 8, 10, 20],
                 "min_samples_leaf": [50, 100, 200, 400],
@@ -390,8 +390,8 @@ def _tree_specs() -> dict[str, ModelSpec]:
             estimator=GradientBoostingClassifier(random_state=SEED),
             parameter_space={
                 "n_estimators": [200, 400, 800, 2000],
-                "learning_rate": [0.005, 0.01, 0.02],
-                "max_depth": [1, 2, 5, 10, 20],
+                "learning_rate": [0.001, 0.005, 0.01, 0.02],
+                "max_depth": [1, 2, 5, 10, 20, 40],
                 "subsample": [0.5, 0.6, 0.8],
                 "min_samples_leaf": [50, 100, 200, 400],
                 "min_samples_split": [20, 50, 100],
@@ -405,12 +405,12 @@ def _tree_specs() -> dict[str, ModelSpec]:
             # validation slice; the other boosters have no internal stopping either
             estimator=HistGradientBoostingClassifier(random_state=SEED, early_stopping=False),
             parameter_space={
-                "learning_rate": [0.005, 0.01, 0.02],
+                "learning_rate": [0.001, 0.005, 0.01, 0.02],
                 "max_iter": [200, 400, 800, 2000],
-                "max_leaf_nodes": [3, 7, 15],
+                "max_leaf_nodes": [3, 7, 15, 20],
                 "max_depth": [2, 3, None],
                 "l2_regularization": [10.0, 50.0, 150.0, 500.0],
-                "min_samples_leaf": [200, 400, 800],
+                "min_samples_leaf": [100, 200, 400, 800],
                 "max_features": [0.3, 0.5, 1.0],
                 "max_bins": [32, 64, 255],  # coarser bins = fewer candidate splits
             },
@@ -422,17 +422,17 @@ def _tree_specs() -> dict[str, ModelSpec]:
 def _neural_specs() -> dict[str, ModelSpec]:
     # A small MLP ties the linear models (0.2431 vs Logistic's 0.2430 on the temporal
     # holdout) at ~30x the fit cost: a check on "this target is basically linear".
-    #   * Architectures stay tiny — a 100-unit layer has more parameters than the
-    #     problem has signal.
-    #   * alpha tops out at 3: 0.1 -> 0.2441, 1 -> 0.2433, 10 -> 0.2482, >=100 -> the
+    #   * Architectures stay small — a 100-unit layer has more parameters than the
+    #     problem has signal; 32 units is the ceiling.
+    #   * alpha tops out at 5: 0.1 -> 0.2441, 1 -> 0.2433, 10 -> 0.2482, >=100 -> the
     #     base rate (the penalty crushes the net to a constant).
     #   * early_stopping=True: training stops once validation *accuracy* has not
-    #     improved by tol=1e-6 for 10 epochs. The validation slice is a random 10% of
-    #     each CV training fold — never the fold being scored, so nothing leaks into the
-    #     CV score — but it mixes seasons and monitors accuracy rather than Brier, the
-    #     metric everything else here optimises. max_iter is a ceiling the stopping rule
-    #     reaches first (the ConvergenceWarning it could raise is silenced in
-    #     :func:`search_models`).
+    #     improved by tol=1e-6 for 10 or 20 epochs (searched). The validation slice is a
+    #     random 10% or 20% (searched) of each CV training fold — never the fold being
+    #     scored, so nothing leaks into the CV score — but it mixes seasons and monitors
+    #     accuracy rather than Brier, the metric everything else here optimises. max_iter
+    #     is a ceiling the stopping rule reaches first (the ConvergenceWarning it could
+    #     raise is silenced in :func:`search_models`).
     #   * Scaled inputs, so high-variance columns do not dominate.
     return {
         "MLP": ModelSpec(
@@ -449,11 +449,16 @@ def _neural_specs() -> dict[str, ModelSpec]:
                 ]
             ),
             parameter_space={
-                "mlp__hidden_layer_sizes": [(2,), (4,), (8,), (16,), (8, 4), (16, 8)],
-                "mlp__alpha": [0.1, 0.3, 1.0, 3.0],
-                "mlp__learning_rate_init": [0.0003, 0.001, 0.003],
-                "mlp__activation": ["relu", "tanh"],
-                "mlp__batch_size": [64, 256],
+                "mlp__hidden_layer_sizes": [
+                    (1,), (2,), (4,), (8,), (16,), (32,), (4, 2), (8, 4), (16, 8), (32, 16),
+                ],
+                "mlp__alpha": [0.03, 0.1, 0.3, 1.0, 2.0, 3.0, 5.0],
+                "mlp__learning_rate_init": [0.0001, 0.0003, 0.001, 0.003, 0.01],
+                "mlp__activation": ["relu", "tanh", "logistic"],
+                "mlp__batch_size": [32, 64, 128, 256, 512],
+                # patience and the size of the random validation slice early stopping uses
+                "mlp__n_iter_no_change": [10, 20],
+                "mlp__validation_fraction": [0.1, 0.2],
             },
             search_iterations=30,
         ),
@@ -469,10 +474,11 @@ def build_model_registry() -> dict[str, ModelSpec]:
     and the best achievable here is ~0.2440 — about 0.005 of skill in ~13.5k rows. Test
     Brier correlates with *train* Brier at r = -0.81 across families: every model that
     fit the training set harder generalised worse, and a plain LDA beat every boosted
-    ensemble. So the boosters' depth stays shallow (XGBoost/LightGBM/CatBoost/HGB at 1-4
-    or their leaf caps), leaves must hold hundreds of games, and L2 starts where older
-    spaces ended. Random Forest and Gradient Boosting also sample deep trees (``max_depth``
-    up to 20) but only with large leaves (``min_samples_leaf`` >= 50). On a temporal
+    ensemble. So the boosters' depth stays mostly shallow (LightGBM/CatBoost/HGB at 1-4
+    or their leaf caps; XGBoost at 1-3 or its default 6 via ``max_depth=None``), leaves
+    must hold hundreds of games, and L2 starts where older spaces ended. Random Forest and
+    Gradient Boosting also sample deep trees (``max_depth`` up to 20 and 40) but only with
+    large leaves (``min_samples_leaf`` >= 50). On a temporal
     holdout the shallow spaces cut the train/test Brier gap ~3x while improving test Brier
     only ~0.0003 (about one standard error): the aim is stable, trustworthy selection; the
     remaining headroom (the market scores ~0.2402) lives in features, not
@@ -718,7 +724,7 @@ def run_all_models(
     The winner is the model whose deployed (shrunk) form scores the lowest Brier on the
     selection slice — the same slice that chose its calibration and shrinkage — so the
     test set never influences any choice and every ``test_brier`` is an honest holdout
-    score. The selection slice is small (~15% of the training rows), so close runners-up
+    score. The selection slice is small (~20% of the training rows), so close runners-up
     can swap places between runs of different data; :func:`walk_forward_validation` is the
     season-by-season estimate.
 
@@ -877,7 +883,7 @@ def build_calibrated_ensemble(
 
     This is the walk-forward and backtest model: the *approach* of :func:`run_all_models`'
     ensemble (calibrated boosters, Brier-optimised weights) with fixed hyper-parameters
-    (:func:`default_ensemble_estimators`, the ``shallow`` preset) and sigmoid calibration only — no per-fold search
+    (:func:`default_ensemble_estimators`, the ``stumps`` preset) and sigmoid calibration only — no per-fold search
     or isotonic option — so it estimates the ensemble approach, not the exact searched
     model. Each estimator is cloned before fitting, so the caller's objects stay unfitted.
     """
