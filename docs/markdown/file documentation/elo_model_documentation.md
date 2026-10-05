@@ -133,21 +133,22 @@ def predict_proba(self, features: pd.DataFrame) -> NDArray[np.float64]
 ### `compact_frame_sql`
 
 ```python
-def compact_frame_sql() -> str
+def compact_frame_sql(extra_game_features: Sequence[str] = ()) -> str
 ```
 
 One row per decided game (ties dropped): the label and :data:`COMPACT_FEATURES`.
 
 Also the opening line (:data:`OPEN_LOGIT`, :data:`HAS_OPEN`), which is not an input
-of the default model.
+of the default model, and any ``extra_game_features`` of ``platinum.game_features``
+(for experiments such as the weather suites).
 
 ### `load_compact_frame`
 
 ```python
-def load_compact_frame(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
+def load_compact_frame(connection: duckdb.DuckDBPyConnection, extra_game_features: Sequence[str] = ()) -> pd.DataFrame
 ```
 
-The model frame.
+The model frame, with ``extra_game_features`` of ``platinum.game_features`` appended.
 
 Raises:
     FeatureLeakageError: If a ``platinum.game_features`` input is not on the

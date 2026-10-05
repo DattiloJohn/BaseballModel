@@ -233,6 +233,14 @@ Freshness of every recorded or present table, in layer order.
 Tables present in the warehouse but absent from ``meta.build_state`` are reported
 as ``untracked``.
 
+### `table_freshness`
+
+```python
+def table_freshness(connection: duckdb.DuckDBPyConnection, table: QualifiedTableName) -> FreshnessStatus | None
+```
+
+``table``'s freshness verdict (as ``--check`` reports it), or ``None`` if unrecorded.
+
 ### `table_is_current`
 
 ```python

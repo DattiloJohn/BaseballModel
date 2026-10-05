@@ -75,7 +75,7 @@ Edit these to widen or narrow the search, then re-run the sweep cell.
 ```python
 search_space = tw.WindowSearchSpace(
     rolling=tuple(range(20, 101, 5)),  # team rolling average (games)
-    sp=tuple(range(20, 101, 5)),  # starter Statcast (starts)
+    sp=tuple(range(5, 35, 5)),  # starter Statcast (starts)
     bullpen=(2, 3, 4, 5, 6, 7, 10),  # bullpen usage (games)
     rest=(1, 3, 5, 7, 10, 14, 21),  # game density (days)
 )

@@ -704,6 +704,18 @@ def pitcher_game_plus_sql(pitcher_game_grades_view: str) -> SqlText
 
 SELECT keeping only the games each pitcher started, with date, season and side.
 
+### `single_threaded`
+
+```python
+def single_threaded(connection: duckdb.DuckDBPyConnection) -> Iterator[None]
+```
+
+Run ``connection`` on one DuckDB thread inside the block, then restore its setting.
+
+Parallel ``sum`` / ``avg`` add their inputs in thread-dependent order, so a float
+aggregate can differ in its last bits from run to run. Code whose output must be
+bit-for-bit reproducible (a model trained on such aggregates) reads them here.
+
 ### `grade_pitcher_games`
 
 ```python
@@ -711,6 +723,11 @@ def grade_pitcher_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
 ```
 
 Grade every pitch with both graders and average the grades per (pitcher, game).
+
+The run-value tables and pitch features are read on one DuckDB thread: Stuff+'s
+fastball-difference and arsenal-spread inputs are float averages that otherwise differ
+in their last bits between runs, and the grader turned that into a median 0.3-point
+(max 5) run-to-run difference in per-start Stuff+.
 
 ### `build_pitcher_game_plus`
 

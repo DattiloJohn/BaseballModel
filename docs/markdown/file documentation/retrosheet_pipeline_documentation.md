@@ -13,6 +13,7 @@ CLI:
     python -m src.retrosheet.pipeline --seasons 2021 2024
     python -m src.retrosheet.pipeline --skip-download
     python -m src.retrosheet.pipeline --force
+    python -m src.retrosheet.pipeline --from-warehouse  # crosswalk only, from bronze.retro_games
 
 ## Constants
 
@@ -69,6 +70,28 @@ def write_crosswalk(crosswalk: pd.DataFrame) -> None
 ```
 
 Write the crosswalk (parquet + CSV) and the manual-review queue.
+
+### `games_from_warehouse`
+
+```python
+def games_from_warehouse(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
+```
+
+``bronze.retro_games`` with the column types :func:`parse.parse_all` produces.
+
+DuckDB returns the dates as timestamps and the counts as plain integers; the matcher
+joins on Python dates and nullable integers.
+
+### `rebuild_crosswalk_from_warehouse`
+
+```python
+def rebuild_crosswalk_from_warehouse() -> pd.DataFrame
+```
+
+Re-match the stored Retrosheet games to ``silver.games`` and write the crosswalk.
+
+For when the raw game logs are no longer on disk: ``bronze.retro_games`` holds every
+parsed game. Load the result with ``python -m src.warehouse --layers silver``.
 
 ### `run_pipeline`
 

@@ -30,6 +30,18 @@ Every column is a pre-first-pitch feature (see ``warehouse.feature_columns``).
 FeatureSetVersion = Literal['v1', 'v2']
 ```
 
+### `WeatherGroup`
+
+```python
+WeatherGroup = Literal['indicators', 'power', 'favorite']
+```
+
+### `UmpireGroup`
+
+```python
+UmpireGroup = Literal['categories', 'flag', 'border']
+```
+
 ### `LABEL_COLUMN`
 
 ```python
@@ -127,6 +139,27 @@ TEAM_STRENGTH_COLUMNS: Final[tuple[str, ...]] = ('prior_rd_pg_diff', 'strength_r
 Cross-season team strength (:mod:`src.team_strength`): Marcel prior, its in-season blend,
 Elo and the Elo starter adjustment. Opt-in via ``include_team_strength``.
 
+### `WEATHER_GROUP_COLUMNS`
+
+```python
+WEATHER_GROUP_COLUMNS: Final[dict[WeatherGroup, tuple[str, ...]]] = {'indicators': weather.INDICATOR_COLUMNS, 'power': (weather.POWER_GAP_COLUMN, *weather.POWER_INTERACTION_COLUMNS), 'favorite': weather.FAVORITE_INTERACTION_COLUMNS}
+```
+
+Game-time weather (:mod:`src.weather`): the temperature and wind category indicators,
+the matchup power gap with its interactions, and the Elo-log-odds interactions. Opt-in via
+``weather_groups``; no default set uses them until an experiment adopts them.
+
+### `UMPIRE_GROUP_COLUMNS`
+
+```python
+UMPIRE_GROUP_COLUMNS: Final[dict[UmpireGroup, tuple[str, ...]]] = {'categories': umpire.CATEGORY_COLUMNS, 'flag': (umpire.FLAG_COLUMN,), 'border': (umpire.SCORE_COLUMN, umpire.EDGE_GAP_COLUMN, umpire.INTERACTION_COLUMN)}
+```
+
+Plate-umpire tendency (:mod:`src.umpire`): the five category indicators, the single
+pitcher-friendly flag, and the umpire score with the starters' border-share gap and their
+interaction. Opt-in via
+``umpire_groups``; no default set uses them until an experiment adopts them.
+
 ### `LINEUP_SWING_DECISION_LONG_COLUMNS`
 
 ```python
@@ -213,7 +246,7 @@ Numeric ``platinum.lineup_features`` columns (drops the key and the hand strings
 ### `build_feature_set`
 
 ```python
-def build_feature_set(version: FeatureSetVersion, lineup_columns: Sequence[str] = (), bullpen_window: int = MODELED_BULLPEN_WINDOW, rest_windows: Sequence[int] = DEFAULT_FEATURE_WINDOWS.rest_windows, include_team_strength: bool = False) -> FeatureSet
+def build_feature_set(version: FeatureSetVersion, lineup_columns: Sequence[str] = (), bullpen_window: int = MODELED_BULLPEN_WINDOW, rest_windows: Sequence[int] = DEFAULT_FEATURE_WINDOWS.rest_windows, include_team_strength: bool = False, weather_groups: Sequence[WeatherGroup] = (), umpire_groups: Sequence[UmpireGroup] = ()) -> FeatureSet
 ```
 
 Assemble a feature set.
@@ -224,6 +257,8 @@ Args:
     bullpen_window: Bullpen-usage window whose difference is used.
     rest_windows: Game-density windows whose differences are used.
     include_team_strength: Append :data:`TEAM_STRENGTH_COLUMNS`.
+    weather_groups: Append these :data:`WEATHER_GROUP_COLUMNS` groups.
+    umpire_groups: Append these :data:`UMPIRE_GROUP_COLUMNS` groups.
 
 Raises:
     ValueError: If ``lineup_columns`` is given for ``v1``.

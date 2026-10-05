@@ -106,6 +106,12 @@ unchanged; a model opts in by reading the ``*_lineup`` view.
 LINEUP_ACTUAL_ZERO_CHECKS: Final[tuple[str, ...]] = ('sides_without_nine', 'duplicate_slots', 'duplicate_players', 'invalid_batting_order', 'unresolved_mlbam_ids')
 ```
 
+### `STATCAST_AGREEMENT_ZERO_CHECKS`
+
+```python
+STATCAST_AGREEMENT_ZERO_CHECKS: Final[tuple[str, ...]] = ('away_leadoff_mismatches', 'crosswalk_starter_mismatches', 'boxscore_starter_mismatches')
+```
+
 ### `LINEUP_FEATURES_ZERO_CHECKS`
 
 ```python
@@ -130,6 +136,27 @@ Structural invariants on ``silver.lineup_actual``.
 - `invalid_batting_order: int`
 - `unresolved_mlbam_ids: int`
 - `dh_and_pitcher_batting: int` — Sides with both a DH and a batting pitcher (reported, not gated).
+
+### `StatcastAgreementReport`
+
+Lineups and starters checked against Statcast, which never passes through the crosswalk.
+
+Checking ``silver.lineup_actual`` against Retrosheet cannot catch a game linked to the
+wrong Retrosheet game: both read the same link. Statcast's pitch-by-pitch record names
+who actually batted first and pitched first in every MLB game.
+
+*Bases:* `BaseModel`
+
+**Fields:**
+
+- `team_games: int` — Team-games with both a stored lineup and Statcast pitches.
+- `away_leadoff_mismatches: int` — Stored away leadoff hitter is not the side's first batter in Statcast. The away side
+    bats before it takes the field, so its leadoff cannot be replaced first.
+- `home_leadoff_mismatches: int` — The same for the home side (reported, not gated): a home starter hurt fielding the
+    top of the 1st is replaced before he bats (Jung Hoo Lee, 2024-05-12).
+- `crosswalk_starter_mismatches: int` — Retrosheet's starter, read through ``silver.game_crosswalk``, is not the side's first
+    pitcher in Statcast: the game is linked to the wrong Retrosheet game.
+- `boxscore_starter_mismatches: int` — MLB's box-score starter is not the side's first pitcher in Statcast.
 
 ### `SeasonLineupCoverage`
 
@@ -225,6 +252,14 @@ def build_lineup_features(connection: duckdb.DuckDBPyConnection) -> int
 ```
 
 Materialise ``platinum.lineup_features`` plus its serving views; return the row count.
+
+### `statcast_agreement_report`
+
+```python
+def statcast_agreement_report(connection: duckdb.DuckDBPyConnection) -> StatcastAgreementReport
+```
+
+Compute :class:`StatcastAgreementReport` (read-only).
 
 ### `lineup_actual_quality_report`
 

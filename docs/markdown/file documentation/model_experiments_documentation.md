@@ -31,6 +31,18 @@ Two suites exist:
 ``v2``
     The V2 walk-forward booster ensemble: the ``stumps`` (default), ``shallow`` and ``deep``
     booster presets, smaller minimum leaves, and all-months training.
+``weather_compact`` / ``weather_v2``
+    Game-time weather (:mod:`src.weather`) added to the Elo-anchored model / the V2
+    ensemble: the temperature and wind category indicators alone, with the matchup-power
+    interactions, with the Elo interactions, and with both.
+``umpire_compact`` / ``umpire_v2``
+    The plate umpire's tendency (:mod:`src.umpire`) added to the same two models: the five
+    category indicators, the single pitcher-friendly flag, the border-pitcher terms (umpire
+    score, starters' border-share gap and their product), and categories with the
+    border-pitcher terms.
+
+Each weather and umpire suite tests a :class:`FeatureFamily`: its baseline is the same model
+on the same frame with every column of the family removed.
 
 Results go to ``meta.model_experiments`` (one row per experiment and period) with the
 code version, seed, protocol and configuration.
@@ -39,6 +51,7 @@ CLI
 ---
     python -m src.model_experiments --suite compact           # run and print
     python -m src.model_experiments --suite v2 --record       # also record in the warehouse
+    python -m src.model_experiments --suite weather_compact   # weather in the Elo-anchored model
     python -m src.model_experiments --history                 # recorded experiments
 
 ## Constants
@@ -46,7 +59,7 @@ CLI
 ### `Suite`
 
 ```python
-Suite: TypeAlias = Literal['compact', 'v2', 'market']
+Suite: TypeAlias = Literal['compact', 'v2', 'market', 'weather_compact', 'weather_v2', 'umpire_compact', 'umpire_v2']
 ```
 
 ### `Period`
@@ -101,7 +114,7 @@ is 2022: choose on 2022-2023, confirm on 2024-2025.
 ### `SUITE_PROTOCOLS`
 
 ```python
-SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {'compact': PROTOCOL, 'v2': PROTOCOL, 'market': MARKET_PROTOCOL}
+SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {'compact': PROTOCOL, 'v2': PROTOCOL, 'market': MARKET_PROTOCOL, 'weather_compact': PROTOCOL, 'weather_v2': PROTOCOL, 'umpire_compact': PROTOCOL, 'umpire_v2': PROTOCOL}
 ```
 
 ### `MIN_MARKET_TRAINING_GAMES`
@@ -125,6 +138,34 @@ Columns carried for weighting or the market suite, never inputs of the compact m
 ```python
 MarketUse: TypeAlias = Literal['alone', 'feature', 'prior']
 ```
+
+### `Variant`
+
+```python
+Variant: TypeAlias = tuple[str, str, tuple[str, ...]]
+```
+
+A pre-registered experiment: name, description and the column groups it keeps.
+
+### `WEATHER_FAMILY`
+
+```python
+WEATHER_FAMILY: Final[FeatureFamily] = FeatureFamily(name='weather', group_columns=dict(feature_sets.WEATHER_GROUP_COLUMNS.items()), variants=(('no weather', 'the same model without weather (baseline)', ()), ('weather categories', 'temperature and wind category indicators', ('indicators',)), ('weather categories + power', 'indicators, the matchup power gap and indicator x power gap', ('indicators', 'power')), ('weather categories + Elo', 'indicators and indicator x Elo log-odds', ('indicators', 'favorite')), ('weather categories + power + Elo', 'indicators with both sets of interactions', ('indicators', 'power', 'favorite'))))
+```
+
+### `UMPIRE_FAMILY`
+
+```python
+UMPIRE_FAMILY: Final[FeatureFamily] = FeatureFamily(name='umpire', group_columns=dict(feature_sets.UMPIRE_GROUP_COLUMNS.items()), variants=(('no umpire', 'the same model without umpire columns (baseline)', ()), ('umpire categories', 'the five plate-umpire category indicators', ('categories',)), ('pitcher-friendly umpire flag', "one 0/1 column: the umpire's pre-game score is +0.5 or more", ('flag',)), ('umpire border pitchers', "umpire score, starters' border-share gap and score x gap", ('border',)), ('umpire categories + border pitchers', 'the category indicators plus the border-pitcher terms', ('categories', 'border'))))
+```
+
+### `FAMILY_SUITES`
+
+```python
+FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal['compact', 'v2']]]] = {'weather_compact': (WEATHER_FAMILY, 'compact'), 'weather_v2': (WEATHER_FAMILY, 'v2'), 'umpire_compact': (UMPIRE_FAMILY, 'compact'), 'umpire_v2': (UMPIRE_FAMILY, 'v2')}
+```
+
+Each feature-family suite: the family and the model it is added to.
 
 ### `EXPERIMENTS_TABLE`
 
@@ -256,6 +297,38 @@ def predict_proba(self, features: pd.DataFrame) -> NDArray[np.float64]
 
 ``(n, 2)`` probabilities, ``NaN`` where there is no opening line or no model.
 
+### `FeatureFamily`
+
+A block of optional columns, tested as pre-registered variants of one model.
+
+*Bases:* `NamedTuple`
+
+**Fields:**
+
+- `name: str` — Parameter key recorded with each experiment, e.g. ``weather``.
+- `group_columns: dict[str, tuple[str, ...]]`
+- `variants: tuple[Variant, ...]` — The first keeps no group: the baseline.
+
+#### `columns`
+
+```python
+def columns(self) -> tuple[str, ...]
+```
+
+Every column of the family, in group order (what its suites load).
+
+### `WithoutColumns`
+
+A fitted model that is handed ``features`` minus ``columns`` when predicting.
+
+#### `predict_proba`
+
+```python
+def predict_proba(self, features: pd.DataFrame) -> NDArray[np.float64]
+```
+
+The wrapped model's probabilities for ``features`` without ``columns``.
+
 ### `CatalogEntry`
 
 A spec, how to build its model, and (V2 only) whether it trains on every month.
@@ -358,6 +431,14 @@ def ensemble_builder(capacity: EnsembleCapacity, booster: BoosterCapacity | None
 
 The walk-forward booster ensemble: a preset, or the ``shallow`` boosters resized by ``booster``.
 
+### `feature_group_builder`
+
+```python
+def feature_group_builder(builder: EstimatorBuilder, family: FeatureFamily, groups: tuple[str, ...]) -> EstimatorBuilder
+```
+
+``builder`` fitted and applied without the ``family`` columns outside ``groups``.
+
 ### `experiment_catalog`
 
 ```python
@@ -369,18 +450,23 @@ Every experiment of ``suite``; the first entry is the baseline.
 ### `compact_data`
 
 ```python
-def compact_data(connection: duckdb.DuckDBPyConnection, include_market: bool = False) -> ExperimentData
+def compact_data(connection: duckdb.DuckDBPyConnection, include_market: bool = False, extra_game_features: tuple[str, ...] = ()) -> ExperimentData
 ```
 
 The Elo-anchored model's frame with :data:`SEASON_HELPER` (and the opening line).
 
+``extra_game_features`` appends those ``platinum.game_features`` columns (a feature
+family's columns).
+
 ### `v2_data`
 
 ```python
-def v2_data(connection: duckdb.DuckDBPyConnection, all_months: bool) -> ExperimentData
+def v2_data(connection: duckdb.DuckDBPyConnection, all_months: bool, extra_columns: tuple[str, ...] = ()) -> ExperimentData
 ```
 
 The V2 notebook's frame and columns (with team strength), optionally every month.
+
+``extra_columns`` appends those ``game_features`` columns (a feature family's columns).
 
 ### `out_of_sample`
 

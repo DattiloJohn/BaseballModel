@@ -53,7 +53,7 @@ SCORING: Final[str] = 'neg_brier_score'
 ### `CALIBRATION_SLICE_FRACTION`
 
 ```python
-CALIBRATION_SLICE_FRACTION: Final[float] = 0.15
+CALIBRATION_SLICE_FRACTION: Final[float] = 0.2
 ```
 
 Share of the training rows (after the fit slice) used to fit calibrators.
@@ -61,7 +61,7 @@ Share of the training rows (after the fit slice) used to fit calibrators.
 ### `SELECTION_SLICE_FRACTION`
 
 ```python
-SELECTION_SLICE_FRACTION: Final[float] = 0.15
+SELECTION_SLICE_FRACTION: Final[float] = 0.2
 ```
 
 Final share of the training rows used to choose calibration, weights and shrinkage.
@@ -422,10 +422,11 @@ Home-win prediction carries very little signal: the base rate scores ~0.2494 Bri
 and the best achievable here is ~0.2440 — about 0.005 of skill in ~13.5k rows. Test
 Brier correlates with *train* Brier at r = -0.81 across families: every model that
 fit the training set harder generalised worse, and a plain LDA beat every boosted
-ensemble. So the boosters' depth stays shallow (XGBoost/LightGBM/CatBoost/HGB at 1-4
-or their leaf caps), leaves must hold hundreds of games, and L2 starts where older
-spaces ended. Random Forest and Gradient Boosting also sample deep trees (``max_depth``
-up to 20) but only with large leaves (``min_samples_leaf`` >= 50). On a temporal
+ensemble. So the boosters' depth stays mostly shallow (LightGBM/CatBoost/HGB at 1-4
+or their leaf caps; XGBoost at 1-3 or its default 6 via ``max_depth=None``), leaves
+must hold hundreds of games, and L2 starts where older spaces ended. Random Forest and
+Gradient Boosting also sample deep trees (``max_depth`` up to 20 and 40) but only with
+large leaves (``min_samples_leaf`` >= 50). On a temporal
 holdout the shallow spaces cut the train/test Brier gap ~3x while improving test Brier
 only ~0.0003 (about one standard error): the aim is stable, trustworthy selection; the
 remaining headroom (the market scores ~0.2402) lives in features, not
@@ -544,7 +545,7 @@ Search, calibrate, ensemble and shrink every model; pick the best on the selecti
 The winner is the model whose deployed (shrunk) form scores the lowest Brier on the
 selection slice — the same slice that chose its calibration and shrinkage — so the
 test set never influences any choice and every ``test_brier`` is an honest holdout
-score. The selection slice is small (~15% of the training rows), so close runners-up
+score. The selection slice is small (~20% of the training rows), so close runners-up
 can swap places between runs of different data; :func:`walk_forward_validation` is the
 season-by-season estimate.
 
@@ -588,7 +589,7 @@ Fit each booster, sigmoid-calibrate it on the calibration slice, weight the vote
 
 This is the walk-forward and backtest model: the *approach* of :func:`run_all_models`'
 ensemble (calibrated boosters, Brier-optimised weights) with fixed hyper-parameters
-(:func:`default_ensemble_estimators`, the ``shallow`` preset) and sigmoid calibration only — no per-fold search
+(:func:`default_ensemble_estimators`, the ``stumps`` preset) and sigmoid calibration only — no per-fold search
 or isotonic option — so it estimates the ensemble approach, not the exact searched
 model. Each estimator is cloned before fitting, so the caller's objects stay unfitted.
 

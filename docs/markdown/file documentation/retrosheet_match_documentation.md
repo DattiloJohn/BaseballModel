@@ -122,8 +122,10 @@ def derive_doubleheader(games: pd.DataFrame) -> pd.DataFrame
 
 Assign a Retrosheet-style doubleheader number to each MLB game.
 
-0 = single game; within a (date, home, away) pair with two games the earlier
-``gamePk`` becomes 1 and the later 2 (``gamePk`` is chronological).
+0 = single game; within a (date, home, away) pair with two games the one that started
+first becomes 1 and the other 2 (``gamePk`` breaks a tie). Not ``gamePk`` order: the
+second game of a doubleheader has the smaller id in about half of 2016-2025's 328
+doubleheaders, while start time matched Retrosheet's numbering in all of them.
 
 ### `classify_candidate`
 

@@ -14,7 +14,9 @@ model features, in three stages:
 3. **Game blocks** — rolling rates, rest and schedule density, Pythagorean record,
    bullpen usage, starting-pitcher blocks and the cross-season team-strength priors
    (:mod:`src.team_strength`) are joined back onto the game row as
-   ``home_*`` / ``away_*`` pairs plus ``*_diff`` = home − away.
+   ``home_*`` / ``away_*`` pairs plus ``*_diff`` = home − away. Game-time weather
+   categories and their interactions (:mod:`src.weather`) and the plate umpire's
+   tendency with the starters' border shares (:mod:`src.umpire`) come last.
 
 Every feature describes information available before first pitch. Every merge that
 adds columns is guarded against key fan-out, so a duplicated key fails loudly instead
@@ -331,6 +333,30 @@ Add the cross-season team-strength priors (no-op when the gold table is not buil
 Each side's Marcel-style run-differential prior and its in-season blend, pre-game Elo
 and starter adjustment (as ``home_*`` / ``away_*`` / ``*_diff``), plus ``elo_prob_home``.
 Unlike the rolling blocks these are populated from each team's first game of a season.
+
+### `add_weather`
+
+```python
+def add_weather(game_features: pd.DataFrame, raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection | None = None) -> pd.DataFrame
+```
+
+Add the game-time weather categories and their interactions (:mod:`src.weather`).
+
+No-op when ``gold.game_weather`` is not built. Adds the 0/1 temperature and wind
+indicators, the matchup power gap, and each indicator × the power gap and × the Elo
+log-odds (so it runs after :func:`add_team_strength`).
+
+### `add_umpire`
+
+```python
+def add_umpire(game_features: pd.DataFrame, raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection | None = None) -> pd.DataFrame
+```
+
+Add the plate umpire's pre-game tendency and the starters' border shares (:mod:`src.umpire`).
+
+No-op when ``gold.umpire_game`` or ``gold.starter_edge_share`` is not built. Adds the
+five category indicators, the umpire score, each starter's pre-game border share,
+their gap (home − away) and the score × gap interaction.
 
 ### `add_starter_lineup_matchup`
 

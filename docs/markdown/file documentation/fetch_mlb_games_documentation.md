@@ -4,9 +4,9 @@
 
 Fetch MLB Stats API schedule and boxscore rows into ``bronze.mlb_boxscore``.
 
-For every Final regular-season game in the requested seasons this pulls the team
-batting and pitching lines, the final score and both starting pitchers' lines — the
-box-score facts the feature pipeline consumes. Loading is idempotent: games already in
+For every official regular-season game (``Final`` or ``Completed Early``) in the requested
+seasons this pulls the team batting and pitching lines, the final score and both starting
+pitchers' lines — the box-score facts the feature pipeline consumes. Loading is idempotent: games already in
 the warehouse are skipped.
 
     python -m src.fetch_mlb_games --seasons 2016 2017 2018 2019
@@ -58,6 +58,14 @@ DEFAULT_WORKERS: Final[int] = 24
 ```python
 PROGRESS_EVERY_GAMES: Final[int] = 500
 ```
+
+### `OFFICIAL_GAME_STATES`
+
+```python
+OFFICIAL_GAME_STATES: Final[frozenset[str]] = frozenset({'Final', 'Completed Early'})
+```
+
+Schedule ``detailedState`` values of a finished, official game.
 
 ### `BronzeValue`
 
@@ -178,6 +186,10 @@ def is_final_regular_season(self) -> bool
 ```
 
 Whether the game is a completed regular-season game.
+
+``"Completed Early"`` games (stopped by rain or wet grounds after they became
+official) count: their results stand and their pitches are in Statcast. Dropping
+them lost 51 games in 2016-2025.
 
 ### `ScheduleDate`
 
@@ -427,10 +439,13 @@ The flat boxscore row for one game, or ``None`` if it cannot be fetched or parse
 ### `fetch_seasons`
 
 ```python
-def fetch_seasons(seasons: list[int], max_workers: int = DEFAULT_WORKERS) -> pd.DataFrame
+def fetch_seasons(seasons: list[int], max_workers: int = DEFAULT_WORKERS, known_game_pks: frozenset[int] = frozenset()) -> pd.DataFrame
 ```
 
-Schedule plus boxscore for every Final regular-season game in ``seasons``.
+Schedule plus boxscore for every official regular-season game in ``seasons``.
+
+Games in ``known_game_pks`` (already stored) are left out before any boxscore is
+requested, so topping up a season costs one schedule call plus its new games.
 
 ### `load_into`
 
@@ -442,6 +457,14 @@ Upsert fetched games into ``bronze.mlb_boxscore`` and return the rows inserted.
 
 Idempotent: games whose ``game_pk`` is already stored are skipped. The build is
 recorded only when rows were written, so a no-op run leaves downstream tables fresh.
+
+### `stored_game_pks`
+
+```python
+def stored_game_pks() -> frozenset[int]
+```
+
+``game_pk`` of every game already in ``bronze.mlb_boxscore`` (empty when absent).
 
 ### `load_to_warehouse`
 
