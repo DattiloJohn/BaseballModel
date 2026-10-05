@@ -10,7 +10,9 @@ model features, in three stages:
 3. **Game blocks** — rolling rates, rest and schedule density, Pythagorean record,
    bullpen usage, starting-pitcher blocks and the cross-season team-strength priors
    (:mod:`src.team_strength`) are joined back onto the game row as
-   ``home_*`` / ``away_*`` pairs plus ``*_diff`` = home − away.
+   ``home_*`` / ``away_*`` pairs plus ``*_diff`` = home − away. Game-time weather
+   categories and their interactions (:mod:`src.weather`) and the plate umpire's
+   tendency with the starters' border shares (:mod:`src.umpire`) come last.
 
 Every feature describes information available before first pitch. Every merge that
 adds columns is guarded against key fan-out, so a duplicated key fails loudly instead
@@ -31,6 +33,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
+from src import umpire, weather
 from src.config import get_logger
 from src.functions import (
     INNINGS_PITCHED_COLUMNS,
@@ -1249,6 +1252,86 @@ def add_team_strength(
     return _add_home_minus_away(game_features, TEAM_STRENGTH_METRICS)
 
 
+def add_weather(
+    game_features: pd.DataFrame,
+    raw_games: pd.DataFrame,
+    connection: duckdb.DuckDBPyConnection | None = None,
+) -> pd.DataFrame:
+    """Add the game-time weather categories and their interactions (:mod:`src.weather`).
+
+    No-op when ``gold.game_weather`` is not built. Adds the 0/1 temperature and wind
+    indicators, the matchup power gap, and each indicator × the power gap and × the Elo
+    log-odds (so it runs after :func:`add_team_strength`).
+    """
+    weather_rows = load_optional_gold_table(
+        connection,
+        "game_weather",
+        ["game_pk", "temperature_category", "wind_category"],
+        weather.BUILDER_COMMAND,
+    )
+    if weather_rows is None:
+        return game_features
+    game_keys = raw_games[["game_id", "game_pk"]].drop_duplicates(subset=["game_id"])
+    weather_rows = game_keys.merge(weather_rows, on="game_pk", how="left").drop(columns="game_pk")
+    expected_rows = len(game_features)
+    game_features = game_features.merge(weather_rows, on="game_id", how="left")
+    assert_no_fan_out(game_features, expected_rows, "weather")
+    categories = game_features.pop("temperature_category").to_frame()
+    categories["wind_category"] = game_features.pop("wind_category")
+    game_features = pd.concat([game_features, weather.weather_indicators(categories)], axis=1)
+    if weather.FAVORITE_PROBABILITY not in game_features.columns:
+        return game_features
+    return pd.concat([game_features, weather.weather_interactions(game_features)], axis=1)
+
+
+def add_umpire(
+    game_features: pd.DataFrame,
+    raw_games: pd.DataFrame,
+    connection: duckdb.DuckDBPyConnection | None = None,
+) -> pd.DataFrame:
+    """Add the plate umpire's pre-game tendency and the starters' border shares (:mod:`src.umpire`).
+
+    No-op when ``gold.umpire_game`` or ``gold.starter_edge_share`` is not built. Adds the
+    five category indicators, the umpire score, each starter's pre-game border share,
+    their gap (home − away) and the score × gap interaction.
+    """
+    umpire_rows = load_optional_gold_table(
+        connection,
+        "umpire_game",
+        ["game_pk", "umpire_score", "umpire_category"],
+        umpire.BUILDER_COMMAND,
+    )
+    edge_rows = load_optional_gold_table(
+        connection,
+        "starter_edge_share",
+        ["game_pk", "is_home", "edge_share"],
+        umpire.BUILDER_COMMAND,
+    )
+    if umpire_rows is None or edge_rows is None:
+        return game_features
+    sides = edge_rows.pivot(index="game_pk", columns="is_home", values="edge_share")
+    shares = pd.DataFrame(
+        {"_home_edge_share": sides.get(True), "_away_edge_share": sides.get(False)}
+    ).reset_index()
+    game_keys = raw_games[["game_id", "game_pk"]].drop_duplicates(subset=["game_id"])
+    rows = (
+        game_keys.merge(umpire_rows, on="game_pk", how="left")
+        .merge(shares, on="game_pk", how="left")
+        .drop(columns="game_pk")
+    )
+    expected_rows = len(game_features)
+    game_features = game_features.merge(rows, on="game_id", how="left")
+    assert_no_fan_out(game_features, expected_rows, "umpire")
+    inputs = game_features[["umpire_score", "umpire_category"]]
+    features = umpire.umpire_features(
+        inputs, game_features["_home_edge_share"], game_features["_away_edge_share"]
+    )
+    game_features = game_features.drop(
+        columns=["umpire_score", "umpire_category", "_home_edge_share", "_away_edge_share"]
+    )
+    return pd.concat([game_features, features], axis=1)
+
+
 def _rolling_platoon_xwoba(platoon_games: pd.DataFrame, window: int) -> pd.DataFrame:
     """Each starter's xwOBA allowed vs LHB and vs RHB over his previous ``window`` starts.
 
@@ -1427,6 +1510,8 @@ def build_game_features(
     )
     game_features = add_lineup_swing_decision(game_features, raw_games, connection)
     game_features = add_team_strength(game_features, raw_games, connection)
+    game_features = add_weather(game_features, raw_games, connection)
+    game_features = add_umpire(game_features, raw_games, connection)
     return FeatureArtifacts(game_features=game_features, raw_games=raw_games, team_games=team_games)
 
 

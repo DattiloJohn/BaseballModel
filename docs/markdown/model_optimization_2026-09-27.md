@@ -349,3 +349,215 @@ Scoring covers June–September games with an opening line. Everything is record
   remain opt-in in `model_experiments`.
 - **Worth revisiting** when more lined seasons exist, or with inputs the market may price
   late (confirmed lineups posted after the open).
+
+---
+
+## Addendum: game-time weather (2026-09-30)
+
+**What was added.** `src/weather.py` builds `gold.game_weather` from Retrosheet's record
+at first pitch (21,810 of 21,815 games; the 5 crosswalk-unmatched games have no weather).
+Retrosheet's wind direction is already relative to the field, so "out" and "in" need no
+park orientation. Categories, chosen with you before any data was looked at:
+
+- **Temperature:** `dome` (3,548 games), `cold` < 55 °F (1,054), `cool` 55–69 (4,924),
+  `mild` 70–79 (6,276), `warm` 80–89 (4,971), `hot` ≥ 90 (1,037).
+- **Wind:** `dome`, `unknown` (924; MLB's record shows these as a wind that "Varies" or is
+  "Calm"), and `out` / `in` / `across` × `light` < 10 mph /
+  `strong` ≥ 10.
+
+`platinum.game_features` gained 40 columns (every existing column verified identical):
+
+- 13 indicators: the dome indicator appears once, under temperature;
+- the matchup power gap: (home − away barrel rate) − (home − away pitchers' barrel rate
+  allowed);
+- each indicator × the power gap;
+- each indicator × the Elo home-win log-odds.
+
+Weather affects both teams, so a plain indicator can only move every game's home-win odds
+alike. The interactions are where a home-versus-away effect could show.
+
+**Raw relationship (all games 2016–2025).**
+
+- **Scoring rises steadily with temperature:** 8.6 runs per game when cold, 10.3 when hot.
+- **Home win rate shows no matching pattern:** 54.8% cold, 52.6–53.4% in between, 51.0%
+  hot, 54.4% dome.
+
+**Protocol.** Same as above: walk-forward, June–September, choose on 2017–2021 and confirm
+on 2022–2025, adoption rule in both. Each suite's baseline is the same model on the same
+frame with every weather column removed. Everything is recorded (`weather_compact`,
+`weather_v2`).
+
+| Variant | Elo-anchored: 2017–21 | 2022–25 | V2 stumps: 2017–21 | 2022–25 |
+|---|---|---|---|---|
+| Categories | +0.00094 (CI +0.00037..+0.00147, 0/4) | +0.00025 (1/4) | −0.00006 (3/4) | +0.00010 (1/4) |
+| Categories + power | +0.00090 (CI +0.00016..+0.00158) | +0.00034 | −0.00014 (3/4) | +0.00008 |
+| Categories + Elo | +0.00158 (CI +0.00052..+0.00262) | +0.00055 (CI +0.00006..+0.00108) | −0.00011 (3/4) | +0.00007 |
+| Categories + power + Elo | +0.00168 (CI +0.00056..+0.00280) | +0.00059 | −0.00012 (3/4) | +0.00004 |
+
+Baselines: Elo-anchored 0.23818 / 0.24141 (the production figures); V2 0.24082 / 0.24208.
+None of the V2 intervals excludes zero.
+
+**Why it doesn't help.** The Elo-anchored model's weather coefficients are tiny and flip
+between training windows:
+
+- `weather_temp_dome`: −0.022 when fit on ≤ 2018, +0.0004 on ≤ 2021;
+- `weather_wind_in_light`: −0.002, then +0.019.
+
+Dome games show no consistent home edge beyond Elo either: from −0.059 to +0.025 by
+season. The 13 extra inputs therefore fit noise, and the logistic model pays for it in
+both periods. The boosters mostly ignore them, so V2 doesn't move.
+
+**Conclusion.** **Not adopted** in either model. The columns stay in the warehouse, opt in
+through `feature_sets.WEATHER_GROUP_COLUMNS`, and the suites can be re-run as seasons
+accumulate.
+
+Weather clearly moves scoring, so its natural target is a run-total model. It isn't a
+home-win model, where it affects both sides alike. One caveat: the record is taken at
+first pitch, so these columns would leak into a prediction made at the opening line; that
+needs a forecast instead.
+
+---
+
+## Addendum: plate-umpire tendencies (2026-09-30)
+
+**What was added.** `src/umpire.py` builds two tables:
+
+- `gold.umpire_game`: one row per game, with the plate umpire from Retrosheet (21,810 of
+  21,815 games).
+- `gold.starter_edge_share`: one row per starter per game.
+
+The design was chosen with you before any model was run:
+
+- **Measure.** Called strikes above expected per 100 taken pitches.
+  - Expected strikes come from a frozen LightGBM model (location, height within the zone,
+    batter and pitcher hand, count; seasons ≤ 2021).
+  - Each pitch is compared with the league on earlier dates of the same season, shrunk
+    toward the previous season's mean. The raw league level drifts from −1.0 (2016) to
+    +0.6 (2019) to −2.1 (2025), as much as umpires differ from each other.
+- **History.** Career to date, shrunk toward neutral by 530 taken pitches. That figure is a
+  method-of-moments estimate on 2016–2021: the true between-umpire sd is 1.0 per 100.
+- **Categories.** Fixed thresholds: ≥ +1.5 most pitcher-friendly, ≥ +0.5 pitcher-friendly,
+  ≥ −0.5 neutral, ≥ −1.5 hitter-friendly, below that most hitter-friendly. Shares of games:
+  5% / 15% / 45% / 30% / 5%.
+- **Border pitchers.** Each starter's career share of pitches in Savant's shadow region
+  (67–133% of the zone's half-size), shrunk toward the 2016–2021 league share (42.6%) by
+  1,326 pitches.
+- **Model columns.** The 5 category indicators, the score, the border-share gap
+  (home − away) and score × gap. That is 10 columns; existing columns are unchanged.
+
+**The measure works out of sample (2022–2025).**
+
+| Pre-game category | Games | Pre-game score | Actual strikes above expected | Runs per game |
+|---|---|---|---|---|
+| Most pitcher-friendly | 443 | +2.19 | +1.72 | 8.67 |
+| Pitcher-friendly | 1,389 | +0.86 | +0.59 | 8.65 |
+| Neutral | 4,764 | +0.01 | +0.05 | 8.83 |
+| Hitter-friendly | 2,854 | −0.93 | −0.86 | 9.04 |
+| Most hitter-friendly | 246 | −1.78 | −1.52 | 9.45 |
+
+**Your hypothesis, tested on starters** (game-clustered OLS per starter-game; effect per
+umpire-score point):
+
+| | 2017–2021 | 2022–2025 (out of sample) |
+|---|---|---|
+| Starter's strikes above expected | +0.82 per 100 (z 22.7) | +0.84 (z 20.6) |
+| Starter's runs allowed per 9 | −0.069 (z −2.2) | −0.084 (z −2.5) |
+| Extra called strikes for border-heavy starters (score × border share) | +0.071 per pct pt (z 2.1) | −0.029 (z −0.8) |
+| Extra run prevention for border-heavy starters | −0.006 (z −0.2) | +0.005 (z 0.1) |
+
+- **Pitcher-friendly umpires help starters**, in both periods: more called strikes and
+  fewer runs.
+- **Border-heavy starters don't benefit more out of sample.** The extra benefit appears in
+  2017–2021, in-sample for the expected-strike model, then disappears; it never reaches
+  runs allowed.
+- **A likely reason:** pre-game border shares vary little. Their sd is about 1 percentage
+  point after shrinkage, because a starter's border share is mostly noise from start to
+  start.
+
+**Model experiments** (Brier change vs the same model without umpire columns; same protocol
+as above, recorded as `umpire_compact` and `umpire_v2`):
+
+| Variant | Elo-anchored: 2017–21 | 2022–25 | V2 stumps: 2017–21 | 2022–25 |
+|---|---|---|---|---|
+| Categories | +0.00028 (CI +0.00010..+0.00045, 0/4) | −0.00001 (3/4) | +0.00001 (2/4) | +0.00003 (2/4) |
+| Border pitchers (score, gap, score × gap) | +0.00026 (1/4) | −0.00003 (3/4) | −0.00018 (3/4) | +0.00010 (0/4) |
+| Categories + border pitchers | +0.00050 (CI +0.00003..+0.00098, 0/4) | −0.00003 (3/4) | +0.00007 (3/4) | +0.00011 (0/4) |
+
+Baselines are bit-identical to production (0.23818 / 0.24141 and 0.24082 / 0.24208).
+
+**Conclusion: not adopted in either model.**
+
+- **The effect is real but symmetric.** Umpire tendency moves scoring by about 0.8 runs per
+  game from one end of the scale to the other. The same umpire calls both halves of the
+  game, though, so the category columns carry almost no home-versus-away information. The
+  Elo-anchored model pays for the extra inputs on 2017–2021.
+- **The asymmetric route didn't hold.** The border-pitcher interaction was your hypothesis
+  and the one route that could favour one side, and it did not survive out of sample.
+- **The columns remain available.** They stay in the warehouse, opt in through
+  `feature_sets.UMPIRE_GROUP_COLUMNS`, and the suites can be re-run.
+- **Natural use:** like weather, umpire tendency is a run-total (over/under) signal rather
+  than a winner signal.
+
+**Validation (2026-09-30).**
+
+- **Independent rebuild:** both tables and all 10 columns were rebuilt with separate code
+  (a direct LightGBM fit, explicit date loops and career loops, numpy border
+  classification).
+  - Counts, categories and IDs match exactly; decimals agree to within 1e-13, from
+    summation order only.
+  - No score sits within 1e-9 of a threshold.
+- **Plate umpire vs MLB's records:** 244/244 sampled games match, including doubleheaders
+  and the untracked games.
+- **Leakage:** all 134 umpire debuts score 0; all 1,181 first starts get the league share;
+  each opening-day league level equals the previous season's mean.
+- **Starters:** a starter's located pitches never exceed his box-score pitch count.
+- **Harness:** each variant sees exactly the intended inputs, and the baselines are
+  bit-identical to production.
+
+**Known limitation, not a code error:** scores are about 18% too extreme.
+
+- The actual game residual moves 0.82 per point of pre-game score, in both 2017–21 and
+  2022–25.
+- The method-of-moments shrinkage is estimated on umpire-seasons, but the career-to-date
+  score weights old seasons fully while tendencies drift (year-to-year correlation ≈ 0.65).
+- Recency weighting or a larger shrinkage would fix it.
+
+The expected-strike model's mid-range drift after 2021 (predicted 0.50, called 0.46) does not
+bias umpires: their average borderline-pitch mix differs by only 0.3 percentage points, worth
+about 0.03 per 100.
+
+**Recency weighting and the pitcher-friendly flag (2026-09-30, you asked).**
+
+**Scores reweighted by recency.** An earlier plate game now counts half after 365 days, and
+scores are shrunk by 1,200 neutral taken pitches.
+
+- **Tuning.** Both settings were chosen on 2017–2021 by the error of predicting each game's
+  calls from the pre-game score (`python -m src.umpire --tune`):
+  - 365 / 1,200: 6.574;
+  - 180 / 800: 6.574;
+  - the first career-equal version: 6.652.
+- **Calibration is fixed out of sample.** The 2022–2025 slope is 1.03 (was 0.82), and the
+  error falls from 5.91 to 5.78.
+- **Category shares** (most pitcher- to most hitter-friendly): 3.5 / 15.4 / 52.2 / 26.2 / 2.6%.
+- **Unchanged:** the starters' border shares and every non-umpire column (verified).
+
+**New column: `umpire_pitcher_friendly_flag`.** It is 1 when the pre-game score is ≥ +0.5,
+i.e. either pitcher-friendly category: 19% of 2022–25 games, which average 8.6 runs against
+8.9. It is the `flag` group in `feature_sets.UMPIRE_GROUP_COLUMNS`.
+
+Re-run with the recency-weighted scores (Brier change vs no umpire columns; recorded):
+
+| Variant | Elo-anchored: 2017–21 | 2022–25 | V2 stumps: 2017–21 | 2022–25 |
+|---|---|---|---|---|
+| Categories | +0.00053 (CI +0.00017..+0.00090) | +0.00007 | +0.00000 | +0.00003 |
+| **Pitcher-friendly flag** | +0.00008 (1/4) | −0.00006 (3/4) | −0.00010 (3/4) | +0.00012 (0/4, CI 0.00000..+0.00023) |
+| Border pitchers | +0.00029 | −0.00003 | −0.00019 (3/4) | +0.00012 (0/4) |
+| Categories + border pitchers | +0.00080 (CI +0.00020..+0.00142) | +0.00001 | −0.00009 (3/4) | +0.00010 (0/4) |
+
+**Still not adopted.**
+
+- **The flag** is the least harmful umpire column, but it moves in opposite directions in
+  the two periods in both models.
+- **The cause is unchanged.** Better calibrated scores don't fix the underlying issue: the
+  same umpire calls both halves of a game, so his tendency moves total runs, not the home
+  team's chance of winning.

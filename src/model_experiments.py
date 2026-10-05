@@ -27,6 +27,18 @@ Two suites exist:
 ``v2``
     The V2 walk-forward booster ensemble: the ``stumps`` (default), ``shallow`` and ``deep``
     booster presets, smaller minimum leaves, and all-months training.
+``weather_compact`` / ``weather_v2``
+    Game-time weather (:mod:`src.weather`) added to the Elo-anchored model / the V2
+    ensemble: the temperature and wind category indicators alone, with the matchup-power
+    interactions, with the Elo interactions, and with both.
+``umpire_compact`` / ``umpire_v2``
+    The plate umpire's tendency (:mod:`src.umpire`) added to the same two models: the five
+    category indicators, the single pitcher-friendly flag, the border-pitcher terms (umpire
+    score, starters' border-share gap and their product), and categories with the
+    border-pitcher terms.
+
+Each weather and umpire suite tests a :class:`FeatureFamily`: its baseline is the same model
+on the same frame with every column of the family removed.
 
 Results go to ``meta.model_experiments`` (one row per experiment and period) with the
 code version, seed, protocol and configuration.
@@ -35,6 +47,7 @@ CLI
 ---
     python -m src.model_experiments --suite compact           # run and print
     python -m src.model_experiments --suite v2 --record       # also record in the warehouse
+    python -m src.model_experiments --suite weather_compact   # weather in the Elo-anchored model
     python -m src.model_experiments --history                 # recorded experiments
 """
 
@@ -47,7 +60,7 @@ import sys
 import uuid
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Final, Literal, NamedTuple, TypeAlias
+from typing import Any, Final, Literal, NamedTuple, TypeAlias, get_args
 
 import duckdb
 import numpy as np
@@ -82,7 +95,9 @@ from src.run_models import (
 )
 from src.warehouse import EARLY_SEASON_MONTHS, connect
 
-Suite: TypeAlias = Literal["compact", "v2", "market"]
+Suite: TypeAlias = Literal[
+    "compact", "v2", "market", "weather_compact", "weather_v2", "umpire_compact", "umpire_v2"
+]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ParameterValue: TypeAlias = float | int | str | bool | None
 
@@ -128,6 +143,10 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "compact": PROTOCOL,
     "v2": PROTOCOL,
     "market": MARKET_PROTOCOL,
+    "weather_compact": PROTOCOL,
+    "weather_v2": PROTOCOL,
+    "umpire_compact": PROTOCOL,
+    "umpire_v2": PROTOCOL,
 }
 MIN_MARKET_TRAINING_GAMES: Final[int] = 500
 """A market model trains only once this many earlier games have an opening line."""
@@ -401,6 +420,119 @@ def ensemble_builder(
 
 
 # ---------------------------------------------------------------------------
+# Feature-family suites (weather, umpire)
+# ---------------------------------------------------------------------------
+Variant: TypeAlias = tuple[str, str, tuple[str, ...]]
+"""A pre-registered experiment: name, description and the column groups it keeps."""
+
+
+class FeatureFamily(NamedTuple):
+    """A block of optional columns, tested as pre-registered variants of one model."""
+
+    name: str
+    """Parameter key recorded with each experiment, e.g. ``weather``."""
+    group_columns: dict[str, tuple[str, ...]]
+    variants: tuple[Variant, ...]
+    """The first keeps no group: the baseline."""
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        """Every column of the family, in group order (what its suites load)."""
+        return tuple(column for columns in self.group_columns.values() for column in columns)
+
+
+WEATHER_FAMILY: Final[FeatureFamily] = FeatureFamily(
+    name="weather",
+    group_columns=dict(feature_sets.WEATHER_GROUP_COLUMNS.items()),
+    variants=(
+        ("no weather", "the same model without weather (baseline)", ()),
+        ("weather categories", "temperature and wind category indicators", ("indicators",)),
+        (
+            "weather categories + power",
+            "indicators, the matchup power gap and indicator x power gap",
+            ("indicators", "power"),
+        ),
+        (
+            "weather categories + Elo",
+            "indicators and indicator x Elo log-odds",
+            ("indicators", "favorite"),
+        ),
+        (
+            "weather categories + power + Elo",
+            "indicators with both sets of interactions",
+            ("indicators", "power", "favorite"),
+        ),
+    ),
+)
+UMPIRE_FAMILY: Final[FeatureFamily] = FeatureFamily(
+    name="umpire",
+    group_columns=dict(feature_sets.UMPIRE_GROUP_COLUMNS.items()),
+    variants=(
+        ("no umpire", "the same model without umpire columns (baseline)", ()),
+        ("umpire categories", "the five plate-umpire category indicators", ("categories",)),
+        (
+            "pitcher-friendly umpire flag",
+            "one 0/1 column: the umpire's pre-game score is +0.5 or more",
+            ("flag",),
+        ),
+        (
+            "umpire border pitchers",
+            "umpire score, starters' border-share gap and score x gap",
+            ("border",),
+        ),
+        (
+            "umpire categories + border pitchers",
+            "the category indicators plus the border-pitcher terms",
+            ("categories", "border"),
+        ),
+    ),
+)
+FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal["compact", "v2"]]]] = {
+    "weather_compact": (WEATHER_FAMILY, "compact"),
+    "weather_v2": (WEATHER_FAMILY, "v2"),
+    "umpire_compact": (UMPIRE_FAMILY, "compact"),
+    "umpire_v2": (UMPIRE_FAMILY, "v2"),
+}
+"""Each feature-family suite: the family and the model it is added to."""
+
+
+class WithoutColumns:
+    """A fitted model that is handed ``features`` minus ``columns`` when predicting."""
+
+    def __init__(self, model: ProbabilityModel, columns: list[str]) -> None:
+        """Wrap a model fitted without ``columns``."""
+        self.model = model
+        self.columns = columns
+
+    def predict_proba(self, features: pd.DataFrame) -> NDArray[np.float64]:
+        """The wrapped model's probabilities for ``features`` without ``columns``."""
+        probabilities: NDArray[np.float64] = self.model.predict_proba(
+            features.drop(columns=self.columns)
+        )
+        return probabilities
+
+
+def feature_group_builder(
+    builder: EstimatorBuilder, family: FeatureFamily, groups: tuple[str, ...]
+) -> EstimatorBuilder:
+    """``builder`` fitted and applied without the ``family`` columns outside ``groups``."""
+    unused = [
+        column
+        for group, columns in family.group_columns.items()
+        if group not in groups
+        for column in columns
+    ]
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        model = builder(x_fit.drop(columns=unused), y_fit, x_cal.drop(columns=unused), y_cal)
+        return WithoutColumns(model, unused)
+
+    return build
+
+
+# ---------------------------------------------------------------------------
 # Catalog
 # ---------------------------------------------------------------------------
 class CatalogEntry(NamedTuple):
@@ -454,6 +586,26 @@ def _market(
 
 def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
     """Every experiment of ``suite``; the first entry is the baseline."""
+    if suite in FAMILY_SUITES:
+        family, base_model = FAMILY_SUITES[suite]
+        model: EstimatorBuilder
+        model_parameters: dict[str, ParameterValue]
+        if base_model == "compact":
+            model, model_parameters = compact_builder(logistic_model(0.01)), {"C": 0.01}
+        else:
+            model, model_parameters = ensemble_builder("stumps"), {"booster_capacity": "stumps"}
+        return [
+            CatalogEntry(
+                ExperimentSpec(
+                    name=name,
+                    suite=suite,
+                    description=description,
+                    parameters={family.name: ",".join(groups) or "none", **model_parameters},
+                ),
+                feature_group_builder(model, family, groups),
+            )
+            for name, description, groups in family.variants
+        ]
     if suite == "market":
         return [
             _market(
@@ -608,27 +760,48 @@ def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
 # Data, scoring and the runner
 # ---------------------------------------------------------------------------
 def compact_data(
-    connection: duckdb.DuckDBPyConnection, include_market: bool = False
+    connection: duckdb.DuckDBPyConnection,
+    include_market: bool = False,
+    extra_game_features: tuple[str, ...] = (),
 ) -> ExperimentData:
-    """The Elo-anchored model's frame with :data:`SEASON_HELPER` (and the opening line)."""
-    frame = elo_model.load_compact_frame(connection)
+    """The Elo-anchored model's frame with :data:`SEASON_HELPER` (and the opening line).
+
+    ``extra_game_features`` appends those ``platinum.game_features`` columns (a feature
+    family's columns).
+    """
+    frame = elo_model.load_compact_frame(connection, extra_game_features)
     market = [elo_model.OPEN_LOGIT, elo_model.HAS_OPEN] if include_market else []
-    features = frame[[*elo_model.COMPACT_FEATURES, *market]].copy()
+    features = frame[[*elo_model.COMPACT_FEATURES, *market, *extra_game_features]].copy()
     features[SEASON_HELPER] = frame["season"].to_numpy()
     return ExperimentData(
         features, frame["home_win"], frame["season"], pd.to_datetime(frame["local_date"]), frame["game_pk"]
     )  # fmt: skip
 
 
-def v2_data(connection: duckdb.DuckDBPyConnection, all_months: bool) -> ExperimentData:
-    """The V2 notebook's frame and columns (with team strength), optionally every month."""
-    from src.data_pipeline import get_feature_artifacts
+def v2_data(
+    connection: duckdb.DuckDBPyConnection,
+    all_months: bool,
+    extra_columns: tuple[str, ...] = (),
+) -> ExperimentData:
+    """The V2 notebook's frame and columns (with team strength), optionally every month.
 
-    game_features = get_feature_artifacts().game_features
+    ``extra_columns`` appends those ``game_features`` columns (a feature family's columns).
+    """
+    from src.data_pipeline import build_game_features
+
+    # built on the suite's own connection: DuckDB refuses a second handle to the file with
+    # different settings, so the module-level cache (its own read-write handle) would fail
+    # under a read-only run
+    game_features = build_game_features(connection=connection).game_features
     lineup_features = connection.execute("SELECT * FROM platinum.lineup_features").df()
-    columns = feature_sets.build_feature_set(
-        "v2", feature_sets.lineup_feature_columns(lineup_features), include_team_strength=True
-    ).columns
+    columns = (
+        feature_sets.build_feature_set(
+            "v2",
+            feature_sets.lineup_feature_columns(lineup_features),
+            include_team_strength=True,
+        ).columns
+        + extra_columns
+    )
     frame = feature_sets.prepare_model_frame(
         game_features,
         lineup_features,
@@ -727,11 +900,15 @@ def run_suite(
 
     def data_for(entry: CatalogEntry) -> ExperimentData:
         if entry.all_months not in datasets:
-            datasets[entry.all_months] = (
-                v2_data(connection, entry.all_months)
-                if suite == "v2"
-                else compact_data(connection, include_market=suite == "market")
-            )
+            family_columns = FAMILY_SUITES[suite][0].columns if suite in FAMILY_SUITES else ()
+            if suite == "v2" or FAMILY_SUITES.get(suite, (None, ""))[1] == "v2":
+                datasets[entry.all_months] = v2_data(connection, entry.all_months, family_columns)
+            else:
+                datasets[entry.all_months] = compact_data(
+                    connection,
+                    include_market=suite == "market",
+                    extra_game_features=family_columns,
+                )
         return datasets[entry.all_months]
 
     protocol = SUITE_PROTOCOLS[suite]
@@ -838,7 +1015,7 @@ def format_results(results: list[ExperimentResult]) -> str:
 def main(argv: list[str] | None = None) -> int:
     """Command-line entry point."""
     parser = argparse.ArgumentParser(description="Pre-registered model experiments")
-    parser.add_argument("--suite", choices=["compact", "v2", "market"])
+    parser.add_argument("--suite", choices=get_args(Suite))
     parser.add_argument("--only", nargs="+", help="run only these experiment names")
     parser.add_argument("--record", action="store_true", help="record results in the warehouse")
     parser.add_argument("--history", action="store_true", help="print recorded experiments")

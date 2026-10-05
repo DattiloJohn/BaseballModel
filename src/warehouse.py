@@ -70,6 +70,8 @@ GAME_FEATURE_SOURCES: Final[tuple[str, ...]] = (
     "src/functions.py",
     "src/sql_helpers.py",
     "src/teams.py",
+    "src/weather.py",
+    "src/umpire.py",
 )
 """Source files that determine ``platinum.game_features``."""
 
@@ -83,6 +85,10 @@ GAME_FEATURE_UPSTREAMS: Final[tuple[str, ...]] = (
     "gold.pitcher_rolling_plus_metrics",
     "gold.pitch_tunnel_rolling",
     "gold.swing_decision_lineup",
+    "gold.team_strength",
+    "gold.game_weather",
+    "gold.umpire_game",
+    "gold.starter_edge_share",
 )
 
 RETROSHEET_PARQUET_EXCLUDED: Final[frozenset[str]] = frozenset(
@@ -760,6 +766,9 @@ WAREHOUSE_CONTRACTS: Final[tuple[TableContract, ...]] = (
     _contract("gold.swing_decision_lineup", "game_pk, is_home", game_key="game_pk"),
     _contract("gold.odds_by_game", "game_date, start_utc, away_code, home_code"),
     _contract("gold.team_strength", "game_pk", game_key="game_pk"),
+    _contract("gold.game_weather", "game_pk", game_key="game_pk"),
+    _contract("gold.umpire_game", "game_pk", game_key="game_pk"),
+    _contract("gold.starter_edge_share", "game_pk, is_home", game_key="game_pk"),
     _contract("platinum.game_features", "game_pk", game_key="game_pk"),
     _contract("platinum.lineup_features", "game_pk", game_key="game_pk"),
     _contract("platinum.game_odds", "gamePk", game_key="gamePk"),

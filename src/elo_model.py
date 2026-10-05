@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Sequence
 from typing import Final
 
 import duckdb
@@ -98,12 +99,14 @@ class CompactModelSettings(BaseModel):
 SETTINGS: Final[CompactModelSettings] = CompactModelSettings()
 
 
-def compact_frame_sql() -> str:
+def compact_frame_sql(extra_game_features: Sequence[str] = ()) -> str:
     """One row per decided game (ties dropped): the label and :data:`COMPACT_FEATURES`.
 
     Also the opening line (:data:`OPEN_LOGIT`, :data:`HAS_OPEN`), which is not an input
-    of the default model.
+    of the default model, and any ``extra_game_features`` of ``platinum.game_features``
+    (for experiments such as the weather suites).
     """
+    extra = "".join(f", f.{column}" for column in extra_game_features)
     return f"""
         SELECT g.game_pk, g.season, g.local_date,
                CAST(g.home_score > g.away_score AS INTEGER) AS home_win,
@@ -115,7 +118,7 @@ def compact_frame_sql() -> str:
                (hp.k_pct_eb - hp.bb_pct_eb) - (ap.k_pct_eb - ap.bb_pct_eb) AS sp_k_minus_bb_diff,
                hs.rolling_stuff_plus_career - as_.rolling_stuff_plus_career AS sp_stuff_plus_diff,
                ln(o.open_home_prob_novig / (1 - o.open_home_prob_novig)) AS {OPEN_LOGIT},
-               CAST(o.open_home_prob_novig IS NOT NULL AS INTEGER) AS {HAS_OPEN}
+               CAST(o.open_home_prob_novig IS NOT NULL AS INTEGER) AS {HAS_OPEN}{extra}
         FROM silver.games g
         JOIN gold.team_strength t USING (game_pk)
         JOIN platinum.game_features f USING (game_pk)
@@ -135,8 +138,10 @@ def compact_frame_sql() -> str:
     """
 
 
-def load_compact_frame(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """The model frame.
+def load_compact_frame(
+    connection: duckdb.DuckDBPyConnection, extra_game_features: Sequence[str] = ()
+) -> pd.DataFrame:
+    """The model frame, with ``extra_game_features`` of ``platinum.game_features`` appended.
 
     Raises:
         FeatureLeakageError: If a ``platinum.game_features`` input is not on the
@@ -144,10 +149,11 @@ def load_compact_frame(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         ValueError: If a join fanned out.
     """
     allowed = load_allowed_feature_columns(connection)
-    leaking = [column for column in GAME_FEATURE_INPUTS if column not in allowed]
+    inputs = (*GAME_FEATURE_INPUTS, *extra_game_features)
+    leaking = [column for column in inputs if column not in allowed]
     if leaking:
         raise FeatureLeakageError(f"not on the pre-game allowlist: {leaking}")
-    frame = connection.execute(compact_frame_sql()).df()
+    frame = connection.execute(compact_frame_sql(extra_game_features)).df()
     if frame["game_pk"].duplicated().any():
         raise ValueError("compact frame has duplicate games (a join fanned out)")
     return frame
