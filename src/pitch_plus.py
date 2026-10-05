@@ -80,7 +80,8 @@ import argparse
 import math
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Final, Literal
 
 import duckdb
@@ -993,11 +994,35 @@ def _log_run_values(tables: RunValueTables) -> None:
     logger.info("  xwOBA->runs slope: %.4f", tables.contact_slope)
 
 
+@contextmanager
+def single_threaded(connection: duckdb.DuckDBPyConnection) -> Iterator[None]:
+    """Run ``connection`` on one DuckDB thread inside the block, then restore its setting.
+
+    Parallel ``sum`` / ``avg`` add their inputs in thread-dependent order, so a float
+    aggregate can differ in its last bits from run to run. Code whose output must be
+    bit-for-bit reproducible (a model trained on such aggregates) reads them here.
+    """
+    previous = connection.execute("SELECT current_setting('threads')").fetchone()
+    assert previous is not None
+    connection.execute("SET threads = 1")
+    try:
+        yield
+    finally:
+        connection.execute(f"SET threads = {int(previous[0])}")
+
+
 def grade_pitcher_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """Grade every pitch with both graders and average the grades per (pitcher, game)."""
-    tables = run_value_tables(connection)
+    """Grade every pitch with both graders and average the grades per (pitcher, game).
+
+    The run-value tables and pitch features are read on one DuckDB thread: Stuff+'s
+    fastball-difference and arsenal-spread inputs are float averages that otherwise differ
+    in their last bits between runs, and the grader turned that into a median 0.3-point
+    (max 5) run-to-run difference in per-start Stuff+.
+    """
+    with single_threaded(connection):
+        tables = run_value_tables(connection)
+        pitches = load_pitch_features(connection)
     _log_run_values(tables)
-    pitches = load_pitch_features(connection)
     seasons = pitches["season"].to_numpy()
     for grader in (STUFF_GRADER, LOCATION_GRADER):
         pitches[grader.grade_column] = to_season_plus_scale(

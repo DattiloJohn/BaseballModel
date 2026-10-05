@@ -110,17 +110,20 @@ def load_mlb_games(connection: duckdb.DuckDBPyConnection | None = None) -> pd.Da
 def derive_doubleheader(games: pd.DataFrame) -> pd.DataFrame:
     """Assign a Retrosheet-style doubleheader number to each MLB game.
 
-    0 = single game; within a (date, home, away) pair with two games the earlier
-    ``gamePk`` becomes 1 and the later 2 (``gamePk`` is chronological).
+    0 = single game; within a (date, home, away) pair with two games the one that started
+    first becomes 1 and the other 2 (``gamePk`` breaks a tie). Not ``gamePk`` order: the
+    second game of a doubleheader has the smaller id in about half of 2016-2025's 328
+    doubleheaders, while start time matched Retrosheet's numbering in all of them.
     """
-    games = games.sort_values(["local_date", "home_code", "away_code", "gamePk"]).copy()
+    games = games.assign(_start=pd.to_datetime(games["game_date"], utc=True, errors="coerce"))
+    games = games.sort_values(["local_date", "home_code", "away_code", "_start", "gamePk"])
     pairing = games.groupby(["local_date", "home_code", "away_code"], dropna=False)
     games_in_pairing = pairing["gamePk"].transform("size")
     order_in_pairing = pairing["gamePk"].cumcount() + 1
     games["doubleheader"] = pd.Series(
         np.where(games_in_pairing == 1, 0, order_in_pairing), index=games.index
     ).astype("Int64")
-    return games
+    return games.drop(columns="_start")
 
 
 # ---------------------------------------------------------------------------

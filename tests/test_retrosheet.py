@@ -5,6 +5,7 @@ Synthetic in-memory fixtures only — no network and no large files.
 
 from __future__ import annotations
 
+import datetime
 import tempfile
 import unittest
 import zipfile
@@ -165,11 +166,17 @@ def _mlb_games() -> pd.DataFrame:
 
 
 class TestMatching(unittest.TestCase):
-    def test_doubleheader_numbers_follow_game_pk_order(self) -> None:
+    def test_doubleheader_numbers_follow_start_time_not_game_pk(self) -> None:
         games = _mlb_games()
         angels = games[games["home_code"] == "ANA"].sort_values("gamePk")
         self.assertEqual(angels["doubleheader"].tolist(), [1, 2])
         self.assertEqual(games[games["home_code"] == "CHN"]["doubleheader"].tolist(), [0])
+        # the later game has the smaller id (as in about half of real doubleheaders)
+        swapped = _mlb_games().assign(gamePk=np.array([1001, 1003, 1002]))
+        swapped = match.derive_doubleheader(swapped.drop(columns="doubleheader"))
+        angels = swapped[swapped["home_code"] == "ANA"].sort_values("game_date")
+        self.assertEqual(angels["gamePk"].tolist(), [1003, 1002])
+        self.assertEqual(angels["doubleheader"].tolist(), [1, 2])
 
     def test_exact_match_has_confidence_100(self) -> None:
         crosswalk = match.build_crosswalk(_games([_gamelog_row()]), _mlb_games())
@@ -307,3 +314,20 @@ class TestDownloadAndPipelineHelpers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCrosswalkFromWarehouse(unittest.TestCase):
+    def test_stored_games_get_the_parser_types(self) -> None:
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA bronze")
+        connection.execute(
+            "CREATE TABLE bronze.retro_games AS SELECT TIMESTAMP '2021-08-10 00:00:00' AS game_date,"
+            " 2021 AS season, 1 AS doubleheader, 6 AS home_score, 3 AS away_score"
+        )
+        games = pipeline.games_from_warehouse(connection)
+        self.assertEqual(games["game_date"].tolist(), [datetime.date(2021, 8, 10)])
+        self.assertEqual(
+            [str(games[column].dtype) for column in ("doubleheader", "home_score", "away_score")],
+            ["Int64", "Int64", "Int64"],
+        )
+        connection.close()

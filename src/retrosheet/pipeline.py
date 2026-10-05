@@ -9,6 +9,7 @@ CLI:
     python -m src.retrosheet.pipeline --seasons 2021 2024
     python -m src.retrosheet.pipeline --skip-download
     python -m src.retrosheet.pipeline --force
+    python -m src.retrosheet.pipeline --from-warehouse  # crosswalk only, from bronze.retro_games
 """
 
 from __future__ import annotations
@@ -18,12 +19,14 @@ import sys
 from datetime import UTC, datetime
 from typing import Final
 
+import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.config import get_logger
 from src.retrosheet import download, match, parse, report, validate
 from src.retrosheet.config import PROCESSED_DIR, SEASONS, ensure_dirs
+from src.warehouse import connect
 
 logger = get_logger("retrosheet.pipeline", timestamped=True)
 
@@ -89,6 +92,33 @@ def write_crosswalk(crosswalk: pd.DataFrame) -> None:
     review = crosswalk[crosswalk["validation_status"].isin(["manual_review", "unmatched"])]
     review.to_csv(PROCESSED_DIR / "manual_review.csv", index=False)
     logger.info("wrote crosswalk (%d rows), manual_review (%d rows)", len(crosswalk), len(review))
+
+
+def games_from_warehouse(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """``bronze.retro_games`` with the column types :func:`parse.parse_all` produces.
+
+    DuckDB returns the dates as timestamps and the counts as plain integers; the matcher
+    joins on Python dates and nullable integers.
+    """
+    games = connection.execute("SELECT * FROM bronze.retro_games").df()
+    games["game_date"] = pd.to_datetime(games["game_date"]).dt.date
+    for column in ("doubleheader", "home_score", "away_score"):
+        games[column] = games[column].astype("Int64")
+    return games
+
+
+def rebuild_crosswalk_from_warehouse() -> pd.DataFrame:
+    """Re-match the stored Retrosheet games to ``silver.games`` and write the crosswalk.
+
+    For when the raw game logs are no longer on disk: ``bronze.retro_games`` holds every
+    parsed game. Load the result with ``python -m src.warehouse --layers silver``.
+    """
+    with connect(read_only=True) as connection:
+        retro_games = games_from_warehouse(connection)
+        mlb_games = match.load_mlb_games(connection)
+    crosswalk = match.build_crosswalk(retro_games, mlb_games)
+    write_crosswalk(crosswalk)
+    return crosswalk
 
 
 def run_pipeline(
@@ -157,7 +187,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="force re-download")
     parser.add_argument("--skip-download", action="store_true", help="use existing raw files")
     parser.add_argument("--no-stop", action="store_true", help="continue even if validation fails")
+    parser.add_argument(
+        "--from-warehouse",
+        action="store_true",
+        help="rebuild only the crosswalk, from bronze.retro_games (no raw files needed)",
+    )
     arguments = parser.parse_args(argv)
+    if arguments.from_warehouse:
+        crosswalk = rebuild_crosswalk_from_warehouse()
+        print(crosswalk["validation_status"].value_counts().to_string())
+        return 0
     try:
         summary = run_pipeline(
             resolve_seasons(arguments.seasons),

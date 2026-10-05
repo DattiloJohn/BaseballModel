@@ -395,6 +395,101 @@ LINEUP_ACTUAL_ZERO_CHECKS: Final[tuple[str, ...]] = (
 )
 
 
+class StatcastAgreementReport(BaseModel):
+    """Lineups and starters checked against Statcast, which never passes through the crosswalk.
+
+    Checking ``silver.lineup_actual`` against Retrosheet cannot catch a game linked to the
+    wrong Retrosheet game: both read the same link. Statcast's pitch-by-pitch record names
+    who actually batted first and pitched first in every MLB game.
+    """
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    team_games: int
+    """Team-games with both a stored lineup and Statcast pitches."""
+    away_leadoff_mismatches: int
+    """Stored away leadoff hitter is not the side's first batter in Statcast. The away side
+    bats before it takes the field, so its leadoff cannot be replaced first."""
+    home_leadoff_mismatches: int
+    """The same for the home side (reported, not gated): a home starter hurt fielding the
+    top of the 1st is replaced before he bats (Jung Hoo Lee, 2024-05-12)."""
+    crosswalk_starter_mismatches: int
+    """Retrosheet's starter, read through ``silver.game_crosswalk``, is not the side's first
+    pitcher in Statcast: the game is linked to the wrong Retrosheet game."""
+    boxscore_starter_mismatches: int
+    """MLB's box-score starter is not the side's first pitcher in Statcast."""
+
+
+STATCAST_AGREEMENT_ZERO_CHECKS: Final[tuple[str, ...]] = (
+    "away_leadoff_mismatches",
+    "crosswalk_starter_mismatches",
+    "boxscore_starter_mismatches",
+)
+
+
+def _statcast_agreement_sql() -> SqlText:
+    """One row per team-game: stored leadoff and starters next to Statcast's first batter/pitcher."""
+    return """
+        WITH firsts AS (
+            SELECT game_pk, inning_topbot = 'Bot' AS is_home,
+                   arg_min(batter, at_bat_number * 1000 + pitch_number) AS first_batter
+            FROM silver.pitches GROUP BY 1, 2
+        ),
+        first_pitchers AS (
+            -- the home side pitches the top of the innings
+            SELECT game_pk, inning_topbot = 'Top' AS is_home,
+                   arg_min(pitcher, at_bat_number * 1000 + pitch_number) AS first_pitcher
+            FROM silver.pitches GROUP BY 1, 2
+        ),
+        leadoffs AS (
+            SELECT game_pk, is_home, mlbam_id AS leadoff FROM silver.lineup_actual
+            WHERE batting_order = 1
+        ),
+        box AS (
+            SELECT game_pk, TRUE AS is_home, homeSP_ID AS box_starter FROM silver.game_boxscore
+            UNION ALL
+            SELECT game_pk, FALSE, awaySP_ID FROM silver.game_boxscore
+        ),
+        retro AS (
+            SELECT x.mlb_gamepk AS game_pk, s.is_home, p.mlbam_id AS retro_starter
+            FROM silver.game_crosswalk x
+            JOIN bronze.retro_games r USING (retrosheet_game_id)
+            CROSS JOIN (VALUES (TRUE), (FALSE)) s(is_home)
+            JOIN silver.player_xwalk p
+              ON p.retro_id = CASE WHEN s.is_home THEN r.home_sp_id ELSE r.away_sp_id END
+            WHERE x.mlb_gamepk IS NOT NULL
+        )
+        SELECT l.game_pk, l.is_home, l.leadoff, f.first_batter, fp.first_pitcher,
+               b.box_starter, r.retro_starter
+        FROM leadoffs l
+        JOIN firsts f USING (game_pk, is_home)
+        JOIN first_pitchers fp USING (game_pk, is_home)
+        LEFT JOIN box b USING (game_pk, is_home)
+        LEFT JOIN retro r USING (game_pk, is_home)
+    """
+
+
+def statcast_agreement_report(connection: duckdb.DuckDBPyConnection) -> StatcastAgreementReport:
+    """Compute :class:`StatcastAgreementReport` (read-only)."""
+    query = _statcast_agreement_sql()
+    return StatcastAgreementReport(
+        team_games=fetch_count(connection, f"SELECT count(*) FROM ({query})"),
+        away_leadoff_mismatches=fetch_count(
+            connection,
+            f"SELECT count(*) FROM ({query}) WHERE NOT is_home AND leadoff <> first_batter",
+        ),
+        home_leadoff_mismatches=fetch_count(
+            connection, f"SELECT count(*) FROM ({query}) WHERE is_home AND leadoff <> first_batter"
+        ),
+        crosswalk_starter_mismatches=fetch_count(
+            connection, f"SELECT count(*) FROM ({query}) WHERE retro_starter <> first_pitcher"
+        ),
+        boxscore_starter_mismatches=fetch_count(
+            connection, f"SELECT count(*) FROM ({query}) WHERE box_starter <> first_pitcher"
+        ),
+    )
+
+
 class SeasonLineupCoverage(BaseModel):
     """Modeled games and games with a built lineup in one season."""
 
@@ -576,9 +671,16 @@ def build(build_actual: bool = True, build_features: bool = True) -> None:
             build_lineup_actual(connection)
             report = lineup_actual_quality_report(connection)
             logger.info("\n  dq: %s", report.model_dump())
+            agreement = statcast_agreement_report(connection)
+            logger.info("  vs Statcast: %s", agreement.model_dump())
             _log_coverage(coverage_report(connection))
             enforce_quality_rules(
-                connection, "silver.lineup_actual", zero_rules(report, LINEUP_ACTUAL_ZERO_CHECKS)
+                connection,
+                "silver.lineup_actual",
+                [
+                    *zero_rules(report, LINEUP_ACTUAL_ZERO_CHECKS),
+                    *zero_rules(agreement, STATCAST_AGREEMENT_ZERO_CHECKS),
+                ],
             )
         if build_features:
             logger.info("\nPLATINUM — platinum.lineup_features")
@@ -609,6 +711,7 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.check:
         with connect(read_only=True) as connection:
             print("dq:      ", lineup_actual_quality_report(connection).model_dump())
+            print("statcast:", statcast_agreement_report(connection).model_dump())
             print("coverage:", coverage_report(connection).model_dump())
             print("features:", lineup_features_quality_report(connection).model_dump())
         return 0

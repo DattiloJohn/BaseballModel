@@ -157,7 +157,7 @@ class TestPayloadValidation(unittest.TestCase):
         with mock.patch.object(fmg, "fetch_json", return_value=None):
             self.assertIsNone(fmg.fetch_boxscore(1))
 
-    def test_schedule_keeps_only_final_regular_season_games(self) -> None:
+    def test_schedule_keeps_only_official_regular_season_games(self) -> None:
         def game(game_pk: int, state: str, game_type: str) -> JsonObject:
             side = {"team": {"id": 1, "name": "A"}}
             return {
@@ -176,14 +176,16 @@ class TestPayloadValidation(unittest.TestCase):
                             game(1, "Final", "R"),
                             game(2, "Postponed", "R"),
                             game(3, "Final", "S"),
+                            game(4, "Completed Early", "R"),  # official rain-shortened game
+                            game(5, "Suspended", "R"),
                         ]
                     }
                 ]
             }
         )
         frame = fmg.schedule_frame(schedule, 2024)
-        self.assertEqual(frame["game_id"].tolist(), [1])
-        self.assertEqual(frame["season"].tolist(), [2024])
+        self.assertEqual(frame["game_id"].tolist(), [1, 4])
+        self.assertEqual(frame["season"].tolist(), [2024, 2024])
 
     def test_a_suspended_game_is_kept_once_under_its_start_date(self) -> None:
         def final_game(game_date: str) -> JsonObject:
@@ -246,3 +248,22 @@ class TestLoadInto(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestKnownGamesAreSkipped(unittest.TestCase):
+    def test_stored_games_are_not_downloaded(self) -> None:
+        schedule = pd.DataFrame({"game_id": [1, 2, 3], "season": 2024})
+        requested: list[list[int]] = []
+
+        def fake_boxscores(game_pks: list[int], season: int, max_workers: int) -> pd.DataFrame:
+            requested.append(game_pks)
+            return pd.DataFrame({"gamePk": game_pks})
+
+        with (
+            mock.patch.object(fmg, "fetch_schedule", return_value=schedule),
+            mock.patch.object(fmg, "_fetch_boxscores", side_effect=fake_boxscores),
+        ):
+            games = fmg.fetch_seasons([2024], known_game_pks=frozenset({1, 3}))
+            self.assertEqual(requested, [[2]])
+            self.assertEqual(games["game_pk"].tolist(), [2])
+            self.assertTrue(fmg.fetch_seasons([2024], known_game_pks=frozenset({1, 2, 3})).empty)

@@ -90,6 +90,24 @@ class TestFreshness(_FreshnessTestCase):
         (self.project_root / "src" / "upstream.py").write_text("# changed\n")
         self.assertEqual(self.statuses()["gold.downstream"], "stale")
 
+    def test_cached_aggregate_is_rebuilt_after_its_upstream(self) -> None:
+        # a cached gold aggregate must not be reused once its upstream data was rebuilt,
+        # even though its own code is unchanged (it would miss newly loaded games)
+        from src import statcast_aggregates
+
+        self.record("silver.upstream", "silver", "upstream.py")
+        self.record("gold.downstream", "gold", "downstream.py", ("silver.upstream",))
+        self.assertEqual(warehouse_meta.table_freshness(self.connection, "gold.downstream"), "ok")
+        self.assertTrue(
+            statcast_aggregates._cached_table_is_usable(self.connection, "gold.downstream")
+        )
+        time.sleep(0.01)
+        self.record("silver.upstream", "silver", "upstream.py")
+        self.assertFalse(
+            statcast_aggregates._cached_table_is_usable(self.connection, "gold.downstream")
+        )
+        self.assertIsNone(warehouse_meta.table_freshness(self.connection, "gold.unrecorded"))
+
     def test_rebuilding_restores_convergence(self) -> None:
         self.record("silver.upstream", "silver", "upstream.py")
         self.record("gold.downstream", "gold", "downstream.py", ("silver.upstream",))

@@ -410,6 +410,16 @@ def _layer_sort_key(verdict: TableFreshness) -> tuple[int, str]:
     return layer_rank.get(verdict.layer, len(LAYER_ORDER)), verdict.table
 
 
+def table_freshness(
+    connection: duckdb.DuckDBPyConnection, table: QualifiedTableName
+) -> FreshnessStatus | None:
+    """``table``'s freshness verdict (as ``--check`` reports it), or ``None`` if unrecorded."""
+    state = read_build_state(connection)
+    if table not in state:
+        return None
+    return _FreshnessEvaluator(state).verdict(table).status
+
+
 def table_is_current(
     connection: duckdb.DuckDBPyConnection, table: QualifiedTableName, sources: Sequence[str]
 ) -> bool:

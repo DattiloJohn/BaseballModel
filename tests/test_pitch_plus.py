@@ -689,3 +689,17 @@ class TestFrozenGrades(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSingleThreaded(unittest.TestCase):
+    def test_runs_on_one_thread_and_restores_the_setting(self) -> None:
+        connection = duckdb.connect()
+        connection.execute("SET threads = 3")
+        setting = "SELECT current_setting('threads')"
+        with pp.single_threaded(connection):
+            self.assertEqual(connection.execute(setting).fetchone(), (1,))
+        self.assertEqual(connection.execute(setting).fetchone(), (3,))
+        with self.assertRaises(RuntimeError), pp.single_threaded(connection):
+            raise RuntimeError("restored even when the block fails")
+        self.assertEqual(connection.execute(setting).fetchone(), (3,))
+        connection.close()

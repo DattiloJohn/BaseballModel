@@ -216,3 +216,82 @@ class TestLineupFeatures(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStatcastAgreement(unittest.TestCase):
+    """A doubleheader linked to the wrong Retrosheet game shows up against Statcast."""
+
+    def _warehouse(self, crosswalk: dict[str, int]) -> duckdb.DuckDBPyConnection:
+        connection = duckdb.connect()
+        for schema in ("bronze", "silver"):
+            connection.execute(f"CREATE SCHEMA {schema}")
+        # game 10 was started by pitchers 1 (home) / 2 (away) with batters 31 / 41 leading off;
+        # game 20 by pitchers 3 / 4 with batters 32 / 42
+        pitches = []
+        for game, home_pitcher, away_pitcher, home_leadoff, away_leadoff in (
+            (10, 1, 2, 31, 41),
+            (20, 3, 4, 32, 42),
+        ):
+            pitches += [
+                {"game_pk": game, "inning_topbot": "Top", "at_bat_number": 1, "pitch_number": 1,
+                 "batter": away_leadoff, "pitcher": home_pitcher},
+                {"game_pk": game, "inning_topbot": "Bot", "at_bat_number": 4, "pitch_number": 1,
+                 "batter": home_leadoff, "pitcher": away_pitcher},
+            ]  # fmt: skip
+        create_table(connection, "silver.pitches", pd.DataFrame(pitches))
+        create_table(
+            connection,
+            "silver.lineup_actual",
+            pd.DataFrame(
+                {"game_pk": [10, 10, 20, 20], "is_home": [True, False, True, False],
+                 "batting_order": 1, "mlbam_id": [31, 41, 32, 42]}
+            ),
+        )  # fmt: skip
+        create_table(
+            connection,
+            "silver.game_boxscore",
+            pd.DataFrame({"game_pk": [10, 20], "homeSP_ID": [1, 3], "awaySP_ID": [2, 4]}),
+        )
+        create_table(
+            connection,
+            "bronze.retro_games",
+            pd.DataFrame(
+                {"retrosheet_game_id": ["G1", "G2"], "home_sp_id": ["p1", "p3"],
+                 "away_sp_id": ["p2", "p4"]}
+            ),
+        )  # fmt: skip
+        create_table(
+            connection,
+            "silver.player_xwalk",
+            pd.DataFrame({"mlbam_id": [1, 2, 3, 4], "retro_id": ["p1", "p2", "p3", "p4"]}),
+        )
+        create_table(
+            connection,
+            "silver.game_crosswalk",
+            pd.DataFrame(
+                {"retrosheet_game_id": list(crosswalk), "mlb_gamepk": list(crosswalk.values())}
+            ),
+        )
+        return connection
+
+    def test_correct_links_agree(self) -> None:
+        report = lp.statcast_agreement_report(self._warehouse({"G1": 10, "G2": 20}))
+        self.assertEqual(report.team_games, 4)
+        self.assertEqual(
+            (report.away_leadoff_mismatches, report.home_leadoff_mismatches,
+             report.crosswalk_starter_mismatches, report.boxscore_starter_mismatches),
+            (0, 0, 0, 0),
+        )  # fmt: skip
+
+    def test_leadoffs_are_split_by_side(self) -> None:
+        connection = self._warehouse({"G1": 10, "G2": 20})
+        connection.execute("UPDATE silver.lineup_actual SET mlbam_id = 99 WHERE game_pk = 10")
+        report = lp.statcast_agreement_report(connection)
+        self.assertEqual((report.away_leadoff_mismatches, report.home_leadoff_mismatches), (1, 1))
+        self.assertIn("away_leadoff_mismatches", lp.STATCAST_AGREEMENT_ZERO_CHECKS)
+        self.assertNotIn("home_leadoff_mismatches", lp.STATCAST_AGREEMENT_ZERO_CHECKS)
+
+    def test_swapped_link_is_flagged(self) -> None:
+        report = lp.statcast_agreement_report(self._warehouse({"G1": 20, "G2": 10}))
+        self.assertEqual(report.crosswalk_starter_mismatches, 4)
+        self.assertEqual(report.boxscore_starter_mismatches, 0)

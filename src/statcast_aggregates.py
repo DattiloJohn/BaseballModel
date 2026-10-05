@@ -31,7 +31,7 @@ from src.config import get_logger, get_settings
 from src.functions import BARREL_CODE, HARD_HIT_MPH, SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS
 from src.sql_helpers import SqlText, sql_in_list, table_exists
 from src.teams import ATHLETICS_RENAME_SEASON, ATHLETICS_RENAMED, STATCAST_ABBR_TO_FULLNAME
-from src.warehouse_meta import TableBuild, read_build_state, record_build, source_fingerprint
+from src.warehouse_meta import TableBuild, read_build_state, record_build, table_freshness
 
 logger = get_logger(__name__)
 
@@ -577,15 +577,18 @@ def connection_is_read_only(connection: duckdb.DuckDBPyConnection) -> bool:
 
 
 def _cached_table_is_usable(connection: duckdb.DuckDBPyConnection, table: str) -> bool:
-    """A cached gold table is usable unless its recorded provenance shows changed code.
+    """A cached gold table is usable while its freshness verdict is ``ok``.
 
-    Tables recorded before provenance tracking carry no source fingerprint; they are
-    trusted (the previous behaviour) until the next rebuild records one.
+    That is the verdict ``--check`` reports: its code is unchanged and none of its upstream
+    tables (``silver.pitches``, ``bronze.mlb_boxscore``) was rebuilt after it. Checking the
+    code alone reused aggregates that lacked newly loaded games. Tables recorded before
+    provenance tracking carry no source fingerprint; they are trusted (the previous
+    behaviour) until the next rebuild records one.
     """
     record = read_build_state(connection).get(table)
     if record is None or record.code_sources is None:
         return True
-    return record.code_fingerprint == source_fingerprint(record.code_sources)
+    return table_freshness(connection, table) == "ok"
 
 
 def load_or_build_gold_table(

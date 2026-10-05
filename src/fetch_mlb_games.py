@@ -1,8 +1,8 @@
 """Fetch MLB Stats API schedule and boxscore rows into ``bronze.mlb_boxscore``.
 
-For every Final regular-season game in the requested seasons this pulls the team
-batting and pitching lines, the final score and both starting pitchers' lines — the
-box-score facts the feature pipeline consumes. Loading is idempotent: games already in
+For every official regular-season game (``Final`` or ``Completed Early``) in the requested
+seasons this pulls the team batting and pitching lines, the final score and both starting
+pitchers' lines — the box-score facts the feature pipeline consumes. Loading is idempotent: games already in
 the warehouse are skipped.
 
     python -m src.fetch_mlb_games --seasons 2016 2017 2018 2019
@@ -40,6 +40,8 @@ MAX_ATTEMPTS: Final[int] = 3
 REQUEST_TIMEOUT_SECONDS: Final[int] = 15
 DEFAULT_WORKERS: Final[int] = 24
 PROGRESS_EVERY_GAMES: Final[int] = 500
+OFFICIAL_GAME_STATES: Final[frozenset[str]] = frozenset({"Final", "Completed Early"})
+"""Schedule ``detailedState`` values of a finished, official game."""
 
 BronzeValue: TypeAlias = str | int | None
 """A raw box-score value as received from the API (text, integer or missing)."""
@@ -101,8 +103,13 @@ class ScheduleGame(StatsApiModel):
     teams: ScheduleTeams
 
     def is_final_regular_season(self) -> bool:
-        """Whether the game is a completed regular-season game."""
-        return self.status.detailed_state == "Final" and self.game_type == "R"
+        """Whether the game is a completed regular-season game.
+
+        ``"Completed Early"`` games (stopped by rain or wet grounds after they became
+        official) count: their results stand and their pitches are in Statcast. Dropping
+        them lost 51 games in 2016-2025.
+        """
+        return self.status.detailed_state in OFFICIAL_GAME_STATES and self.game_type == "R"
 
 
 class ScheduleDate(StatsApiModel):
@@ -447,18 +454,37 @@ def _fetch_boxscores(game_pks: list[int], season: int, max_workers: int) -> pd.D
     return pd.DataFrame(records)
 
 
-def fetch_seasons(seasons: list[int], max_workers: int = DEFAULT_WORKERS) -> pd.DataFrame:
-    """Schedule plus boxscore for every Final regular-season game in ``seasons``."""
+def fetch_seasons(
+    seasons: list[int],
+    max_workers: int = DEFAULT_WORKERS,
+    known_game_pks: frozenset[int] = frozenset(),
+) -> pd.DataFrame:
+    """Schedule plus boxscore for every official regular-season game in ``seasons``.
+
+    Games in ``known_game_pks`` (already stored) are left out before any boxscore is
+    requested, so topping up a season costs one schedule call plus its new games.
+    """
     season_frames: list[pd.DataFrame] = []
     for season in seasons:
         schedule = fetch_schedule(season)
-        logger.info("%s: %s scheduled Final regular-season games", season, len(schedule))
+        new = ~schedule["game_id"].astype(int).isin(known_game_pks)
+        logger.info(
+            "%s: %s official regular-season games, %s not yet stored",
+            season,
+            len(schedule),
+            int(new.sum()),
+        )
+        schedule = schedule[new]
+        if schedule.empty:
+            continue
         boxscores = _fetch_boxscores(
             [int(game_pk) for game_pk in schedule["game_id"]], season, max_workers
         )
         season_frames.append(
             schedule.merge(boxscores, left_on="game_id", right_on="gamePk", how="inner")
         )
+    if not season_frames:
+        return pd.DataFrame()
     games = pd.concat(season_frames, ignore_index=True)
     # column aliases carried by bronze.mlb_boxscore since its CSV origin
     games["season_x"] = games["season"]
@@ -517,6 +543,15 @@ def load_into(
     return inserted
 
 
+def stored_game_pks() -> frozenset[int]:
+    """``game_pk`` of every game already in ``bronze.mlb_boxscore`` (empty when absent)."""
+    with connect(read_only=True) as connection:
+        if not table_exists(connection, "bronze", "mlb_boxscore"):
+            return frozenset()
+        rows = connection.execute("SELECT DISTINCT game_pk FROM bronze.mlb_boxscore").fetchall()
+    return frozenset(int(row[0]) for row in rows)
+
+
 def load_to_warehouse(new_games: pd.DataFrame, replace: bool = False) -> int:
     """Open the warehouse and :func:`load_into` it."""
     with connect() as connection:
@@ -530,8 +565,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     arguments = parser.parse_args(argv)
 
-    new_games = fetch_seasons(arguments.seasons, max_workers=arguments.workers)
+    new_games = fetch_seasons(
+        arguments.seasons, max_workers=arguments.workers, known_game_pks=stored_game_pks()
+    )
     print(f"\nfetched {len(new_games)} games across {arguments.seasons}")
+    if new_games.empty:
+        print("bronze.mlb_boxscore: nothing new to insert")
+        return 0
     inserted = load_to_warehouse(new_games)
     print(
         f"bronze.mlb_boxscore: inserted {inserted} new games "
