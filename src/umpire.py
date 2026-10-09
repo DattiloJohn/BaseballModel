@@ -65,6 +65,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from src.config import get_logger, get_settings
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams
+from src.retrosheet.config import LAST_SEASON as RETROSHEET_LAST_SEASON
 from src.sql_helpers import fetch_count, fetch_optional_float
 from src.warehouse import connect
 from src.warehouse_meta import (
@@ -77,7 +78,11 @@ from src.warehouse_meta import (
 
 logger = get_logger(__name__)
 
-SOURCES: Final[tuple[str, ...]] = ("src/umpire.py", "src/lightgbm_params.py")
+SOURCES: Final[tuple[str, ...]] = (
+    "src/umpire.py",
+    "src/lightgbm_params.py",
+    "src/retrosheet/config.py",
+)
 BUILDER_COMMAND: Final[str] = "python -m src.umpire"
 UMPIRE_TABLE: Final[str] = "gold.umpire_game"
 EDGE_TABLE: Final[str] = "gold.starter_edge_share"
@@ -578,6 +583,10 @@ class UmpireQualityReport(BaseModel):
     missing_games: int
     duplicate_games: int
     games_without_umpire: int
+    """Games with no plate umpire, in seasons Retrosheet has published (through
+    ``retrosheet.config.LAST_SEASON``)."""
+    games_awaiting_retrosheet: int
+    """Games in later seasons, which have no umpire until Retrosheet publishes them."""
     games_without_calls: int
     invalid_category: int
     debut_not_neutral: int
@@ -613,7 +622,13 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> UmpireQualityReport
             f"SELECT count(*) FROM (SELECT game_pk FROM {UMPIRE_TABLE} GROUP BY 1 HAVING count(*) > 1)",
         ),
         games_without_umpire=fetch_count(
-            connection, f"SELECT count(*) FROM {UMPIRE_TABLE} WHERE umpire_id IS NULL"
+            connection,
+            f"SELECT count(*) FROM {UMPIRE_TABLE} "
+            f"WHERE umpire_id IS NULL AND season <= {RETROSHEET_LAST_SEASON}",
+        ),
+        games_awaiting_retrosheet=fetch_count(
+            connection,
+            f"SELECT count(*) FROM {UMPIRE_TABLE} WHERE season > {RETROSHEET_LAST_SEASON}",
         ),
         games_without_calls=fetch_count(
             connection, f"SELECT count(*) FROM {UMPIRE_TABLE} WHERE taken_pitches IS NULL"

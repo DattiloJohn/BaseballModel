@@ -53,7 +53,7 @@ logger = get_logger(__name__)
 ### `SOURCES`
 
 ```python
-SOURCES: Final[tuple[str, ...]] = ('src/weather.py',)
+SOURCES: Final[tuple[str, ...]] = ('src/weather.py', 'src/retrosheet/config.py')
 ```
 
 ### `BUILDER_COMMAND`
@@ -223,7 +223,9 @@ Coverage and validity checks on ``gold.game_weather``.
 - `invalid_temperature_category: int`
 - `invalid_wind_category: int`
 - `dome_mismatch: int` — Exactly the dome games must be ``dome`` in both categories.
-- `games_without_categories: int` — Unmatched games plus open-air games without a temperature.
+- `games_without_categories: int` — Unmatched games plus open-air games without a temperature, in seasons Retrosheet has
+    published (through ``retrosheet.config.LAST_SEASON``).
+- `games_awaiting_retrosheet: int` — Games in later seasons, which have no weather until Retrosheet publishes them.
 - `temperature_out_of_range: int` — Recorded temperatures outside 25–115 °F.
 - `wind_out_of_range: int` — Recorded wind speeds outside 0–60 mph.
 - `dome_share: float | None`

@@ -51,6 +51,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from src.config import get_logger
+from src.retrosheet.config import LAST_SEASON as RETROSHEET_LAST_SEASON
 from src.sql_helpers import fetch_count, fetch_optional_float
 from src.warehouse import connect
 from src.warehouse_meta import (
@@ -63,7 +64,7 @@ from src.warehouse_meta import (
 
 logger = get_logger(__name__)
 
-SOURCES: Final[tuple[str, ...]] = ("src/weather.py",)
+SOURCES: Final[tuple[str, ...]] = ("src/weather.py", "src/retrosheet/config.py")
 BUILDER_COMMAND: Final[str] = "python -m src.weather"
 TABLE: Final[str] = "gold.game_weather"
 
@@ -275,7 +276,10 @@ class WeatherQualityReport(BaseModel):
     dome_mismatch: int
     """Exactly the dome games must be ``dome`` in both categories."""
     games_without_categories: int
-    """Unmatched games plus open-air games without a temperature."""
+    """Unmatched games plus open-air games without a temperature, in seasons Retrosheet has
+    published (through ``retrosheet.config.LAST_SEASON``)."""
+    games_awaiting_retrosheet: int
+    """Games in later seasons, which have no weather until Retrosheet publishes them."""
     temperature_out_of_range: int
     """Recorded temperatures outside 25–115 °F."""
     wind_out_of_range: int
@@ -329,7 +333,11 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> WeatherQualityRepor
         ),
         games_without_categories=fetch_count(
             connection,
-            f"SELECT count(*) FROM {TABLE} WHERE temperature_category IS NULL OR wind_category IS NULL",
+            f"SELECT count(*) FROM {TABLE} WHERE season <= {RETROSHEET_LAST_SEASON} "
+            "AND (temperature_category IS NULL OR wind_category IS NULL)",
+        ),
+        games_awaiting_retrosheet=fetch_count(
+            connection, f"SELECT count(*) FROM {TABLE} WHERE season > {RETROSHEET_LAST_SEASON}"
         ),
         temperature_out_of_range=fetch_count(
             connection, f"SELECT count(*) FROM {TABLE} WHERE NOT temperature_f BETWEEN 25 AND 115"

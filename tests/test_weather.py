@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from src import data_pipeline, feature_sets, weather
 from src import model_experiments as me
+from src.retrosheet import config as retrosheet_config
 
 # game_pk, retrosheet id, temperature, wind speed, wind direction, sky
 CONDITIONS: list[tuple[int, str, float | None, float | None, str, str]] = [
@@ -90,6 +91,19 @@ class TestCategories(unittest.TestCase):
         for check in weather.QUALITY_ZERO_CHECKS:
             self.assertEqual(getattr(report, check), 0, check)
         self.assertEqual(report.games_without_categories, 2)  # unmatched + no temperature
+        self.assertEqual(report.games_awaiting_retrosheet, 0)
+
+    def test_a_season_retrosheet_has_not_published_is_reported_not_gated(self) -> None:
+        later = retrosheet_config.LAST_SEASON + 1
+        self.connection.execute(
+            f"INSERT INTO silver.games VALUES (99, {later}, DATE '{later}-07-01')"
+        )
+        weather.build_game_weather(self.connection)
+        report = weather.quality_report(self.connection)
+        self.assertEqual(
+            (report.games_without_categories, report.games_awaiting_retrosheet), (2, 1)
+        )
+        self.assertEqual(report.missing_games, 0)
 
     def test_bins_must_increase(self) -> None:
         with self.assertRaises(ValidationError):

@@ -1,10 +1,10 @@
 """Lineup pipeline — who actually started, and the model-ready lineup features.
 
 ``silver.lineup_actual``
-    One row per (game, side, batting slot) with the batter resolved to an MLBAM id via
-    ``silver.player_xwalk``: exactly 9 slots per side. ``fielding_pos`` 1 = pitcher
-    batting (NL, pre-2022), 10 = DH. This is the spine every per-hitter feature hangs
-    off and the ground truth a pre-game lineup predictor would be scored against.
+    One row per (game, side, batting slot) with the starter's MLBAM id: exactly 9 slots per
+    side. ``fielding_pos`` 1 = pitcher batting (NL, pre-2022), 10 = DH. This is the spine
+    every per-hitter feature hangs off and the ground truth a pre-game lineup predictor
+    would be scored against.
 
 ``platinum.lineup_features``
     One row per game: slot-weighted lineup wOBA/xwOBA, lineup shape, the platoon-aware
@@ -12,11 +12,12 @@
     home-minus-away differences. Views ``platinum.training_set_lineup`` and
     ``platinum.inference_set_lineup`` LEFT JOIN it onto the team model's inputs.
 
-Sources: ``bronze.retro_lineups`` (Retrosheet starting lineups, the only actual-lineup
-source for 2016-2024) → ``game_pk`` via ``silver.game_crosswalk`` → ``mlbam_id`` via
-``silver.player_xwalk``. The builder materialises whatever the crosswalks currently
-resolve, so a crosswalk backfill needs no code change. A modern (2025+) MLB Stats API
-lineup source would be unioned in with ``source = 'mlb_api'``.
+Source: ``bronze.mlb_lineups``, the MLB Stats API boxscore starters (``src.mlb_lineups``),
+for every season. They are keyed by ``game_pk`` and MLBAM id already, so no crosswalk is
+needed, and they exist as soon as a game ends. Retrosheet's lineups were the source until
+2026-10-09; on 2016-2025 the two agree on every batter in every slot
+(``python -m src.mlb_lineups --compare`` keeps checking), and Retrosheet publishes a season
+only after it ends. ``retro_id`` is looked up through ``silver.player_xwalk``.
 
 CLI
 ---
@@ -39,6 +40,7 @@ from pydantic import BaseModel, ConfigDict
 from src.config import get_logger
 from src.functions import LEAGUE_WOBA_PRIOR, SLOT_PA_WEIGHTS
 from src.sql_helpers import SqlText, count_rows, fetch_count, table_exists
+from src.teams import FULLNAME_TO_RETRO, RETRO_TO_FULLNAME
 from src.warehouse import connect
 from src.warehouse_meta import (
     QualityRule,
@@ -51,7 +53,7 @@ from src.warehouse_meta import (
 
 logger = get_logger(__name__)
 
-SOURCES: Final[tuple[str, ...]] = ("src/lineup_pipeline.py", "src/functions.py")
+SOURCES: Final[tuple[str, ...]] = ("src/lineup_pipeline.py", "src/functions.py", "src/teams.py")
 BUILDER_COMMAND: Final[str] = "python -m src.lineup_pipeline"
 
 STARTER_STAT_COLUMNS: Final[tuple[str, ...]] = (
@@ -106,38 +108,51 @@ LINEUP_ACTUAL_DDL: Final[SqlText] = """
         season        SMALLINT,
         team_side     VARCHAR,      -- 'home' | 'away'
         is_home       BOOLEAN,
-        team_code     VARCHAR,      -- Retrosheet team code
+        team_code     VARCHAR,      -- Retrosheet team code (ATH for the 2025+ Athletics)
         batting_order TINYINT,      -- 1..9
         mlbam_id      BIGINT,
         retro_id      VARCHAR,
         player_name   VARCHAR,
         fielding_pos  TINYINT,      -- 1=P (batting), 2..9 field, 10=DH
-        source        VARCHAR,      -- 'retrosheet' | 'mlb_api'
+        source        VARCHAR,      -- 'mlb_api'
         PRIMARY KEY (game_pk, team_side, batting_order)
     )"""
 
 
-def lineup_actual_sql() -> SqlText:
-    """SELECT of every fully resolved starter, restricted to clean nine-versus-nine games.
+UNIVERSAL_DH_SEASON: Final[int] = 2022
+"""First season with the DH in both leagues. A pitcher in a lineup from then on is a two-way
+player batting as the DH: MLB lists Ohtani's 65 such starts under his first position (P),
+Retrosheet as the DH (10), and the DH is what he was in the batting order."""
 
-    A game survives only if both sides have exactly nine resolved rows with distinct
-    slots and players, so a partial or garbled lineup never reaches the feature layer.
+
+def _team_code_sql(team_name: str) -> str:
+    """SQL CASE mapping a ``silver.games`` team name to its Retrosheet team code."""
+    codes = {**FULLNAME_TO_RETRO, **{name: code for code, name in RETRO_TO_FULLNAME.items()}}
+    branches = " ".join(f"WHEN '{name}' THEN '{code}'" for name, code in sorted(codes.items()))
+    return f"CASE {team_name} {branches} END"
+
+
+def lineup_actual_sql() -> SqlText:
+    """SELECT of every starter in ``bronze.mlb_lineups``, restricted to clean nine-versus-nine games.
+
+    ``bronze.mlb_lineups`` stores only games whose sides both list nine distinct starters;
+    the same rule is enforced here so a partial lineup can never reach the feature layer.
     Dropped games show up in :func:`coverage_report`.
     """
-    return """
+    team_name = "CASE m.team_side WHEN 'home' THEN g.home_team ELSE g.away_team END"
+    return f"""
         WITH resolved AS (
             SELECT g.game_pk, g.local_date AS game_date, CAST(g.season AS SMALLINT) AS season,
-                   l.team_side, (l.team_side = 'home') AS is_home, l.team_code,
-                   CAST(l.batting_order AS TINYINT) AS batting_order,
-                   x.mlbam_id, l.player_id AS retro_id, l.player_name,
-                   CAST(l.fielding_position AS TINYINT) AS fielding_pos,
-                   'retrosheet' AS source
-            FROM bronze.retro_lineups l
-            JOIN silver.game_crosswalk cw
-              ON l.retrosheet_game_id = cw.retrosheet_game_id
-             AND cw.mlb_gamepk IS NOT NULL
-            JOIN silver.games g ON g.game_pk = cw.mlb_gamepk
-            JOIN silver.player_xwalk x ON l.player_id = x.retro_id
+                   m.team_side, (m.team_side = 'home') AS is_home,
+                   {_team_code_sql(team_name)} AS team_code,
+                   CAST(m.batting_order AS TINYINT) AS batting_order,
+                   m.mlbam_id, x.retro_id, m.player_name,
+                   CAST(CASE WHEN m.fielding_pos = 1 AND g.season >= {UNIVERSAL_DH_SEASON}
+                             THEN 10 ELSE m.fielding_pos END AS TINYINT) AS fielding_pos,
+                   'mlb_api' AS source
+            FROM bronze.mlb_lineups m
+            JOIN silver.games g USING (game_pk)
+            LEFT JOIN silver.player_xwalk x ON x.mlbam_id = m.mlbam_id
         ),
         complete_games AS (
             SELECT game_pk
@@ -170,12 +185,7 @@ def build_lineup_actual(connection: duckdb.DuckDBPyConnection) -> int:
         table="silver.lineup_actual",
         layer="silver",
         sources=SOURCES,
-        depends_on=(
-            "bronze.retro_lineups",
-            "silver.game_crosswalk",
-            "silver.games",
-            "silver.player_xwalk",
-        ),
+        depends_on=("bronze.mlb_lineups", "silver.games", "silver.player_xwalk"),
         builder=f"{BUILDER_COMMAND} --no-features",
     )
     row_count = record_build(connection, build)
@@ -396,11 +406,11 @@ LINEUP_ACTUAL_ZERO_CHECKS: Final[tuple[str, ...]] = (
 
 
 class StatcastAgreementReport(BaseModel):
-    """Lineups and starters checked against Statcast, which never passes through the crosswalk.
+    """Lineups and starters checked against Statcast's pitch-by-pitch record.
 
-    Checking ``silver.lineup_actual`` against Retrosheet cannot catch a game linked to the
-    wrong Retrosheet game: both read the same link. Statcast's pitch-by-pitch record names
-    who actually batted first and pitched first in every MLB game.
+    Statcast names who actually batted first and pitched first in every MLB game, so it
+    checks the stored leadoffs, MLB's box-score starters and the Retrosheet game crosswalk
+    (which weather and umpire data still read) independently of each.
     """
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")

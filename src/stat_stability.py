@@ -191,6 +191,7 @@ WOBA_WEIGHTS: Final[dict[int, WobaWeights]] = {
     2023: WobaWeights(walk=0.693, hit_by_pitch=0.729, single=0.885, double=1.232, triple=1.579, home_run=2.008),
     2024: WobaWeights(walk=0.687, hit_by_pitch=0.713, single=0.882, double=1.255, triple=1.588, home_run=2.050),
     2025: WobaWeights(walk=0.689, hit_by_pitch=0.724, single=0.878, double=1.260, triple=1.582, home_run=2.036),
+    2026: WobaWeights(walk=0.695, hit_by_pitch=0.725, single=0.882, double=1.275, triple=1.583, home_run=2.048),
 }  # fmt: skip
 """Season wOBA weights, recovered on 2026-10-01 from Baseball Savant's batter leaderboards.
 
@@ -205,6 +206,12 @@ Median gap to Savant's published wOBA: 0.0004–0.0006 in 2021–2025 (within it
 rounding) and 0.0011–0.0020 in 2016–2019, against 0.007–0.017 for Statcast's per-pitch
 ``woba_value``, whose weights never change. Add a row when a season is ingested; the
 wOBA-family stats refuse a season without one.
+
+2026 was added on 2026-10-09 the same way, from all 465 hitters (median gap 0.0008). Savant
+rounds wOBA to three decimals, so the fit is only so precise: refitting 2023-2025 on the
+warehouse after the rain-shortened games were added (more hitters with complete games)
+moves walk, HBP, single and home-run weights by up to 0.010, the double by 0.011 and the
+rare triple by up to 0.029. The earlier rows were kept as recovered.
 """
 
 

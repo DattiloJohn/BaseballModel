@@ -65,7 +65,7 @@ logger = get_logger(__name__)
 ### `SOURCES`
 
 ```python
-SOURCES: Final[tuple[str, ...]] = ('src/umpire.py', 'src/lightgbm_params.py')
+SOURCES: Final[tuple[str, ...]] = ('src/umpire.py', 'src/lightgbm_params.py', 'src/retrosheet/config.py')
 ```
 
 ### `BUILDER_COMMAND`
@@ -272,7 +272,9 @@ Coverage and validity checks on both tables.
 - `mlb_games: int`
 - `missing_games: int`
 - `duplicate_games: int`
-- `games_without_umpire: int`
+- `games_without_umpire: int` — Games with no plate umpire, in seasons Retrosheet has published (through
+    ``retrosheet.config.LAST_SEASON``).
+- `games_awaiting_retrosheet: int` — Games in later seasons, which have no umpire until Retrosheet publishes them.
 - `games_without_calls: int`
 - `invalid_category: int`
 - `debut_not_neutral: int` — An umpire's first plate game must score exactly 0.

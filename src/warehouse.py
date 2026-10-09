@@ -727,6 +727,7 @@ def _contract(table: str, grain: str = "", game_key: str | None = None) -> Table
 
 WAREHOUSE_CONTRACTS: Final[tuple[TableContract, ...]] = (
     _contract("bronze.mlb_boxscore", "game_pk"),
+    _contract("bronze.mlb_lineups", "game_pk, team_side, batting_order", game_key="game_pk"),
     _contract("bronze.statcast_pitches", "game_pk, at_bat_number, pitch_number"),
     _contract("bronze.chadwick_register", "key_uuid"),
     _contract("bronze.retro_games", "retrosheet_game_id"),

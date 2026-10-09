@@ -1,7 +1,8 @@
 # BaseballModel — Architecture
 
 The project predicts **MLB home-team win probability** before first pitch. It covers
-~21,866 regular-season games from 2016 to 2025 (2020 is absent). Models are judged by
+~24,295 regular-season games from 2016 to 2026 (2020 is absent; 2026 still lacks its
+Retrosheet-derived weather and umpires, §9 gap 10). Models are judged by
 **Brier score** under season-by-season walk-forward validation.
 
 **DuckDB is the single source of truth.** `data/warehouse.duckdb` holds every dataset
@@ -23,6 +24,7 @@ original plan for the lineup features and is kept for its rationale.
  Baseball Savant       →  statcast_download.py (landing CSV) →  bronze.statcast_pitches
                           + warehouse --layers bronze            (append unseen games)
  MLB Stats API         →  fetch_mlb_games.py                 →  bronze.mlb_boxscore
+ MLB Stats API         →  mlb_lineups.py                     →  bronze.mlb_lineups (starting lineups)
  Chadwick register     →  player_xwalk.py                    →  bronze.chadwick_register
  Retrosheet game logs  →  retrosheet/pipeline.py (parquet)   →  bronze.retro_*  (via warehouse)
  Retrosheet events     →  retrosheet/events.py               →  bronze.retro_events/…
@@ -31,7 +33,7 @@ original plan for the lineup features and is kept for its rationale.
  warehouse.py            bronze → silver.games · teams · team_game · game_boxscore ·
                                    pitches · game_crosswalk
  player_xwalk.py                  silver.player_xwalk
- lineup_pipeline.py               silver.lineup_actual
+ lineup_pipeline.py               silver.lineup_actual (from bronze.mlb_lineups)
  warehouse.py                     gold.team_game_statcast
  player_features.py               gold.batter_game_stats · pitcher_game_stats · bullpen_game_stats
  pitch_plus.py                    gold.pitcher_game_plus · pitcher_rolling_plus_metrics
@@ -58,6 +60,7 @@ The build is a DAG spread over several commands. A clean rebuild runs them in th
 |---|---|---|
 | 1 | `$PY -m src.statcast_download --start-year Y --end-year Y` | landing CSVs (only when adding Statcast) |
 | 2 | `$PY -m src.fetch_mlb_games --seasons Y …` | `bronze.mlb_boxscore` (idempotent upsert) |
+| 2a | `$PY -m src.mlb_lineups --seasons Y …` | `bronze.mlb_lineups`: MLB Stats API starting lineups, the source of `silver.lineup_actual` (step 6); `--compare` audits them against Retrosheet's lineups |
 | 3 | `$PY -m src.warehouse --layers bronze silver` | Statcast append, `bronze.retro_*` from parquet, silver spine |
 | 4 | `$PY -m src.retrosheet.pipeline --from-warehouse` then `$PY -m src.warehouse --layers silver` (re-matches `bronze.retro_games` to `silver.games`; use `--skip-download` instead when the raw game logs are on disk — they are not now) | crosswalk parquet → `silver.game_crosswalk` (the matcher reads `silver.games`, so silver is built on both sides of it) |
 | 5 | `$PY -m src.player_xwalk` | `silver.player_xwalk` |
@@ -77,6 +80,27 @@ The build is a DAG spread over several commands. A clean rebuild runs them in th
 `$PY -m src.warehouse --check` prints every table's freshness, layer by layer, with the
 command that rebuilds it; `--auto` rebuilds the stale layers `warehouse.py` owns and lists
 the rest.
+
+### Adding a season
+
+What 2026 needed (2026-10-09), in order:
+
+1. Back up `data/warehouse.duckdb` (§9, gap 8).
+2. Steps 1–2a for the season, then `$PY -m src.player_xwalk --refresh` (the register gains
+   the season's debuts and their Retrosheet ids).
+3. Odds: in `mlb-odds-scraper/`, run `scraper.py <first day> <last day> -t moneyline -o
+   my_data_Y.json` from its own virtual environment (`venv/`, its `requirements.txt`; the
+   framework Python lacks `aiohttp`). The python.org interpreter has no CA bundle, so set
+   `SSL_CERT_FILE` to `certifi.where()` or every request fails certificate verification.
+   Merge the new dates into `my_data.json` (keep a `my_data.pre-Y.json` copy).
+4. Code rows: `player_features.LEAGUE_SEASON_CONSTANTS` and `stat_stability.WOBA_WEIGHTS`
+   (recovered from Savant's leaderboard as its docstring describes).
+5. Steps 3–17. The graders are frozen, so earlier seasons' rows are unchanged except for
+   rounding-boundary flips (§9, gap 6); 2026 was checked table by table against the backup.
+6. When Retrosheet publishes the season: raise `retrosheet.config.LAST_SEASON`, download
+   and parse it (step 4 without `--from-warehouse`), rerun steps 4–17 for its weather and
+   umpires (§9, gap 10), and run `$PY -m src.mlb_lineups --compare` to audit the season's
+   lineups against Retrosheet's.
 
 ### Freshness semantics (`warehouse_meta.py`)
 
@@ -137,6 +161,7 @@ raise `DataQualityError` on failure.
 | `warehouse.py` | Connection helper, bootstrap (schemas, macros, `meta`), one builder per silver/gold/platinum table, the pre-first-pitch feature allowlist (`feature_columns`), serving views, table contracts and the CLI (`--layers`, `--check`, `--auto`, `--validate`, `--list`, `--replace-statcast`). Statcast landing files are appended (unseen `game_pk`s only); a full replace needs `--replace-statcast`. |
 | `statcast_download.py` | Downloads Statcast from Baseball Savant in date chunks to landing CSVs, with retries. |
 | `fetch_mlb_games.py` | MLB Stats API schedule + boxscore/linescore → `bronze.mlb_boxscore` for every official regular-season game (`Final` or `Completed Early`, i.e. rain-shortened). Payloads are validated by strict Pydantic models; starter = the pitcher credited with the game start (`gamesStarted`), else the first to appear — never the longest outing, which swaps in the reliever when a starter is knocked out early. Idempotent, and games already stored are skipped before any boxscore is requested. |
+| `mlb_lineups.py` | MLB Stats API boxscore starters → `bronze.mlb_lineups` (one row per game, side and slot; a starter's `battingOrder` is a multiple of 100 and his first `allPositions` entry is where he started), kept only when both sides list nine distinct starters in slots 1–9. The project's lineup source since 2026-10-09 (`lineup_pipeline` builds `silver.lineup_actual` from it), replacing Retrosheet's, which publish a season only after it ends. `--compare` (`retrosheet_agreement`) audits it slot by slot against Retrosheet's lineups (`bronze.retro_lineups` through the game and player crosswalks): on 2016–2025 every one of 393,498 slots names the same batter, and the only position differences are Ohtani's 65 two-way starts (MLB lists him as the pitcher, Retrosheet as the DH). Statcast's batting order (first nine plate appearances) disagrees with both on 226 of 23,931 checked 2021–2025 team-games, every one a substitute batting in the starter's slot. |
 | `player_xwalk.py` | Chadwick register → `bronze.chadwick_register` → `silver.player_xwalk` (MLBAM-keyed, most complete row wins duplicates), uniqueness and coverage reports. |
 | `odds_join.py` | Validates and flattens the SBR moneyline feed, removes the vig, flags price pairs that are not a real two-sided price (`open_invalid` / `close_invalid`: placeholders such as BetMGM's -10000/-10000 opens, a side recorded as 0, implied probabilities summing outside 1.00–1.10; raw odds kept), drops "closing" lines captured after first pitch (open-to-close move > 0.15 in no-vig probability), and takes the median of the `close_usable` books only — a valid close with a valid open to check it against — so flagged prices never reach the consensus or the backtest; and matches games on park-local date + franchise codes, telling a doubleheader's games apart by start time (one feed game per MLB game). The feed's doubleheaders were repaired on 2026-09-25: the vendored scraper keyed games by team pair, so game 2 overwrote game 1; it now keys by SBR `gameId`, and the original feed is kept as `mlb-odds-scraper/my_data.pre-doubleheader-fix.json`. Writes `silver.odds_book_lines`, `gold.odds_by_game`, `platinum.game_odds`. The game tables carry `open_home_prob_novig`, the median no-vig opening price (a pre-game input, unlike every closing column). |
 | `retrosheet/config.py` | Seasons, URLs, expected game counts and the 161-field game-log layout. |
@@ -165,7 +190,7 @@ quality report enforced as a gate, a benchmark where useful, and a CLI (`--check
 | `team_strength.py` | `gold.team_strength` | Cross-season team strength per game, recorded before the game: a Marcel-style run-differential prior (previous three seasons weighted 5/4/3, regressed toward 0) blended with the season-to-date run differential, and FiveThirtyEight-style Elo (home +24, one-third reversion between seasons, margin-of-victory multiplier) with a starter adjustment from rolling Game Score v2. Parameters tuned on seasons ≤ 2021 (`--tune`). |
 | `weather.py` | `gold.game_weather` | Game-time weather per game from Retrosheet (recorded at first pitch, wind direction already field-relative): temperature category (`dome`, `cold` < 55 °F, `cool` < 70, `mild` < 80, `warm` < 90, `hot`) and wind category (`dome`, `unknown` = a varying or calm wind per MLB's record, or `out`/`in`/`across` × `light` < 10 mph / `strong`). Also the model columns' definitions: 0/1 indicators (one dome indicator, under temperature), the matchup power gap (barrel-rate differences) and each indicator × the power gap and × Elo log-odds. Tested 2026-09-30, not adopted. |
 | `umpire.py` | `gold.umpire_game`, `gold.starter_edge_share` | Plate-umpire tendency: a frozen LightGBM expected-strike model (location, zone height, hands, count; seasons ≤ 2021) gives each taken pitch's strike chance; residuals are measured against the league on earlier dates of the season (shrunk toward the previous season's mean), and an umpire's pre-game score is his recency-weighted residual per 100 taken pitches over earlier plate games (half-life 365 days), shrunk toward 0 by 1,200 taken pitches; both tuned on 2017–2021 (`--tune`), which made the scores calibrated (slope 1.02 in 2017–21, 1.03 in 2022–25, against 0.82 for the first career-equal version). Five categories on fixed thresholds (≥ +1.5 most pitcher-friendly, ≥ +0.5, ≥ −0.5 neutral, ≥ −1.5, below: most hitter-friendly). Starters' pre-game border share: career share of pitches in Savant's shadow region (67–133% of the zone half-size), shrunk toward the 2016–2021 league share (1,326 pitches). Model columns: 5 category indicators, the pitcher-friendly flag `umpire_pitcher_friendly_flag` (score ≥ +0.5), the score, the border-share gap and score × gap. Tested 2026-09-30, not adopted. |
-| `lineup_pipeline.py` | `silver.lineup_actual`, `platinum.lineup_features` | Clean nine-vs-nine lineups resolved to MLBAM ids; lineup wOBA/xwOBA/shape, platoon projection against the opposing starter's hand, starter and bullpen blocks, `net_matchup_woba`. Its gate checks the lineups against Statcast, which never passes through the game crosswalk: away leadoff = Statcast's first batter, and both Retrosheet's (through the crosswalk) and the box score's starter = Statcast's first pitcher; home leadoff differences are reported only (a starter hurt fielding the top of the 1st never bats). |
+| `lineup_pipeline.py` | `silver.lineup_actual`, `platinum.lineup_features` | Clean nine-vs-nine starting lineups from the MLB Stats API (`bronze.mlb_lineups`, every season; `team_code` is the Retrosheet code, `retro_id` comes from the player crosswalk, and a pitcher batting from 2022 on — Ohtani's two-way starts — is the DH, as Retrosheet records it); lineup wOBA/xwOBA/shape, platoon projection against the opposing starter's hand, starter and bullpen blocks, `net_matchup_woba`. Its gate checks the lineups against Statcast: away leadoff = Statcast's first batter, and both Retrosheet's (through the game crosswalk, which weather and umpires still read) and the box score's starter = Statcast's first pitcher; home leadoff differences are reported only (a starter hurt fielding the top of the 1st never bats). |
 
 ### Features
 
@@ -189,7 +214,7 @@ quality report enforced as a gate, a benchmark where useful, and a CLI (`--check
 | `tune_windows.py` | Window sweep scored by walk-forward Brier on the prepared model frame and curated feature set. |
 | `stat_stability.py` | Analysis only (read-only, never feeds the model). A registry (`STATS`, `available_stats()`) of every stat in the warehouse, each the mean of a per-event value: Statcast measurements per pitch / batted ball / swing, derived rates (K%, BB%, wOBA, xwOBA, wOBAcon, barrel%, whiff%, chase%, CSW%…) and per-game grades (Stuff+, Location+, tunnel scores, Swing Decision+). `stabilization` (Cronbach's alpha and Spearman–Brown split-half vs sample size over player-seasons) with `stabilization_point`; `predictive_power` (Pearson r with a Fisher-z interval between a stat over a player's first K games and a target over the next N games, or season → next season; `TopPercent` and `SampleBin` options); `threshold_curve` ("best speed" sweep); `plot_stabilization` / `plot_prediction` in a minimal style (red dashed reference lines at alpha 0.5 and 0.7); `plot_stabilization` layout options: `title_loc`, `reference_legend`, `mark_crossings` (dots the first sample reaching each reference level), `x_scale="log"`, `x_max`, `line_width`. `plot_stabilization_options` draws the alpha curves once per layout (`StabilizationPlotOption`: end labels, legend, marked points, log axis, first 150 events, references at 0.6/0.8, thin lines), each with a centred title and a legend for the reference lines. `plot_stabilization_grid` draws one small panel per stat (`columns`, default 5, tight layout; alpha solid, split-half dotted, red reference lines, one shared legend), readable for all 62 batter stats at once. `plot_prediction_grid` does the same for predictive power: one panel per stat (or per sample-size `bin`), correlation with its 95% interval shaded, optional `series` lines, a shared y-axis and legend. Both grids share one layout (`_grid_layout` / `_finish_grid`) and are only as wide as their panels when there are fewer than `columns`. Beyond 8 series, lines cycle dotted then dash-dot (`series_style`) so every stat stays distinct. `unregistered_pitch_columns` flags new Statcast columns. Events and games are ordered by start time (doubleheader `game_pk`s often run backwards). Validated 2026-10-01: the reliability, pairing and correlation maths match an independent implementation to machine precision, and the stat definitions match Baseball Savant's 2024 leaderboards within rounding for AVG/OBP/SLG/BABIP/K%/BB%/xwOBAcon, exit velocity and launch angle (bunts excluded), barrel%/hard-hit%, batted-ball types and the swing/zone/chase/whiff/contact rates (Savant's swing set). wOBA, wOBAcon and xwOBA use season weights (`WOBA_WEIGHTS`, recovered from Savant's 2016–2025 leaderboards; median gap to Savant's wOBA 0.0004–0.0006 since 2021, against 0.007–0.017 for Statcast's fixed per-pitch `woba_value`). Known by-definition differences: bat speed/swing length average all tracked swings; sweet-spot% half-counts the rounded 8° and 32°; first-pitch strike% is ~0.1 pt from Savant. CLI `--list`, `--stabilize`. |
 
-### Tests (`tests/`, 431 tests)
+### Tests (`tests/`, 445 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -203,7 +228,8 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_tunnel_gate.py` | Consecutive-pitch pairs, outcome filters, per-row log loss, date-block interval, gate verdict. |
 | `test_pitch_tunnel.py` | Trajectory reconstruction, rolling SQL, deterministic tie-breaks, pipeline join, frozen scale and percentiles. |
 | `test_swing_decision.py` | Decision SQL, per-game aggregation and plus scale, rolling SQL, lineup aggregate and thin-lineup guard, pipeline join, frozen models and scale. |
-| `test_lineup_pipeline.py`, `test_player_xwalk.py` | Lineup completeness gate and features, the Statcast agreement check (a swapped crosswalk link is flagged; home vs away leadoff); crosswalk conform, dedup, coverage and ingest. |
+| `test_mlb_lineups.py` | Starters picked by `battingOrder` (substitutes and non-batters ignored), the starting position from `allPositions`, a raw non-numeric position code kept, a side without nine clean slots dropping the game, unknown payload fields ignored, idempotent loading, and the per-season agreement counts. |
+| `test_lineup_pipeline.py`, `test_player_xwalk.py` | Lineups built from the MLB API rows (Retrosheet team codes, the two-way DH rule, retro ids from the player crosswalk), the completeness gate and features, the Statcast agreement check (a swapped crosswalk link is flagged; home vs away leadoff); crosswalk conform, dedup, coverage and ingest. |
 | `test_fetch_mlb_games.py`, `test_odds_join.py`, `test_retrosheet.py` | Payload models, starter identification, `Completed Early` games kept, stored games never re-downloaded, idempotent loads; odds flatten/consensus/doubleheader match; Retrosheet parse/validate/match (doubleheaders numbered by start time)/events/verification, crosswalk from the warehouse. |
 | `test_modeling.py` | Feature sets and leakage guard, model-registry search spaces, ensemble/shrinkage helpers, walk-forward (aggregate and per-game), calibration metrics and the paired Brier test, backtest arithmetic, window candidates. |
 | `test_elo_model.py` | Logistic layer, walk-forward never seeing its own or later seasons' results, June–September scoring, pre-game allowlist guard. |
@@ -217,14 +243,14 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 
 ## 3. Warehouse inventory
 
-Row counts from the live warehouse (2026-09-30).
+Row counts from the live warehouse (2026-10-09, after adding 2026).
 
 | Layer | Table (rows) |
 |---|---|
-| **bronze** | `statcast_pitches` (6,806,138) · `mlb_boxscore` (21,866) · `chadwick_register` (517,320) · `retro_games` / `retro_game_info` / `retro_weather` (25,193) · `retro_batting` / `retro_fielding` / `retro_pitching` (50,386) · `retro_lineups` (453,474) · `retro_umpires` (151,158) · `retro_parks` (48) · `retro_events` (2,292,073) · `retro_event_starts` (489,262) · `retro_substitutions` (291,666) |
-| **silver** | `games` (21,866, spine) · `teams` (32: 31 franchise names, plus the Athletics' 2025 name "Athletics" under the same team id) · `team_game` (43,732) · `game_boxscore` (21,866) · `pitches` (6,467,632) · `game_crosswalk` (25,193) · `player_xwalk` (23,592) · `lineup_actual` (393,498) · `odds_book_lines` (62,539) |
-| **gold** | `team_game_statcast` / `team_batting_statcast` / `sp_game_statcast` (43,732) · `sp_platoon` (86,184) · `batter_game_stats` (450,734) · `pitcher_game_stats` / `bullpen_game_stats` (43,732) · `pitcher_game_plus` / `pitcher_rolling_plus_metrics` (43,732) · `pitch_tunnel_game` / `pitch_tunnel_rolling` (43,572) · `swing_decision_game` / `swing_decision_rolling` (451,351) · `swing_decision_lineup` (43,722) · `odds_by_game` (13,203) · `team_strength` / `game_weather` / `umpire_game` (21,866) · `starter_edge_share` (43,732) |
-| **platinum** | `game_features` (21,866 × 555: 554 pipeline columns, incl. 40 weather and 11 umpire columns, + `_built_at`) · `lineup_features` (21,861 × 65) · `game_odds` (21,866 × 19, incl. the no-vig opening line `open_home_prob_novig`) · views `training_features` / `training_labels` / `training_set` (14,504) · `inference_set` (empty) · `training_set_lineup` / `inference_set_lineup` |
+| **bronze** | `statcast_pitches` (7,567,911) · `mlb_boxscore` (24,295) · `mlb_lineups` (437,310) · `chadwick_register` (526,894) · `retro_games` / `retro_game_info` / `retro_weather` (25,193) · `retro_batting` / `retro_fielding` / `retro_pitching` (50,386) · `retro_lineups` (453,474) · `retro_umpires` (151,158) · `retro_parks` (48) · `retro_events` (2,292,073) · `retro_event_starts` (489,262) · `retro_substitutions` (291,666) |
+| **silver** | `games` (24,295, spine) · `teams` (32: 31 franchise names, plus the Athletics' 2025 name "Athletics" under the same team id) · `team_game` (48,590) · `game_boxscore` (24,295) · `pitches` (7,184,424) · `game_crosswalk` (25,193) · `player_xwalk` (23,696) · `lineup_actual` (437,310) · `odds_book_lines` (82,653) |
+| **gold** | `team_game_statcast` / `team_batting_statcast` / `sp_game_statcast` (48,590) · `sp_platoon` (95,843) · `batter_game_stats` (500,303) · `pitcher_game_stats` / `bullpen_game_stats` (48,590) · `pitcher_game_plus` / `pitcher_rolling_plus_metrics` (48,590) · `pitch_tunnel_game` / `pitch_tunnel_rolling` (48,412) · `swing_decision_game` / `swing_decision_rolling` (500,971) · `swing_decision_lineup` (48,590) · `odds_by_game` (15,743) · `team_strength` / `game_weather` / `umpire_game` (24,295) · `starter_edge_share` (48,590) |
+| **platinum** | `game_features` (24,295 × 555: 554 pipeline columns, incl. 40 weather and 11 umpire columns, + `_built_at`) · `lineup_features` (24,295 × 65) · `game_odds` (24,295 × 19, incl. the no-vig opening line `open_home_prob_novig`) · views `training_features` / `training_labels` / `training_set` (16,046) · `inference_set` (empty) · `training_set_lineup` / `inference_set_lineup` |
 | **meta** | `build_state` · `pipeline_run` · `ingest_log` · `dq_results` · `feature_columns` (444-column allowlist) · `model_experiments` (experiment tracking, one row per experiment and period) |
 
 Every documented table's existence, binding, grain and game keys are checked by
@@ -365,8 +391,8 @@ names never collide across subfolders):
 2. **Training covers June to the end of the regular season** (`EARLY_SEASON_MONTHS` drops
    March–May), so it includes a few early-October games; model evaluation scores
    June–September only (`elo_model.SCORED_MONTHS`). **Ties are kept in notebook training**
-   (14,505 rows, 2016–2025);
-   `platinum.training_set` excludes the one tie (14,504 rows).
+   (16,047 rows, 2016–2026);
+   `platinum.training_set` excludes the one tie (16,046 rows).
 3. **Model selection in `run_all_models`** uses the selection slice (the last 20% of the
    training rows), never the test set, so every test Brier is an honest single-split holdout
    score (changed 2026-09-27; it used to pick by test Brier). Walk-forward remains the
@@ -415,7 +441,7 @@ $PY -m src.elo_model                     # Elo-anchored model: walk-forward vs E
 $PY -m src.model_experiments --suite v2 --record   # run and record an experiment suite
 $PY -m src.model_experiments --history   # every recorded experiment
 $PY -m src.tunnel_gate                   # pitch-level tunneling gate (read-only)
-$PY -m pytest -q                         # 431 tests
+$PY -m pytest -q                         # 445 tests
 $PY -m mypy src tests                    # strict type check
 $PY -m ruff check src tests && $PY -m ruff format --check src tests   # notebooks included
 ```
@@ -473,9 +499,18 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
    it before upgrading.
 8. **`warehouse.duckdb` is the only copy of Statcast** (the landing CSVs were deleted), and
    the Retrosheet game logs are no longer on disk (re-downloadable). Back the warehouse up.
-9. **Retrosheet lineup data errors are possible.** Lineups come from Retrosheet; the Statcast
+9. **Lineups are MLB's starting lineups** (`mlb_lineups.py`, since 2026-10-09). The Statcast
    check in `lineup_pipeline` gates the away leadoff and both starters, which catches a
-   game linked to the wrong Retrosheet game but not a single wrong name further down a
-   lineup. The 2026-10-04 audit found one: 2025-09-02 SF@COL (`game_pk` 776486) lists
-   Adames and Chapman batting 3rd–4th where Statcast (complete for the game) shows
-   Schmitt and D. Smith.
+   shifted or mislabelled lineup but not a single wrong name further down one. Retrosheet
+   is the independent audit (`--compare`): on 2016–2025 it agrees on every batter in every
+   slot. The 2026-10-04 audit's suspected Retrosheet error, 2025-09-02 SF@COL (`game_pk`
+   776486, Adames and Chapman batting 3rd–4th where Statcast shows Schmitt and D. Smith), is
+   not one: MLB's official boxscore lists the same starters. Neither came to bat: Schmitt
+   and Smith replaced them and took the game's 3rd and 4th plate appearances.
+10. **2026 has no Retrosheet data yet.** Retrosheet publishes a season after it ends (its
+    2026 files returned 404 on 2026-10-09), and `retrosheet.config.LAST_SEASON` is 2025.
+    Until it does, 2026's 2,429 games have no game crosswalk, so no game-time weather or
+    plate umpire; the weather and umpire quality gates count them as
+    `games_awaiting_retrosheet` instead of failing. Neither feeds a model (gap 3). Lineups no
+    longer depend on Retrosheet (gap 9), so 2026 has lineups and lineup features like every
+    other season.

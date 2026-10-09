@@ -5,10 +5,10 @@
 Lineup pipeline — who actually started, and the model-ready lineup features.
 
 ``silver.lineup_actual``
-    One row per (game, side, batting slot) with the batter resolved to an MLBAM id via
-    ``silver.player_xwalk``: exactly 9 slots per side. ``fielding_pos`` 1 = pitcher
-    batting (NL, pre-2022), 10 = DH. This is the spine every per-hitter feature hangs
-    off and the ground truth a pre-game lineup predictor would be scored against.
+    One row per (game, side, batting slot) with the starter's MLBAM id: exactly 9 slots per
+    side. ``fielding_pos`` 1 = pitcher batting (NL, pre-2022), 10 = DH. This is the spine
+    every per-hitter feature hangs off and the ground truth a pre-game lineup predictor
+    would be scored against.
 
 ``platinum.lineup_features``
     One row per game: slot-weighted lineup wOBA/xwOBA, lineup shape, the platoon-aware
@@ -16,11 +16,12 @@ Lineup pipeline — who actually started, and the model-ready lineup features.
     home-minus-away differences. Views ``platinum.training_set_lineup`` and
     ``platinum.inference_set_lineup`` LEFT JOIN it onto the team model's inputs.
 
-Sources: ``bronze.retro_lineups`` (Retrosheet starting lineups, the only actual-lineup
-source for 2016-2024) → ``game_pk`` via ``silver.game_crosswalk`` → ``mlbam_id`` via
-``silver.player_xwalk``. The builder materialises whatever the crosswalks currently
-resolve, so a crosswalk backfill needs no code change. A modern (2025+) MLB Stats API
-lineup source would be unioned in with ``source = 'mlb_api'``.
+Source: ``bronze.mlb_lineups``, the MLB Stats API boxscore starters (``src.mlb_lineups``),
+for every season. They are keyed by ``game_pk`` and MLBAM id already, so no crosswalk is
+needed, and they exist as soon as a game ends. Retrosheet's lineups were the source until
+2026-10-09; on 2016-2025 the two agree on every batter in every slot
+(``python -m src.mlb_lineups --compare`` keeps checking), and Retrosheet publishes a season
+only after it ends. ``retro_id`` is looked up through ``silver.player_xwalk``.
 
 CLI
 ---
@@ -40,7 +41,7 @@ logger = get_logger(__name__)
 ### `SOURCES`
 
 ```python
-SOURCES: Final[tuple[str, ...]] = ('src/lineup_pipeline.py', 'src/functions.py')
+SOURCES: Final[tuple[str, ...]] = ('src/lineup_pipeline.py', 'src/functions.py', 'src/teams.py')
 ```
 
 ### `BUILDER_COMMAND`
@@ -86,8 +87,18 @@ Plausible bounds for a projected lineup wOBA.
 ### `LINEUP_ACTUAL_DDL`
 
 ```python
-LINEUP_ACTUAL_DDL: Final[SqlText] = "\n    CREATE OR REPLACE TABLE silver.lineup_actual (\n        game_pk       BIGINT,\n        game_date     DATE,\n        season        SMALLINT,\n        team_side     VARCHAR,      -- 'home' | 'away'\n        is_home       BOOLEAN,\n        team_code     VARCHAR,      -- Retrosheet team code\n        batting_order TINYINT,      -- 1..9\n        mlbam_id      BIGINT,\n        retro_id      VARCHAR,\n        player_name   VARCHAR,\n        fielding_pos  TINYINT,      -- 1=P (batting), 2..9 field, 10=DH\n        source        VARCHAR,      -- 'retrosheet' | 'mlb_api'\n        PRIMARY KEY (game_pk, team_side, batting_order)\n    )"
+LINEUP_ACTUAL_DDL: Final[SqlText] = "\n    CREATE OR REPLACE TABLE silver.lineup_actual (\n        game_pk       BIGINT,\n        game_date     DATE,\n        season        SMALLINT,\n        team_side     VARCHAR,      -- 'home' | 'away'\n        is_home       BOOLEAN,\n        team_code     VARCHAR,      -- Retrosheet team code (ATH for the 2025+ Athletics)\n        batting_order TINYINT,      -- 1..9\n        mlbam_id      BIGINT,\n        retro_id      VARCHAR,\n        player_name   VARCHAR,\n        fielding_pos  TINYINT,      -- 1=P (batting), 2..9 field, 10=DH\n        source        VARCHAR,      -- 'mlb_api'\n        PRIMARY KEY (game_pk, team_side, batting_order)\n    )"
 ```
+
+### `UNIVERSAL_DH_SEASON`
+
+```python
+UNIVERSAL_DH_SEASON: Final[int] = 2022
+```
+
+First season with the DH in both leagues. A pitcher in a lineup from then on is a two-way
+player batting as the DH: MLB lists Ohtani's 65 such starts under his first position (P),
+Retrosheet as the DH (10), and the DH is what he was in the batting order.
 
 ### `SERVING_VIEWS`
 
@@ -139,11 +150,11 @@ Structural invariants on ``silver.lineup_actual``.
 
 ### `StatcastAgreementReport`
 
-Lineups and starters checked against Statcast, which never passes through the crosswalk.
+Lineups and starters checked against Statcast's pitch-by-pitch record.
 
-Checking ``silver.lineup_actual`` against Retrosheet cannot catch a game linked to the
-wrong Retrosheet game: both read the same link. Statcast's pitch-by-pitch record names
-who actually batted first and pitched first in every MLB game.
+Statcast names who actually batted first and pitched first in every MLB game, so it
+checks the stored leadoffs, MLB's box-score starters and the Retrosheet game crosswalk
+(which weather and umpire data still read) independently of each.
 
 *Bases:* `BaseModel`
 
@@ -206,10 +217,10 @@ Invariants on ``platinum.lineup_features``.
 def lineup_actual_sql() -> SqlText
 ```
 
-SELECT of every fully resolved starter, restricted to clean nine-versus-nine games.
+SELECT of every starter in ``bronze.mlb_lineups``, restricted to clean nine-versus-nine games.
 
-A game survives only if both sides have exactly nine resolved rows with distinct
-slots and players, so a partial or garbled lineup never reaches the feature layer.
+``bronze.mlb_lineups`` stores only games whose sides both list nine distinct starters;
+the same rule is enforced here so a partial lineup can never reach the feature layer.
 Dropped games show up in :func:`coverage_report`.
 
 ### `build_lineup_actual`

@@ -1,8 +1,9 @@
 """Tests for src/lineup_pipeline.py: silver.lineup_actual and platinum.lineup_features.
 
-Synthetic in-memory DuckDB — no warehouse file and no network. Covers the join
-(Retrosheet → game_pk → MLBAM id), the completeness gate (only clean nine-versus-nine
-games survive), the structural invariants, and the lineup feature assembly
+Synthetic in-memory DuckDB — no warehouse file and no network. Covers the build from the
+MLB Stats API lineups (team codes, the two-way DH rule, retro ids), the completeness gate
+(only clean nine-versus-nine games survive), the structural invariants, and the lineup
+feature assembly
 (aggregation, platoon pick, matchup and home-minus-away differences).
 """
 
@@ -20,58 +21,55 @@ AMERICAN_LEAGUE_POSITIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10]
 """Catcher through DH: no pitcher batting."""
 
 
-def _side_lineup(
-    retro_game_id: str, side: str, team: str, player_prefix: str
-) -> list[dict[str, object]]:
-    """Nine Retrosheet lineup rows for one side."""
+def _side_lineup(game_pk: int, side: str, first_id: int) -> list[dict[str, object]]:
+    """Nine ``bronze.mlb_lineups`` rows for one side (ids first_id .. first_id + 8)."""
     return [
         {
-            "retrosheet_game_id": retro_game_id,
+            "game_pk": game_pk,
             "team_side": side,
-            "team_code": team,
             "batting_order": slot,
-            "player_id": f"{player_prefix}{slot - 1:02d}",
-            "player_name": f"{team} Batter {slot}",
-            "fielding_position": AMERICAN_LEAGUE_POSITIONS[slot - 1],
+            "mlbam_id": first_id + slot - 1,
+            "player_name": f"Batter {first_id + slot - 1}",
+            "position_code": str(AMERICAN_LEAGUE_POSITIONS[slot - 1]),
+            "fielding_pos": AMERICAN_LEAGUE_POSITIONS[slot - 1],
         }
         for slot in range(1, 10)
     ]
 
 
 class TestLineupActual(unittest.TestCase):
-    """Two games: HOU is clean; one NYA batter at BOS is unresolved, so that game drops."""
+    """Three games: two clean, one with only eight away starters.
+
+    1001 is OAK at HOU (2021); 1002 is ATH at BOS (2025) and drops; 1003 (ATH at the
+    Angels, 2022) has a two-way starter.
+    """
 
     def setUp(self) -> None:
+        short_side = _side_lineup(1002, "away", 400)[:8]
+        two_way = _side_lineup(1003, "home", 500)
+        two_way[0] = {**two_way[0], "position_code": "1", "fielding_pos": 1}
         lineups = pd.DataFrame(
-            _side_lineup("HOU2021", "home", "HOU", "hou")
-            + _side_lineup("HOU2021", "away", "OAK", "oak")
-            + _side_lineup("BOS2021", "home", "BOS", "bos")
-            + _side_lineup("BOS2021", "away", "NYA", "nya")
-        )
-        game_crosswalk = pd.DataFrame(
-            [
-                {"retrosheet_game_id": "HOU2021", "mlb_gamepk": 1001, "season": 2021},
-                {"retrosheet_game_id": "BOS2021", "mlb_gamepk": 1002, "season": 2021},
-            ]
+            _side_lineup(1001, "home", 100)
+            + _side_lineup(1001, "away", 200)
+            + _side_lineup(1002, "home", 300)
+            + short_side
+            + two_way
+            + _side_lineup(1003, "away", 600)
         )
         games = pd.DataFrame(
             [
-                {"game_pk": 1001, "local_date": "2021-04-01", "season": 2021},
-                {"game_pk": 1002, "local_date": "2021-04-02", "season": 2021},
+                {"game_pk": 1001, "local_date": "2021-04-01", "season": 2021,
+                 "home_team": "Houston Astros", "away_team": "Oakland Athletics"},
+                {"game_pk": 1002, "local_date": "2025-04-02", "season": 2025,
+                 "home_team": "Boston Red Sox", "away_team": "Athletics"},
+                {"game_pk": 1003, "local_date": "2022-04-03", "season": 2022,
+                 "home_team": "Los Angeles Angels", "away_team": "Athletics"},
             ]
-        )
-        retro_ids = sorted(lineups["player_id"].unique())
-        player_xwalk = pd.DataFrame(
-            [
-                {"retro_id": retro_id, "mlbam_id": 500000 + index}
-                for index, retro_id in enumerate(retro_ids)
-                if retro_id != "nya04"
-            ]
-        )
+        )  # fmt: skip
+        player_xwalk = pd.DataFrame({"mlbam_id": [100, 200], "retro_id": ["hou00", "oak00"]})
         self.connection = duckdb.connect(":memory:")
         self.connection.execute("CREATE SCHEMA bronze; CREATE SCHEMA silver")
-        create_table(self.connection, "bronze.retro_lineups", lineups)
-        create_table(self.connection, "silver.game_crosswalk", game_crosswalk)
+        create_table(self.connection, "bronze.mlb_lineups", lineups)
         create_table(self.connection, "silver.games", games)
         create_table(self.connection, "silver.player_xwalk", player_xwalk)
         self.row_count = lp.build_lineup_actual(self.connection)
@@ -79,20 +77,20 @@ class TestLineupActual(unittest.TestCase):
     def tearDown(self) -> None:
         self.connection.close()
 
-    def test_clean_game_survives_and_incomplete_game_drops(self) -> None:
+    def test_clean_games_survive_and_an_incomplete_game_drops(self) -> None:
         games = self.connection.execute(
-            "SELECT DISTINCT game_pk FROM silver.lineup_actual"
+            "SELECT DISTINCT game_pk FROM silver.lineup_actual ORDER BY 1"
         ).fetchall()
-        self.assertEqual(games, [(1001,)])
+        self.assertEqual(games, [(1001,), (1003,)])
 
-    def test_one_game_has_eighteen_rows(self) -> None:
-        self.assertEqual(self.row_count, 18)
+    def test_each_game_has_eighteen_rows(self) -> None:
+        self.assertEqual(self.row_count, 36)
 
     def test_all_structural_invariants_hold(self) -> None:
         report = lp.lineup_actual_quality_report(self.connection)
         for check in lp.LINEUP_ACTUAL_ZERO_CHECKS:
             self.assertEqual(getattr(report, check), 0, check)
-        self.assertEqual(report.games, 1)
+        self.assertEqual(report.games, 2)
 
     def test_is_home_flag_matches_side(self) -> None:
         mismatched = query_int(
@@ -103,9 +101,41 @@ class TestLineupActual(unittest.TestCase):
 
     def test_coverage_counts_modeled_and_built_games(self) -> None:
         coverage = lp.coverage_report(self.connection)
-        self.assertEqual((coverage.modeled_games, coverage.built_games), (2, 1))
-        self.assertEqual(coverage.coverage_pct, 50.0)
-        self.assertEqual(coverage.by_season[0].games_with_lineup, 1)
+        self.assertEqual((coverage.modeled_games, coverage.built_games), (3, 2))
+        self.assertEqual(coverage.coverage_pct, 66.7)
+
+    def test_team_codes_are_retrosheet_codes(self) -> None:
+        codes = self.connection.execute(
+            "SELECT DISTINCT game_pk, team_side, team_code FROM silver.lineup_actual ORDER BY 1, 2"
+        ).fetchall()
+        self.assertEqual(
+            codes,
+            [(1001, "away", "OAK"), (1001, "home", "HOU"),
+             (1003, "away", "ATH"), (1003, "home", "ANA")],
+        )  # fmt: skip
+
+    def test_a_pitcher_batting_from_2022_is_the_dh(self) -> None:
+        position = query_int(
+            self.connection,
+            "SELECT fielding_pos FROM silver.lineup_actual WHERE game_pk = 1003 AND mlbam_id = 500",
+        )
+        self.assertEqual(position, 10)
+
+    def test_retro_ids_come_from_the_player_crosswalk(self) -> None:
+        rows = dict(
+            self.connection.execute(
+                "SELECT mlbam_id, retro_id FROM silver.lineup_actual WHERE game_pk = 1001 "
+                "AND batting_order = 1"
+            ).fetchall()
+        )
+        self.assertEqual(rows, {100: "hou00", 200: "oak00"})
+        self.assertEqual(
+            query_int(
+                self.connection,
+                "SELECT count(*) FROM silver.lineup_actual WHERE source <> 'mlb_api'",
+            ),
+            0,
+        )
 
 
 class TestLineupFeatures(unittest.TestCase):
