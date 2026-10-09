@@ -426,11 +426,12 @@ ensemble. So the boosters' depth stays mostly shallow (LightGBM/CatBoost/HGB at 
 or their leaf caps; XGBoost at 1-3 or its default 6 via ``max_depth=None``), leaves
 must hold hundreds of games, and L2 starts where older spaces ended. Random Forest and
 Gradient Boosting also sample deep trees (``max_depth`` up to 20 and 40) but only with
-large leaves (``min_samples_leaf`` >= 50). On a temporal
-holdout the shallow spaces cut the train/test Brier gap ~3x while improving test Brier
-only ~0.0003 (about one standard error): the aim is stable, trustworthy selection; the
-remaining headroom (the market scores ~0.2402) lives in features, not
-hyper-parameters.
+large leaves (``min_samples_leaf`` >= 50); AdaBoost boosts trees of depth 1-3 with the
+same leaf floor (widening it to 1600 trees and 25-game leaves scored no better
+and tripled the search time, 2026-10-06). On a temporal holdout the shallow spaces
+cut the train/test Brier gap ~3x while improving test Brier only ~0.0003 (about one
+standard error): the aim is stable, trustworthy selection; the remaining headroom
+(the market scores ~0.2402) lives in features, not hyper-parameters.
 
 Search budget
 -------------

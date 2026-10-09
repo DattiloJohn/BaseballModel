@@ -12,7 +12,7 @@ returns the tables it shows, so notebooks can keep working with them.
 ### `TREE_MODEL_NAMES`
 
 ```python
-TREE_MODEL_NAMES: Final[tuple[str, ...]] = ('XGBoost', 'LightGBM', 'CatBoost', 'Random Forest', 'Gradient Boosting')
+TREE_MODEL_NAMES: Final[tuple[str, ...]] = ('XGBoost', 'LightGBM', 'CatBoost', 'Random Forest', 'Gradient Boosting', 'AdaBoost')
 ```
 
 Families whose calibrated wrapper exposes ``estimator.feature_importances_``.

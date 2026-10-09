@@ -39,6 +39,7 @@ from sklearn.base import BaseEstimator, ClassifierMixin, clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.ensemble import (
+    AdaBoostClassifier,
     GradientBoostingClassifier,
     HistGradientBoostingClassifier,
     RandomForestClassifier,
@@ -55,6 +56,7 @@ from sklearn.model_selection import (
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.tree import DecisionTreeClassifier
 from xgboost import XGBClassifier
 
 from src.config import get_logger, get_settings
@@ -416,6 +418,24 @@ def _tree_specs() -> dict[str, ModelSpec]:
             },
             search_iterations=40,
         ),
+        # AdaBoost (SAMME) reweights the games it gets wrong, and on a near coin-flip
+        # target most of those are noise; small learning rates and shallow trees with
+        # large leaves keep it from chasing them. Its raw probabilities are weighted vote
+        # shares, not calibrated probabilities (on the V2 features they are too extreme:
+        # test Brier 0.2450 raw vs 0.2439 calibrated), which calibration corrects.
+        "AdaBoost": ModelSpec(
+            # AdaBoost seeds every tree from its own random_state, so the tree needs none
+            estimator=AdaBoostClassifier(
+                estimator=DecisionTreeClassifier(max_depth=1), random_state=SEED
+            ),
+            parameter_space={
+                "n_estimators": [50, 100, 200, 400, 800],
+                "learning_rate": [0.01, 0.03, 0.1, 0.3, 1.0],
+                "estimator__max_depth": [1, 2, 3],  # depth 1 = additive stumps
+                "estimator__min_samples_leaf": [50, 100, 200, 400],
+            },
+            search_iterations=30,
+        ),
     }
 
 
@@ -478,11 +498,12 @@ def build_model_registry() -> dict[str, ModelSpec]:
     or their leaf caps; XGBoost at 1-3 or its default 6 via ``max_depth=None``), leaves
     must hold hundreds of games, and L2 starts where older spaces ended. Random Forest and
     Gradient Boosting also sample deep trees (``max_depth`` up to 20 and 40) but only with
-    large leaves (``min_samples_leaf`` >= 50). On a temporal
-    holdout the shallow spaces cut the train/test Brier gap ~3x while improving test Brier
-    only ~0.0003 (about one standard error): the aim is stable, trustworthy selection; the
-    remaining headroom (the market scores ~0.2402) lives in features, not
-    hyper-parameters.
+    large leaves (``min_samples_leaf`` >= 50); AdaBoost boosts trees of depth 1-3 with the
+    same leaf floor (widening it to 1600 trees and 25-game leaves scored no better
+    and tripled the search time, 2026-10-06). On a temporal holdout the shallow spaces
+    cut the train/test Brier gap ~3x while improving test Brier only ~0.0003 (about one
+    standard error): the aim is stable, trustworthy selection; the remaining headroom
+    (the market scores ~0.2402) lives in features, not hyper-parameters.
 
     Search budget
     -------------

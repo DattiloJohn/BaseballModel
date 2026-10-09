@@ -34,6 +34,7 @@ TREE_MODEL_NAMES: Final[tuple[str, ...]] = (
     "CatBoost",
     "Random Forest",
     "Gradient Boosting",
+    "AdaBoost",
 )
 """Families whose calibrated wrapper exposes ``estimator.feature_importances_``."""
 TOP_FEATURES: Final[int] = 20
@@ -296,9 +297,9 @@ def report_consensus_importance(table: pd.DataFrame) -> None:
         xerr=table["std_importance"].loc[top.index],
         capsize=3,
     )
+    families = [name for name in table.columns if name not in ("mean_importance", "std_importance")]
     axis.set_title(
-        f"Consensus Feature Importance (Top {TOP_FEATURES})\n"
-        "averaged across XGBoost, LightGBM, CatBoost, RF, GBM",
+        f"Consensus Feature Importance (Top {TOP_FEATURES})\naveraged across {', '.join(families)}",
         fontsize=13,
         fontweight="bold",
     )

@@ -11,19 +11,24 @@ import warnings
 from typing import Any
 from unittest.mock import patch
 
+import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 from pydantic import ValidationError
 from scipy.optimize import OptimizeResult
+from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.dummy import DummyClassifier
 from sklearn.frozen import FrozenEstimator
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 
-from src import backtest, calibration_metrics, feature_sets, run_models, tune_windows
+from src import backtest, calibration_metrics, feature_sets, reporting, run_models, tune_windows
 from src.data_pipeline import ROLLING_TEAM_METRICS
+
+matplotlib.use("Agg")
 
 
 class TestFeatureSets(unittest.TestCase):
@@ -163,6 +168,39 @@ class TestModelHelpers(unittest.TestCase):
         catboost = registry["CatBoost"].estimator
         self.assertFalse(catboost.get_params()["allow_writing_files"])  # type: ignore[attr-defined]  # untyped estimator
         self.assertEqual(registry["LDA"].search_iterations, None)
+
+    def test_every_registry_search_space_names_real_parameters(self) -> None:
+        for name, spec in run_models.build_model_registry().items():
+            spaces = spec.parameter_space
+            for space in spaces if isinstance(spaces, list) else [spaces]:
+                for parameter, values in space.items():
+                    with self.subTest(model=name, parameter=parameter):
+                        # set_params raises ValueError on a name the estimator lacks
+                        clone(spec.estimator).set_params(**{parameter: values[0]})
+
+    def test_registry_adaboost_boosts_seeded_trees_and_reports_importances(self) -> None:
+        features, labels, _ = _synthetic_games()
+        adaboost = clone(run_models.build_model_registry()["AdaBoost"].estimator)
+        self.assertEqual(adaboost.get_params()["random_state"], run_models.SEED)
+        self.assertEqual(adaboost.get_params()["estimator"].max_depth, 1)
+        adaboost.set_params(n_estimators=20).fit(features, labels)
+        calibrated = run_models.calibrate_prefit(adaboost, "sigmoid", features, labels)
+        importances = reporting.tree_feature_importances(
+            {"AdaBoost": calibrated}, list(features.columns)
+        )
+        self.assertAlmostEqual(float(importances["AdaBoost"].sum()), 1.0)
+        self.assertGreater(importances["AdaBoost"]["signal"], importances["AdaBoost"]["noise"])
+
+    def test_consensus_importance_title_names_every_family(self) -> None:
+        importances = {
+            name: pd.Series([0.7, 0.3], index=["signal", "noise"])
+            for name in ("XGBoost", "AdaBoost")
+        }
+        with patch("builtins.print"):
+            reporting.report_consensus_importance(reporting.consensus_importance(importances))
+        title = plt.gcf().axes[0].get_title()
+        plt.close("all")
+        self.assertIn("averaged across XGBoost, AdaBoost", title)
 
     def test_walk_forward_trains_only_on_earlier_seasons(self) -> None:
         features, labels, seasons = _synthetic_games()
