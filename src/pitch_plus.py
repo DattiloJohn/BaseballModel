@@ -1015,7 +1015,7 @@ def grade_pitcher_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Grade every pitch with both graders and average the grades per (pitcher, game).
 
     The run-value tables and pitch features are read on one DuckDB thread: Stuff+'s
-    fastball-difference and arsenal-spread inputs are float averages that otherwise differ
+    fastball-difference and approach-angle inputs are float averages that otherwise differ
     in their last bits between runs, and the grader turned that into a median 0.3-point
     (max 5) run-to-run difference in per-start Stuff+.
     """

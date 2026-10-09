@@ -130,9 +130,6 @@ GAME_COLUMNS: Final[tuple[str, ...]] = (
 )  # fmt: skip
 """Columns of the chronological game frame the priors are computed from."""
 
-STRENGTH_METRICS: Final[tuple[str, ...]] = ("prior_rd_pg", "strength_rd_pg", "elo_pre", "sp_adj")
-"""Per-side columns of ``gold.team_strength`` (stored as ``home_*`` / ``away_*``)."""
-
 
 # ---------------------------------------------------------------------------
 # Loading
@@ -316,6 +313,68 @@ def _margin_multiplier(margin: float, winner_gap: float) -> float:
     return float(np.log(margin + 1) * 2.2 / (winner_gap * 0.001 + 2.2))
 
 
+def _reverted_to_mean(ratings: dict[int, float], settings: EloSettings) -> dict[int, float]:
+    """Every team's rating moved ``season_reversion`` of the way back to the mean (new season)."""
+    return {
+        team: settings.mean_rating
+        + (rating - settings.mean_rating) * (1 - settings.season_reversion)
+        for team, rating in ratings.items()
+    }
+
+
+def _starter_adjustment(
+    team: int,
+    pitcher: float,
+    pitcher_score: dict[int, float],
+    team_score: dict[int, float],
+    settings: EloSettings,
+) -> float:
+    """Rating points for the starter: his rolling Game Score above his team's (0 if unknown)."""
+    if pd.isna(pitcher):
+        return 0.0
+    league = settings.league_game_score
+    own = pitcher_score.get(int(pitcher), league)
+    return settings.pitcher_multiplier * (own - team_score.get(team, league))
+
+
+def _home_result(home_runs: float, away_runs: float) -> float:
+    """1 for a home win, 0 for a home loss, 0.5 for a tie."""
+    if home_runs > away_runs:
+        return 1.0
+    if home_runs < away_runs:
+        return 0.0
+    return 0.5
+
+
+def _rating_shift(
+    gap: float, home_probability: float, home_runs: float, away_runs: float, settings: EloSettings
+) -> float:
+    """Points the home team gains (the away team loses) from the game's result."""
+    result = _home_result(home_runs, away_runs)
+    multiplier = 1.0
+    if settings.margin_of_victory and result != 0.5:
+        winner_gap = gap if result == 1.0 else -gap
+        multiplier = _margin_multiplier(abs(home_runs - away_runs), winner_gap)
+    return settings.k_factor * multiplier * (result - home_probability)
+
+
+def _update_game_scores(
+    team: int,
+    pitcher: float,
+    game_score: float,
+    pitcher_score: dict[int, float],
+    team_score: dict[int, float],
+    settings: EloSettings,
+) -> None:
+    """Fold a start's Game Score into the starter's and his team's rolling averages."""
+    if pd.isna(pitcher) or pd.isna(game_score):
+        return
+    decay, league = settings.game_score_decay, settings.league_game_score
+    key = int(pitcher)
+    pitcher_score[key] = (1 - decay) * pitcher_score.get(key, league) + decay * game_score
+    team_score[team] = (1 - decay) * team_score.get(team, league) + decay * game_score
+
+
 def elo_ratings(games: pd.DataFrame, settings: EloSettings = ELO) -> pd.DataFrame:
     """Pre-game Elo, starter adjustments and home-win probability for every game.
 
@@ -327,7 +386,6 @@ def elo_ratings(games: pd.DataFrame, settings: EloSettings = ELO) -> pd.DataFram
     ratings: dict[int, float] = {}
     pitcher_score: dict[int, float] = {}
     team_score: dict[int, float] = {}
-    decay, league = settings.game_score_decay, settings.league_game_score
     season: int | None = None
     output = np.empty((len(games), 5))
     columns = zip(
@@ -335,43 +393,30 @@ def elo_ratings(games: pd.DataFrame, settings: EloSettings = ELO) -> pd.DataFram
         games["away_score"], games["home_sp_id"], games["away_sp_id"],
         games["home_sp_game_score"], games["away_sp_game_score"], strict=True,
     )  # fmt: skip
-    for row, (game_season, home, away, home_runs, away_runs, *starters) in enumerate(columns):
+    for row, game in enumerate(columns):
+        game_season, home, away, home_runs, away_runs, home_sp, away_sp, home_gs, away_gs = game
         if game_season != season:
             season = game_season
-            ratings = {
-                team: settings.mean_rating
-                + (rating - settings.mean_rating) * (1 - settings.season_reversion)
-                for team, rating in ratings.items()
-            }
+            ratings = _reverted_to_mean(ratings, settings)
         home, away = int(home), int(away)
-        home_sp, away_sp, home_gs, away_gs = starters
-        adjustments = []
-        for team, pitcher in ((home, home_sp), (away, away_sp)):
-            if pd.isna(pitcher):
-                adjustments.append(0.0)
-                continue
-            own = pitcher_score.get(int(pitcher), league)
-            adjustments.append(settings.pitcher_multiplier * (own - team_score.get(team, league)))
+
+        # before the game: ratings, starter adjustments and the home-win probability
+        home_adjustment = _starter_adjustment(home, home_sp, pitcher_score, team_score, settings)
+        away_adjustment = _starter_adjustment(away, away_sp, pitcher_score, team_score, settings)
         home_rating = ratings.setdefault(home, settings.mean_rating)
         away_rating = ratings.setdefault(away, settings.mean_rating)
-        gap = home_rating + adjustments[0] + settings.home_advantage - away_rating - adjustments[1]
+        gap = (
+            home_rating + home_adjustment + settings.home_advantage - away_rating - away_adjustment
+        )
         home_probability = 1 / (1 + 10 ** (-gap / 400))
-        output[row] = (home_rating, away_rating, adjustments[0], adjustments[1], home_probability)
+        output[row] = (home_rating, away_rating, home_adjustment, away_adjustment, home_probability)
 
-        outcome = 1.0 if home_runs > away_runs else 0.0 if home_runs < away_runs else 0.5
-        multiplier = 1.0
-        if settings.margin_of_victory and outcome != 0.5:
-            winner_gap = gap if outcome == 1.0 else -gap
-            multiplier = _margin_multiplier(abs(home_runs - away_runs), winner_gap)
-        shift = settings.k_factor * multiplier * (outcome - home_probability)
+        # after the game: ratings and the starters' rolling Game Scores
+        shift = _rating_shift(gap, home_probability, home_runs, away_runs, settings)
         ratings[home] = home_rating + shift
         ratings[away] = away_rating - shift
-        for team, pitcher, score in ((home, home_sp, home_gs), (away, away_sp, away_gs)):
-            if pd.isna(pitcher) or pd.isna(score):
-                continue
-            key = int(pitcher)
-            pitcher_score[key] = (1 - decay) * pitcher_score.get(key, league) + decay * score
-            team_score[team] = (1 - decay) * team_score.get(team, league) + decay * score
+        _update_game_scores(home, home_sp, home_gs, pitcher_score, team_score, settings)
+        _update_game_scores(away, away_sp, away_gs, pitcher_score, team_score, settings)
     return pd.DataFrame(
         output,
         columns=["home_elo_pre", "away_elo_pre", "home_sp_adj", "away_sp_adj", "elo_prob_home"],

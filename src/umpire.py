@@ -351,31 +351,24 @@ def recency_weighted_scores(
     )
     residuals = officiated["adjusted_residual"].fillna(0.0).to_numpy(dtype=float)
     pitches = officiated["taken_pitches"].fillna(0.0).to_numpy(dtype=float)
-    days = (officiated["start_time"] - pd.Timestamp("2000-01-01")).dt.total_seconds() / 86_400
+    days = (
+        (officiated["start_time"] - pd.Timestamp("2000-01-01")).dt.total_seconds() / 86_400
+    ).to_numpy()
     rows = len(officiated)
     prior_games, raw, weighted, scores = (np.zeros(rows) for _ in range(4))
-    previous_umpire, weighted_residual, weighted_pitches, raw_pitches, count = (
-        None,
-        0.0,
-        0.0,
-        0.0,
-        0,
-    )
-    previous_day = 0.0
-    for row, (umpire_id, day) in enumerate(zip(officiated["umpire_id"], days, strict=True)):
-        if umpire_id != previous_umpire:
-            previous_umpire, weighted_residual, weighted_pitches, raw_pitches, count = (
-                umpire_id,
-                0.0,
-                0.0,
-                0.0,
-                0,
-            )
-        elif half_life_days is not None:
-            decay = 0.5 ** ((day - previous_day) / half_life_days)
+    umpire_ids = officiated["umpire_id"].to_numpy()
+    weighted_residual = weighted_pitches = raw_pitches = 0.0
+    count = 0
+    for row in range(rows):
+        new_umpire = row == 0 or umpire_ids[row] != umpire_ids[row - 1]
+        if new_umpire:  # an umpire's first plate game: no history yet
+            weighted_residual = weighted_pitches = raw_pitches = 0.0
+            count = 0
+        elif half_life_days is not None:  # older games count less as time passes
+            decay = 0.5 ** ((days[row] - days[row - 1]) / half_life_days)
             weighted_residual *= decay
             weighted_pitches *= decay
-        previous_day = day
+        # the score before this game uses only the umpire's earlier games
         prior_games[row], raw[row], weighted[row] = count, raw_pitches, weighted_pitches
         scores[row] = 100 * weighted_residual / (weighted_pitches + prior_pitches)
         weighted_residual += residuals[row]

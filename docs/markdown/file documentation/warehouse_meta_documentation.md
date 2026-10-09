@@ -241,14 +241,6 @@ def table_freshness(connection: duckdb.DuckDBPyConnection, table: QualifiedTable
 
 ``table``'s freshness verdict (as ``--check`` reports it), or ``None`` if unrecorded.
 
-### `table_is_current`
-
-```python
-def table_is_current(connection: duckdb.DuckDBPyConnection, table: QualifiedTableName, sources: Sequence[str]) -> bool
-```
-
-Return whether ``table`` was recorded with the current fingerprint of ``sources``.
-
 ### `zero_rules`
 
 ```python

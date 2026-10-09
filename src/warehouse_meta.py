@@ -420,17 +420,6 @@ def table_freshness(
     return _FreshnessEvaluator(state).verdict(table).status
 
 
-def table_is_current(
-    connection: duckdb.DuckDBPyConnection, table: QualifiedTableName, sources: Sequence[str]
-) -> bool:
-    """Return whether ``table`` was recorded with the current fingerprint of ``sources``."""
-    state = read_build_state(connection)
-    row = state.get(table)
-    if row is None or row.code_fingerprint is None:
-        return False
-    return row.code_fingerprint == source_fingerprint(sources)
-
-
 # ---------------------------------------------------------------------------
 # Data quality
 # ---------------------------------------------------------------------------

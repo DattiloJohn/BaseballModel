@@ -63,13 +63,13 @@ The build is a DAG spread over several commands. A clean rebuild runs them in th
 | 5 | `$PY -m src.player_xwalk` | `silver.player_xwalk` |
 | 6 | `$PY -m src.lineup_pipeline --no-features` | `silver.lineup_actual` |
 | 7 | `$PY -m src.warehouse --layers gold` | `gold.team_game_statcast` |
-| 8 | `$PY -m src.pitch_plus` (or `--rolling-only`) | Stuff+/Location+ (a full run retrains the frozen graders; reproducible, see §4). Before step 9: the starter priors read career Stuff+ |
+| 8 | `$PY -m src.pitch_plus` (or `--rolling-only`) | Stuff+/Location+ (a full run retrains the frozen graders; reproducible, see §7). Before step 9: the starter priors read career Stuff+ |
 | 9 | `$PY -m src.player_features` | batter / pitcher / bullpen form, incl. the Stuff+-informed starter priors |
 | 10 | `$PY -m src.team_strength` | `gold.team_strength`: Marcel-style run-differential prior + Elo with a starter adjustment (reads `silver.games`, `silver.game_boxscore`, and `bronze.retro_games` for 2015/2020) |
 | 11 | `$PY -m src.weather` | `gold.game_weather`: Retrosheet game-time weather → temperature and wind categories (reads `bronze.retro_weather` through `silver.game_crosswalk`) |
 | 12 | `$PY -m src.umpire` | `gold.umpire_game` (plate umpire's pre-game strikes-above-expected score and category; frozen expected-strike model on seasons ≤ 2021) and `gold.starter_edge_share` (starters' pre-game border-pitch share); reads `silver.pitches`, `silver.games`, `silver.game_boxscore`, `silver.game_crosswalk`, `bronze.retro_umpires` |
 | 13 | `$PY -m src.pitch_tunnel` | tunneling (0–100 scale frozen on seasons ≤ 2021) |
-| 14 | `$PY -m src.swing_decision` (or `--rolling-only`) | Swing Decision+ (a full run retrains the frozen models; reproducible, see §4) |
+| 14 | `$PY -m src.swing_decision` (or `--rolling-only`) | Swing Decision+ (a full run retrains the frozen models; reproducible, see §7) |
 | 15 | `$PY -m src.warehouse --layers platinum` | `platinum.game_features`, allowlist, serving views |
 | 16 | `$PY -m src.lineup_pipeline --features-only` | `platinum.lineup_features`, `*_lineup` views |
 | 17 | `$PY -m src.odds_join` | odds tables |
@@ -89,14 +89,15 @@ files and their content fingerprint, the upstream tables it read, and its rebuil
 - **legacy** — built before provenance was tracked; it is reported, not guessed at. No
   table is legacy since the September 2026 rebuilds. The grader outputs
   (`gold.pitcher_game_plus`, `gold.swing_decision_game`) are ordinary tracked tables: the
-  graders are frozen and retrain reproducibly. The lazily cached Statcast aggregates
-  (`gold.team_batting_statcast`, `gold.sp_game_statcast`, `gold.sp_platoon`) are reused
-  rather than recomputed, because a recompute shifts their float sums in the last digits.
+  graders are frozen and retrain reproducibly.
 - **untracked** — present in the warehouse with no build record.
 
-Bronze tables are raw data: editing a loader does not invalidate data already ingested.
-Lazily materialised gold aggregates are reused only when their fingerprint still matches
-(legacy rows are trusted). Data-quality gates write every rule to `meta.dq_results` and
+Fingerprints hash each source file's bytes, so even a comment or docstring edit marks the
+tables built from it stale. Bronze tables are raw data: editing a loader does not invalidate
+data already ingested. The lazily materialised Statcast aggregates
+(`gold.team_batting_statcast`, `gold.sp_game_statcast`, `gold.sp_platoon`) are reused only
+while their own verdict is **ok**, so a rebuilt `silver.pitches` or `bronze.mlb_boxscore`
+forces a recompute (which can move their float sums in the last digits). Data-quality gates write every rule to `meta.dq_results` and
 raise `DataQualityError` on failure.
 
 ---
@@ -372,7 +373,7 @@ names never collide across subfolders):
    season-by-season estimate.
 4. **Deterministic builds.** SQL tie-breaks are explicit. DuckDB's parallel float aggregation
    still sums in thread-dependent order, which occasionally flips a rounded value: between
-   default-thread runs ~10 of 38,770 `gold.swing_decision_lineup` rows move by 0.1.
+   default-thread runs about 10 `gold.swing_decision_lineup` rows move by 0.1.
    `BASEBALL_DUCKDB_THREADS=1` is reproducible run to run, but its values in those rows
    differ from the original multi-threaded build. The September 2026 rebuild installed a
    verified default-thread build that equals the original warehouse except for the
@@ -381,7 +382,7 @@ names never collide across subfolders):
    retraining). Every grader retrains bit-identically on the same data (verified 2026-10-04:
    two Stuff+ builds, and in-memory re-grades of Location+, Swing Decision+ and the
    umpire's expected-strike model). Stuff+ needed a fix for that: its fastball-difference
-   and arsenal-spread inputs are float averages that DuckDB's parallel aggregation summed in
+   and approach-angle inputs are float averages that DuckDB's parallel aggregation summed in
    a different order each run, which became a median 0.3-point (max 5) per-start difference.
    `pitch_plus.grade_pitcher_games` now reads its inputs on one DuckDB thread
    (`single_threaded`); the grades are then identical across builds and for any
@@ -431,9 +432,9 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
    51 rain-shortened games and fixed one doubleheader's Retrosheet link; after it the
    Elo-anchored model scores 0.23973 against Elo's 0.24024 on 2017–2025 (Δ −0.00051, 6/8
    seasons), against 0.23979 / 0.24033 before.
-   - **Best model: the Elo-anchored compact model** (`elo_model.py`). It scores 0.23818 on
-     2017–2021 and 0.24141 on 2022–2025, and 0.23980 on 2017–2025 against 0.24033 for Elo
-     alone (paired Δ −0.00055, 6/8 seasons).
+   - **Best model: the Elo-anchored compact model** (`elo_model.py`). Before that rebuild it
+     scored 0.23818 on 2017–2021 and 0.24141 on 2022–2025, and 0.23980 on 2017–2025 against
+     0.24033 for Elo alone (paired Δ −0.00055, 6/8 seasons).
    - **The V2 ensemble.** With the `stumps` walk-forward boosters (adopted 2026-09-27) it
      averages 0.2415 per season (2017–2025, V2 notebook), down from 0.2446 with the original
      `deep` boosters. It still adds nothing on top of the Elo-anchored model: its stacking

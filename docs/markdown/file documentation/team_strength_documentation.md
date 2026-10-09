@@ -86,14 +86,6 @@ GAME_COLUMNS: Final[tuple[str, ...]] = ('game_pk', 'season', 'start_time', 'home
 
 Columns of the chronological game frame the priors are computed from.
 
-### `STRENGTH_METRICS`
-
-```python
-STRENGTH_METRICS: Final[tuple[str, ...]] = ('prior_rd_pg', 'strength_rd_pg', 'elo_pre', 'sp_adj')
-```
-
-Per-side columns of ``gold.team_strength`` (stored as ``home_*`` / ``away_*``).
-
 ### `QUALITY_ZERO_CHECKS`
 
 ```python
