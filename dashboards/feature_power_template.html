@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model Input Predictive Power</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+:root {
+  --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #898781;
+  --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6; --accent-rgb: 42, 120, 214;
+  --pos-rgb: 42, 120, 214; --neg-rgb: 200, 50, 47; --ref: #c8322f;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #4a3aa7;
+  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
+    --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
+    --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
+  --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
+  --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767;
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body); padding-inline: 16px; padding-block: 24px 64px; }
+main, .masthead { max-width: 1160px; margin-inline: auto; }
+h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; text-wrap: balance; }
+h1 { font-size: 26px; letter-spacing: -0.01em; }
+h2 { font-size: 19px; margin-bottom: 6px; }
+h3 { font-size: 15px; margin-bottom: 4px; }
+p { margin: 0 0 10px; max-width: 72ch; color: var(--ink-2); }
+code, .mono { font-family: var(--mono); font-size: 12.5px; }
+.eyebrow { font: 500 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.masthead { border-bottom: 1px solid var(--rule); padding-bottom: 14px; margin-bottom: 8px; }
+.masthead p { margin-top: 6px; }
+nav.sections { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; font-size: 13px; }
+nav.sections a { color: var(--accent); text-decoration: none; }
+nav.sections a:hover { text-decoration: underline; }
+section { margin-top: 36px; }
+section > .lede { margin-bottom: 14px; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 16px 18px; margin-bottom: 14px; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 14px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.kpi { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; }
+.kpi .value { font: 600 22px/1.2 var(--display); font-variant-numeric: tabular-nums; }
+.kpi .label { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 10px; font-size: 13px; }
+.controls label { color: var(--ink-2); }
+input[type="search"], input[type="text"], select {
+  font: 13px var(--body); color: var(--ink); background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 9px; min-width: 0;
+}
+input[type="search"] { min-width: 220px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font: 500 12px var(--mono); padding: 3px 8px; border-radius: 999px; border: 1px solid var(--rule); background: var(--wash); }
+.chip .swatch { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.chip button { all: unset; cursor: pointer; color: var(--muted); padding: 0 2px; }
+.chip button:focus-visible { outline: 2px solid var(--accent); }
+.chart-box { position: relative; height: 340px; }
+.chart-box.tall { height: 520px; }
+.chart-box.short { height: 260px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); max-height: 560px; }
+table.data { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+table.data th, table.data td { padding: 5px 8px; border-bottom: 1px solid var(--grid); text-align: left; white-space: nowrap; }
+table.data th { position: sticky; top: 0; background: var(--wash); font-weight: 600; font-size: 12px; color: var(--ink-2); z-index: 1; }
+table.data th.sortable { cursor: pointer; user-select: none; }
+table.data th.sortable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+table.data th[aria-sort="ascending"]::after { content: " ▲"; font-size: 10px; }
+table.data th[aria-sort="descending"]::after { content: " ▼"; font-size: 10px; }
+table.data td.num, table.data th.num { text-align: right; }
+table.data td.mono { font-family: var(--mono); font-size: 12px; }
+table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+table.data td.heat { text-align: center; min-width: 52px; }
+.note { font-size: 12.5px; color: var(--muted); margin-top: 8px; max-width: 80ch; }
+.tag { font: 500 11px var(--mono); color: var(--ink-2); background: var(--wash); border-radius: 4px; padding: 1px 5px; }
+.legend-scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+.legend-scale .bar { width: 160px; height: 10px; border-radius: 3px; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 13px; }
+dl.facts dt { color: var(--muted); }
+dl.facts dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.empty { color: var(--muted); font-style: italic; }
+[data-defn] { cursor: help; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+#defn { position: fixed; z-index: 20; max-width: min(360px, calc(100vw - 32px)); background: var(--ink); color: var(--bg); font: 12.5px/1.45 var(--body); padding: 8px 10px; border-radius: 6px; pointer-events: none; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
+@media (max-width: 560px) {
+  body { padding-inline: 16px; }
+  h1 { font-size: 22px; }
+  .chart-box { height: 280px; }
+  .chart-box.tall { height: 420px; }
+}
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="eyebrow">Win model · V2 inputs · <span id="built"></span></div>
+  <h1>Predictive power of the model's inputs</h1>
+  <p>Each input of the V2 win model, read three ways: how strongly it is associated with home wins across the model's games (the saved model trained on only part of them), how consistently it reads a team, and how well team-level inputs track later win rates, forward in time. The next-games and next-season views follow the stat-stability explorer's prediction definitions; the block and split-half measures are this page's own. Plus drift, missing data, and the saved model's results.</p>
+  <nav class="sections" aria-label="Sections">
+    <a href="#overview">Overview</a>
+    <a href="#game-power">Predictive power</a>
+    <a href="#reliability">Reliability</a>
+    <a href="#prediction">Prediction</a>
+    <a href="#drift">Drift and data</a>
+    <a href="#model">Model</a>
+  </nav>
+</header>
+
+<main>
+<section id="overview" aria-labelledby="overview-title">
+  <h2 id="overview-title">Overview</h2>
+  <div class="kpis" id="kpis"></div>
+  <div class="card">
+    <h3>How to read this page</h3>
+    <p><strong>Inputs.</strong> The 139 numeric columns the V2 model is fitted on. Most are home-minus-away differences (<span class="tag">diff</span>); some are a home or away value alone (<span class="tag">home</span>, <span class="tag">away</span>); <span class="tag">elo</span> is the Elo home-win probability and <span class="tag">net</span> is the lineup matchup difference. Rolling inputs use the average of the team's recent games, lagged so that no game sees its own result.</p>
+    <p><strong>Game view</strong> (Association and Drift). Each input against the home-win label across all 16,047 model games, descriptively: the model search used only 9,628 of them. <em>r</em> is Pearson's correlation with its 95% Fisher-z interval, which treats games as independent; a bootstrap over game days gives the same width, though the season-to-season spread of <em>r</em> is the better guide to how stable an input is. <em>AUC</em> is how well the raw input ranks home wins above losses: 0.5 is chance, and below 0.5 means the input points the other way. Season columns repeat <em>r</em> year by year.</p>
+    <p><strong>Team view</strong> (Reliability and Prediction). Each team's own side of every game: a difference is flipped for the away team, and a home input and its away partner become one "own side" series. Team-season means feed the reliability and next-games and next-season views. Games are the model frame's games (June through the end of the regular season), about 107 per team-season.</p>
+    <p><strong>Reliability.</strong> <em>Block reliability</em> correlates a team's first <em>n</em> games with its next <em>n</em>. <em>Split-half</em> correlates the first and second halves of a season and steps up with Spearman–Brown. <em>Season-to-season</em> correlates a team's season mean with the next season's; a higher value means the input reads the team the same way over time. All three are this page's own definitions.</p>
+    <p><strong>Prediction.</strong> <em>Next-games</em>: a team's first <em>K</em> model games (from June 1) against its win rate over the next 40. <em>Next-season</em>: a team's season mean against its next season's win rate. These are correlations forward in time, not tests of a fitted model. Each is a set of team-season pairs, and the intervals assume the pairs are independent, so they understate the uncertainty.</p>
+    <p><strong>Caveats.</strong> Rolling inputs share games from one block to the next, so block reliability, split-half and their step-up overstate reliability. The prior, Elo and Elo starter series carry state across seasons: their figures reflect that construction, they are marked <em>carried over</em>, and they are kept off the default reliability chart. The Elo starter adjustment (<code>sp_adj_diff</code>) is a starter measured against his own team's average, so its season mean runs against team quality (−0.61 with the same season's win rate) by design, and its game-level r is 0.01. It still earns its place inside the Elo probability: removing it costs 0.0005 to 0.0008 Brier in both test periods. Signs depend on the metric: for away inputs, and for allowed-type series where lower is better, a negative <em>r</em> can mean good results. Permutation effects are tiny and their ranking moves with the number of shuffles. The model panels describe two different things: the saved XGBoost winner (its holdout) and the recorded V2 walk-forward run.</p>
+  </div>
+</section>
+
+<section id="game-power" aria-labelledby="game-power-title">
+  <h2 id="game-power-title">Association with home wins across all model games</h2>
+  <p class="lede">Every input against the home-win label across all model games. Hover an input's name for its definition. Positive <em>r</em> means a higher input value goes with home wins. For away inputs the value is the away side's, so the sign follows that side's metric: hitting and strikeout inputs show negative <em>r</em>, and run-prevention inputs show positive <em>r</em>. The season columns show whether the sign holds year by year.</p>
+  <div class="card">
+    <div class="controls">
+      <label for="gp-filter">Filter</label>
+      <input type="search" id="gp-filter" placeholder="Input name" aria-label="Filter inputs by name">
+      <label for="gp-kind">Kind</label>
+      <select id="gp-kind" aria-label="Filter by kind">
+        <option value="">All</option><option value="diff">diff</option><option value="home">home</option>
+        <option value="away">away</option><option value="elo">elo</option><option value="net">net</option>
+      </select>
+    </div>
+    <div class="chart-box tall"><canvas id="gp-chart" role="img" aria-label="Correlation with home win for the 25 strongest inputs, with 95% intervals"></canvas></div>
+    <p class="note">Top 25 of the filtered inputs by |r|, with 95% intervals. Full table below. The AUC column is the raw input's ranking of home wins (below 0.5 means the input points the other way). Intervals assume independent games; a bootstrap over game days gives the same width.</p>
+  </div>
+  <div class="legend-scale" aria-hidden="false">
+    <span>Season cells, r:</span><span class="bar" id="gp-scale"></span><span>−0.3 to +0.3</span>
+  </div>
+  <div id="gp-table" class="table-wrap-holder"></div>
+  <h3 style="margin-top:22px">Redundant inputs</h3>
+  <p class="lede">Pairs of inputs with |r| at least 0.8 across the model's games, most correlated first. The table shows the top <span id="redundancy-shown"></span> of <span id="redundancy-total"></span> pairs. An exact duplicate (|r| = 1) adds no new information.</p>
+  <div id="redundancy"></div>
+</section>
+
+<section id="reliability" aria-labelledby="reliability-title">
+  <h2 id="reliability-title">Reliability of team-level inputs</h2>
+  <p class="lede">Pick up to seven team-view series. The curve shows block reliability: the correlation between a team's first <em>n</em> games and its next <em>n</em>, for growing <em>n</em>. A rising curve means the block means agree more as games accumulate. For rolling inputs part of that agreement is the overlap described in the note below.</p>
+  <p class="note" style="max-width:none">The rolling inputs share games between adjacent blocks, which inflates block and split-half correlations and their Spearman–Brown step-up. Series marked <em>carried over</em> are state carried from earlier seasons (the Marcel prior and Elo); their reliability reflects how that state is built, not how steadily a team reads within a season, so they are left off the default chart.</p>
+  <div class="card">
+    <div class="controls">
+      <label for="rel-add">Add series</label>
+      <select id="rel-add" aria-label="Add a team series to the reliability chart"></select>
+    </div>
+    <div class="chips" id="rel-chips" aria-live="polite"></div>
+    <div class="chart-box"><canvas id="rel-chart" role="img" aria-label="Block reliability by block size for the chosen series"></canvas></div>
+    <p class="note">Block sizes are model games: n = 5, 10, 15, 20, 30, 40 and 50 games per block. A block is dropped when fewer than 80% of its games have a value.</p>
+  </div>
+  <h3 style="margin-top:18px">All team series</h3>
+  <p class="lede">Split-half and season-to-season reliability for every team-view series, sorted by split-half Spearman–Brown.</p>
+  <div id="rel-table"></div>
+</section>
+
+<section id="prediction" aria-labelledby="prediction-title">
+  <h2 id="prediction-title">Forward-in-time correlations from team-level inputs</h2>
+  <p class="lede">Choose a series to see how its season and first games relate to later win rates. These are correlations forward in time, not tests of a fitted model. The first series shown is the one with the highest next-season r, which selects on the outcome displayed. The table below covers every series.</p>
+  <div class="controls">
+    <label for="pred-series">Series</label>
+    <select id="pred-series" aria-label="Team series to predict from"></select>
+  </div>
+  <div class="grid-2">
+    <div class="card">
+      <h3>First K model games (from June 1) → next 40</h3>
+      <div class="chart-box short"><canvas id="ng-chart" role="img" aria-label="Correlation between the first K games of a team-season and its win rate over the next 40 games"></canvas></div>
+      <p class="note" id="ng-note"></p>
+    </div>
+    <div class="card">
+      <h3>Season → next season win rate</h3>
+      <div class="chart-box short"><canvas id="ns-chart" role="img" aria-label="Team-season mean of the chosen series against the team's win rate the next season"></canvas></div>
+      <p class="note" id="ns-note"></p>
+    </div>
+  </div>
+  <h3 style="margin-top:18px">All team series</h3>
+  <p class="lede">Next-season and next-games correlations for every series, with season-to-season reliability alongside. For lower-is-better series such as allowed rates, a negative correlation means better pitching goes with better results.</p>
+  <div id="pred-table"></div>
+</section>
+
+<section id="drift" aria-labelledby="drift-title">
+  <h2 id="drift-title">Drift and missing data</h2>
+  <p class="lede">Has an input's season mean moved away from its all-games level, and how often is it missing? Drift is each season's mean, standardised against the spread of individual games (z): a value of 2 means two standard deviations above the overall mean. Season means rarely sit far from that mean, so |z| under 1 is ordinary.</p>
+  <div class="card">
+    <h3>Home win rate by season</h3>
+    <div class="chart-box short"><canvas id="season-chart" role="img" aria-label="Home win rate by season"></canvas></div>
+    <p class="note">The dashed line is the all-games home-win rate. 2020 is absent from the model frame: its MLB-API games are not loaded (Retrosheet has them and feeds only the team-strength priors).</p>
+  </div>
+  <h3 style="margin-top:18px">Largest deviations from the all-games mean</h3>
+  <p class="lede">The 30 inputs whose season mean sits furthest from its all-games mean, shown season by season.</p>
+  <div id="z-table"></div>
+  <h3 style="margin-top:18px">Missing share by season</h3>
+  <p class="lede">The share of games with no value, for inputs that are ever missing.</p>
+  <div id="miss-table"></div>
+</section>
+
+<section id="model" aria-labelledby="model-title">
+  <h2 id="model-title">The model</h2>
+  <p class="lede">The saved fitted model, and separately the recorded walk-forward run. They are not a comparison: they use different models and game sets.</p>
+  <div class="grid-2">
+    <div class="card">
+      <h3>Saved model</h3>
+      <dl class="facts" id="card"></dl>
+    </div>
+    <div class="card">
+      <h3>Calibration of the recorded walk-forward run</h3>
+      <div class="chart-box short"><canvas id="cal-chart" role="img" aria-label="Predicted against observed home-win rate by probability bin"></canvas></div>
+      <p class="note" id="cal-note"></p>
+    </div>
+  </div>
+  <div class="grid-2" style="margin-top:14px">
+    <div class="card">
+      <h3>Walk-forward Brier by season</h3>
+      <div class="chart-box short"><canvas id="brier-chart" role="img" aria-label="Walk-forward Brier score by season"></canvas></div>
+      <p class="note" id="brier-note"></p>
+    </div>
+    <div class="card">
+      <h3>Permutation importance on the holdout</h3>
+      <div class="chart-box short"><canvas id="perm-chart" role="img" aria-label="Brier increase when each input is shuffled, strongest 25 inputs"></canvas></div>
+      <p class="note" id="perm-note"></p>
+    </div>
+  </div>
+  <h3 style="margin-top:18px">All inputs, permutation importance</h3>
+  <div id="perm-table"></div>
+  <h3 style="margin-top:18px">Pre-registered experiments</h3>
+  <div id="exp-table"></div>
+  <h3 style="margin-top:18px">Recorded runs</h3>
+  <div id="runs-table"></div>
+  <h3 style="margin-top:18px">Saved models</h3>
+  <p class="note">Every fitted model on disk. The model panels above describe the one marked in use; the others come from experiments that were not adopted. The scores are each model's own search holdout (the same 6,419 games) and use the same metrics as the recorded runs; the games differ from a walk-forward run's, so the two tables are not a comparison.</p>
+  <div id="models-table"></div>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const DATA = __DATA__;
+
+/* ---------- helpers ---------- */
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const fmt = (v, d = 3) => (v === null || v === undefined || Number.isNaN(v) ? "–" : Number(v).toFixed(d));
+const pct = (v, d = 1) => (v === null || v === undefined ? "–" : (100 * v).toFixed(d) + "%");
+const ci = (lo, hi, d = 3) => (lo === null || hi === null || lo === undefined || hi === undefined ? "–" : `[${fmt(lo, d)}, ${fmt(hi, d)}]`);
+const isNil = (v) => v === null || v === undefined || (typeof v === "number" && Number.isNaN(v));
+const seriesLabel = (key) => (key.startsWith("own:") ? `${key.slice(4)} (own side)` : key);
+const kindOf = (name) => (DATA.inputs.find((item) => item.name === name) || {}).kind || "";
+const INPUT_DEFINITIONS = Object.fromEntries(DATA.inputs.map((item) => [item.name, item.definition]));
+const inputDefn = (name) => INPUT_DEFINITIONS[name] || "";
+const seriesDefn = (key) => (DATA.series[key] || {}).definition || "";
+
+/* One definition bubble for the page: shown on hover or keyboard focus of any [data-defn]. */
+const defnTip = document.createElement("div");
+defnTip.id = "defn";
+defnTip.setAttribute("role", "tooltip");
+defnTip.hidden = true;
+document.body.append(defnTip);
+function showDefn(target) {
+  defnTip.textContent = target.dataset.defn;
+  defnTip.hidden = false;
+  const box = target.getBoundingClientRect();
+  const tip = defnTip.getBoundingClientRect();
+  const left = Math.max(16, Math.min(box.left, window.innerWidth - tip.width - 16));
+  const below = box.bottom + 6;
+  defnTip.style.left = `${left}px`;
+  defnTip.style.top = `${below + tip.height > window.innerHeight ? Math.max(8, box.top - tip.height - 6) : below}px`;
+}
+const hideDefn = () => { defnTip.hidden = true; };
+document.addEventListener("pointerover", (event) => { const t = event.target.closest && event.target.closest("[data-defn]"); if (t) showDefn(t); });
+document.addEventListener("pointerout", (event) => { if (event.target.closest && event.target.closest("[data-defn]")) hideDefn(); });
+document.addEventListener("focusin", (event) => { const t = event.target.closest && event.target.closest("[data-defn]"); if (t) showDefn(t); });
+document.addEventListener("focusout", hideDefn);
+document.addEventListener("scroll", hideDefn, true);
+
+function el(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else if (key.startsWith("on") && typeof value === "function") node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  for (const child of [].concat(children)) {
+    if (child === null || child === undefined) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function compareValues(a, b) {
+  const na = isNil(a), nb = isNil(b);
+  if (na || nb) return (na ? 1 : 0) - (nb ? 1 : 0);
+  if (typeof a === "string") return a.localeCompare(b);
+  return a - b;
+}
+
+/* A sortable table. Columns: {id, label, num, mono, get(row), text(row), fmt(value, row), heat(value)} */
+function table(columns, rows, options = {}) {
+  let data = rows;
+  const thead = el("thead");
+  const tbody = el("tbody");
+  let key = options.sort ? options.sort.id : null;
+  let direction = options.sort ? options.sort.dir : -1;
+  const headers = columns.map((column) => {
+    const th = el("th", { scope: "col", class: column.num ? "num" : "" }, [column.label]);
+    if (column.sortable !== false) {
+      th.classList.add("sortable");
+      th.tabIndex = 0;
+      const activate = () => {
+        if (key === column.id) direction = -direction;
+        else { key = column.id; direction = -1; }
+        draw();
+      };
+      th.addEventListener("click", activate);
+      th.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activate(); }
+      });
+    }
+    return th;
+  });
+  thead.append(el("tr", {}, headers));
+  const valueOf = (row, column) => (column.get ? column.get(row) : row[column.id]);
+  function draw() {
+    const sortColumn = columns.find((column) => column.id === key);
+    const ordered = sortColumn
+      ? [...data].sort((a, b) => {
+          const va = valueOf(a, sortColumn), vb = valueOf(b, sortColumn);
+          if (isNil(va) || isNil(vb)) return compareValues(va, vb);
+          return direction * compareValues(va, vb);
+        })
+      : data;
+    tbody.replaceChildren(
+      ...ordered.map((row) =>
+        el("tr", {}, columns.map((column) => {
+          const value = valueOf(row, column);
+          let content;
+          if (column.text) content = column.text(row);
+          else if (column.fmt) content = column.fmt(value, row);
+          else content = isNil(value) ? "–" : String(value);
+          const cell = el("td", { class: [column.num ? "num" : "", column.mono ? "mono" : "", column.heat ? "heat" : ""].join(" ").trim() }, [content]);
+          if (column.defn) {
+            const text = column.defn(row);
+            if (text) { cell.dataset.defn = text; cell.tabIndex = 0; }
+          }
+          if (column.heat) {
+            const color = column.heat(value);
+            if (color) cell.style.background = color;
+          }
+          return cell;
+        })),
+      ),
+    );
+    headers.forEach((th, index) => {
+      const column = columns[index];
+      if (column.sortable === false) return;
+      th.setAttribute("aria-sort", column.id === key ? (direction === 1 ? "ascending" : "descending") : "none");
+    });
+  }
+  const wrap = el("div", { class: "table-wrap" });
+  wrap.append(el("table", { class: "data" }, [thead, tbody]));
+  draw();
+  return {
+    node: wrap,
+    setRows(newRows) {
+      data = newRows;
+      draw();
+    },
+  };
+}
+
+/* Diverging colour for signed values (r, z); sequential for shares. */
+function divergingHeat(scale) {
+  return (value) => {
+    if (isNil(value)) return null;
+    const strength = Math.min(1, Math.abs(value) / scale);
+    const rgb = value >= 0 ? css("--pos-rgb") : css("--neg-rgb");
+    return `rgba(${rgb}, ${(0.06 + 0.5 * strength).toFixed(3)})`;
+  };
+}
+function sequentialHeat(scale) {
+  return (value) => {
+    if (isNil(value)) return null;
+    const strength = Math.min(1, value / scale);
+    return `rgba(${css("--accent-rgb")}, ${(0.04 + 0.5 * strength).toFixed(3)})`;
+  };
+}
+
+/* Chart.js plugin: draws an interval for each point. ciAxis 'x' draws horizontal intervals
+   (bars or points in a horizontal chart); 'y' draws vertical intervals. */
+const intervalPlugin = {
+  id: "interval",
+  afterDatasetsDraw(chart) {
+    const ctx = chart.ctx;
+    chart.data.datasets.forEach((dataset, index) => {
+      if (!dataset.ci) return;
+      const meta = chart.getDatasetMeta(index);
+      ctx.save();
+      ctx.strokeStyle = css("--ink");
+      ctx.lineWidth = 1.25;
+      meta.data.forEach((element, i) => {
+        const interval = dataset.ci[i];
+        if (!interval || isNil(interval[0]) || isNil(interval[1])) return;
+        if (dataset.ciAxis === "x") {
+          const x0 = chart.scales.x.getPixelForValue(interval[0]);
+          const x1 = chart.scales.x.getPixelForValue(interval[1]);
+          const y = element.y;
+          ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y);
+          ctx.moveTo(x0, y - 4); ctx.lineTo(x0, y + 4);
+          ctx.moveTo(x1, y - 4); ctx.lineTo(x1, y + 4);
+          ctx.stroke();
+        } else {
+          const y0 = chart.scales.y.getPixelForValue(interval[0]);
+          const y1 = chart.scales.y.getPixelForValue(interval[1]);
+          const x = element.x;
+          ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1);
+          ctx.moveTo(x - 4, y0); ctx.lineTo(x + 4, y0);
+          ctx.moveTo(x - 4, y1); ctx.lineTo(x + 4, y1);
+          ctx.stroke();
+        }
+      });
+      ctx.restore();
+    });
+  },
+};
+
+const charts = new Map();
+function chartOn(canvasId, config) {
+  if (charts.has(canvasId)) charts.get(canvasId).destroy();
+  const chart = new Chart(document.getElementById(canvasId), config);
+  charts.set(canvasId, chart);
+  return chart;
+}
+
+function applyChartDefaults() {
+  Chart.defaults.font.family = css("--body") || "sans-serif";
+  Chart.defaults.font.size = 12;
+  Chart.defaults.color = css("--ink-2");
+  Chart.defaults.borderColor = css("--grid");
+}
+
+const SERIES_COLOURS = ["--s1", "--s2", "--s3", "--s4", "--s5", "--s6", "--s7"].map(css);
+
+applyChartDefaults();
+
+/* ---------- header and overview ---------- */
+document.getElementById("built").textContent = `built ${DATA.built}`;
+{
+  const card = DATA.model_card;
+  const kpis = [
+    [DATA.kpi.games.toLocaleString("en-US"), "games in the model frame"],
+    [DATA.kpi.team_seasons, "team-seasons"],
+    [DATA.kpi.inputs, "model inputs"],
+    [pct(DATA.kpi.base_rate), "home win rate"],
+    [card ? fmt(card.holdout_brier, 4) : "–", `saved XGBoost holdout Brier (${DATA.permutation ? DATA.permutation.holdout_games.toLocaleString("en-US") : "–"} games)`],
+    [DATA.calibration ? fmt(DATA.calibration.brier, 4) : "–", `Brier of the recorded V2 walk-forward run (${DATA.calibration ? DATA.calibration.games.toLocaleString("en-US") : "–"} games)`],
+  ];
+  document.getElementById("kpis").replaceChildren(
+    ...kpis.map(([value, label]) => el("div", { class: "kpi" }, [el("div", { class: "value" }, [value]), el("div", { class: "label" }, [label])])),
+  );
+}
+
+/* ---------- predictive power (game view) ---------- */
+const seasons = DATA.seasons;
+const gamePower = DATA.game_power.map((row) => {
+  const valid = row.seasons.map((r, i) => ({ r, season: seasons[i] })).filter((item) => !isNil(item.r));
+  const same = valid.filter((item) => Math.sign(item.r) === Math.sign(row.r)).length;
+  return { ...row, kind: kindOf(row.name), agree: valid.length ? same / valid.length : null, agreeText: `${same} of ${valid.length}` };
+});
+
+const gpColumns = [
+  { id: "name", label: "Input", mono: true, get: (row) => row.name, defn: (row) => inputDefn(row.name) },
+  { id: "kind", label: "Kind", get: (row) => row.kind },
+  { id: "r", label: "r", num: true, fmt: (v) => fmt(v, 3) },
+  { id: "ci_low", label: "95% CI", num: true, sortable: true, get: (row) => row.ci_low, text: (row) => ci(row.ci_low, row.ci_high) },
+  { id: "auc", label: "AUC", num: true, fmt: (v) => fmt(v, 3) },
+  { id: "agree", label: "Same sign", num: true, get: (row) => row.agree, text: (row) => row.agreeText, fmt: null },
+  ...seasons.map((season, index) => ({
+    id: `s${season}`, label: String(season), num: true, heat: divergingHeat(0.3),
+    get: (row) => row.seasons[index], fmt: (v) => fmt(v, 2),
+  })),
+];
+
+const gpTable = table(gpColumns, gamePower, { sort: { id: "r", dir: -1 } });
+document.getElementById("gp-table").replaceChildren(gpTable.node);
+
+function gamePowerFiltered() {
+  const text = document.getElementById("gp-filter").value.trim().toLowerCase();
+  const kind = document.getElementById("gp-kind").value;
+  return gamePower.filter((row) => (!text || row.name.toLowerCase().includes(text)) && (!kind || row.kind === kind));
+}
+
+function drawGamePowerChart() {
+  const top = gamePowerFiltered().slice().sort((a, b) => Math.abs(b.r) - Math.abs(a.r)).slice(0, 25);
+  const sorted = top.slice().sort((a, b) => a.r - b.r);
+  chartOn("gp-chart", {
+    type: "bar",
+    data: {
+      labels: sorted.map((row) => row.name),
+      datasets: [{
+        label: "r with home win",
+        data: sorted.map((row) => row.r),
+        ci: sorted.map((row) => [row.ci_low, row.ci_high]),
+        ciAxis: "x",
+        backgroundColor: sorted.map((row) => (row.r >= 0 ? css("--pos-rgb") : css("--neg-rgb"))).map((c) => `rgba(${c}, 0.55)`),
+        borderWidth: 0,
+      }],
+    },
+    options: {
+      indexAxis: "y",
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => `r ${fmt(ctx.raw, 3)}  CI ${ci(sorted[ctx.dataIndex].ci_low, sorted[ctx.dataIndex].ci_high)}` } } },
+      scales: { x: { title: { display: true, text: "Pearson r with home win (95% CI)" }, grid: { color: css("--grid") } }, y: { ticks: { font: { family: css("--mono"), size: 10 } } } },
+    },
+    plugins: [intervalPlugin],
+  });
+}
+
+drawGamePowerChart();
+document.getElementById("gp-filter").addEventListener("input", () => { drawGamePowerChart(); gpTable.setRows(gamePowerFiltered()); });
+document.getElementById("gp-kind").addEventListener("change", () => { drawGamePowerChart(); gpTable.setRows(gamePowerFiltered()); });
+document.getElementById("gp-scale").style.background = `linear-gradient(to right, rgba(${css("--neg-rgb")}, 0.5), rgba(${css("--pos-rgb")}, 0.5))`;
+
+const redundancyRows = DATA.redundancy.map((pair) => ({ ...pair, duplicate: Math.abs(pair.r) >= 0.999 }));
+document.getElementById("redundancy-shown").textContent = String(DATA.redundancy.length);
+document.getElementById("redundancy-total").textContent = String(DATA.redundancy_total);
+document.getElementById("redundancy").replaceChildren(
+  table(
+    [
+      { id: "a", label: "Input", mono: true, get: (row) => row.a, defn: (row) => inputDefn(row.a) },
+      { id: "b", label: "Input", mono: true, get: (row) => row.b, defn: (row) => inputDefn(row.b) },
+      { id: "r", label: "r", num: true, fmt: (v) => fmt(v, 3) },
+      { id: "duplicate", label: "Note", get: (row) => (row.duplicate ? "exact duplicate" : ""), sortable: false },
+    ],
+    redundancyRows,
+    { sort: { id: "r", dir: -1 } },
+  ).node,
+);
+
+/* ---------- reliability (team view) ---------- */
+const seriesKeys = Object.keys(DATA.series).sort((a, b) => seriesLabel(a).localeCompare(seriesLabel(b)));
+const seriesAdd = document.getElementById("rel-add");
+seriesAdd.append(el("option", { value: "" }, ["Choose a series…"]));
+seriesKeys.forEach((key) => seriesAdd.append(el("option", { value: key }, [seriesLabel(key)])));
+
+const teamBlock = (sizes, values) => sizes.map((n, i) => ({ n, r: values[i] }));
+const splitHalfRows = seriesKeys.map((key) => {
+  const half = DATA.split_half[key];
+  const stability = DATA.season_stability[key];
+  return {
+    id: key, name: seriesLabel(key), kind: DATA.series[key].kind, carried: DATA.series[key].carried_over,
+    split: half.r, sb: half.spearman_brown, pairs: half.pairs,
+    season: stability.r, season_low: stability.ci_low, season_high: stability.ci_high, season_pairs: stability.pairs,
+  };
+});
+const relRows = splitHalfRows.slice();
+const relTable = table(
+  [
+    { id: "name", label: "Series", mono: true, get: (row) => row.name, defn: (row) => seriesDefn(row.id) },
+    { id: "kind", label: "Kind", get: (row) => row.kind },
+    { id: "sb", label: "Split-half (Spearman–Brown)", num: true, fmt: (v) => fmt(v, 3) },
+    { id: "split", label: "Split-half r", num: true, fmt: (v) => fmt(v, 3) },
+    { id: "season", label: "Season-to-season r", num: true, fmt: (v) => fmt(v, 3) },
+    { id: "season_low", label: "95% CI", num: true, get: (row) => row.season_low, text: (row) => ci(row.season_low, row.season_high) },
+    { id: "season_pairs", label: "Pairs", num: true },
+    { id: "note", label: "Note", sortable: false, get: (row) => (row.carried ? "carried over" : "") },
+  ],
+  relRows,
+  { sort: { id: "sb", dir: -1 } },
+);
+document.getElementById("rel-table").replaceChildren(relTable.node);
+
+const relChosen = [];
+function drawReliability() {
+  const datasets = relChosen.map((key, index) => {
+    const curve = DATA.reliability[key];
+    return {
+      label: seriesLabel(key),
+      data: curve.n.map((n, i) => ({ x: n, y: curve.r[i] })),
+      borderColor: SERIES_COLOURS[index % SERIES_COLOURS.length],
+      backgroundColor: SERIES_COLOURS[index % SERIES_COLOURS.length],
+      tension: 0.25, pointRadius: 3, borderWidth: 2,
+    };
+  });
+  chartOn("rel-chart", {
+    type: "line",
+    data: { datasets },
+    options: {
+      maintainAspectRatio: false,
+      parsing: false,
+      interaction: { mode: "nearest", intersect: false },
+      scales: {
+        x: { type: "linear", title: { display: true, text: "Games per block (n)" }, min: 0, max: 52, ticks: { stepSize: 10 }, grid: { color: css("--grid") } },
+        y: { title: { display: true, text: "Correlation between blocks (r)" }, suggestedMin: -0.2, suggestedMax: 1, grid: { color: css("--grid") } },
+      },
+      plugins: { legend: { position: "bottom" } },
+    },
+  });
+  const chips = document.getElementById("rel-chips");
+  chips.replaceChildren(...relChosen.map((key, index) => el("span", { class: "chip", "data-defn": seriesDefn(key), tabindex: "0" }, [
+    el("span", { class: "swatch", style: `background:${SERIES_COLOURS[index % SERIES_COLOURS.length]}` }),
+    seriesLabel(key),
+    el("button", { type: "button", "aria-label": `Remove ${seriesLabel(key)}`, onclick: () => { relChosen.splice(index, 1); drawReliability(); } }, ["×"]),
+  ])));
+  if (!relChosen.length) chips.append(el("span", { class: "empty" }, ["No series chosen."]));
+}
+seriesAdd.addEventListener("change", () => {
+  const key = seriesAdd.value;
+  if (!key) return;
+  if (!relChosen.includes(key) && relChosen.length < 7) relChosen.push(key);
+  seriesAdd.value = "";
+  drawReliability();
+});
+{
+  const byHalf = seriesKeys
+    .filter((key) => !isNil(DATA.split_half[key].spearman_brown) && !DATA.series[key].carried_over)
+    .sort((a, b) => DATA.split_half[b].spearman_brown - DATA.split_half[a].spearman_brown);
+  relChosen.push(...byHalf.slice(0, 3));
+}
+drawReliability();
+
+/* ---------- prediction (team view) ---------- */
+const predSeries = document.getElementById("pred-series");
+const ngRows = seriesKeys.map((key) => {
+  const next = DATA.next_season[key];
+  const games = DATA.next_games[key];
+  const season = DATA.season_stability[key];
+  return {
+    id: key, name: seriesLabel(key), kind: DATA.series[key].kind,
+    ns: next.r, ns_low: next.ci_low, ns_high: next.ci_high, ns_pairs: next.pairs,
+    ng10: games["10"].r, ng20: games["20"].r, ng30: games["30"].r,
+    ss: season.r,
+  };
+});
+seriesKeys.forEach((key) => predSeries.append(el("option", { value: key }, [seriesLabel(key)])));
+{
+  const best = seriesKeys.filter((key) => !isNil(DATA.next_season[key].r)).sort((a, b) => DATA.next_season[b].r - DATA.next_season[a].r)[0];
+  predSeries.value = best || seriesKeys[0];
+}
+
+const ngColumns = [
+  { id: "name", label: "Series", mono: true, get: (row) => row.name, defn: (row) => seriesDefn(row.id) },
+  { id: "kind", label: "Kind", get: (row) => row.kind },
+  { id: "ns", label: "Next season r", num: true, fmt: (v) => fmt(v, 3), heat: divergingHeat(0.5) },
+  { id: "ns_low", label: "95% CI", num: true, get: (row) => row.ns_low, text: (row) => ci(row.ns_low, row.ns_high) },
+  { id: "ns_pairs", label: "Pairs", num: true },
+  { id: "ng10", label: "First 10 → next 40 r", num: true, fmt: (v) => fmt(v, 3), heat: divergingHeat(0.5) },
+  { id: "ng20", label: "First 20 → next 40 r", num: true, fmt: (v) => fmt(v, 3), heat: divergingHeat(0.5) },
+  { id: "ng30", label: "First 30 → next 40 r", num: true, fmt: (v) => fmt(v, 3), heat: divergingHeat(0.5) },
+  { id: "ss", label: "Season-to-season r", num: true, fmt: (v) => fmt(v, 3), heat: divergingHeat(0.5) },
+];
+document.getElementById("pred-table").replaceChildren(table(ngColumns, ngRows, { sort: { id: "ns", dir: -1 } }).node);
+
+function drawPrediction() {
+  const key = predSeries.value;
+  const games = DATA.next_games[key];
+  const windows = DATA.next_games_settings.windows;
+  chartOn("ng-chart", {
+    type: "bar",
+    data: {
+      labels: windows.map((k) => `first ${k}`),
+      datasets: [{
+        label: "r",
+        data: windows.map((k) => games[String(k)].r),
+        ci: windows.map((k) => [games[String(k)].ci_low, games[String(k)].ci_high]),
+        ciAxis: "y",
+        backgroundColor: `rgba(${css("--accent-rgb")}, 0.55)`,
+        borderWidth: 0,
+      }],
+    },
+    options: {
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: { y: { title: { display: true, text: "r with next-40 win rate (95% CI)" }, grid: { color: css("--grid") } } },
+    },
+    plugins: [intervalPlugin],
+  });
+  document.getElementById("ng-note").textContent = windows
+    .map((k) => `first ${k}: r ${fmt(games[String(k)].r)}, ${games[String(k)].pairs} team-seasons`)
+    .join(" · ") + ". Team-seasons need at least K + 40 games. K counts the team's model games from June 1, not its opening games.";
+
+  const index = DATA.team_seasons.columns.indexOf(key);
+  const points = DATA.team_seasons.rows
+    .filter((row) => !isNil(row[4]) && !isNil(row[5 + index]))
+    .map((row) => ({ x: row[5 + index], y: row[4], team: row[0], season: row[1] }));
+  const xs = points.map((p) => p.x), ys = points.map((p) => p.y);
+  const n = points.length;
+  const mx = xs.reduce((a, b) => a + b, 0) / n, my = ys.reduce((a, b) => a + b, 0) / n;
+  const slope = xs.reduce((acc, x, i) => acc + (x - mx) * (ys[i] - my), 0) / xs.reduce((acc, x) => acc + (x - mx) ** 2, 0);
+  const lo = Math.min(...xs), hi = Math.max(...xs);
+  chartOn("ns-chart", {
+    type: "scatter",
+    data: {
+      datasets: [
+        { label: "team-season", data: points, backgroundColor: `rgba(${css("--accent-rgb")}, 0.55)`, pointRadius: 3.5 },
+        { label: "trend", type: "line", data: [{ x: lo, y: my + slope * (lo - mx) }, { x: hi, y: my + slope * (hi - mx) }], borderColor: css("--ink"), borderWidth: 1.5, pointRadius: 0, borderDash: [5, 4] },
+      ],
+    },
+    options: {
+      maintainAspectRatio: false,
+      parsing: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => { const p = ctx.raw; return p.team ? `${p.team} ${p.season}: ${pct(p.x)} → ${pct(p.y)} next season` : ""; } } } },
+      scales: {
+        x: { title: { display: true, text: `${seriesLabel(key)} (team-season mean)` }, grid: { color: css("--grid") } },
+        y: { title: { display: true, text: "next-season win rate" }, ticks: { callback: (v) => pct(v, 0) }, grid: { color: css("--grid") } },
+      },
+    },
+  });
+  const next = DATA.next_season[key];
+  document.getElementById("ns-note").textContent =
+    `r ${fmt(next.r)} ${ci(next.ci_low, next.ci_high)} over ${next.pairs} consecutive season pairs. Each dot is one team-season; the dashed line is the least-squares fit. Baseline: a team's own win rate this season predicts its next season's at r ${fmt(DATA.win_baseline.r)} ${ci(DATA.win_baseline.ci_low, DATA.win_baseline.ci_high)} over ${DATA.win_baseline.pairs} pairs.`;
+}
+predSeries.addEventListener("change", drawPrediction);
+drawPrediction();
+
+/* ---------- drift and missing data ---------- */
+{
+  const games = DATA.season_summary;
+  const base = DATA.kpi.base_rate;
+  chartOn("season-chart", {
+    type: "bar",
+    data: {
+      labels: games.map((g) => String(g.season)),
+      datasets: [
+        { label: "home win rate", data: games.map((g) => g.home_win_rate), backgroundColor: `rgba(${css("--accent-rgb")}, 0.55)`, borderWidth: 0 },
+        { label: "all games", type: "line", data: games.map(() => base), borderColor: css("--ink"), borderDash: [5, 4], borderWidth: 1.5, pointRadius: 0 },
+      ],
+    },
+    options: {
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { afterLabel: (ctx) => `${games[ctx.dataIndex].games} games` } } },
+      scales: { y: { min: 0.4, max: 0.65, ticks: { callback: (v) => pct(v, 0) }, grid: { color: css("--grid") } } },
+    },
+  });
+}
+
+const zRows = DATA.drift.features
+  .map((name, index) => ({ name, index, kind: kindOf(name), z: DATA.drift.z[index], peak: Math.max(...DATA.drift.z[index].filter((v) => !isNil(v)).map((v) => Math.abs(v)), 0) }))
+  .sort((a, b) => b.peak - a.peak)
+  .slice(0, 30);
+const seasonColumns = (source, kind) => DATA.drift.seasons.map((season, column) => ({
+  id: `${kind}${season}`, label: String(season), num: true,
+  get: (row) => source(row)[column], fmt: (v) => (isNil(v) ? "–" : fmt(v, kind === "z" ? 1 : 3)),
+  heat: kind === "z" ? divergingHeat(2.5) : sequentialHeat(0.3),
+}));
+document.getElementById("z-table").replaceChildren(
+  table(
+    [{ id: "name", label: "Input", mono: true, get: (row) => row.name, defn: (row) => inputDefn(row.name) }, ...seasonColumns((row) => row.z, "z")],
+    zRows,
+    { sort: { id: "peak", dir: -1 } },
+  ).node,
+);
+const missingRows = DATA.drift.features
+  .map((name, index) => ({ name, index, miss: DATA.drift.missing[index], most: Math.max(...DATA.drift.missing[index]) }))
+  .filter((row) => row.most > 0)
+  .sort((a, b) => b.most - a.most);
+document.getElementById("miss-table").replaceChildren(
+  table(
+    [{ id: "name", label: "Input", mono: true, get: (row) => row.name, defn: (row) => inputDefn(row.name) }, { id: "most", label: "Worst season", num: true, fmt: (v) => pct(v, 1) }, ...seasonColumns((row) => row.miss, "m").map((c) => ({ ...c, fmt: (v) => (isNil(v) ? "–" : pct(v, 1)), heat: sequentialHeat(0.1) }))],
+    missingRows,
+    { sort: { id: "most", dir: -1 } },
+  ).node,
+);
+
+/* ---------- the model ---------- */
+{
+  const card = DATA.model_card;
+  const facts = document.getElementById("card");
+  if (!card) facts.replaceChildren(el("dt", {}, ["Saved model"]), el("dd", {}, ["none saved yet"]));
+  else {
+    const rows = [
+      ["name", card.name],
+      ["saved", card.saved_at],
+      ["training seasons", card.training_seasons],
+      ["training games (search split)", card.training_rows.toLocaleString("en-US")],
+      ["training base rate", pct(card.base_rate)],
+      ["holdout games", isNil(card.holdout_games) ? "–" : card.holdout_games.toLocaleString("en-US")],
+      ["holdout Brier", fmt(card.holdout_brier, 6)],
+      ["holdout log loss", fmt(card.holdout_log_loss, 5)],
+      ["holdout AUC", fmt(card.holdout_roc_auc, 4)],
+      ["holdout accuracy (0.534 cut)", fmt(card.holdout_accuracy, 4)],
+      ["features", card.features],
+      ["code version", card.code_version + (card.dirty ? " (dirty tree)" : "")],
+      ["sha256", card.sha256 + "…"],
+      ["environment", Object.entries(card.environment).map(([k, v]) => `${k} ${v}`).join(", ")],
+    ];
+    facts.replaceChildren(...rows.flatMap(([k, v]) => [el("dt", {}, [k]), el("dd", {}, [v])]));
+  }
+}
+if (DATA.calibration) {
+  const bins = DATA.calibration.bins.filter((b) => b.n > 0);
+  chartOn("cal-chart", {
+    type: "scatter",
+    data: {
+      datasets: [
+        { label: "bins", data: bins.map((b) => ({ x: b.predicted, y: b.observed })), backgroundColor: `rgba(${css("--accent-rgb")}, 0.75)`, pointRadius: 4, ci: bins.map((b) => [b.ci_low, b.ci_high]), ciAxis: "y" },
+        { label: "perfect", type: "line", data: [{ x: 0.2, y: 0.2 }, { x: 0.8, y: 0.8 }], borderColor: css("--muted"), borderDash: [5, 4], borderWidth: 1.25, pointRadius: 0 },
+      ],
+    },
+    options: {
+      maintainAspectRatio: false,
+      parsing: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => { const b = bins[ctx.dataIndex]; return b ? `predicted ${pct(b.predicted)}, observed ${pct(b.observed)} (${b.n} games)` : ""; } } } },
+      scales: {
+        x: { min: 0.2, max: 0.8, title: { display: true, text: "predicted home-win probability" }, ticks: { callback: (v) => pct(v, 0) }, grid: { color: css("--grid") } },
+        y: { min: 0.2, max: 0.8, title: { display: true, text: "observed home-win rate" }, ticks: { callback: (v) => pct(v, 0) }, grid: { color: css("--grid") } },
+      },
+    },
+    plugins: [intervalPlugin],
+  });
+  document.getElementById("cal-note").textContent =
+    `${DATA.calibration.run}: ${DATA.calibration.games.toLocaleString("en-US")} out-of-sample games, Brier ${fmt(DATA.calibration.brier, 4)}. Points show 95% Wilson intervals. These are the walk-forward predictions of the recorded run, not the saved model.`;
+  chartOn("brier-chart", {
+    type: "bar",
+    data: {
+      labels: DATA.calibration.seasons.map((s) => String(s.season)),
+      datasets: [{ label: "Brier", data: DATA.calibration.seasons.map((s) => s.brier), backgroundColor: `rgba(${css("--accent-rgb")}, 0.55)`, borderWidth: 0 }],
+    },
+    options: {
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { afterLabel: (ctx) => `${DATA.calibration.seasons[ctx.dataIndex].games} games` } } },
+      scales: { y: { min: 0.22, max: 0.26, title: { display: true, text: "Brier (lower is better)" }, grid: { color: css("--grid") } } },
+    },
+  });
+  document.getElementById("brier-note").textContent = "Each season is predicted by a model trained on the seasons before it.";
+} else {
+  document.getElementById("cal-note").textContent = "No walk-forward run is recorded.";
+  document.getElementById("brier-note").textContent = "No walk-forward run is recorded.";
+}
+
+if (DATA.permutation) {
+  const features = DATA.permutation.features;
+  const top = features.slice(0, 25).slice().reverse();
+  chartOn("perm-chart", {
+    type: "bar",
+    data: {
+      labels: top.map((f) => f.name),
+      datasets: [{
+        label: "Brier increase when shuffled",
+        data: top.map((f) => f.delta_brier),
+        ci: top.map((f) => [f.delta_brier - f.sd, f.delta_brier + f.sd]),
+        ciAxis: "x",
+        backgroundColor: `rgba(${css("--accent-rgb")}, 0.55)`,
+        borderWidth: 0,
+      }],
+    },
+    options: {
+      indexAxis: "y",
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { title: { display: true, text: "Brier increase when shuffled (± spread across shuffles)" }, grid: { color: css("--grid") } },
+        y: { ticks: { font: { family: css("--mono"), size: 10 } } },
+      },
+    },
+    plugins: [intervalPlugin],
+  });
+  const permutationNegatives = DATA.permutation.features.filter(
+    (f) => f.delta_brier < (-2 * f.sd) / Math.sqrt(DATA.permutation.repeats),
+  ).length;
+  document.getElementById("perm-note").textContent =
+    `Holdout: ${DATA.permutation.holdout_games.toLocaleString("en-US")} games (the last 40% in time order), base Brier ${fmt(DATA.permutation.base_brier, 6)}, ${DATA.permutation.repeats} shuffles per input. Every effect is under 0.0004 Brier. The ± figure is the spread across shuffles, not a confidence interval. ${permutationNegatives} inputs have a negative mean beyond two shuffle standard errors, but that error ignores which games are in the holdout: a bootstrap over holdout days puts three of the four most extreme inputs within noise of zero. Treat the chart as showing that no single input matters much to this model. Correlated inputs share credit.`;
+  document.getElementById("perm-table").replaceChildren(
+    table(
+      [
+        { id: "rank", label: "#", num: true, get: (row) => row.rank },
+        { id: "name", label: "Input", mono: true, get: (row) => row.name, defn: (row) => inputDefn(row.name) },
+        { id: "kind", label: "Kind", get: (row) => kindOf(row.name) },
+        { id: "delta_brier", label: "Brier increase", num: true, fmt: (v) => (isNil(v) ? "–" : (v >= 0 ? "+" : "") + Number(v).toFixed(6)) },
+        { id: "sd", label: "SD", num: true, fmt: (v) => (isNil(v) ? "–" : Number(v).toFixed(6)) },
+      ],
+      features.map((f, index) => ({ ...f, rank: index + 1 })),
+      { sort: { id: "delta_brier", dir: -1 } },
+    ).node,
+  );
+} else {
+  document.getElementById("perm-note").textContent = "No saved model to test.";
+}
+
+document.getElementById("exp-table").replaceChildren(
+  table(
+    [
+      { id: "suite", label: "Suite", mono: true, get: (row) => row.suite },
+      { id: "name", label: "Experiment", get: (row) => row.name },
+      { id: "sel", label: "Selection Δ Brier", num: true, get: (row) => (row.selection ? row.selection.delta : null), fmt: (v) => (isNil(v) ? "–" : (v >= 0 ? "+" : "") + Number(v).toFixed(5)) },
+      { id: "sel_ci", label: "Selection 95% CI", num: true, get: (row) => (row.selection ? row.selection.ci_low : null), text: (row) => (row.selection ? ci(row.selection.ci_low, row.selection.ci_high, 5) : "–") },
+      { id: "conf", label: "Confirmation Δ Brier", num: true, get: (row) => (row.confirmation ? row.confirmation.delta : null), fmt: (v) => (isNil(v) ? "–" : (v >= 0 ? "+" : "") + Number(v).toFixed(5)) },
+      { id: "conf_ci", label: "Confirmation 95% CI", num: true, get: (row) => (row.confirmation ? row.confirmation.ci_low : null), text: (row) => (row.confirmation ? ci(row.confirmation.ci_low, row.confirmation.ci_high, 5) : "–") },
+      { id: "adopted", label: "Adopted", get: (row) => (row.adopted ? "yes" : "no") },
+      { id: "run_at", label: "Run", mono: true, get: (row) => row.run_at.slice(0, 16) },
+    ],
+    DATA.experiments,
+    { sort: { id: "run_at", dir: -1 } },
+  ).node,
+);
+document.getElementById("runs-table").replaceChildren(
+  table(
+    [
+      { id: "run_at", label: "Run", mono: true, get: (row) => row.run_at.slice(0, 16) },
+      { id: "name", label: "Name", get: (row) => row.name },
+      { id: "code_version", label: "Code", mono: true, get: (row) => row.code_version },
+      { id: "dirty", label: "Dirty", get: (row) => (row.dirty ? "yes" : "no") },
+      { id: "games", label: "Games", num: true },
+      { id: "brier", label: "Brier", num: true, fmt: (v) => fmt(v, 5) },
+      { id: "log_loss", label: "Log loss", num: true, fmt: (v) => fmt(v, 5) },
+      { id: "roc_auc", label: "AUC", num: true, fmt: (v) => fmt(v, 4) },
+      { id: "accuracy", label: "Accuracy (0.534 cut)", num: true, fmt: (v) => fmt(v, 4) },
+    ],
+    DATA.runs,
+    { sort: { id: "run_at", dir: -1 } },
+  ).node,
+);
+document.getElementById("models-table").replaceChildren(
+  table(
+    [
+      { id: "saved_at", label: "Saved", mono: true, get: (row) => row.saved_at.slice(0, 16) },
+      { id: "name", label: "Name", get: (row) => row.name },
+      { id: "in_use", label: "In use", get: (row) => (row.in_use ? "yes" : "no") },
+      { id: "features", label: "Inputs", num: true },
+      { id: "training_rows", label: "Training games", num: true },
+      { id: "holdout_games", label: "Games", num: true },
+      { id: "holdout_brier", label: "Brier", num: true, fmt: (v) => fmt(v, 5) },
+      { id: "holdout_log_loss", label: "Log loss", num: true, fmt: (v) => fmt(v, 5) },
+      { id: "holdout_roc_auc", label: "AUC", num: true, fmt: (v) => fmt(v, 4) },
+      { id: "holdout_accuracy", label: "Accuracy (0.534 cut)", num: true, fmt: (v) => fmt(v, 4) },
+      { id: "sha256", label: "sha256", mono: true, get: (row) => row.sha256 + "…" },
+    ],
+    DATA.saved_models || [],
+    { sort: { id: "saved_at", dir: -1 } },
+  ).node,
+);
+
+</script>
+</body>
+</html>
