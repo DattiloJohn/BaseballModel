@@ -125,6 +125,23 @@ BATTER_MAX_GAMES: Final[int] = 160
 """A batter's game grid runs to a full season; ``DEFAULT_MAX_SAMPLE["game"]`` is a starter's."""
 MIN_PLAYERS: Final[int] = 50
 """Fewest player-seasons a reliability point or a correlation is reported for."""
+SEASON_MINIMUM_EVENTS: Final[dict[Unit, int]] = {
+    "pitch": 1500,
+    "pa": 300,
+    "ab": 270,
+    "bip": 200,
+    "swing": 700,
+    "taken": 750,
+    "in_zone": 700,
+    "out_zone": 700,
+    "first_pitch": 300,
+    "game": 20,  # a pitcher's starts
+}
+"""Events of each unit that make about a full season, for season-to-season comparisons:
+300 plate appearances and what a pitcher or hitter with that many typically piles up in the
+other units (1,500 pitches, 200 batted balls, 20 starts)."""
+BATTER_SEASON_MINIMUM_GAMES: Final[int] = 80
+"""A batter's full season in games; ``SEASON_MINIMUM_EVENTS["game"]`` is a starter's."""
 
 
 # ---------------------------------------------------------------------------
@@ -642,6 +659,199 @@ def stat_definition(name: str, entity: Entity | None = None) -> StatDefinition:
     return stat
 
 
+STAT_DEFINITIONS: Final[dict[str, str]] = {
+    "release_speed": "How fast the pitch leaves the pitcher's hand, in miles per hour.",
+    "effective_speed": (
+        "How fast the pitch seems to the batter, allowing for the pitcher's extension toward the "
+        "plate, in mph."
+    ),
+    "release_spin_rate": "Revolutions per minute the pitch leaves the hand with.",
+    "release_extension": "How far in front of the pitching rubber the pitcher releases the ball, in feet.",
+    "release_pos_x": "Where the ball is released side to side, in feet from the middle of the mound.",
+    "release_pos_y": "Distance from home plate at the point of release, in feet.",
+    "release_pos_z": "Height of the release point above the ground, in feet.",
+    "arm_angle": "The angle of the pitcher's arm at release, in degrees.",
+    "spin_axis": "The tilt of the spin axis, in degrees; it sets the direction the pitch breaks.",
+    "pfx_x": "Sideways movement from the spin alone, compared with a pitch that doesn't spin, in feet.",
+    "pfx_z": "Vertical movement from the spin alone, compared with a pitch that doesn't spin, in feet.",
+    "api_break_z_with_gravity": (
+        "Vertical break of the pitch with gravity included, in feet. A typical four-seam "
+        "fastball is about 1.3 feet (roughly 15 inches)."
+    ),
+    "api_break_x_arm": "Sideways break toward the pitcher's throwing-arm side, in feet.",
+    "api_break_x_batter_in": "Sideways break toward the batter's side of the plate, in feet.",
+    "vx0": "The ball's speed along the x axis (across the plate) when it is 50 feet from home, in feet per second.",
+    "vy0": "The ball's speed along the y axis (toward home plate) when it is 50 feet from home, in feet per second.",
+    "vz0": "The ball's speed along the z axis (vertical) when it is 50 feet from home, in feet per second.",
+    "ax": "The ball's acceleration along the x axis over its flight, in feet per second squared.",
+    "ay": "The ball's acceleration along the y axis over its flight, in feet per second squared.",
+    "az": "The ball's acceleration along the z axis over its flight, in feet per second squared.",
+    "plate_x": "Where the pitch crosses the plate side to side, in feet from the middle.",
+    "plate_z": "Where the pitch crosses the plate, in feet above the ground.",
+    "delta_run_exp": (
+        "Expected runs gained or lost on the pitch by the batter, from the count and what happened "
+        "(positive is good for the batter)."
+    ),
+    "delta_pitcher_run_exp": (
+        "The same expected run value, from the pitcher's side (positive is good for the pitcher)."
+    ),
+    "sz_top": "The top of the batter's strike zone for that pitch, in feet.",
+    "sz_bot": "The bottom of the batter's strike zone for that pitch, in feet.",
+    "launch_speed": "Exit velocity: how fast the ball leaves the bat on balls put in play, in mph.",
+    "launch_angle": "The vertical angle the ball leaves the bat at on balls put in play, in degrees.",
+    "hit_distance_sc": "Projected distance the ball travels on balls put in play, in feet.",
+    "hyper_speed": "A Statcast exit-velocity measure on balls in play, in mph.",
+    "estimated_ba_using_speedangle": "Expected batting average on contact, from exit velocity and launch angle alone.",
+    "estimated_slg_using_speedangle": "Expected slugging on contact, from exit velocity and launch angle alone.",
+    "hc_x": "Horizontal spray-chart coordinate of where a batted ball went, in Statcast's own units.",
+    "hc_y": "Vertical spray-chart coordinate of where a batted ball went, in Statcast's own units.",
+    "bat_speed": "How fast the bat is moving at contact, in mph, averaged over every tracked swing (fouls included).",
+    "swing_length": "Length of the swing's path, in feet, averaged over every tracked swing.",
+    "attack_angle": "The angle the bat moves through the zone, in degrees; positive is an upward swing.",
+    "attack_direction": "The horizontal angle of the bat's path at contact, in degrees.",
+    "swing_path_tilt": "The tilt of the swing plane, in degrees.",
+    "intercept_ball_minus_batter_pos_x_inches": (
+        "One of Statcast's two measures of where the bat met the ball, in "
+        "inches from the batter's position."
+    ),
+    "intercept_ball_minus_batter_pos_y_inches": (
+        "The other of Statcast's two measures of where the bat met the ball, "
+        "in inches from the batter's position."
+    ),
+    "k_pct": "Share of plate appearances that end in a strikeout.",
+    "bb_pct": "Share of plate appearances that end in a walk, intentional walks included.",
+    "hbp_pct": "Share of plate appearances that end with the batter hit by a pitch.",
+    "hr_pct": "Share of plate appearances that end in a home run.",
+    "obp": (
+        "How often a plate appearance ends with the batter on base: hits, walks and hit-by-pitches, over plate "
+        "appearances excluding sacrifice bunts and catcher's interference (sacrifice flies stay in, as in the "
+        "standard formula)."
+    ),
+    "woba": (
+        "Weighted on-base average: each outcome gets its run value (a walk, a single, a home run and so on), "
+        "scaled to look like on-base percentage."
+    ),
+    "xwoba": (
+        "wOBA with balls in play valued by their expected outcome from exit velocity and launch angle, so it "
+        "credits quality of contact rather than luck."
+    ),
+    "avg": "Hits per at-bat. Walks, hit-by-pitches, sacrifices and catcher's interference are not at-bats.",
+    "slg": "Total bases per at-bat: a single counts 1, a double 2, a triple 3 and a home run 4.",
+    "iso": "Extra bases per at-bat (slugging minus average): a double adds 1, a triple 2 and a home run 3.",
+    "wobacon": "wOBA on balls in play only: the run value of each batted ball's outcome, per batted ball.",
+    "xwobacon": "Expected wOBA on balls in play, from exit velocity and launch angle, per batted ball.",
+    "babip": (
+        "Batting average on balls in play: hits per batted ball in play, excluding home runs and sacrifice "
+        "bunts."
+    ),
+    "barrel_pct": (
+        "Share of batted balls that are barrels: the exit velocity and launch angle combination that tends "
+        "to produce extra-base hits."
+    ),
+    "hard_hit_pct": "Share of batted balls hit at 95 mph or harder.",
+    "sweet_spot_pct": (
+        "Share of batted balls hit at a launch angle of roughly 8 to 32 degrees, the range that tends "
+        "to produce line drives and well-hit fly balls."
+    ),
+    "gb_pct": "Share of batted balls that are ground balls.",
+    "ld_pct": "Share of batted balls that are line drives.",
+    "fb_pct": "Share of batted balls that are fly balls.",
+    "pu_pct": "Share of batted balls that are pop-ups.",
+    "swing_pct": "Share of pitches the batter swings at, fouls and swings at pitchouts included.",
+    "whiff_pct": "Share of swings that miss the ball completely.",
+    "contact_pct": "Share of swings that make contact with the ball.",
+    "swstr_pct": "Share of pitches that are swinging strikes.",
+    "csw_pct": (
+        "Share of pitches that are called strikes or swinging strikes: how often the pitcher gets a good "
+        "result without a ball in play."
+    ),
+    "called_strike_pct": "Share of taken pitches that are called strikes.",
+    "zone_pct": "Share of pitches thrown inside the strike zone.",
+    "chase_pct": "Share of pitches outside the strike zone that the batter swings at.",
+    "z_swing_pct": "Share of pitches inside the strike zone that the batter swings at.",
+    "z_contact_pct": "Share of swings at pitches inside the strike zone that make contact.",
+    "o_contact_pct": "Share of swings at pitches outside the strike zone that make contact.",
+    "first_pitch_strike_pct": "Share of first pitches (on a 0-0 count) that are strikes or balls in play.",
+    "run_value_per_100": "Expected runs gained by the batter per 100 pitches (positive is good for the batter).",
+    "stuff_plus": (
+        "Pitch quality from each pitch's physical traits, averaged over the start. 100 is an average pitch; "
+        "most starts fall between 92 and 107."
+    ),
+    "location_plus": (
+        "Quality of pitch location and count, averaged over the start. 100 is average; most starts fall "
+        "between 98 and 102."
+    ),
+    "overall_tunnel_score": (
+        "How alike the pitcher's pitches look early in their flight, per start, on a 0 to 100 "
+        "scale where 50 is average. Higher means harder to tell apart."
+    ),
+    "weighted_tunnel_score": (
+        "The tunnel score, weighted by how often each pitch is thrown, per start (0 to 100; 50 "
+        "is average)."
+    ),
+    "best_tunnel_score": (
+        "The tunnel score of the pitcher's most deceptive pair of pitches in the game (0 to 100; 50 "
+        "is average)."
+    ),
+    "worst_tunnel_score": (
+        "The tunnel score of the pitcher's least deceptive pair of pitches in the game (0 to 100; "
+        "50 is average)."
+    ),
+    "release_similarity": "How alike the pitcher's release points are, per start (0 to 100; 50 is average).",
+    "trajectory_similarity": (
+        "How alike the early paths of the pitcher's pitches are, per start (0 to 100; 50 is "
+        "average)."
+    ),
+    "late_break_score": "How much the pitches break late, near the plate, per start (0 to 100; 50 is average).",
+    "fb_slider_tunnel": "How alike the fastball and slider look early in flight, per start (0 to 100; 50 is average).",
+    "fb_change_tunnel": (
+        "How alike the fastball and changeup look early in flight, per start (0 to 100; 50 is "
+        "average)."
+    ),
+    "fb_curve_tunnel": (
+        "How alike the fastball and curveball look early in flight, per start (0 to 100; 50 is "
+        "average)."
+    ),
+    "fb_splitter_tunnel": (
+        "How alike the fastball and splitter look early in flight, per start (0 to 100; 50 is "
+        "average)."
+    ),
+    "decision_quality_plus": (
+        "Whether the hitter made the higher-value swing or take on each pitch, per game. 100 is "
+        "average; +10 is one standard deviation better."
+    ),
+    "chase_decision_plus": "Swing and take decisions on pitches outside the strike zone, per game. 100 is average.",
+    "zone_decision_plus": "Swing and take decisions on pitches inside the strike zone, per game. 100 is average.",
+    "two_strike_decision_plus": "Swing and take decisions with two strikes, per game. 100 is average.",
+    "fb_decision_plus": (
+        "Swing and take decisions on fastballs (four-seam, sinker and cutter), per game. 100 is "
+        "average."
+    ),
+    "bb_decision_plus": (
+        "Swing and take decisions on breaking balls (slider, curveball, sweeper, slurve and knuckle "
+        "curve), per game. 100 is average."
+    ),
+    "os_decision_plus": (
+        "Swing and take decisions on offspeed pitches (changeup and splitter), per game. 100 is "
+        "average."
+    ),
+    "take_quality_plus": "Quality of the decisions to take a pitch rather than swing, per game. 100 is average.",
+}
+"""Plain-English meaning of every registered stat, shown on hover in the dashboard."""
+
+
+def season_minimum_events(name: str, entity: Entity) -> int:
+    """Events of ``name``'s own unit that make about a full season for ``entity``.
+
+    The ``min_window_events`` to pass to :func:`predictive_power` when a whole season is
+    compared with the next one, so every stat asks for the same amount of playing time.
+    """
+    unit = stat_definition(name, entity).unit
+    if unit == "game" and entity == "batter":
+        return BATTER_SEASON_MINIMUM_GAMES
+    return SEASON_MINIMUM_EVENTS[unit]
+
+
 def available_stats(entity: Entity | None = None) -> pd.DataFrame:
     """Every registered stat: name, label, unit, source and the entities it is defined for."""
     rows = [
@@ -1088,6 +1298,43 @@ def predictive_power(
                         }
                     )
     return pd.DataFrame(rows)
+
+
+def season_to_season(
+    stats: Sequence[str],
+    entity: Entity,
+    target: str | None = None,
+    min_target_events: int = SEASON_MINIMUM_EVENTS["pa"],
+    seasons: Sequence[int] | None = None,
+    connection: duckdb.DuckDBPyConnection | None = None,
+) -> pd.DataFrame:
+    """A full season of each stat against the next season (:func:`predictive_power` rows).
+
+    Each stat needs a full season in its own unit (:func:`season_minimum_events`), so a mix
+    of stats counted in plate appearances, pitches, batted balls or games is compared on the
+    same playing time. With ``target=None`` each stat is compared with itself and needs the
+    same minimum next season; otherwise ``target`` needs ``min_target_events`` of its own
+    unit next season. Rows come back in the order of ``stats``.
+    """
+    by_minimum: dict[int, list[str]] = {}
+    for name in stats:
+        by_minimum.setdefault(season_minimum_events(name, entity), []).append(name)
+    frames = [
+        predictive_power(
+            names,
+            entity,
+            horizon="next_season",
+            target=target,
+            min_window_events=minimum,
+            min_horizon_events=minimum if target is None else min_target_events,
+            seasons=seasons,
+            connection=connection,
+        )
+        for minimum, names in by_minimum.items()
+    ]
+    results = pd.concat(frames, ignore_index=True)
+    order = {name: position for position, name in enumerate(stats)}
+    return results.sort_values("stat", key=lambda column: column.map(order)).reset_index(drop=True)
 
 
 def threshold_curve(

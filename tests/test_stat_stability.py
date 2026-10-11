@@ -6,6 +6,8 @@ Synthetic frames and an in-memory DuckDB only — no warehouse file.
 from __future__ import annotations
 
 import unittest
+from typing import Any
+from unittest import mock
 
 import duckdb
 import matplotlib
@@ -196,6 +198,29 @@ def _pitches_table(
 
 
 class TestRegistry(unittest.TestCase):
+    def test_every_stat_has_a_definition(self) -> None:
+        missing = sorted(set(ss.STATS) - set(ss.STAT_DEFINITIONS))
+        extra = sorted(set(ss.STAT_DEFINITIONS) - set(ss.STATS))
+        self.assertEqual((missing, extra), ([], []))
+        for name, text in ss.STAT_DEFINITIONS.items():
+            self.assertTrue(text.endswith("."), name)
+            self.assertLess(len(text), 260, name)
+
+    def test_a_full_season_is_counted_in_each_stats_own_unit(self) -> None:
+        self.assertEqual(ss.season_minimum_events("k_pct", "pitcher"), 300)  # plate appearances
+        self.assertEqual(ss.season_minimum_events("csw_pct", "pitcher"), 1500)  # pitches
+        self.assertEqual(ss.season_minimum_events("stuff_plus", "pitcher"), 20)  # starts
+        self.assertEqual(ss.season_minimum_events("launch_speed", "batter"), 200)  # batted balls
+        game_stat = next(
+            s.name for s in ss.STATS.values() if s.unit == "game" and "batter" in s.entities
+        )
+        self.assertEqual(
+            ss.season_minimum_events(game_stat, "batter"), ss.BATTER_SEASON_MINIMUM_GAMES
+        )
+        for stat in ss.STATS.values():
+            for entity in stat.entities:
+                self.assertGreater(ss.season_minimum_events(stat.name, entity), 0)
+
     def test_every_stat_binds(self) -> None:
         connection = duckdb.connect()
         _pitches_table(connection)
@@ -238,6 +263,39 @@ class TestRegistry(unittest.TestCase):
         self.assertTrue((ss.available_stats("batter")["entities"].str.contains("batter")).all())
         with self.assertRaises(ValueError):
             ss.events_sql(ss.STATS["stuff_plus"], "pitcher", pitch_types=("FF",))
+
+
+class TestSeasonToSeason(unittest.TestCase):
+    def _run(self, **options: Any) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+        calls: list[dict[str, Any]] = []
+
+        def fake(stats: list[str], entity: str, **keywords: Any) -> pd.DataFrame:
+            calls.append({"stats": list(stats), **keywords})
+            return pd.DataFrame({"stat": list(stats), "r": 0.5})
+
+        with mock.patch.object(ss, "predictive_power", side_effect=fake):
+            # k_pct counts plate appearances, csw_pct pitches, stuff_plus starts
+            results = ss.season_to_season(
+                ["csw_pct", "k_pct", "stuff_plus", "bb_pct"], "pitcher", **options
+            )
+        return results, calls
+
+    def test_each_stat_needs_a_full_season_in_its_own_unit(self) -> None:
+        results, calls = self._run()
+        minimums = {tuple(call["stats"]): call["min_window_events"] for call in calls}
+        self.assertEqual(
+            minimums, {("csw_pct",): 1500, ("k_pct", "bb_pct"): 300, ("stuff_plus",): 20}
+        )
+        # compared with itself, a stat needs the same minimum next season
+        self.assertTrue(all(c["min_horizon_events"] == c["min_window_events"] for c in calls))
+        self.assertTrue(all(c["horizon"] == "next_season" and c["target"] is None for c in calls))
+        self.assertEqual(results["stat"].tolist(), ["csw_pct", "k_pct", "stuff_plus", "bb_pct"])
+
+    def test_a_named_target_needs_its_own_minimum(self) -> None:
+        _, calls = self._run(target="xwoba", min_target_events=250)
+        self.assertTrue(
+            all(c["target"] == "xwoba" and c["min_horizon_events"] == 250 for c in calls)
+        )
 
 
 class TestEndToEnd(unittest.TestCase):

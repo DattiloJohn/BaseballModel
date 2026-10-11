@@ -99,7 +99,7 @@ ss.plot_stabilization_grid(
     panel_size=(6, 4),  # inches per panel (default 3.2 x 2.5)
     title="Reliability",
     subtitle="Pitchers",
-    x_max={"pa": 700, "bip": 400, "pitch": 900, "game": 60, "swing": 350},
+    x_max={"pa": 700, "bip": 400, "pitch": 900, "game": 35, "swing": 350},
     mark_crossings=True,
 )
 
@@ -113,73 +113,58 @@ with pd.option_context("display.max_rows", None):
 
 ### Cell 6 (markdown)
 
-## 2. Exit Velo and next year's wOBAcon
+## 2. Predicting the next N games
 
-A hitter's exit velocity summarised by the mean of his top *p*% of batted balls, for every *p*, correlated with next season's wOBAcon, for two sample-size groups.
+The same players and stats as section 1: `PREDICT_ENTITY` and `PREDICT_STATS` default to `ENTITY` and `STATS`. Set `PREDICT_STATS` to a shorter list to look at a few, or switch both to `"pitcher"` and `PITCHER_STATS`.
+
+Each stat over a player's first K games of a season vs the same stat over his next `HORIZON_GAMES` games. Only player-seasons with at least K + N games count, so every horizon is complete. A pitcher's games are his appearances, so for pitchers use shorter settings such as `HORIZON_GAMES = 10` and `WINDOWS = (3, 5, 10, 15, 20)`. All 62 batter stats take about five minutes.
 
 ### Cell 7 (code)
 
 ```python
-exit_velo = ss.threshold_curve("launch_speed", "wobacon", "batter")
-ss.plot_prediction_grid(
-    exit_velo,
-    x="percentile",
-    panel="bin",
-    title="Exit Velo and Next Year's wOBAcon",
-    subtitle="2016-2025",
-    x_label="Exit Velo Threshold (Percentile)",
-    y_label="Correlation to Next Year's wOBAcon",
-);
-```
-
-### Cell 8 (code)
-
-```python
-exit_velo.pivot(index="percentile", columns="bin", values="r").idxmax()
-```
-
-### Cell 9 (markdown)
-
-## 3. Predicting the next N games
-
-Each stat over a player's first K games of a season vs the same stat (or `target=`) over his next `HORIZON_GAMES` games. Only player-seasons with at least K + N games count, so every horizon is complete.
-
-### Cell 10 (code)
-
-```python
+PREDICT_ENTITY = ENTITY  # the same players as section 1
+PREDICT_STATS = STATS  # the same stats as section 1, or a shorter list such as ["k_pct", "bb_pct", "xwoba", "woba"]
 HORIZON_GAMES = 50
 WINDOWS = (5, 10, 20, 40, 60, 81)
 
 next_games = ss.predictive_power(
-    ["k_pct", "bb_pct", "xwoba", "woba"], "batter", horizon=HORIZON_GAMES, window_games=WINDOWS
+    PREDICT_STATS, PREDICT_ENTITY, horizon=HORIZON_GAMES, window_games=WINDOWS
 )
 ss.plot_prediction_grid(
     next_games,
     x="window",
     panel="stat",
     title=f"Predicting the next {HORIZON_GAMES} games",
-    subtitle="Batters, same stat",
+    subtitle=f"{PREDICT_ENTITY.title()}s, same stat",
 )
-next_games
+
+# correlation by window, one row per stat
+with pd.option_context("display.max_rows", None):
+    display(
+        next_games.pivot(index="stat", columns="window", values="r").loc[PREDICT_STATS].round(3)
+    )
 ```
 
-### Cell 11 (markdown)
+### Cell 8 (markdown)
 
-## 4. Predicting next season
+## 3. Predicting next season
 
-A full season vs the next one (consecutive seasons only): pitchers' Stuff+, Location+, CSW%, K% and xwOBA allowed against next season's xwOBA allowed (300+ PA). `min_window_events` counts each stat's own unit, so the per-start grades (20+ starts) and the pitch-level stats (1,500+ pitches, 300+ PA) each ask for about a full season.
+The same `PREDICT_ENTITY` and `PREDICT_STATS`, a full season vs the next one (consecutive seasons only). `ss.season_to_season` asks each stat for a full season in its own unit (`ss.season_minimum_events`: 300 PA, 1,500 pitches, 200 batted balls, 20 starts...), so stats counted differently are compared on the same playing time.
 
-### Cell 12 (code)
+- `r_same_stat`: the stat against itself next season, how much of it carries over.
+- `r_next_xwoba`: the stat against the player's xwOBA next season (xwOBA allowed for pitchers, 300+ PA). For pitchers lower is better, so a strong negative value is a good predictor.
+
+### Cell 9 (code)
 
 ```python
-common = dict(entity="pitcher", horizon="next_season", target="xwoba", min_horizon_events=300)
-next_season = pd.concat(
-    [
-        ss.predictive_power(["stuff_plus", "location_plus"], min_window_events=20, **common),
-        ss.predictive_power(["csw_pct"], min_window_events=1500, **common),
-        ss.predictive_power(["k_pct", "xwoba"], min_window_events=300, **common),
-    ],
-    ignore_index=True,
+same_stat = ss.season_to_season(PREDICT_STATS, PREDICT_ENTITY)
+to_xwoba = ss.season_to_season(PREDICT_STATS, PREDICT_ENTITY, target="xwoba", min_target_events=300)
+
+next_season = (
+    same_stat.set_index("stat")[["players", "r"]]
+    .rename(columns={"r": "r_same_stat"})
+    .join(to_xwoba.set_index("stat")["r"].rename("r_next_xwoba"))
 )
-next_season.sort_values("r", ascending=False)
+with pd.option_context("display.max_rows", None):
+    display(next_season.sort_values("r_same_stat", ascending=False).round(3))
 ```

@@ -1,0 +1,632 @@
+<meta charset="utf-8">
+<title>Stat Stability Explorer</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: one working column. A control row scopes the reliability chart, its legend
+   and the table below it; the prediction charts and their table follow as a second act. */
+:root {
+  --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #898781;
+  --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6;
+  --ref: #c8322f;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #4a3aa7;
+  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
+    --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5;
+    --ref: #e66767;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #008300; --s7: #9085e9;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
+  --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5;
+  --ref: #e66767;
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #008300; --s7: #9085e9;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 14px; line-height: 1.5; }
+.page { max-width: 1180px; margin: 0 auto; padding-inline: 20px; padding-block: 28px 56px; display: flex; flex-direction: column; gap: 28px; }
+h1, h2, h3 { font-family: var(--display); margin: 0; text-wrap: balance; }
+h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 19px; font-weight: 600; }
+h3 { font-size: 15px; font-weight: 600; }
+p { margin: 0; }
+.lede { color: var(--ink-2); max-width: 68ch; margin-top: 6px; }
+.eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+header.top { display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--rule); padding-bottom: 20px; }
+section { display: flex; flex-direction: column; gap: 14px; }
+.sub { color: var(--ink-2); max-width: 72ch; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: flex-end; }
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.field > label, .field > span.lab { font-size: 11px; font-family: var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+select, .seg button, .chip, th button { font: inherit; color: var(--ink); }
+select { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 10px; max-width: 100%; }
+.seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--surface); }
+.seg button { border: 0; background: transparent; padding: 7px 13px; cursor: pointer; }
+.seg button + button { border-left: 1px solid var(--rule); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
+input[type="range"] { width: 190px; max-width: 100%; accent-color: var(--accent); }
+.rangeval { font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--rule); background: var(--surface); border-radius: 999px; padding: 4px 11px; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 7px; }
+.chip i { width: 14px; height: 3px; border-radius: 2px; background: transparent; display: inline-block; }
+.chip[aria-pressed="true"] { border-color: var(--ink-2); background: var(--wash); font-weight: 500; }
+.chip:disabled { opacity: 0.45; cursor: not-allowed; }
+.hint { font-size: 12px; color: var(--muted); }
+
+.panel { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 18px 18px 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.plot { position: relative; height: 400px; }
+.plot.short { height: 290px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: 0 6px 18px rgba(0,0,0,0.14); min-width: 150px; z-index: 3; }
+.tip .th { font-family: var(--mono); color: var(--muted); margin-bottom: 4px; }
+.tip .tr { display: flex; align-items: center; gap: 7px; justify-content: space-between; }
+.tip .tr span.nm { color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; }
+.tip .tr b { font-family: var(--mono); font-weight: 500; }
+.key { width: 14px; height: 3px; border-radius: 2px; display: inline-block; flex: none; }
+
+.legend { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px 18px; }
+.legend .li { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; align-items: center; font-size: 13px; min-width: 0; }
+.legend .li .nm { font-weight: 500; }
+.legend .li .pts { grid-column: 2; font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
+.refkey { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
+.refkey i { width: 20px; border-top: 2px dashed var(--ref); display: inline-block; }
+
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { border-bottom: 1px solid var(--rule); }
+th button { background: none; border: 0; padding: 0; cursor: pointer; font-size: 11px; font-family: var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+th button[aria-sort] { color: var(--ink); }
+td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+td.stat { white-space: normal; min-width: 180px; }
+tr.on td.stat { font-weight: 600; }
+td .plotbtn { font: inherit; font-size: 12px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); border-radius: 5px; padding: 2px 8px; cursor: pointer; }
+td .plotbtn:disabled { opacity: 0.4; cursor: not-allowed; }
+.never { color: var(--muted); }
+.row2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 18px; }
+.cap { font-size: 12px; color: var(--ink-2); }
+footer { border-top: 1px solid var(--rule); padding-top: 14px; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+#defn { position: fixed; z-index: 10; max-width: 300px; background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: 8px; padding: 8px 10px; font-size: 12px; line-height: 1.45; box-shadow: 0 6px 18px rgba(0,0,0,0.18); pointer-events: none; opacity: 0; transition: opacity 0.12s; }
+#defn.on { opacity: 1; }
+@media (max-width: 560px) { h1 { font-size: 24px; } .plot { height: 320px; } .panel { padding: 14px 12px 12px; } }
+</style>
+
+<div class="page">
+  <header class="top">
+    <span class="eyebrow" id="eyebrow"></span>
+    <h1>Stat Stability Explorer</h1>
+    <p class="lede">How many events a stat needs before it reflects the player and not noise, and how well a stat predicts what comes next. Every number comes from <code>src/stat_stability.py</code>, the same calls the StatStability notebook makes.</p>
+  </header>
+
+  <section aria-labelledby="h-rel">
+    <h2 id="h-rel">Reliability by sample size</h2>
+    <p class="sub">Reliability runs from 0 (all noise) to 1 (all player). At 0.5 a stat is half signal, the usual "stabilization point"; 0.7 is a stricter bar. Each curve uses player-seasons with at least that many events.</p>
+    <div class="controls">
+      <div class="field"><span class="lab">Players</span>
+        <div class="seg" id="seg-entity"><button type="button" data-v="batter">Batters</button><button type="button" data-v="pitcher">Pitchers</button></div></div>
+      <div class="field"><label for="sel-unit">Sample counted in</label><select id="sel-unit"></select></div>
+      <div class="field"><span class="lab">Measure</span>
+        <div class="seg" id="seg-method"><button type="button" data-v="alpha">Cronbach's alpha</button><button type="button" data-v="split_half">Split-half</button></div></div>
+      <div class="field"><label for="rng-x">Sample size shown, up to</label>
+        <div style="display:flex;align-items:center;gap:10px"><input type="range" id="rng-x" min="0" max="10" value="10"><span class="rangeval" id="rng-x-val"></span></div></div>
+    </div>
+    <div class="field">
+      <span class="lab" id="chips-lab">Stats to chart</span>
+      <div class="chips" id="chips"></div>
+      <span class="hint" id="chips-hint"></span>
+    </div>
+    <div class="panel">
+      <div class="plot"><canvas id="c-rel" aria-label="Reliability by sample size" role="img"></canvas><div class="tip" id="tip-rel" hidden></div></div>
+      <div class="legend" id="legend"></div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap"><span class="refkey"><i></i>reference levels 0.5 and 0.7</span><span class="cap">Dots mark the first sample size at which a stat reaches each level.</span></div>
+    </div>
+    <div class="panel">
+      <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline">
+        <h3 id="tbl-title">Stabilization points</h3>
+        <label class="cap" style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox" id="chk-all"> show every sample unit</label>
+      </div>
+      <div class="tablewrap"><table id="tbl"><thead></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-pred">
+    <h2 id="h-pred">Predictive power</h2>
+    <p class="sub">Correlation (Pearson r) between a stat measured over one stretch and a result over the next. Shaded bands and whiskers are 95% intervals. The cards follow the stats charted above, in the same colours: the same controls are repeated here, and a change in either place updates both sections.</p>
+    <div class="controls">
+      <div class="field"><span class="lab">Players</span>
+        <div class="seg" id="seg-entity-2"><button type="button" data-v="batter">Batters</button><button type="button" data-v="pitcher">Pitchers</button></div></div>
+      <div class="field"><label for="sel-unit-2">Sample counted in</label><select id="sel-unit-2"></select></div>
+    </div>
+    <div class="field">
+      <span class="lab">Stats to chart</span>
+      <div class="chips" id="chips-2"></div>
+      <span class="hint" id="chips-hint-2"></span>
+    </div>
+    <div class="row2">
+      <div class="panel">
+        <h3 id="ng-title">First K games predicting the next X games</h3>
+        <p class="cap" id="ng-cap"></p>
+        <div class="plot short"><canvas id="c-ng" aria-label="Predicting the next games" role="img"></canvas><div class="tip" id="tip-ng" hidden></div></div>
+        <div class="legend" id="legend-ng"></div>
+        <p class="hint" id="ng-missing"></p>
+      </div>
+      <div class="panel">
+        <h3 id="ns-title">A full season predicting the next one</h3>
+        <div class="field"><label for="sel-target">Next season's</label><select id="sel-target"></select></div>
+        <p class="cap" id="ns-cap"></p>
+        <div class="plot short"><canvas id="c-ns" aria-label="Predicting next season" role="img"></canvas><div class="tip" id="tip-ns" hidden></div></div>
+        <p class="hint" id="ns-missing"></p>
+      </div>
+    </div>
+    <div class="panel">
+      <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline">
+        <h3 id="ptbl-title">Predictive power, every stat</h3>
+        <label class="cap" style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox" id="chk-all-2"> show every sample unit</label>
+      </div>
+      <p class="cap" id="ptbl-cap"></p>
+      <div class="tablewrap"><table id="ptbl"><thead></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+
+  <footer>
+    <span id="foot-data"></span>
+    <span>Reliability: Cronbach's alpha over a player's first n events, and odd-even split-half with the Spearman-Brown correction. A stat with too few qualifying player-seasons at a sample size is not drawn there.</span>
+  </footer>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const DATA = __DATA__;
+
+const UNIT = {
+  pa: "Plate appearances", ab: "At-bats", bip: "Batted balls", pitch: "Pitches", swing: "Swings",
+  taken: "Taken pitches", in_zone: "In-zone pitches", out_zone: "Out-of-zone pitches",
+  first_pitch: "First pitches", game: "Games",
+};
+const UNIT_ORDER = ["pa", "ab", "bip", "pitch", "swing", "taken", "in_zone", "out_zone", "first_pitch", "game"];
+const DEFAULTS = {
+  batter: { pa: ["k_pct", "bb_pct", "woba", "xwoba"], bip: ["launch_speed", "launch_angle", "babip", "hard_hit_pct"] },
+  pitcher: { pa: ["k_pct", "bb_pct", "woba", "xwoba"], pitch: ["release_speed", "release_spin_rate", "csw_pct", "zone_pct"], bip: ["launch_angle", "launch_speed"] },
+};
+const MAX_SERIES = 7;
+const METHOD_LABEL = { alpha: "Cronbach's alpha", split_half: "Split-half reliability" };
+const state = { entity: "batter", unit: "pa", method: "alpha", xmax: null, picked: [], showAll: false, showAllPred: false, target: "same", psort: { col: "same", dir: -1 }, sort: { col: "p5", dir: 1 } };
+
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const fmtN = (v) => (v == null ? "never" : Math.round(v).toLocaleString("en-US"));
+const fmtR = (v) => (v == null ? "–" : v.toFixed(2));
+const label = (stat) => (DATA.stats[stat] ? DATA.stats[stat].label : stat);
+const el = (tag, props = {}, text) => { const node = Object.assign(document.createElement(tag), props); if (text != null) node.textContent = text; return node; };
+
+function unitsFor(entity) {
+  const present = new Set(Object.keys(DATA.curves[entity]).map((s) => DATA.stats[s].unit));
+  return UNIT_ORDER.filter((u) => present.has(u));
+}
+function statsFor(entity, unit) {
+  return Object.keys(DATA.curves[entity]).filter((s) => DATA.stats[s].unit === unit);
+}
+function series(stat) {
+  const curve = DATA.curves[state.entity][stat];
+  const points = [];
+  curve.n.forEach((n, i) => { const y = curve[state.method][i]; if (y != null) points.push({ x: n, y }); });
+  return points;
+}
+function crossing(stat, level) { return DATA.points[state.entity][stat][`${state.method}_${level}`]; }
+function interpolate(points, x) {
+  if (!points.length || x < points[0].x || x > points[points.length - 1].x) return null;
+  for (let i = 1; i < points.length; i++) {
+    if (x <= points[i].x) { const a = points[i - 1], b = points[i]; return a.y + ((x - a.x) / (b.x - a.x || 1)) * (b.y - a.y); }
+  }
+  return points[points.length - 1].y;
+}
+function pick(stat) {
+  if (state.picked.some((p) => p.stat === stat)) { state.picked = state.picked.filter((p) => p.stat !== stat); return; }
+  if (state.picked.length >= MAX_SERIES) return;
+  const used = new Set(state.picked.map((p) => p.slot));
+  let slot = 1; while (used.has(slot)) slot++;
+  state.picked.push({ stat, slot });  // a stat keeps its colour while it stays on the chart
+}
+function resetPicks() {
+  state.picked = [];
+  const available = statsFor(state.entity, state.unit);
+  const wanted = ((DEFAULTS[state.entity] || {})[state.unit] || []).filter((s) => available.includes(s));
+  (wanted.length ? wanted : available.slice(0, 4)).forEach(pick);
+  state.xmax = null;
+}
+
+/* ---------- shared chart pieces ---------- */
+const charts = {};
+function baseOptions(xTitle, yTitle) {
+  const tick = { color: css("--muted"), font: { family: "IBM Plex Mono", size: 11 } };
+  const title = (text) => ({ display: true, text, color: css("--ink-2"), font: { family: "IBM Plex Sans", size: 12 } });
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
+    plugins: { legend: { display: false }, tooltip: { enabled: false } },
+    scales: {
+      x: { type: "linear", grid: { display: false }, border: { color: css("--rule") }, ticks: tick, title: title(xTitle) },
+      y: { grid: { color: css("--grid") }, border: { display: false }, ticks: tick, title: title(yTitle) },
+    },
+  };
+}
+// vertical hairline + one tooltip listing every series at that x
+function crosshair(tipId, rowsAt, header) {
+  return {
+    id: "crosshair",
+    afterEvent(chart, args) {
+      const e = args.event, area = chart.chartArea, tip = document.getElementById(tipId);
+      const inside = e.type !== "mouseout" && e.x >= area.left && e.x <= area.right && e.y >= area.top && e.y <= area.bottom;
+      chart.$x = inside ? e.x : null;
+      if (!inside) { tip.hidden = true; args.changed = true; return; }
+      const xValue = chart.scales.x.getValueForPixel(e.x);
+      const rows = rowsAt(xValue);
+      tip.replaceChildren(el("div", { className: "th" }, header(xValue)));
+      rows.forEach((r) => {
+        const row = el("div", { className: "tr" });
+        const name = el("span", { className: "nm" });
+        const key = el("span", { className: "key" }); key.style.background = r.color;
+        name.append(key, document.createTextNode(r.name));
+        row.append(name, el("b", {}, r.value));
+        tip.append(row);
+      });
+      tip.hidden = false;
+      const box = chart.canvas.parentElement.getBoundingClientRect();
+      const left = e.x + 14 + tip.offsetWidth > box.width ? e.x - tip.offsetWidth - 14 : e.x + 14;
+      tip.style.left = `${Math.max(0, left)}px`; tip.style.top = `${Math.max(0, Math.min(e.y - 10, box.height - tip.offsetHeight))}px`;
+      args.changed = true;
+    },
+    afterDatasetsDraw(chart) {
+      if (chart.$x == null) return;
+      const { ctx, chartArea: a } = chart;
+      ctx.save(); ctx.strokeStyle = css("--muted"); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(chart.$x, a.top); ctx.lineTo(chart.$x, a.bottom); ctx.stroke(); ctx.restore();
+    },
+  };
+}
+function mount(id, config) { if (charts[id]) charts[id].destroy(); charts[id] = new Chart(document.getElementById(id), config); }
+function legendRow(color, name, detail, definition) {
+  const row = el("div", { className: "li" });
+  if (definition) row.dataset.defn = definition;
+  const key = el("span", { className: "key" }); key.style.background = color;
+  row.append(key, el("span", { className: "nm" }, name));
+  if (detail) row.append(el("span", { className: "pts" }, detail));
+  return row;
+}
+
+/* ---------- reliability ---------- */
+const refLines = {
+  id: "refLines",
+  beforeDatasetsDraw(chart) {
+    const { ctx, chartArea: a, scales } = chart;
+    ctx.save(); ctx.strokeStyle = css("--ref"); ctx.fillStyle = css("--ref"); ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+    ctx.font = "11px 'IBM Plex Mono', monospace"; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
+    [0.5, 0.7].forEach((level) => {
+      const y = scales.y.getPixelForValue(level);
+      if (y < a.top || y > a.bottom) return;
+      ctx.beginPath(); ctx.moveTo(a.left, y); ctx.lineTo(a.right, y); ctx.stroke();
+      ctx.fillText(level.toFixed(1), a.right - 2, y - 2);
+    });
+    ctx.restore();
+  },
+};
+const crossingDots = {
+  id: "crossingDots",
+  afterDatasetsDraw(chart) {
+    const { ctx, chartArea: a, scales } = chart;
+    ctx.save();
+    state.picked.forEach((p) => [0.5, 0.7].forEach((level) => {
+      const n = crossing(p.stat, level);
+      if (n == null || n > scales.x.max) return;
+      const y = interpolate(series(p.stat), n);
+      if (y == null) return;
+      const px = scales.x.getPixelForValue(n), py = scales.y.getPixelForValue(y);
+      if (px < a.left || px > a.right) return;
+      ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fillStyle = css(`--s${p.slot}`); ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = css("--surface"); ctx.stroke();
+    }));
+    ctx.restore();
+  },
+};
+function renderReliability() {
+  const all = state.picked.map((p) => ({ ...p, points: series(p.stat) }));
+  const fullMax = Math.max(1, ...statsFor(state.entity, state.unit).map((s) => Math.max(...DATA.curves[state.entity][s].n)));
+  const range = document.getElementById("rng-x");
+  range.max = fullMax; range.min = Math.min(fullMax, Math.max(5, Math.round(fullMax / 40))); range.step = Math.max(1, Math.round(fullMax / 200));
+  if (state.xmax == null || state.xmax > fullMax) state.xmax = fullMax;
+  range.value = state.xmax;
+  document.getElementById("rng-x-val").textContent = `${Math.round(state.xmax).toLocaleString("en-US")} ${UNIT[state.unit].toLowerCase()}`;
+  const lowest = Math.min(0, ...all.flatMap((s) => s.points.filter((pt) => pt.x <= state.xmax).map((pt) => pt.y)));
+  const options = baseOptions(UNIT[state.unit], METHOD_LABEL[state.method]);
+  options.scales.x.min = 0; options.scales.x.max = state.xmax;
+  options.scales.y.min = Math.floor(lowest * 10) / 10; options.scales.y.max = 1;
+  mount("c-rel", {
+    type: "line",
+    data: { datasets: all.map((s) => ({ data: s.points, borderColor: css(`--s${s.slot}`), borderWidth: 2, pointRadius: 0, tension: 0 })) },
+    options,
+    plugins: [refLines, crossingDots, crosshair("tip-rel",
+      (x) => all.map((s) => ({ name: label(s.stat), color: css(`--s${s.slot}`), v: interpolate(s.points, x) }))
+        .filter((r) => r.v != null).sort((p, q) => q.v - p.v).map((r) => ({ ...r, value: r.v.toFixed(3) })),
+      (x) => `${Math.round(x).toLocaleString("en-US")} ${UNIT[state.unit].toLowerCase()}`)],
+  });
+  const legend = document.getElementById("legend"); legend.replaceChildren();
+  all.forEach((s) => legend.append(legendRow(css(`--s${s.slot}`), label(s.stat), `0.5 at ${fmtN(crossing(s.stat, 0.5))} · 0.7 at ${fmtN(crossing(s.stat, 0.7))}`, DATA.stats[s.stat].definition)));
+  if (!all.length) legend.append(el("span", { className: "hint" }, "Pick a stat above to draw its curve."));
+}
+function renderChips() {
+  const full = state.picked.length >= MAX_SERIES;
+  [["chips", "chips-hint"], ["chips-2", "chips-hint-2"]].forEach(([boxId, hintId]) => {
+    const box = document.getElementById(boxId); box.replaceChildren();
+    statsFor(state.entity, state.unit).forEach((stat) => {
+      const chosen = state.picked.find((p) => p.stat === stat);
+      const chip = el("button", { type: "button", className: "chip" });
+      chip.dataset.defn = DATA.stats[stat].definition;
+      chip.setAttribute("aria-pressed", chosen ? "true" : "false");
+      const key = el("i"); if (chosen) key.style.background = css(`--s${chosen.slot}`);
+      chip.append(key, document.createTextNode(label(stat)));
+      chip.disabled = !chosen && full;
+      chip.addEventListener("click", () => { pick(stat); renderAll(); });
+      box.append(chip);
+    });
+    document.getElementById(hintId).textContent = (full ? "Seven is the most the chart can tell apart. Remove one to add another." : `${state.picked.length} of up to ${MAX_SERIES} charted.`) + " Hover a stat for its definition.";
+  });
+}
+function renderTable() {
+  const table = document.getElementById("tbl");
+  const stats = Object.keys(DATA.curves[state.entity]).filter((s) => state.showAll || DATA.stats[s].unit === state.unit);
+  const rows = stats.map((stat) => {
+    const curve = DATA.curves[state.entity][stat];
+    let last = -1; curve[state.method].forEach((v, i) => { if (v != null) last = i; });
+    return { stat, name: label(stat), unit: UNIT[DATA.stats[stat].unit], p5: crossing(stat, 0.5), p7: crossing(stat, 0.7),
+      maxn: last >= 0 ? curve.n[last] : null, atmax: last >= 0 ? curve[state.method][last] : null, players: last >= 0 ? curve.players[last] : null };
+  });
+  const { col, dir } = state.sort;
+  rows.sort((a, b) => {
+    const x = a[col], y = b[col];
+    if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;  // "never" always last
+    return (typeof x === "string" ? x.localeCompare(y) : x - y) * dir;
+  });
+  const columns = [["name", "Stat", ""], ["unit", "Counted in", ""], ["p5", "Reaches 0.5 at", "num"], ["p7", "Reaches 0.7 at", "num"],
+    ["maxn", "Largest sample", "num"], ["atmax", "Reliability there", "num"], ["players", "Player-seasons there", "num"]];
+  const head = el("tr");
+  columns.forEach(([key, text, cls]) => {
+    const th = el("th", { className: cls }); const button = el("button", { type: "button" }, text + (col === key ? (dir > 0 ? " ▲" : " ▼") : ""));
+    if (col === key) button.setAttribute("aria-sort", dir > 0 ? "ascending" : "descending");
+    button.addEventListener("click", () => { state.sort = { col: key, dir: col === key ? -dir : 1 }; renderTable(); });
+    th.append(button); head.append(th);
+  });
+  head.append(el("th"));
+  table.tHead.replaceChildren(head);
+  const body = table.tBodies[0]; body.replaceChildren();
+  rows.forEach((r) => {
+    const chosen = state.picked.some((p) => p.stat === r.stat);
+    const tr = el("tr", { className: chosen ? "on" : "" });
+    const name = el("td", { className: "stat" }, r.name);
+    name.dataset.defn = DATA.stats[r.stat].definition;
+    tr.append(name, el("td", {}, r.unit));
+    [r.p5, r.p7].forEach((v) => tr.append(el("td", { className: "num" + (v == null ? " never" : "") }, fmtN(v))));
+    tr.append(el("td", { className: "num" }, r.maxn == null ? "–" : r.maxn.toLocaleString("en-US")), el("td", { className: "num" }, fmtR(r.atmax)),
+      el("td", { className: "num" }, r.players == null ? "–" : r.players.toLocaleString("en-US")));
+    const cell = el("td"); const sameUnit = DATA.stats[r.stat].unit === state.unit;
+    const button = el("button", { type: "button", className: "plotbtn" }, chosen ? "Remove" : "Chart");
+    button.disabled = !sameUnit || (!chosen && state.picked.length >= MAX_SERIES);
+    button.title = sameUnit ? "" : "Counted in a different unit than the chart";
+    button.addEventListener("click", () => { pick(r.stat); renderAll(); });
+    cell.append(button); tr.append(cell); body.append(tr);
+  });
+  document.getElementById("tbl-title").textContent = `Stabilization points, ${state.entity === "batter" ? "batters" : "pitchers"} (${METHOD_LABEL[state.method].toLowerCase()})`;
+}
+function renderControls() {
+  document.querySelectorAll("#seg-entity button, #seg-entity-2 button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === state.entity));
+  document.querySelectorAll("#seg-method button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === state.method));
+  ["sel-unit", "sel-unit-2"].forEach((id) => {
+    const select = document.getElementById(id); select.replaceChildren();
+    unitsFor(state.entity).forEach((u) => select.append(el("option", { value: u, selected: u === state.unit }, `${UNIT[u]} (${statsFor(state.entity, u).length} stats)`)));
+  });
+}
+
+/* ---------- prediction ---------- */
+function seasonPair(stat, target) {
+  const pairs = DATA.season_pairs[state.entity], i = pairs.stats.indexOf(stat), j = pairs.stats.indexOf(target === "same" ? stat : target);
+  if (i < 0 || j < 0 || pairs.r[i][j] == null) return null;
+  return { r: pairs.r[i][j], ci_low: pairs.ci_low[i][j], ci_high: pairs.ci_high[i][j], players: pairs.players[i][j] };
+}
+const ALLOWED = new Set(["woba", "xwoba", "wobacon", "xwobacon", "obp", "avg", "slg", "iso", "babip"]);
+function targetLabel(target) { return target === "same" ? "same stat" : label(target) + (state.entity === "pitcher" && ALLOWED.has(target) ? " allowed" : ""); }
+function renderTargetSelect() {
+  const select = document.getElementById("sel-target");
+  if (state.target !== "same" && !(state.target in DATA.curves[state.entity])) state.target = "same";
+  select.replaceChildren(el("option", { value: "same", selected: state.target === "same" }, "Same stat"));
+  unitsFor(state.entity).forEach((u) => {
+    const group = el("optgroup", { label: UNIT[u] });
+    statsFor(state.entity, u).forEach((stat) => group.append(el("option", { value: stat, selected: stat === state.target }, label(stat))));
+    select.append(group);
+  });
+}
+function bandChart(id, tipId, legendId, groups, xTitle, xOf, headerOf) {
+  const datasets = [];
+  groups.forEach((g, i) => {
+    g.color = css(`--s${g.slot || i + 1}`);
+    const color = g.color;
+    datasets.push({ data: g.rows.map((r) => ({ x: xOf(r), y: r.ci_high })), borderWidth: 0, pointRadius: 0, fill: "+1", backgroundColor: color + "26" });
+    datasets.push({ data: g.rows.map((r) => ({ x: xOf(r), y: r.ci_low })), borderWidth: 0, pointRadius: 0, fill: false });
+    datasets.push({ data: g.rows.map((r) => ({ x: xOf(r), y: r.r })), borderColor: color, borderWidth: 2, pointRadius: g.rows.length <= 12 ? 4 : 0, pointBackgroundColor: color, pointBorderColor: css("--surface"), pointBorderWidth: 2 });
+  });
+  const options = baseOptions(xTitle, "Correlation (r)");
+  mount(id, { type: "line", data: { datasets }, options, plugins: [crosshair(tipId, (x) => groups.map((g, i) => {
+    const nearest = g.rows.reduce((best, r) => (Math.abs(xOf(r) - x) < Math.abs(xOf(best) - x) ? r : best), g.rows[0]);
+    return { name: g.name, color: g.color, value: `${nearest.r.toFixed(3)}  (${nearest.ci_low.toFixed(2)} to ${nearest.ci_high.toFixed(2)})`, at: xOf(nearest) };
+  }), (x) => headerOf(groups[0].rows.reduce((best, r) => (Math.abs(xOf(r) - x) < Math.abs(xOf(best) - x) ? r : best), groups[0].rows[0])))] });
+  const legend = document.getElementById(legendId); legend.replaceChildren();
+  groups.forEach((g) => legend.append(legendRow(g.color, g.name, g.detail)));
+}
+function groupBy(rows, key) { const map = new Map(); rows.forEach((r) => { if (!map.has(r[key])) map.set(r[key], []); map.get(r[key]).push(r); }); return map; }
+function emptyChart(id, legendId) {
+  if (charts[id]) { charts[id].destroy(); delete charts[id]; }
+  const canvas = document.getElementById(id); canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+  if (legendId) document.getElementById(legendId).replaceChildren();
+}
+function listMissing(id, stats, reason) {
+  document.getElementById(id).textContent = stats.length ? `Not shown (${reason}): ${stats.map(label).join(", ")}.` : "";
+}
+function renderNextGames() {
+  const settings = DATA.next_games_settings[state.entity], who = state.entity === "batter" ? "Batters" : "Pitchers";
+  document.getElementById("ng-title").textContent = "First K games predicting the next X games";
+  document.getElementById("ng-cap").textContent = `${who}. Each charted stat over a player's first K ${state.entity === "pitcher" ? "appearances" : "games"} of a season against the same stat over his next ${settings.horizon}. Only player-seasons with at least K + ${settings.horizon} games count.`;
+  const groups = [], missing = [];
+  state.picked.forEach((p) => {
+    const rows = (DATA.next_games[state.entity][p.stat] || []).slice().sort((a, b) => a.window - b.window);
+    if (!rows.length) { missing.push(p.stat); return; }
+    const last = rows[rows.length - 1];
+    groups.push({ name: label(p.stat), slot: p.slot, rows, detail: `r ${last.r.toFixed(2)} after ${last.window} games` });
+  });
+  listMissing("ng-missing", missing, "too few player-seasons");
+  if (!groups.length) { emptyChart("c-ng", "legend-ng"); return; }
+  bandChart("c-ng", "tip-ng", "legend-ng", groups, `First K ${state.entity === "pitcher" ? "appearances" : "games"} of the season`, (r) => r.window,
+    (r) => `first ${r.window} games (${r.players.toLocaleString("en-US")} player-seasons)`);
+}
+function renderNextSeason() {
+  const pitcher = state.entity === "pitcher";
+  renderTargetSelect();
+  const targetName = targetLabel(state.target);
+  document.getElementById("ns-cap").textContent = (state.target === "same"
+    ? "Each charted stat over a full season against the same stat the following season: how much of it carries over."
+    : `Each charted stat over a full season against the player's ${targetName} the following season. ${pitcher ? "For results allowed, lower is better, so a stronger negative value can mean a better predictor." : ""}`)
+    + " A full season is counted in each stat's own unit (300 PA, 1,500 pitches, 200 batted balls, 20 starts and so on), for the predictor and for the stat being predicted.";
+  const rows = [], missing = [];
+  state.picked.forEach((p) => {
+    const result = seasonPair(p.stat, state.target);
+    if (!result) { missing.push(p.stat); return; }
+    rows.push({ ...result, stat: p.stat, slot: p.slot });
+  });
+  listMissing("ns-missing", missing, "too few player-seasons");
+  if (!rows.length) { emptyChart("c-ns"); return; }
+  rows.sort((a, b) => b.r - a.r);
+  const options = baseOptions(`Correlation with next season's ${targetName} (r)`, "");
+  options.indexAxis = "y"; options.parsing = true;
+  const low = Math.min(0, ...rows.map((r) => r.ci_low)), high = Math.max(0, ...rows.map((r) => r.ci_high));
+  options.scales = { x: { ...options.scales.x, grid: { color: css("--grid") }, min: low < 0 ? Math.floor((low - 0.25) * 10) / 10 : 0, max: Math.min(1.25, Math.ceil((high + 0.2) * 10) / 10) },
+    y: { type: "category", grid: { display: false }, border: { display: false }, ticks: { color: css("--ink"), font: { family: "IBM Plex Sans", size: 12 } } } };
+  const whiskers = { id: "whiskers", afterDatasetsDraw(chart) {
+    const { ctx, scales } = chart; ctx.save(); ctx.strokeStyle = css("--ink"); ctx.fillStyle = css("--ink-2"); ctx.lineWidth = 1.5; ctx.font = "11px 'IBM Plex Mono', monospace"; ctx.textBaseline = "middle";
+    rows.forEach((r, i) => { const y = chart.getDatasetMeta(0).data[i].y, lo = scales.x.getPixelForValue(r.ci_low), hi = scales.x.getPixelForValue(r.ci_high);
+      ctx.beginPath(); ctx.moveTo(lo, y); ctx.lineTo(hi, y); ctx.moveTo(lo, y - 4); ctx.lineTo(lo, y + 4); ctx.moveTo(hi, y - 4); ctx.lineTo(hi, y + 4); ctx.stroke();
+      ctx.textAlign = r.r < 0 ? "right" : "left"; ctx.fillText(r.r.toFixed(2), r.r < 0 ? lo - 6 : hi + 6, y); });
+    ctx.restore(); } };
+  const barTip = { id: "barTip", afterEvent(chart, args) {
+    const tip = document.getElementById("tip-ns"), hit = chart.getElementsAtEventForMode(args.event.native || args.event, "y", { intersect: false }, false);
+    if (args.event.type === "mouseout" || !hit.length) { tip.hidden = true; return; }
+    const r = rows[hit[0].index];
+    tip.replaceChildren(el("div", { className: "th" }, label(r.stat)));
+    [["r", r.r.toFixed(3)], ["95% interval", `${r.ci_low.toFixed(2)} to ${r.ci_high.toFixed(2)}`], ["player-seasons", r.players.toLocaleString("en-US")]].forEach(([k, v]) => {
+      const row = el("div", { className: "tr" }); row.append(el("span", { className: "nm" }, k), el("b", {}, v)); tip.append(row); });
+    tip.hidden = false; const box = chart.canvas.parentElement.getBoundingClientRect();
+    tip.style.left = `${Math.max(0, Math.min(args.event.x + 14, box.width - tip.offsetWidth))}px`; tip.style.top = `${Math.max(0, Math.min(args.event.y - 10, box.height - tip.offsetHeight))}px`;
+  } };
+  mount("c-ns", { type: "bar", data: { labels: rows.map((r) => label(r.stat)), datasets: [{ data: rows.map((r) => r.r), backgroundColor: rows.map((r) => css(`--s${r.slot}`)), borderRadius: 4, barThickness: 16 }] }, options, plugins: [whiskers, barTip] });
+}
+function renderPredTable() {
+  const settings = DATA.next_games_settings[state.entity], pitcher = state.entity === "pitcher";
+  const tableTarget = state.target === "same" ? DATA.season_target.stat : state.target, targetName = targetLabel(tableTarget);
+  const table = document.getElementById("ptbl");
+  const stats = Object.keys(DATA.curves[state.entity]).filter((s) => state.showAllPred || DATA.stats[s].unit === state.unit);
+  const rows = stats.map((stat) => {
+    const row = { stat, name: label(stat), unit: UNIT[DATA.stats[stat].unit] };
+    (DATA.next_games[state.entity][stat] || []).forEach((r) => { row[`w${r.window}`] = r.r; });
+    const same = seasonPair(stat, "same"), other = seasonPair(stat, tableTarget);
+    row.same = same ? same.r : null; row.xwoba = other ? other.r : null;
+    row.players = same ? same.players : null;
+    return row;
+  });
+  const { col, dir } = state.psort;
+  rows.sort((a, b) => {
+    const x = a[col], y = b[col];
+    if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;  // no result always last
+    return (typeof x === "string" ? x.localeCompare(y) : x - y) * dir;
+  });
+  const columns = [["name", "Stat", ""], ["unit", "Counted in", ""],
+    ["same", "Next season: same stat", "num"], ["xwoba", `Next season: ${targetName}`, "num"],
+    ...settings.windows.map((w) => [`w${w}`, `First ${w}`, "num"]), ["players", "Player-seasons", "num"]];
+  const head = el("tr");
+  columns.forEach(([key, text, cls]) => {
+    const th = el("th", { className: cls }); const button = el("button", { type: "button" }, text + (col === key ? (dir > 0 ? " ▲" : " ▼") : ""));
+    if (col === key) button.setAttribute("aria-sort", dir > 0 ? "ascending" : "descending");
+    button.addEventListener("click", () => { state.psort = { col: key, dir: col === key ? -dir : (cls === "num" ? -1 : 1) }; renderPredTable(); });
+    th.append(button); head.append(th);
+  });
+  head.append(el("th"));
+  table.tHead.replaceChildren(head);
+  const body = table.tBodies[0]; body.replaceChildren();
+  const cell = (v) => el("td", { className: "num" + (v == null ? " never" : "") }, v == null ? "–" : v.toFixed(2));
+  rows.forEach((r) => {
+    const chosen = state.picked.some((p) => p.stat === r.stat);
+    const tr = el("tr", { className: chosen ? "on" : "" });
+    const name = el("td", { className: "stat" }, r.name);
+    name.dataset.defn = DATA.stats[r.stat].definition;
+    tr.append(name, el("td", {}, r.unit));
+    tr.append(cell(r.same), cell(r.xwoba));
+    settings.windows.forEach((w) => tr.append(cell(r[`w${w}`])));
+    tr.append(el("td", { className: "num" + (r.players == null ? " never" : "") }, r.players == null ? "–" : r.players.toLocaleString("en-US")));
+    const last = el("td"); const sameUnit = DATA.stats[r.stat].unit === state.unit;
+    const button = el("button", { type: "button", className: "plotbtn" }, chosen ? "Remove" : "Chart");
+    button.disabled = !sameUnit || (!chosen && state.picked.length >= MAX_SERIES);
+    button.title = sameUnit ? "" : "Counted in a different unit than the charts";
+    button.addEventListener("click", () => { pick(r.stat); renderAll(); });
+    last.append(button); tr.append(last); body.append(tr);
+  });
+  document.getElementById("ptbl-title").textContent = `Predictive power, ${pitcher ? "pitchers" : "batters"}`;
+  document.getElementById("ptbl-cap").textContent = `Correlations (r). "First K": the stat over a player's first K ${pitcher ? "appearances" : "games"} against the same stat over his next ${settings.horizon}. "Next season" compares a full season with the following one: the same stat, and the player's ${targetName} (the stat chosen in the "Next season's" dropdown above; xwOBA while that says "Same stat"); player-seasons counts the same-stat pairs. A dash means too few player-seasons.`;
+}
+function renderPrediction() { renderNextGames(); renderNextSeason(); renderPredTable(); }
+
+// one shared bubble for every stat name: it shows on hover and on keyboard focus
+const defnTip = el("div", { id: "defn", role: "tooltip" });
+document.body.append(defnTip);
+function showDefn(target) {
+  const text = target.closest("[data-defn]") ? target.closest("[data-defn]").dataset.defn : null;
+  if (!text) return;
+  defnTip.textContent = text;
+  defnTip.classList.add("on");
+  const box = target.closest("[data-defn]").getBoundingClientRect();
+  const width = defnTip.offsetWidth, height = defnTip.offsetHeight;
+  const left = Math.min(Math.max(8, box.left), window.innerWidth - width - 8);
+  let top = box.bottom + 8;
+  if (top + height > window.innerHeight - 8) top = Math.max(8, box.top - height - 8);
+  defnTip.style.left = `${left}px`;
+  defnTip.style.top = `${top}px`;
+}
+function hideDefn() { defnTip.classList.remove("on"); }
+document.addEventListener("pointerover", (e) => { if (e.target.closest && e.target.closest("[data-defn]")) showDefn(e.target); });
+document.addEventListener("pointerout", (e) => { if (e.target.closest && e.target.closest("[data-defn]")) hideDefn(); });
+document.addEventListener("focusin", (e) => { if (e.target.closest && e.target.closest("[data-defn]")) showDefn(e.target); });
+document.addEventListener("focusout", hideDefn);
+window.addEventListener("scroll", hideDefn, { passive: true });
+
+function renderAll() { renderControls(); renderChips(); renderReliability(); renderTable(); renderPrediction(); }
+function boot() {
+  const seasons = DATA.seasons;
+  document.getElementById("eyebrow").textContent = `MLB ${seasons[0]}–${seasons[seasons.length - 1]} · player-seasons`;
+  const missing = []; for (let y = seasons[0]; y <= seasons[seasons.length - 1]; y++) if (!seasons.includes(y)) missing.push(y);
+  document.getElementById("foot-data").textContent = `Data: the project warehouse, regular seasons ${seasons[0]}–${seasons[seasons.length - 1]}` + (missing.length ? ` (no ${missing.join(", ")})` : "") + `, computed ${DATA.built}. A snapshot: rebuild the page to refresh it.`;
+  document.querySelectorAll("#seg-entity button, #seg-entity-2 button").forEach((b) => b.addEventListener("click", () => {
+    state.entity = b.dataset.v; if (!unitsFor(state.entity).includes(state.unit)) state.unit = unitsFor(state.entity)[0]; resetPicks(); renderAll(); }));
+  document.querySelectorAll("#seg-method button").forEach((b) => b.addEventListener("click", () => { state.method = b.dataset.v; renderAll(); }));
+  ["sel-unit", "sel-unit-2"].forEach((id) => document.getElementById(id).addEventListener("change", (e) => { state.unit = e.target.value; resetPicks(); renderAll(); }));
+  document.getElementById("chk-all-2").addEventListener("change", (e) => { state.showAllPred = e.target.checked; renderPredTable(); });
+  document.getElementById("rng-x").addEventListener("input", (e) => { state.xmax = Number(e.target.value); renderReliability(); });
+  document.getElementById("chk-all").addEventListener("change", (e) => { state.showAll = e.target.checked; renderTable(); });
+  document.getElementById("sel-target").addEventListener("change", (e) => { state.target = e.target.value; renderNextSeason(); renderPredTable(); });
+  resetPicks(); renderAll();
+  const repaint = () => { renderAll(); };
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", repaint);
+  new MutationObserver(repaint).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(repaint);
+}
+boot();
+</script>
