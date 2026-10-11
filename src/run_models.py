@@ -1044,6 +1044,20 @@ def walk_forward_validation(
     games = walk_forward_predictions(
         features, labels, seasons, estimator_builder, min_train_seasons, calibration_fraction
     )
+    return season_table(games, seasons)
+
+
+def season_table(games: pd.DataFrame, seasons: pd.Series[int]) -> pd.DataFrame:
+    """Season-by-season metrics of :func:`walk_forward_predictions` output.
+
+    Args:
+        games: That function's output: ``season``, ``label`` and ``probability`` per game.
+        seasons: Each row's season of the full feature frame, aligned by position; the
+            training rows of a test season are those with an earlier season.
+
+    Returns:
+        One row per test season (indexed by season), as :func:`walk_forward_validation`.
+    """
     season_values = np.asarray(seasons)
     folds = []
     for test_season in sorted(games["season"].unique()):

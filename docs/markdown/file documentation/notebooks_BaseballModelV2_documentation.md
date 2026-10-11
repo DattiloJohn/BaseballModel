@@ -61,7 +61,14 @@ from sklearn.model_selection import train_test_split
 from src import backtest, feature_sets, reporting
 from src.calibration_metrics import calibration_summary, calibration_table
 from src.data_pipeline import get_feature_artifacts
-from src.run_models import SEED, run_all_models, walk_forward_validation
+from src.model_runs import record_run
+from src.run_models import (
+    SEED,
+    default_ensemble_estimators,
+    run_all_models,
+    season_table,
+    walk_forward_predictions,
+)
 from src.warehouse import connect
 
 warnings.filterwarnings("ignore")
@@ -176,10 +183,36 @@ year or one lucky split.
 ### Cell 11 (code)
 
 ```python
-walk_forward = walk_forward_validation(
+games = walk_forward_predictions(
     model_frame[columns], labels, model_frame[feature_sets.SEASON_COLUMN], min_train_seasons=1
 )
+walk_forward = season_table(games, model_frame[feature_sets.SEASON_COLUMN])
 reporting.print_walk_forward(walk_forward, labels)
+
+# Set RECORD_RUN = True to save this run to meta.model_runs: the per-season metrics, every
+# out-of-sample probability, and the code, data and configuration it came from.
+RECORD_RUN = False
+if RECORD_RUN:
+    with connect() as connection:
+        saved = record_run(
+            connection,
+            name="v2 walk-forward",
+            features=model_frame[columns],
+            labels=labels,
+            seasons=model_frame[feature_sets.SEASON_COLUMN],
+            game_pks=model_frame["gamePk"],
+            games=games,
+            config={
+                "feature_set": FEATURE_SET_VERSION,
+                "feature_columns": columns,
+                "min_train_seasons": 1,
+                "boosters": {
+                    name: model.get_params()
+                    for name, model in default_ensemble_estimators().items()
+                },
+            },
+        )
+    print(f"recorded run {saved.run_id} ({saved.code_version}) in meta.model_runs")
 ```
 
 ### Cell 12 (markdown)

@@ -18,6 +18,7 @@ mypy_path = "."
 # Third-party libraries that ship no type information.
 module = [
     "catboost.*",
+    "joblib.*",
     "lightgbm.*",
     "pybaseball.*",
     "scipy.*",

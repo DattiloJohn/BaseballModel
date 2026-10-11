@@ -223,6 +223,8 @@ __marimo__/
 
 # Raw Statcast CSVs (~2GB, regenerable via the Statcast download pipeline)
 data/raw/
+# Saved fitted models (joblib); each is indexed in meta.model_artifacts with its checksum
+data/models/
 
 # Vendored odds scraper — separate git repo with a 21MB raw my_data.json.
 # The reproducible odds pipeline lives in src/odds_join.py instead.
