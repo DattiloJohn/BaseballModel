@@ -75,7 +75,10 @@ GAME_FEATURE_INPUTS: Final[tuple[str, ...]] = (
 """Inputs read from ``platinum.game_features``; checked against its pre-game allowlist."""
 
 OPEN_LOGIT: Final[str] = "open_logit"
-"""Log-odds of the consensus no-vig opening line (``platinum.game_odds``, 2021 on)."""
+"""Log-odds of the consensus no-vig opening line (``platinum.game_odds``).
+
+Null for every game since 2026-10-12: that table now holds the Odds API closing lines, which
+have no opening line. The SBR opening lines (2021 on) are in ``archive.platinum_game_odds``."""
 HAS_OPEN: Final[str] = "has_open"
 """1 when the game has an opening line. Kept separately because walk-forward fills a missing
 ``open_logit`` with the training median, which would pass for a real line."""

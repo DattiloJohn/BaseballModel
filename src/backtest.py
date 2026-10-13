@@ -3,9 +3,13 @@
 The protocol matches the matching fold of :func:`src.run_models.walk_forward_validation`:
 train on every earlier season, calibrate on the tail of that data, predict every game of
 the test season. Bets are then placed against the multi-book consensus closing line
-(``platinum.game_odds``, written by ``src.odds_join``): for each game, the side whose
+(``platinum.game_odds``, written by ``src.odds_api_close``): for each game, the side whose
 model probability beats the book's vig-included implied probability by more than
 ``min_edge``, a flat stake, settled at the consensus decimal odds.
+
+``platinum.game_odds`` holds the Odds API closing lines, which start in 2024. A season before
+that has no closing line there; the SBR closes for 2021-2023 are in
+``archive.platinum_game_odds``.
 """
 
 from __future__ import annotations
@@ -88,16 +92,28 @@ def out_of_sample_predictions(
 
 
 def load_game_odds(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """``platinum.game_odds`` as written by ``src.odds_join``."""
+    """``platinum.game_odds`` as written by ``src.odds_api_close``."""
     return connection.execute("SELECT * FROM platinum.game_odds").df()
 
 
 def bettable_games(predictions: pd.DataFrame, game_odds: pd.DataFrame) -> pd.DataFrame:
-    """Predictions joined to matched closing odds, with the home-win outcome."""
+    """Predictions joined to matched closing odds, with the home-win outcome.
+
+    Raises:
+        ValueError: If there are predictions but none of their games has a closing line. A
+            backtest on no games would report NaN for every figure; the usual cause is a season
+            before 2024, which ``platinum.game_odds`` does not cover.
+    """
     games = predictions.merge(game_odds[ODDS_COLUMNS], on="gamePk", how="inner")
     games = games[
         (games["odds_match_conf"] != MATCH_UNMATCHED) & games["close_home_dec"].notna()
     ].copy()
+    if games.empty and not predictions.empty:
+        raise ValueError(
+            f"none of the {len(predictions)} predicted games has a closing line in "
+            "platinum.game_odds, which holds the Odds API closes from 2024 on; "
+            "the SBR closes for 2021-2023 are in archive.platinum_game_odds"
+        )
     games["home_win"] = (games["home_score"] > games["away_score"]).astype(int)
     return games
 

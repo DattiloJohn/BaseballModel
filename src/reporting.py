@@ -221,7 +221,10 @@ def print_calibration_report(
 ) -> None:
     """Print the calibration summary (with the market reference) and the best model's curve."""
     print("===== CALIBRATION SUMMARY (Brier = reliability - resolution + uncertainty) =====")
-    print(f"market comparison uses {market_games} of {test_games} test games (odds start 2021)\n")
+    print(
+        f"market comparison uses {market_games} of {test_games} test games "
+        "(those with a closing line in platinum.game_odds)\n"
+    )
     print(summary.round(5).to_string(index=False))
     print("\n  reliability : distance from the diagonal — what calibration fixes (lower better)")
     print("  resolution  : how far bins move off the base rate — discrimination (higher better)")

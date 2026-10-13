@@ -58,7 +58,10 @@ Inputs read from ``platinum.game_features``; checked against its pre-game allowl
 OPEN_LOGIT: Final[str] = 'open_logit'
 ```
 
-Log-odds of the consensus no-vig opening line (``platinum.game_odds``, 2021 on).
+Log-odds of the consensus no-vig opening line (``platinum.game_odds``).
+
+Null for every game since 2026-10-12: that table now holds the Odds API closing lines, which
+have no opening line. The SBR opening lines (2021 on) are in ``archive.platinum_game_odds``.
 
 ### `HAS_OPEN`
 
