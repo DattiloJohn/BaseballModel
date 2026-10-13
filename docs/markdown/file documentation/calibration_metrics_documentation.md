@@ -95,7 +95,7 @@ Candidate-minus-baseline Brier on identical games (negative = candidate better).
 - `games: int`
 - `mean_difference: float`
 - `ci_low: float`
-- `ci_high: float` — Bootstrap interval of the mean difference, resampling whole game dates.
+- `ci_high: float` — Bootstrap interval of the mean difference, resampling whole calendar days (Eastern; a doubleheader is one day).
 - `season_differences: dict[int, float]`
 - `seasons_improved: int`
 
@@ -174,5 +174,7 @@ def paired_brier_difference(labels: ArrayLike, baseline: ArrayLike, candidate: A
 
 Compare two sets of probabilities on the same games.
 
-Games on one date share conditions (and doubleheaders share teams), so the bootstrap
-resamples dates, not games.
+Games on one calendar day share conditions (and doubleheaders share teams), so the bootstrap
+resamples calendar days, not games and not first-pitch times. Before 2026-10-11 the blocks were
+first-pitch times (`calendar_day_codes` now reduces them to Eastern dates). On the player_v2 comparisons the
+day blocks widen the selection interval slightly and change no flag.

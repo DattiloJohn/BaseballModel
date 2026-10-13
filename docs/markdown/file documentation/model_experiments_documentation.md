@@ -11,7 +11,7 @@ suite's baseline, so results are comparable and reproducible:
   each season is predicted by a model fitted on earlier seasons only.
 * **Scored** on June–September games (:data:`ValidationProtocol.scored_months`) that both
   the candidate and the baseline predict.
-* **Chosen on 2017-2021, confirmed on 2022-2025.** The adoption rule
+* **Chosen on 2017-2021, confirmed on 2022-2026.** The confirmation period ends at `CONFIRMATION_LAST_SEASON` (2026, fixed in the protocol; a later season is not scored until it is raised deliberately). Until 2026-10-11 the period had no end and grew with the warehouse: the suites recorded on 2026-09-27 and 2026-09-30 were confirmed on 2022-2025 (6,310 games), and those recorded since the 2026 season was ingested (2026-10-09) on 2022-2026 (7,861 games). Each row of `meta.model_experiments` stores its protocol and game count. The adoption rule
   (:meth:`src.calibration_metrics.PairedBrierComparison.meets_adoption_rule`) must hold
   in *both* periods; the confirmation period never informs a choice.
 * **Metrics:** Brier (primary), log loss, ROC AUC, accuracy at
@@ -105,7 +105,7 @@ PROTOCOL: Final[ValidationProtocol] = ValidationProtocol()
 ### `MARKET_PROTOCOL`
 
 ```python
-MARKET_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(selection_first_season=2022, selection_last_season=2023, confirmation_first_season=2024)
+MARKET_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(selection_first_season=2022, selection_last_season=2023, confirmation_first_season=2024, confirmation_last_season=2025)
 ```
 
 Opening lines start in 2021, so the first walk-forward season with a trained market model
@@ -186,6 +186,7 @@ How every experiment is scored.
 - `selection_first_season: int = 2017`
 - `selection_last_season: int = GRADER_LAST_TRAINING_SEASON`
 - `confirmation_first_season: int = GRADER_LAST_TRAINING_SEASON + 1`
+- `confirmation_last_season: int = CONFIRMATION_LAST_SEASON` (2026; the market protocol uses 2025)
 - `scored_months: tuple[int, ...] = elo_model.SCORED_MONTHS`
 
 #### `period_of`
@@ -458,6 +459,11 @@ The Elo-anchored model's frame with :data:`SEASON_HELPER` (and the opening line)
 ``extra_game_features`` appends those ``platinum.game_features`` columns (a feature
 family's columns).
 
+Raises:
+    ValueError: If ``include_market`` and no game has an opening line. ``platinum.game_odds``
+        holds the Odds API closing lines, which have no opening line; the SBR opening lines
+        are in ``archive.platinum_game_odds``.
+
 ### `v2_data`
 
 ```python
@@ -555,3 +561,17 @@ def main(argv: list[str] | None = None) -> int
 ```
 
 Command-line entry point.
+
+## Changes of 2026-10-11: the `player_v2` suite
+
+`player_v2` is a feature-family suite on the V2 booster ensemble (`stumps`, the default), with the
+same protocol as the other suites: choose on 2017–2021, confirm on the later seasons. Its baseline
+is the V2 set with the lineup block pinned (`feature_sets.LINEUP_BASE_COLUMNS`). `PLAYER_FAMILY`
+has ten pre-registered variants (the baseline, then batter expected, plate discipline, contact,
+decision, all batter groups, starter extension, batter and starter together, the platoon matchup,
+and everything). The family's columns come from `platinum.lineup_features` (through `v2_data`'s
+extra columns). Columns of `platinum.lineup_features` are exempt from the `meta.feature_columns` allowlist
+(`require_pre_game_features` permits them because that table is lag-1 by construction), so the player family's
+columns are not checked against it. An extra column that is not in the lineup table (the weather and umpire
+families' `game_features` columns) is checked against the allowlist. Until 2026-10-11 `v2_data` exempted every
+extra column, which left those families' columns unchecked; all of them are in the allowlist.

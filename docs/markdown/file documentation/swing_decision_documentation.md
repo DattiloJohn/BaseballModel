@@ -412,3 +412,11 @@ def main(argv: list[str] | None = None) -> int
 ```
 
 Command-line entry point.
+
+## Change of 2026-10-11: start-time ordering
+
+The rolling table (`gold.swing_decision_rolling`) is built by `rolling_table_sql`, which now orders
+each batter's games by start time (see `sql_helpers_documentation.md`). The table's quality checks
+use the same order. About 2,736 game rows were rolled in the wrong order before; on the working copy
+the season-reset check fell from 7 violations to 0. `gold.swing_decision_lineup` and the lineup
+Swing Decision+ columns in the V2 baseline depend on this table, so they changed too.

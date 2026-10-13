@@ -28,13 +28,93 @@ import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from src import umpire, weather
+from src import player_slots, umpire, weather
 from src.data_pipeline import DEFAULT_FEATURE_WINDOWS, ROLLING_TEAM_METRICS
 from src.warehouse import EARLY_SEASON_MONTHS
 
 FeatureSetVersion = Literal["v1", "v2"]
 WeatherGroup = Literal["indicators", "power", "favorite"]
 UmpireGroup = Literal["categories", "flag", "border"]
+PlayerGroup = Literal[
+    "batter_expected",
+    "batter_discipline",
+    "batter_contact",
+    "batter_decision",
+    "batter_matchup",
+    "starter_rates",
+    "starter_stuff",
+    "starter_recent",
+    "starter_contact",
+]
+"""Player-level groups of :mod:`src.player_slots`, opt-in through ``player_groups``."""
+
+LINEUP_BASE_COLUMNS: Final[tuple[str, ...]] = (
+    "home_lineup_woba",
+    "away_lineup_woba",
+    "home_lineup_xwoba",
+    "away_lineup_xwoba",
+    "home_lineup_woba_vs_sp",
+    "away_lineup_woba_vs_sp",
+    "home_lineup_top3_woba",
+    "away_lineup_top3_woba",
+    "home_lineup_bot3_woba",
+    "away_lineup_bot3_woba",
+    "home_n_thin",
+    "away_n_thin",
+    "home_SP_fip_std",
+    "away_SP_fip_std",
+    "home_SP_xfip_std",
+    "away_SP_xfip_std",
+    "home_SP_k_pct_std",
+    "away_SP_k_pct_std",
+    "home_SP_bb_pct_std",
+    "away_SP_bb_pct_std",
+    "home_SP_hr9_std",
+    "away_SP_hr9_std",
+    "home_SP_whip_std",
+    "away_SP_whip_std",
+    "home_SP_csw_pct_std",
+    "away_SP_csw_pct_std",
+    "home_SP_gb_pct_std",
+    "away_SP_gb_pct_std",
+    "home_SP_xwoba_allowed_eb",
+    "away_SP_xwoba_allowed_eb",
+    "home_SP_xwoba_allowed_vs_L",
+    "away_SP_xwoba_allowed_vs_L",
+    "home_SP_xwoba_allowed_vs_R",
+    "away_SP_xwoba_allowed_vs_R",
+    "home_SP_ip_std",
+    "away_SP_ip_std",
+    "home_SP_days_rest",
+    "away_SP_days_rest",
+    "lineup_woba_diff",
+    "lineup_xwoba_diff",
+    "lineup_top3_woba_diff",
+    "lineup_bot3_woba_diff",
+    "n_thin_diff",
+    "SP_fip_std_diff",
+    "SP_xfip_std_diff",
+    "SP_k_pct_std_diff",
+    "SP_bb_pct_std_diff",
+    "SP_hr9_std_diff",
+    "SP_whip_std_diff",
+    "SP_csw_pct_std_diff",
+    "SP_gb_pct_std_diff",
+    "SP_xwoba_allowed_eb_diff",
+    "SP_xwoba_allowed_vs_L_diff",
+    "SP_xwoba_allowed_vs_R_diff",
+    "SP_ip_std_diff",
+    "SP_days_rest_diff",
+    "bp_fip_diff",
+    "bp_kbb_pct_diff",
+    "bp_hr9_diff",
+    "bp_whip_diff",
+    "bp_fip_r30_diff",
+    "net_matchup_woba",
+)
+"""The V2 baseline's lineup block: the 62 numeric columns ``platinum.lineup_features`` had when the
+player-level registry was added. Pinned, so a new column cannot enter the baseline by appearing in
+the table. Player-level columns enter only through :data:`PLAYER_GROUP_COLUMNS`."""
 
 LABEL_COLUMN: Final[str] = "is_win_home"
 SEASON_COLUMN: Final[str] = "season_x"
@@ -135,6 +215,20 @@ TEAM_STRENGTH_COLUMNS: Final[tuple[str, ...]] = (
 )
 """Cross-season team strength (:mod:`src.team_strength`): Marcel prior, its in-season blend,
 Elo and the Elo starter adjustment. Opt-in via ``include_team_strength``."""
+
+PLAYER_GROUP_COLUMNS: Final[dict[PlayerGroup, tuple[str, ...]]] = {
+    **{
+        group: player_slots.slot_columns((group,))
+        for group in ("batter_expected", "batter_discipline", "batter_contact", "batter_decision", "batter_matchup")
+    },
+    **{
+        group: player_slots.starter_columns((group,))
+        for group in ("starter_rates", "starter_stuff", "starter_recent", "starter_contact")
+    },
+}  # fmt: skip
+"""Player-level columns from :mod:`src.player_slots`: each batting-slot group (nine slots, both
+sides) and each starter-extension group (home, away and difference). Opt-in via ``player_groups``;
+no default set uses them until an experiment adopts them."""
 
 WEATHER_GROUP_COLUMNS: Final[dict[WeatherGroup, tuple[str, ...]]] = {
     "indicators": weather.INDICATOR_COLUMNS,
@@ -240,10 +334,32 @@ def rest_columns(rest_windows: Sequence[int], include_starter_rest: bool) -> lis
     return columns
 
 
+class LineupColumnsError(ValueError):
+    """Raised when ``platinum.lineup_features`` no longer matches the pinned baseline."""
+
+
 def lineup_feature_columns(lineup_features: pd.DataFrame) -> list[str]:
-    """Numeric ``platinum.lineup_features`` columns (drops the key and the hand strings)."""
-    numeric_columns = lineup_features.select_dtypes(include="number").columns
-    return [str(column) for column in numeric_columns if column != "game_pk"]
+    """The V2 baseline's lineup columns: :data:`LINEUP_BASE_COLUMNS`, checked against the table.
+
+    Only numeric columns are checked. The model reads numeric columns only, so a string or boolean
+    column in the table cannot reach the baseline whatever its name, and is not checked here.
+
+    Raises:
+        LineupColumnsError: If a pinned numeric column is missing, or the table has a numeric column
+            that is neither pinned nor a player-registry column (an unreviewed new feature).
+    """
+    numeric = {str(column) for column in lineup_features.select_dtypes(include="number").columns}
+    numeric.discard("game_pk")
+    missing = [column for column in LINEUP_BASE_COLUMNS if column not in numeric]
+    if missing:
+        raise LineupColumnsError(f"lineup_features lacks pinned baseline columns: {missing}")
+    unreviewed = sorted(numeric - set(LINEUP_BASE_COLUMNS) - player_slots.registry_columns())
+    if unreviewed:
+        raise LineupColumnsError(
+            f"lineup_features has numeric columns outside the baseline and the player registry: "
+            f"{unreviewed}. Pin them in LINEUP_BASE_COLUMNS or register them in src/player_slots.py."
+        )
+    return list(LINEUP_BASE_COLUMNS)
 
 
 def build_feature_set(
@@ -254,6 +370,7 @@ def build_feature_set(
     include_team_strength: bool = False,
     weather_groups: Sequence[WeatherGroup] = (),
     umpire_groups: Sequence[UmpireGroup] = (),
+    player_groups: Sequence[PlayerGroup] = (),
 ) -> FeatureSet:
     """Assemble a feature set.
 
@@ -265,12 +382,15 @@ def build_feature_set(
         include_team_strength: Append :data:`TEAM_STRENGTH_COLUMNS`.
         weather_groups: Append these :data:`WEATHER_GROUP_COLUMNS` groups.
         umpire_groups: Append these :data:`UMPIRE_GROUP_COLUMNS` groups.
+        player_groups: Append these :data:`PLAYER_GROUP_COLUMNS` groups (``v2`` only).
 
     Raises:
-        ValueError: If ``lineup_columns`` is given for ``v1``.
+        ValueError: If ``lineup_columns`` or ``player_groups`` is given for ``v1``.
     """
     if version == "v1" and lineup_columns:
         raise ValueError("lineup_columns only apply to the v2 feature set")
+    if version == "v1" and player_groups:
+        raise ValueError("player_groups only apply to the v2 feature set")
     is_v1 = version == "v1"
     columns = [
         *team_rolling_columns(),
@@ -284,6 +404,7 @@ def build_feature_set(
         *(LINEUP_SWING_DECISION_SHORT_COLUMNS if is_v1 else ()),
         *LINEUP_SWING_DECISION_LONG_COLUMNS,
         *lineup_columns,
+        *(column for group in player_groups for column in PLAYER_GROUP_COLUMNS[group]),
         *(TEAM_STRENGTH_COLUMNS if include_team_strength else ()),
         *(column for group in weather_groups for column in WEATHER_GROUP_COLUMNS[group]),
         *(column for group in umpire_groups for column in UMPIRE_GROUP_COLUMNS[group]),

@@ -25,7 +25,7 @@ from numpy.typing import NDArray
 from src import data_pipeline as dp
 from src import pitch_plus as pp
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
-from tests.support import create_table, query_int
+from tests.support import create_game_spine, create_table, query_int
 
 
 # ---------------------------------------------------------------------------
@@ -70,6 +70,7 @@ class TestRollingPlus(unittest.TestCase):
         self.connection = duckdb.connect(":memory:")
         self.connection.execute("CREATE SCHEMA gold")
         create_table(self.connection, "gold.pitcher_game_plus", _pitcher_games())
+        create_game_spine(self.connection, _pitcher_games())
         pp.build_pitcher_rolling_plus_metrics(self.connection)
         self.rolling = self.connection.execute(
             "SELECT * FROM gold.pitcher_rolling_plus_metrics "

@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from collections.abc import Sequence
 from typing import Final
 
 import duckdb
@@ -39,6 +40,17 @@ from pydantic import BaseModel, ConfigDict
 
 from src.config import get_logger
 from src.functions import LEAGUE_WOBA_PRIOR, SLOT_PA_WEIGHTS
+from src.player_slots import (
+    BATTING_SLOTS,
+    SIDES,
+    SLOT_FEATURES,
+    STARTER_FEATURES,
+    SlotFeature,
+    all_slot_columns,
+    matchup_split_columns,
+    slot_column,
+    slot_pivot_sql,
+)
 from src.sql_helpers import SqlText, count_rows, fetch_count, table_exists
 from src.teams import FULLNAME_TO_RETRO, RETRO_TO_FULLNAME
 from src.warehouse import connect
@@ -53,7 +65,12 @@ from src.warehouse_meta import (
 
 logger = get_logger(__name__)
 
-SOURCES: Final[tuple[str, ...]] = ("src/lineup_pipeline.py", "src/functions.py", "src/teams.py")
+SOURCES: Final[tuple[str, ...]] = (
+    "src/lineup_pipeline.py",
+    "src/player_slots.py",
+    "src/functions.py",
+    "src/teams.py",
+)
 BUILDER_COMMAND: Final[str] = "python -m src.lineup_pipeline"
 
 STARTER_STAT_COLUMNS: Final[tuple[str, ...]] = (
@@ -207,11 +224,16 @@ def _home_away_pivot_sql(source_expression: str, output_name: str, side_flag: st
 
 
 def _starter_pivot_sql() -> SqlText:
-    """``home_SP_*``/``away_SP_*`` columns from the per-(game, side) starter rows."""
-    return ",\n                   ".join(
+    """``home_SP_*``/``away_SP_*`` columns: the existing block, then the registry's extensions."""
+    existing = (
         _home_away_pivot_sql(f"p.{column}", f"SP_{column}", "p.is_home")
         for column in STARTER_STAT_COLUMNS
     )
+    extension = (
+        _home_away_pivot_sql(feature.expression, f"SP_{feature.name}", "p.is_home")
+        for feature in STARTER_FEATURES
+    )
+    return ",\n                   ".join([*existing, *extension])
 
 
 def _bullpen_pivot_sql() -> SqlText:
@@ -226,12 +248,46 @@ def _difference_columns_sql() -> SqlText:
     paired_features = [
         *(("lp", feature) for feature in LINEUP_DIFFERENCE_FEATURES),
         *(("sp", f"SP_{column}") for column in STARTER_STAT_COLUMNS),
+        *(("sp", f"SP_{feature.name}") for feature in STARTER_FEATURES),
         *(("bp", column) for column in BULLPEN_STAT_COLUMNS),
     ]
     return ",\n               ".join(
         f"round({alias}.home_{feature} - {alias}.away_{feature}, 4) AS {feature}_diff"
         for alias, feature in paired_features
     )
+
+
+def _slot_value_sql(feature: SlotFeature) -> SqlText:
+    """The pre-game value of ``feature`` for one hitter, from his own lag-1 rows."""
+    if feature.source == "batter":
+        return f"b.{feature.column}"
+    if feature.source == "decision":
+        return f"d.{feature.column}"
+    # the hitter's split against the opposing starter's hand (the same rule as ``bat``),
+    # with no league fallback: a hitter without a row stays NULL, as the other slot features do
+    against_left, against_right = matchup_split_columns(feature)
+    return (
+        "CASE WHEN (l.is_home AND s.away_sp_throws='L') "
+        "OR (NOT l.is_home AND s.home_sp_throws='L') "
+        f"THEN b.{against_left} ELSE b.{against_right} END"
+    )
+
+
+def _slot_rows_sql() -> SqlText:
+    """One row per (game, side, batting slot), carrying every :data:`SLOT_FEATURES` value."""
+    values = ",\n                   ".join(
+        f"{_slot_value_sql(feature)} AS {feature.name}" for feature in SLOT_FEATURES
+    )
+    return f"""
+        SELECT l.game_pk, l.is_home, l.batting_order,
+               {values}
+        FROM silver.lineup_actual l
+        JOIN sp s USING (game_pk)
+        LEFT JOIN gold.batter_game_stats b
+               ON b.mlbam_id = l.mlbam_id AND b.game_pk = l.game_pk
+        LEFT JOIN gold.swing_decision_rolling d
+               ON d.batter_id = l.mlbam_id AND d.game_pk = l.game_pk
+    """
 
 
 def lineup_features_sql() -> SqlText:
@@ -241,7 +297,7 @@ def lineup_features_sql() -> SqlText:
     and bottom-3 strength, and each hitter's split against the opposing starter's hand);
     starters enter as rich individual blocks. ``net_matchup_woba`` is home offense vs the
     away starter minus away offense vs the home starter. Every input is a lag-1 gold row,
-    so the output inherits the leakage guarantee. A hitter without a stats row (~0.3%)
+    so the output inherits the leakage guarantee. A hitter without a stats row (0.24% of slots)
     falls back to the league wOBA prior, so a complete game never has a NULL aggregate.
     The bullpen block is published as differences only: its absolute home/away pairs were
     collinear noise.
@@ -313,14 +369,22 @@ def lineup_features_sql() -> SqlText:
         bp AS (
             SELECT game_pk, {_bullpen_pivot_sql()}
             FROM gold.bullpen_game_stats b GROUP BY game_pk
+        ),
+        slot_rows AS ({_slot_rows_sql()}),
+        slot_pivot AS (   -- one column per registry slot feature: home_batter_1_... to away_batter_9_...
+            SELECT slot_rows.game_pk,
+                   {slot_pivot_sql(SLOT_FEATURES)}
+            FROM slot_rows GROUP BY slot_rows.game_pk
         )
         SELECT lp.*,
                sp.* EXCLUDE (game_pk),
                {_difference_columns_sql()},
-               round(lp.home_lineup_woba_vs_sp - lp.away_lineup_woba_vs_sp, 4) AS net_matchup_woba
+               round(lp.home_lineup_woba_vs_sp - lp.away_lineup_woba_vs_sp, 4) AS net_matchup_woba,
+               slot_pivot.* EXCLUDE (game_pk)
         FROM lineup_pivot lp
         JOIN sp USING (game_pk)
         LEFT JOIN bp USING (game_pk)
+        LEFT JOIN slot_pivot USING (game_pk)
         ORDER BY game_pk
     """
 
@@ -369,6 +433,7 @@ def build_lineup_features(connection: duckdb.DuckDBPyConnection) -> int:
             "gold.pitcher_game_stats",
             "gold.batter_game_stats",
             "gold.bullpen_game_stats",
+            "gold.swing_decision_rolling",
         ),
         builder=f"{BUILDER_COMMAND} --features-only",
     )
@@ -532,6 +597,18 @@ class LineupFeaturesQualityReport(BaseModel):
     null_home_lineup_woba: int
     null_away_lineup_woba: int
     home_lineup_woba_out_of_range: int
+    slot_join_fan_out: int
+    """Extra rows the hitter joins add to the lineup (0 when every hitter has at most one row)."""
+    slot_pivot_mismatch: int
+    """Slot values in the pivot that are not the hitter's own value for that game, side and batting
+    slot, plus pivot values with no lineup row (0 when the pivot carries every value in its place)."""
+    slot_null_share_max: float
+    """Largest NULL share of a batting-slot column. Reported, not gated. A slot has no stats row
+    when its hitter has no plate-appearance-ending pitch with a positive wOBA denominator in that
+    game. Of the 1,057 such cells on 2016-2026, 550 have no pitch at all, and 507 have pitches whose
+    only plate appearances were sacrifice bunts or other events the batter table does not count (373
+    of those hitters are pitchers). A decision value is NULL with no
+    stats row, or in a batter's first game of the season, which has no earlier game to roll."""
 
 
 LINEUP_FEATURES_ZERO_CHECKS: Final[tuple[str, ...]] = (
@@ -539,6 +616,8 @@ LINEUP_FEATURES_ZERO_CHECKS: Final[tuple[str, ...]] = (
     "null_home_lineup_woba",
     "null_away_lineup_woba",
     "home_lineup_woba_out_of_range",
+    "slot_join_fan_out",
+    "slot_pivot_mismatch",
 )
 
 
@@ -616,9 +695,13 @@ def lineup_features_quality_report(
         connection, "SELECT count(DISTINCT game_pk) FROM silver.lineup_actual"
     )
     minimum_woba, maximum_woba = LINEUP_WOBA_RANGE
+    null_shares = slot_null_shares(connection)
     return LineupFeaturesQualityReport(
         rows=rows,
         rows_match_lineup_games=rows == lineup_games,
+        slot_join_fan_out=slot_join_fan_out(connection),
+        slot_pivot_mismatch=slot_pivot_mismatch(connection),
+        slot_null_share_max=max(null_shares.values(), default=0.0),
         duplicate_games=fetch_count(
             connection,
             "SELECT count(*) FROM (SELECT game_pk FROM platinum.lineup_features "
@@ -640,6 +723,108 @@ def lineup_features_quality_report(
     )
 
 
+def slot_join_fan_out(connection: duckdb.DuckDBPyConnection) -> int:
+    """Rows the joins add beyond one per lineup slot, plus duplicate starter rows (0 when clean).
+
+    The slot pivot and the starter block take a single value per (game, side, slot) and per
+    (game, side), so a duplicated stats row would be silently hidden by ``max``. This count is what
+    exposes it: the hitter joins must not add rows, and ``gold.pitcher_game_stats`` must have one row
+    per (game, side).
+    """
+    return fetch_count(
+        connection,
+        """
+        SELECT (SELECT count(*) FROM silver.lineup_actual l
+                LEFT JOIN gold.batter_game_stats b
+                       ON b.mlbam_id = l.mlbam_id AND b.game_pk = l.game_pk)
+             + (SELECT count(*) FROM silver.lineup_actual l
+                LEFT JOIN gold.swing_decision_rolling d
+                       ON d.batter_id = l.mlbam_id AND d.game_pk = l.game_pk)
+             - 2 * (SELECT count(*) FROM silver.lineup_actual)
+             + (SELECT count(*) FROM gold.pitcher_game_stats)
+             - (SELECT count(DISTINCT (game_pk, is_home)) FROM gold.pitcher_game_stats)
+        """,
+    )
+
+
+def slot_pivot_mismatch(connection: duckdb.DuckDBPyConnection) -> int:
+    """Slot values in the pivot that are not the hitter's own value (0 when clean).
+
+    Every lineup row is compared, feature by feature, with the pivot cell of its own game, side and
+    batting slot. A value that is lost, taken from the wrong source, or placed on the wrong side or
+    in the wrong slot is counted, and so is a pivot value with no lineup row behind it. The platoon
+    matchup is computed from the starter's hand, not read from one column, so its cell is checked
+    against the hitter's two splits: it must equal one of them.
+    """
+    differing = fetch_count(connection, _slot_cell_differences_sql(SLOT_FEATURES))
+    orphaned = fetch_count(connection, _slot_orphan_cells_sql(SLOT_FEATURES))
+    return differing + abs(orphaned)
+
+
+def _pivot_cell_sql(feature: SlotFeature) -> SqlText:
+    """The pivot cell of ``feature`` for a lineup row's own game, side and batting slot."""
+    branches = " ".join(
+        f"WHEN l.is_home = {'TRUE' if side == 'home' else 'FALSE'} AND l.batting_order = {slot} "
+        f"THEN f.{slot_column(side, slot, feature)}"
+        for side in SIDES
+        for slot in BATTING_SLOTS
+    )
+    return f"CASE {branches} END"
+
+
+def _slot_cell_differences_sql(features: Sequence[SlotFeature]) -> SqlText:
+    """Count of (lineup row, feature) cells whose pivot value is not the hitter's own value."""
+    terms = []
+    for feature in features:
+        cell = _pivot_cell_sql(feature)
+        if feature.source == "matchup":
+            against_left, against_right = matchup_split_columns(feature)
+            differs = (
+                f"{cell} IS DISTINCT FROM b.{against_left} "
+                f"AND {cell} IS DISTINCT FROM b.{against_right}"
+            )
+        else:
+            alias = "b" if feature.source == "batter" else "d"
+            differs = f"{cell} IS DISTINCT FROM {alias}.{feature.column}"
+        terms.append(f"count(*) FILTER (WHERE {differs})")
+    return f"""
+        SELECT {" + ".join(terms)}
+        FROM silver.lineup_actual l
+        JOIN platinum.lineup_features f USING (game_pk)
+        LEFT JOIN gold.batter_game_stats b
+               ON b.mlbam_id = l.mlbam_id AND b.game_pk = l.game_pk
+        LEFT JOIN gold.swing_decision_rolling d
+               ON d.batter_id = l.mlbam_id AND d.game_pk = l.game_pk
+    """
+
+
+def _slot_orphan_cells_sql(features: Sequence[SlotFeature]) -> SqlText:
+    """Non-NULL pivot cells minus those a lineup row accounts for (0 when every value has a row)."""
+    all_cells = " + ".join(
+        f"count({slot_column(side, slot, feature)})"
+        for feature in features
+        for side in SIDES
+        for slot in BATTING_SLOTS
+    )
+    reached_cells = " + ".join(f"count({_pivot_cell_sql(feature)})" for feature in features)
+    return f"""
+        SELECT (SELECT {all_cells} FROM platinum.lineup_features)
+             - (SELECT {reached_cells}
+                FROM silver.lineup_actual l JOIN platinum.lineup_features f USING (game_pk))
+    """
+
+
+def slot_null_shares(connection: duckdb.DuckDBPyConnection) -> dict[str, float]:
+    """Share of NULLs in every registry slot column of ``platinum.lineup_features``."""
+    columns = all_slot_columns()
+    expressions = ", ".join(
+        f"avg(CASE WHEN {column} IS NULL THEN 1.0 ELSE 0.0 END)" for column in columns
+    )
+    values = connection.execute(f"SELECT {expressions} FROM platinum.lineup_features").fetchone()
+    assert values is not None
+    return {column: float(value or 0.0) for column, value in zip(columns, values, strict=True)}
+
+
 def lineup_features_quality_rules(report: LineupFeaturesQualityReport) -> list[QualityRule]:
     """The gates a fresh ``platinum.lineup_features`` build must pass."""
     return [
@@ -648,6 +833,11 @@ def lineup_features_quality_rules(report: LineupFeaturesQualityReport) -> list[Q
             check_name="rows_match_lineup_games",
             passed=report.rows_match_lineup_games,
             detail=f"lineup_features rows = {report.rows} (must equal the lineup games)",
+        ),
+        QualityRule(
+            check_name="slot_pivot_carries_every_value",
+            passed=report.slot_pivot_mismatch == 0,
+            detail=f"pivot differs from the hitter rows by {report.slot_pivot_mismatch} values",
         ),
     ]
 

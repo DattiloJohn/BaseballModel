@@ -15,6 +15,7 @@ import duckdb
 import pandas as pd
 
 from src import lineup_pipeline as lp
+from src import player_slots as ps
 from tests.support import create_table, query_int
 
 AMERICAN_LEAGUE_POSITIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10]
@@ -138,6 +139,31 @@ class TestLineupActual(unittest.TestCase):
         )
 
 
+_BATTER_REGISTRY_COLUMNS: tuple[str, ...] = tuple(
+    feature.column for feature in ps.SLOT_FEATURES if feature.source == "batter"
+)
+_DECISION_REGISTRY_COLUMNS: tuple[str, ...] = tuple(
+    feature.column for feature in ps.SLOT_FEATURES if feature.source == "decision"
+)
+_STARTER_REGISTRY_COLUMNS: tuple[str, ...] = (
+    "k_pct_eb", "bb_pct_eb", "ip_std", "starts_std", "xwoba_allowed_eb_stuff", "k_pct_eb_stuff",
+    "bb_pct_eb_stuff", "fip_r10", "xwoba_allowed_r10", "barrel_pct_allowed_std",
+)  # fmt: skip
+
+
+def _with_registry_columns(frame: pd.DataFrame, columns: tuple[str, ...]) -> pd.DataFrame:
+    """``frame`` with each registry column present, filled with a plain 0.25 where absent.
+
+    The fixture's own columns keep their values; the rest only have to exist, and a
+    constant keeps them out of the null-share gate.
+    """
+    filled = frame.copy()
+    for column in columns:
+        if column not in filled.columns:
+            filled[column] = 0.25
+    return filled
+
+
 class TestLineupFeatures(unittest.TestCase):
     """Game 1: home hitters wOBA .400 (.450 vs L, .380 vs R), away hitters .300 (.280/.320).
 
@@ -200,8 +226,29 @@ class TestLineupFeatures(unittest.TestCase):
         self.connection = duckdb.connect(":memory:")
         self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold; CREATE SCHEMA platinum")
         create_table(self.connection, "silver.lineup_actual", pd.DataFrame(lineup_rows))
-        create_table(self.connection, "gold.batter_game_stats", pd.DataFrame(batter_rows))
-        create_table(self.connection, "gold.pitcher_game_stats", starters)
+        create_table(
+            self.connection,
+            "gold.batter_game_stats",
+            _with_registry_columns(pd.DataFrame(batter_rows), _BATTER_REGISTRY_COLUMNS),
+        )
+        create_table(
+            self.connection,
+            "gold.swing_decision_rolling",
+            _with_registry_columns(
+                pd.DataFrame(
+                    [
+                        {"batter_id": row["mlbam_id"], "game_pk": row["game_pk"]}
+                        for row in batter_rows
+                    ]
+                ),
+                _DECISION_REGISTRY_COLUMNS,
+            ),
+        )
+        create_table(
+            self.connection,
+            "gold.pitcher_game_stats",
+            _with_registry_columns(starters, _STARTER_REGISTRY_COLUMNS),
+        )
         create_table(self.connection, "gold.bullpen_game_stats", bullpens)
         create_table(self.connection, "silver.pitches", pitches)
         lp.build_lineup_features(self.connection)

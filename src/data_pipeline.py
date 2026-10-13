@@ -364,6 +364,18 @@ TEAM_STRENGTH_METRICS: Final[list[str]] = ["prior_rd_pg", "strength_rd_pg", "elo
 """Per-side columns taken from ``gold.team_strength`` (stored there as ``home_*``/``away_*``)."""
 
 NIGHT_GAME_START_HOUR_EASTERN: Final[int] = 17
+
+
+def calendar_dates(start_times: pd.Series[pd.Timestamp]) -> pd.Series[pd.Timestamp]:
+    """The Eastern calendar date of each first-pitch time (timezone-naive, midnight).
+
+    Every MLB park is behind UTC, so the UTC date of an evening game is the next day: an 8:05 pm ET
+    first pitch is 00:05 UTC. Rest, density and streak features count calendar days, so they take
+    the date where the game was played.
+    """
+    return start_times.dt.tz_convert("America/New_York").dt.tz_localize(None).dt.normalize()
+
+
 PYTHAGENPAT_EXPONENT: Final[float] = 0.287
 PYTHAGOREAN_MIN_GAMES: Final[int] = 5
 XERA_LEAGUE_WOBA: Final[float] = 0.320
@@ -863,13 +875,16 @@ def _recent_game_counts(
 ) -> np.ndarray[tuple[int], np.dtype[np.int64]]:
     """Games each team played in the ``days`` before each of its games, in schedule order.
 
-    Only the two columns the count needs are passed to ``apply``, so the grouping column
-    never reaches it (pandas deprecates applying over grouping columns).
+    Counted team by team over row positions. A grouped ``apply`` returns differently shaped
+    results when every team has the same number of games (it stacks them into a table), so
+    positions are used instead; the schedule must be sorted by team and first-pitch time.
     """
-    counts = schedule.groupby("team_name", group_keys=False)[["game_date", "played"]].apply(
-        lambda team: _games_in_trailing_days(team, days)
-    )
-    return counts.to_numpy()
+    ordered = schedule.reset_index(drop=True)
+    counts = np.zeros(len(ordered), dtype=np.int64)
+    for team_positions in ordered.groupby("team_name").indices.values():
+        team = ordered.iloc[team_positions]
+        counts[team_positions] = _games_in_trailing_days(team, days).to_numpy()
+    return counts
 
 
 def _consecutive_game_streak(rest_days: pd.Series[float]) -> pd.Series[int]:
@@ -883,14 +898,21 @@ def _consecutive_game_streak(rest_days: pd.Series[float]) -> pd.Series[int]:
 
 
 def _team_schedule(team_games: pd.DataFrame, windows: Sequence[int]) -> pd.DataFrame:
-    """Per team-game schedule facts: density, rest days, streak and day-after-night."""
+    """Per team-game schedule facts: density, rest days, streak and day-after-night.
+
+    Games are ordered by first-pitch time. Two games of a doubleheader share a calendar date,
+    and their game pks are not chronological, so the date alone cannot order them.
+    """
     schedule = team_games[["game_id", "team_name", "game_date"]].drop_duplicates().copy()
     start_times = pd.to_datetime(schedule["game_date"], utc=True, errors="coerce")
     schedule["is_night"] = (
         start_times.dt.tz_convert("America/New_York").dt.hour >= NIGHT_GAME_START_HOUR_EASTERN
     ).astype(int)
-    schedule["game_date"] = start_times.dt.tz_localize(None).dt.normalize()
-    schedule = schedule.sort_values(["team_name", "game_date"])
+    schedule["start_time"] = start_times
+    schedule["game_date"] = calendar_dates(start_times)
+    schedule = schedule.sort_values(["team_name", "start_time", "game_id"]).drop(
+        columns="start_time"
+    )
     schedule["played"] = 1
     for days in windows:
         schedule[f"games_last_{days}d"] = _recent_game_counts(schedule, days)
@@ -942,7 +964,7 @@ def add_starter_rest_days(game_features: pd.DataFrame, raw_games: pd.DataFrame) 
     starts = starts.dropna(subset=["pitcher"])
     starts["pitcher"] = starts["pitcher"].astype("int64")
     start_dates = pd.to_datetime(starts["game_date"], utc=True, errors="coerce")
-    starts["game_date"] = start_dates.dt.tz_localize(None).dt.normalize()
+    starts["game_date"] = calendar_dates(start_dates)
     starts["_season"] = starts["game_date"].dt.year
     starts = starts.sort_values(["pitcher", "game_date"])
     starts["sp_rest_days"] = starts.groupby(["pitcher", "_season"])["game_date"].diff().dt.days

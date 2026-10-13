@@ -258,6 +258,24 @@ def add_rest_days(game_features: pd.DataFrame, team_games: pd.DataFrame, windows
 
 Add rest days, games in the last N days, back-to-back streak and day-after-night flags.
 
+Calendar dates are Eastern (`calendar_dates`), the day the game was played. The schedule and the starter rest
+days used the UTC date before 2026-10-11, which moved every game starting at 8 pm Eastern or later to the next
+day. Changed on 2026-10-11: rest, density (`games_last_Nd`), streak and day-after-night for about 28% of
+team-games; starter rest for about 36% of starts. Paired on the V2 stumps baseline, against the UTC date, the change
+is +0.00003 [−0.00008, +0.00014] on selection and 0.00000 [−0.00004, +0.00004] on confirmation: both intervals span
+zero. `_recent_game_counts` is now computed over row positions per team (a grouped `apply` returned a differently
+shaped result when all teams had the same number of games), and matches a brute-force count on every team-date.
+Share of team-games whose value changed, against the UTC date: `games_last_1d` 19.1%, `games_last_7d` 31.5%,
+`rest_days` 25.5%, `consecutive_games_streak` 46.3%, `day_after_night` 9.6%. (`games_last_3d`, 29.5%, is from the
+earlier 1/3/7-day run; the published windows are 1, 7, 10 and 14.) The night-game flag (`is_night`) is unchanged.
+
+`_team_schedule` orders each team's games by first-pitch time, then `game_id`. Two games of a doubleheader share a
+calendar date, and their game pks are not always in the order played, so the date alone cannot order them. The
+pipeline already passes the rows in start order (`build_team_games` sorts by the boxscore timestamp), so the sort
+changes no stored value: the stored table matches the start-time computation on every team-game. The sort makes the
+function correct for any input order; `tests/test_schedule_dates.py` covers a doubleheader whose game pks run against
+start time.
+
 ### `add_starter_rest_days`
 
 ```python

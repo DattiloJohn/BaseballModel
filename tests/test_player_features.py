@@ -15,7 +15,7 @@ import pandas as pd
 
 from src import player_features as pf
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
-from tests.support import create_table, query_float, query_int, query_value
+from tests.support import create_game_spine, create_table, query_float, query_int, query_value
 
 SEASON_2023 = pf.LEAGUE_SEASON_CONSTANTS[2023]
 
@@ -25,6 +25,8 @@ def _plate_appearance(
 ) -> dict[str, object]:
     """One PA-ending pitch (woba_denom = 1)."""
     pitch_type = "X" if event not in ("walk", "strikeout") else ("B" if event == "walk" else "S")
+    # The fields below are the ones the batter rates read; NaN loads as NULL. A plate
+    # appearance here is one pitch, not in the zone, and carries no batted-ball data.
     return {
         "batter": batter,
         "game_pk": game_pk,
@@ -34,9 +36,16 @@ def _plate_appearance(
         "woba_value": woba_value,
         "woba_denom": 1,
         "type": pitch_type,
-        "estimated_woba_using_speedangle": None,
-        "launch_speed": None,
-        "launch_speed_angle": None,
+        "description": "hit_into_play" if pitch_type == "X" else "called_strike",
+        "zone": 5.0,
+        "stand": "R",
+        "estimated_woba_using_speedangle": np.nan,
+        "estimated_ba_using_speedangle": np.nan,
+        "launch_speed": np.nan,
+        "launch_angle": np.nan,
+        "launch_speed_angle": np.nan,
+        "hc_x": np.nan,
+        "hc_y": np.nan,
         "p_throws": pitcher_hand,
     }
 
@@ -61,6 +70,7 @@ class TestBatterGameStats(unittest.TestCase):
         self.connection = duckdb.connect()
         self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
         create_table(self.connection, "silver.pitches", _pitches())
+        create_game_spine(self.connection, _pitches())
         pf.build_batter_game_stats(self.connection)
         rows = self.connection.execute(
             "SELECT game_pk, pa_std, woba_std, woba_eb, woba_career, pa_vs_L, pa_vs_R, woba_vs_R "
@@ -187,17 +197,19 @@ class _PitcherStatsFixture(unittest.TestCase):
 
     season = 2023
     box_scores = _starter_box_scores()
+    game_days: tuple[str, str, str] = ("04-01", "04-07", "04-13")
+    """The day (MM-DD) of games 1, 2 and 3. A subclass reorders them against ``game_pk``."""
 
     def setUp(self) -> None:
         self.connection = duckdb.connect()
         self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
         games = pd.DataFrame(
             [
-                {"game_pk": 1, "local_date": f"{self.season}-04-01", "season": self.season},
-                {"game_pk": 2, "local_date": f"{self.season}-04-07", "season": self.season},
-                {"game_pk": 3, "local_date": f"{self.season}-04-13", "season": self.season},
+                {"game_pk": game_pk, "local_date": f"{self.season}-{day}", "season": self.season}
+                for game_pk, day in zip((1, 2, 3), self.game_days, strict=True)
             ]
         )
+        games["game_date"] = pd.to_datetime(games["local_date"]) + pd.Timedelta(hours=19, minutes=5)
         # A minimal silver.pitches so the Statcast CTE runs. bb_type must be a real string
         # so DuckDB types the column VARCHAR (all-NULL would infer INT).
         pitches = pd.DataFrame(
@@ -302,6 +314,125 @@ class TestStuffInformedPriors(_PitcherStatsFixture):
     def test_better_stuff_raises_the_strikeout_prior(self) -> None:
         self.assertGreater(self._column("k_pct_eb_stuff", 100, 3), self._column("k_pct_eb", 100, 3))
         self.assertLess(self._column("k_pct_eb_stuff", 200, 3), self._column("k_pct_eb", 200, 3))
+
+
+class TestDoubleheaderOrdering(unittest.TestCase):
+    """The two games of a doubleheader are rolled in the order they were played.
+
+    Game 500 is the early game (13:05) and has the larger ``game_pk``; game 400 is the late
+    game (19:05). Ordering by ``game_pk`` would put game 400 first, so game 500's pre-game
+    window would hold game 400's home run, which happened after it.
+    """
+
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
+        pitches = pd.DataFrame(
+            [
+                _plate_appearance(7, 500, "2023-04-01", "single", 0.888, "R"),
+                _plate_appearance(7, 400, "2023-04-01", "home_run", 2.101, "R"),
+            ]
+        )
+        create_table(self.connection, "silver.pitches", pitches)
+        create_game_spine(
+            self.connection,
+            pd.DataFrame(
+                {
+                    "game_pk": [500, 400],
+                    "game_date": ["2023-04-01 13:05:00", "2023-04-01 19:05:00"],
+                }
+            ),
+        )
+        pf.build_batter_game_stats(self.connection)
+        rows = self.connection.execute(
+            "SELECT game_pk, woba_std, woba_r15 FROM gold.batter_game_stats ORDER BY game_pk"
+        ).fetchall()
+        self.row_by_game = {row[0]: row for row in rows}
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def test_early_game_has_no_prior_games(self) -> None:
+        # The late game's home run must not reach the early game's window.
+        self.assertIsNone(self.row_by_game[500][1])
+        self.assertIsNone(self.row_by_game[500][2])
+
+    def test_late_game_sees_the_early_game_only(self) -> None:
+        self.assertAlmostEqual(self.row_by_game[400][1], 0.888, places=4)
+        self.assertAlmostEqual(self.row_by_game[400][2], 0.888, places=4)
+
+
+class TestBatterPriorUsesEarlierSeasons(unittest.TestCase):
+    """The wOBA prior is the hitter's earlier seasons; this season enters the season term only.
+
+    One 2023 plate appearance (wOBA value 2.0), then two 2024 games. Before the second 2024
+    game the season term holds the first 2024 game and the prior holds 2023 alone.
+    """
+
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
+        pitches = pd.DataFrame(
+            [
+                _plate_appearance(7, 100, "2023-04-01", "home_run", 2.0, "R"),
+                {**_plate_appearance(7, 200, "2024-04-01", "single", 0.9, "R"), "game_year": 2024},
+                {**_plate_appearance(7, 300, "2024-04-02", "walk", 0.7, "R"), "game_year": 2024},
+            ]
+        )
+        create_table(self.connection, "silver.pitches", pitches)
+        create_game_spine(self.connection, pitches)
+        pf.build_batter_game_stats(self.connection)
+        self.woba_eb = query_float(
+            self.connection, "SELECT woba_eb FROM gold.batter_game_stats WHERE game_pk = 300"
+        )
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def test_the_prior_holds_2023_and_the_season_term_holds_2024(self) -> None:
+        league = pf.LEAGUE_SEASON_CONSTANTS[2024].league_woba
+        career_weight = pf.PRIORS.career_stabilization_pa
+        season_weight = pf.PRIORS.woba_stabilization_pa
+        prior = (2.0 + league * career_weight) / (1 + career_weight)
+        expected = (0.9 + prior * season_weight) / (1 + season_weight)
+        self.assertAlmostEqual(self.woba_eb, expected, places=4)
+        # a career prior would hold the first 2024 game too, counting it twice
+        career_prior = (2.0 + 0.9 + league * career_weight) / (2 + career_weight)
+        counted_twice = (0.9 + career_prior * season_weight) / (1 + season_weight)
+        self.assertGreater(abs(counted_twice - expected), 0.001)
+
+
+class TestPitcherWindowsFollowFirstPitch(_PitcherStatsFixture):
+    """Game 3 is played first and game 1 last, so ``game_pk`` runs against the order played."""
+
+    game_days = ("04-13", "04-07", "04-01")
+
+    def _starts_before(self, game_pk: int) -> int:
+        return query_int(
+            self.connection,
+            f"SELECT starts_std FROM gold.pitcher_game_stats WHERE mlbam_id=100 AND game_pk={game_pk}",
+        )
+
+    def test_the_first_game_played_has_no_earlier_start(self) -> None:
+        self.assertEqual(self._starts_before(3), 0)
+        fip = query_value(
+            self.connection,
+            "SELECT fip_std FROM gold.pitcher_game_stats WHERE mlbam_id=100 AND game_pk=3",
+        )
+        self.assertIsNone(fip)
+
+    def test_the_last_game_played_sees_both_earlier_starts(self) -> None:
+        self.assertEqual(self._starts_before(1), 2)
+
+
+class TestBuildSources(unittest.TestCase):
+    """A file that shapes the tables must be a build source, or a change to it goes unnoticed."""
+
+    def test_the_batter_rate_module_marks_the_tables_stale(self) -> None:
+        # batter_rates.py holds the rate SQL, the stabilization points and the league rates
+        self.assertIn("src/batter_rates.py", pf.SOURCES)
+        # the batter rates import the pull-side definition from statcast_aggregates.py
+        self.assertIn("src/statcast_aggregates.py", pf.SOURCES)
 
 
 class TestWeightedSlope(unittest.TestCase):

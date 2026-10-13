@@ -59,6 +59,7 @@ from src.sql_helpers import (
     SqlText,
     fetch_count,
     fetch_optional_float,
+    game_start_source_sql,
     rolling_table_sql,
     sql_in_list,
 )
@@ -429,7 +430,7 @@ def build_swing_decision_rolling(connection: duckdb.DuckDBPyConnection) -> int:
         table="gold.swing_decision_rolling",
         layer="gold",
         sources=SOURCES,
-        depends_on=("gold.swing_decision_game",),
+        depends_on=("gold.swing_decision_game", "silver.games"),
         builder=f"{BUILDER_COMMAND} --rolling-only",
     )
     return materialize_table(connection, build, swing_decision_rolling_sql())
@@ -570,24 +571,24 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> SwingDecisionQualit
         ),
         first_game_with_rolling_value=fetch_count(
             connection,
-            """
+            f"""
             SELECT count(*) FROM (
                 SELECT rolling_decision_quality_plus_career, row_number() OVER (
-                    PARTITION BY batter_id ORDER BY season, game_date, game_pk) rn
-                FROM gold.swing_decision_rolling
+                    PARTITION BY batter_id ORDER BY season, game_start, game_pk) rn
+                FROM {game_start_source_sql("gold.swing_decision_rolling")} AS games
             ) WHERE rn=1 AND rolling_decision_quality_plus_career IS NOT NULL""",
         ),
         season_reset_broken=fetch_count(
             connection,
-            """
+            f"""
             SELECT count(*) FROM (
                 SELECT rolling_decision_quality_plus_season s,
                        rolling_decision_quality_plus_career c,
                        row_number() OVER (PARTITION BY batter_id, season
-                           ORDER BY game_date, game_pk) rn_s,
+                           ORDER BY game_start, game_pk) rn_s,
                        row_number() OVER (PARTITION BY batter_id
-                           ORDER BY season, game_date, game_pk) rn_c
-                FROM gold.swing_decision_rolling
+                           ORDER BY season, game_start, game_pk) rn_c
+                FROM {game_start_source_sql("gold.swing_decision_rolling")} AS games
             ) WHERE rn_s=1 AND rn_c>1 AND (s IS NOT NULL OR c IS NULL)""",
         ),
         mean_decision_quality_plus=None if mean_score is None else round(mean_score, 1),

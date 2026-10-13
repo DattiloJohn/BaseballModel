@@ -17,9 +17,10 @@ analog of the team features' lag of one game.
 
 **Small samples.** Raw rates are NULL until a player has prior games (an honest "no
 data"). The ``*_eb`` columns are what the model consumes: season-to-date is shrunk toward
-the player's own career rate, which is itself shrunk toward that season's FanGraphs
-league wOBA. A veteran's season opener therefore falls back to his career level and a
-rookie's to league average, and ``*_eb`` is always populated. FIP/xFIP use the
+the player's rate over EARLIER seasons (the prior), which is itself shrunk toward that season's
+FanGraphs league wOBA. The current season enters only the season term, never the prior, so no
+game is counted twice. A veteran's season opener therefore falls back to his earlier-season level
+and a rookie's to league average, and ``*_eb`` is always populated. FIP/xFIP use the
 season-correct FIP constant. The paired ``*_pa`` sample sizes let the model discount thin
 splits.
 
@@ -49,7 +50,7 @@ logger = get_logger(__name__)
 ### `SOURCES`
 
 ```python
-SOURCES: Final[tuple[str, ...]] = ('src/player_features.py', 'src/sql_helpers.py', 'src/functions.py', 'src/lightgbm_params.py')
+SOURCES: Final[tuple[str, ...]] = ('src/player_features.py', 'src/batter_rates.py', 'src/statcast_aggregates.py', 'src/sql_helpers.py', 'src/functions.py', 'src/lightgbm_params.py')
 ```
 
 ### `BUILDER_COMMAND`
@@ -301,3 +302,34 @@ def main(argv: list[str] | None = None) -> int
 ```
 
 Command-line entry point.
+
+## Changes of 2026-10-11
+
+- **Start-time ordering.** Every window of the batter, pitcher and bullpen tables is ordered by
+  `game_start, game_pk` (the start time from `silver.games`), so a doubleheader's games roll in the
+  order they were played. The batter table's quality check and the pitcher and bullpen checks use the
+  same order. About 2,742 batter doubleheader rows changed window membership on the working copy;
+  1,015 bullpen team-games changed.
+- **Batter rates.** `gold.batter_game_stats` gained 56 columns for the rates in
+  `src.batter_rates`: K%, BB%, barrel%, hard-hit%, exit velocity, sweet-spot%, pull-air%, chase%,
+  Z-swing%, whiff%, swing% and xBA. Each has `_r15`, `_r30`, `_career` and `_eb` (K%, BB%, barrel% and
+  hard-hit% also have the `_std` the table already published, so they add no `_std`). The rates are
+  lag-1 and empirically Bayes-shrunk toward a per-season league rate. The batter table's first
+  row per season is NULL for every raw rate, as before.
+- `build_batter_game_stats` fails before it writes if a season with plate appearances in `silver.pitches`
+  has no league row (`LEAGUE_BATTER_RATES`).
+- **Build sources.** `SOURCES` lists `src/batter_rates.py` and `src/statcast_aggregates.py` since 2026-10-11.
+  Before that a change to a batter rate, a stabilization point or a league rate did not mark
+  `gold.batter_game_stats` stale, although the table is built from them.
+
+## Change of 2026-10-11: the empirical-Bayes prior uses earlier seasons only
+
+The career prior behind every `*_eb` column (`woba_eb`, `xwoba_eb`, the batter rate `_eb` columns, and the
+pitcher `xwoba_allowed_eb` and `xwoba_allowed_eb_stuff`) was the career window through the previous game, which
+includes the same season's earlier games. The season term then shrinks toward that prior, so the season's data
+entered twice. The prior now sums earlier seasons only (`RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING`
+over `season`). `*_career` and `fip_career` are unchanged and still run through the previous game.
+Measured on the V2 stumps baseline, paired: selection −0.00008 (interval −0.00033 to +0.00019), confirmation
+−0.00008 (−0.00022 to +0.00005). The batter values were checked against an independent pandas recomputation on
+every batter-game, and so was every published column of the pitcher table, the Stuff-adjusted columns included
+(48,590 starts, no mismatch; `PLAYER_SLOT_FEATURES.md` §6.6).

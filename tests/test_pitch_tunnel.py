@@ -22,7 +22,7 @@ from src import data_pipeline as dp
 from src import pitch_tunnel as pt
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.pitch_trajectory import REFERENCE_PLANE_FT
-from tests.support import create_table, query_int
+from tests.support import create_game_spine, create_table, query_int
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +129,7 @@ class TestRollingTunnel(unittest.TestCase):
         self.connection = duckdb.connect()
         self.connection.execute("CREATE SCHEMA gold")
         create_table(self.connection, "gold.pitch_tunnel_game", _tunnel_games())
+        create_game_spine(self.connection, _tunnel_games())
         pt.build_pitch_tunnel_rolling(self.connection)
         rolled = self.connection.execute(
             "SELECT * FROM gold.pitch_tunnel_rolling ORDER BY pitcher_id, season, game_date, game_pk"

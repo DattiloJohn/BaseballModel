@@ -102,25 +102,46 @@ class RollingWindowSpec(BaseModel):
         return [*names, ("w_season", "season"), ("w_career", "career")]
 
 
+GAME_ORDER_SQL: SqlText = "game_start, game_pk"
+"""Order of an entity's games within a window: start time, then ``game_pk``.
+
+Ordering by the game date alone ties the two games of a doubleheader, and ordering by
+``game_pk`` alone does not follow start time (the second game of a doubleheader often has
+the smaller id). Either way the earlier game's window could hold the later game's result.
+"""
+
+
+def game_start_source_sql(source_table: QualifiedTableName) -> SqlText:
+    """A per-game table with its start time attached as ``game_start``.
+
+    ``silver.games.game_date`` is the first-pitch timestamp of each game, so it orders the
+    two games of a doubleheader correctly where the calendar date cannot.
+    """
+    return (
+        f"(SELECT src.*, spine.game_date AS game_start "
+        f"FROM {source_table} src JOIN silver.games spine USING (game_pk))"
+    )
+
+
 def lag1_window_clause(spec: RollingWindowSpec) -> SqlText:
     """Named ``WINDOW`` definitions for :func:`rolling_average_columns`.
 
     Returns:
         The body of a ``WINDOW`` clause defining ``w_r<N>``, ``w_season`` and
-        ``w_career``.
+        ``w_career``, each ordered by :data:`GAME_ORDER_SQL`.
     """
     entity = spec.entity_column
     definitions = [
-        f"w_r{size} AS (PARTITION BY {entity}, season ORDER BY game_date, game_pk "
+        f"w_r{size} AS (PARTITION BY {entity}, season ORDER BY {GAME_ORDER_SQL} "
         f"ROWS BETWEEN {size} PRECEDING AND 1 PRECEDING)"
         for size in spec.window_sizes
     ]
     definitions.append(
-        f"w_season AS (PARTITION BY {entity}, season ORDER BY game_date, game_pk "
+        f"w_season AS (PARTITION BY {entity}, season ORDER BY {GAME_ORDER_SQL} "
         "ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)"
     )
     definitions.append(
-        f"w_career AS (PARTITION BY {entity} ORDER BY season, game_date, game_pk "
+        f"w_career AS (PARTITION BY {entity} ORDER BY season, {GAME_ORDER_SQL} "
         "ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)"
     )
     return ",\n            ".join(definitions)
@@ -151,18 +172,21 @@ def rolling_table_sql(
 ) -> SqlText:
     """``SELECT`` producing one lag-1 rolling row per source row.
 
+    The source is joined to ``silver.games`` for each game's start time, so a doubleheader's
+    games are rolled in the order they were played (see :data:`GAME_ORDER_SQL`).
+
     Args:
-        source_table: Per-game table holding the metrics to roll.
+        source_table: Per-game table (with a ``game_pk`` column) holding the metrics to roll.
         key_columns: Identifier columns copied through unchanged.
         metrics: Columns to average.
         spec: Entity and window sizes.
         round_digits: Decimal places kept in the averages.
     """
-    ordering = f"{spec.entity_column}, season, game_date, game_pk"
+    ordering = f"{spec.entity_column}, season, game_start, game_pk"
     return f"""
         SELECT {", ".join(key_columns)},
                {rolling_average_columns(metrics, spec, round_digits)}
-        FROM {source_table}
+        FROM {game_start_source_sql(source_table)} AS games
         WINDOW {lag1_window_clause(spec)}
         ORDER BY {ordering}
     """

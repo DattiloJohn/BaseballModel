@@ -6,6 +6,8 @@ Synthetic frames and an in-memory DuckDB only — no warehouse file.
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 import duckdb
 import numpy as np
@@ -13,7 +15,7 @@ import pandas as pd
 from numpy.typing import NDArray
 from scipy.special import expit
 
-from src import elo_model
+from src import elo_model, feature_sets, player_slots
 from src import model_experiments as me
 from src.calibration_metrics import calibration_slope_intercept
 from src.run_models import default_ensemble_estimators, walk_forward_predictions
@@ -41,8 +43,18 @@ def _compact_frame(
 class TestProtocol(unittest.TestCase):
     def test_periods(self) -> None:
         periods = me.PROTOCOL.period_of(pd.Series([2016, 2017, 2021, 2022, 2025]))
+        # a season after the protocol's last confirmation season is unscored
+        later = me.PROTOCOL.period_of(pd.Series([2026, 2027]))
+        self.assertEqual(list(later), ["confirmation", ""])
         self.assertEqual(
             periods.tolist(), ["", "selection", "selection", "confirmation", "confirmation"]
+        )
+
+    def test_the_market_protocol_stops_at_2025(self) -> None:
+        periods = me.MARKET_PROTOCOL.period_of(pd.Series([2021, 2022, 2023, 2024, 2025, 2026]))
+        self.assertEqual(
+            periods.tolist(),
+            ["", "selection", "selection", "confirmation", "confirmation", ""],
         )
 
     def test_season_weights_halve_per_half_life(self) -> None:
@@ -189,6 +201,73 @@ class TestMarketPrior(unittest.TestCase):
         self.assertEqual(results["confirmation"].games, 1200)
 
 
+class TestV2DataLeakGuard(unittest.TestCase):
+    """``v2_data`` checks a family's extra columns against the pre-game allowlist.
+
+    A column of ``platinum.lineup_features`` is exempt (that table is lag-1 by construction);
+    a ``game_features`` column is not, even when a feature family asks for it.
+    """
+
+    SLOT_COLUMN = player_slots.all_slot_columns()[0]
+
+    def setUp(self) -> None:
+        baseline = feature_sets.build_feature_set(
+            "v2", feature_sets.LINEUP_BASE_COLUMNS, include_team_strength=True
+        ).columns
+        self.game_columns = [
+            column for column in baseline if column not in feature_sets.LINEUP_BASE_COLUMNS
+        ]
+        game_row: dict[str, object] = {column: 0.0 for column in self.game_columns}
+        game_row.update(
+            {
+                "game_pk": 1,
+                feature_sets.GAME_ID_COLUMN: 1,
+                "game_date": "2023-07-01",
+                feature_sets.SEASON_COLUMN: 2023,
+                "home_score": 5,
+                "away_score": 3,
+                "new_game_feature": 1.0,
+            }
+        )
+        self.game_features = pd.DataFrame([game_row])
+        lineup_row: dict[str, object] = {column: 0.5 for column in feature_sets.LINEUP_BASE_COLUMNS}
+        lineup_row.update({"game_pk": 1, self.SLOT_COLUMN: 0.3})
+        self.connection = duckdb.connect()
+        self.connection.execute("CREATE SCHEMA platinum; CREATE SCHEMA meta")
+        self.connection.register("_lineup", pd.DataFrame([lineup_row]))
+        self.connection.execute("CREATE TABLE platinum.lineup_features AS SELECT * FROM _lineup")
+        self.connection.unregister("_lineup")
+        self.connection.execute("CREATE TABLE meta.feature_columns (column_name VARCHAR)")
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def _allow(self, columns: list[str]) -> None:
+        self.connection.executemany(
+            "INSERT INTO meta.feature_columns VALUES (?)", [[column] for column in columns]
+        )
+
+    def _load(self, extra_columns: tuple[str, ...]) -> me.ExperimentData:
+        artifacts = SimpleNamespace(game_features=self.game_features)
+        with mock.patch("src.data_pipeline.build_game_features", return_value=artifacts):
+            return me.v2_data(self.connection, False, extra_columns)
+
+    def test_an_allowed_game_feature_is_loaded(self) -> None:
+        self._allow([*self.game_columns, "new_game_feature"])
+        data = self._load(("new_game_feature",))
+        self.assertIn("new_game_feature", data.features.columns)
+
+    def test_a_game_feature_outside_the_allowlist_is_refused(self) -> None:
+        self._allow(self.game_columns)
+        with self.assertRaisesRegex(feature_sets.FeatureLeakageError, "new_game_feature"):
+            self._load(("new_game_feature",))
+
+    def test_a_lineup_table_column_is_exempt(self) -> None:
+        self._allow(self.game_columns)
+        data = self._load((self.SLOT_COLUMN,))
+        self.assertIn(self.SLOT_COLUMN, data.features.columns)
+
+
 class TestTracking(unittest.TestCase):
     def test_record_and_load_round_trip(self) -> None:
         data = _compact_frame()
@@ -209,6 +288,38 @@ class TestTracking(unittest.TestCase):
         self.assertEqual(sorted(history["period"]), ["confirmation", "selection"])
         self.assertEqual(history["parameters"].iloc[0], '{"C": 0.01}')
         self.assertFalse(history["adopted"].any())
+
+
+class TestCompactData(unittest.TestCase):
+    """The market suite needs opening lines; with none it must say so, not fail deep in scoring."""
+
+    def _frame(self, with_opening_line: bool) -> pd.DataFrame:
+        frame = pd.DataFrame({column: [0.1, 0.2] for column in elo_model.COMPACT_FEATURES})
+        frame[elo_model.OPEN_LOGIT] = [0.1, np.nan] if with_opening_line else [np.nan, np.nan]
+        frame[elo_model.HAS_OPEN] = [int(with_opening_line), 0]
+        frame["season"] = [2024, 2024]
+        frame["home_win"] = [1, 0]
+        frame["local_date"] = ["2024-06-01", "2024-06-02"]
+        frame["game_pk"] = [1, 2]
+        return frame
+
+    def test_the_market_suite_says_when_no_game_has_an_opening_line(self) -> None:
+        with (
+            mock.patch.object(elo_model, "load_compact_frame", return_value=self._frame(False)),
+            self.assertRaisesRegex(ValueError, "no game has an opening line"),
+        ):
+            me.compact_data(mock.Mock(), include_market=True)
+
+    def test_the_default_suite_does_not_need_an_opening_line(self) -> None:
+        with mock.patch.object(elo_model, "load_compact_frame", return_value=self._frame(False)):
+            data = me.compact_data(mock.Mock())
+        self.assertNotIn(elo_model.HAS_OPEN, data.features.columns)
+        self.assertEqual(len(data.features), 2)
+
+    def test_the_market_suite_loads_when_a_game_has_an_opening_line(self) -> None:
+        with mock.patch.object(elo_model, "load_compact_frame", return_value=self._frame(True)):
+            data = me.compact_data(mock.Mock(), include_market=True)
+        self.assertIn(elo_model.OPEN_LOGIT, data.features.columns)
 
 
 if __name__ == "__main__":

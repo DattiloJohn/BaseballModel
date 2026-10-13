@@ -376,7 +376,7 @@ def build_pitch_tunnel_rolling(connection: duckdb.DuckDBPyConnection) -> int:
         table="gold.pitch_tunnel_rolling",
         layer="gold",
         sources=SOURCES,
-        depends_on=("gold.pitch_tunnel_game",),
+        depends_on=("gold.pitch_tunnel_game", "silver.games"),
         builder=f"{BUILDER_COMMAND} --rolling-only",
     )
     return materialize_table(connection, build, pitch_tunnel_rolling_sql())

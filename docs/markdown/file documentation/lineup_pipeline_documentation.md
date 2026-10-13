@@ -41,7 +41,7 @@ logger = get_logger(__name__)
 ### `SOURCES`
 
 ```python
-SOURCES: Final[tuple[str, ...]] = ('src/lineup_pipeline.py', 'src/functions.py', 'src/teams.py')
+SOURCES: Final[tuple[str, ...]] = ('src/lineup_pipeline.py', 'src/player_slots.py', 'src/functions.py', 'src/teams.py')
 ```
 
 ### `BUILDER_COMMAND`
@@ -243,7 +243,7 @@ Hitters enter as order-invariant aggregates (slot-weighted lineup wOBA/xwOBA, to
 and bottom-3 strength, and each hitter's split against the opposing starter's hand);
 starters enter as rich individual blocks. ``net_matchup_woba`` is home offense vs the
 away starter minus away offense vs the home starter. Every input is a lag-1 gold row,
-so the output inherits the leakage guarantee. A hitter without a stats row (~0.3%)
+so the output inherits the leakage guarantee. A hitter without a stats row (0.24% of slots)
 falls back to the league wOBA prior, so a complete game never has a NULL aggregate.
 The bullpen block is published as differences only: its absolute home/away pairs were
 collinear noise.
@@ -319,3 +319,25 @@ def main(argv: list[str] | None = None) -> int
 ```
 
 Command-line entry point.
+
+## Changes of 2026-10-11: batting-slot and starter features
+
+`platinum.lineup_features` gained the columns the registry in `src.player_slots` defines: for each
+side and batting slot 1–9, the hitter's own lag-1 values (`home_batter_3_xwoba_eb`, …, 324 columns),
+and the starter extension (`home_SP_k_pct_eb`, `SP_k_pct_eb_diff`, …, 30 columns). The slot rows
+join `silver.lineup_actual` to `gold.batter_game_stats` and `gold.swing_decision_rolling` by
+`(mlbam_id, game_pk)`. A hitter without a row is NULL.
+
+Quality gates added: `slot_join_fan_out` (the hitter joins add no rows and the starter table has one row per
+game and side; must be 0) and `slot_pivot_mismatch` (must be 0). `slot_pivot_mismatch` compares every lineup
+row, feature by feature, with the pivot cell of its own game, side and batting slot, and also counts pivot
+values with no lineup row behind them. A value that is lost, taken from the wrong source, or placed on the
+wrong side, in the wrong slot or in the wrong game is counted. The matchup cell must equal one of the hitter's
+two platoon splits. (Until 2026-10-11 the gate compared each feature's total count and sum over all 18
+positions, which a swap between two slots or two sides left unchanged.) The NULL
+share of each slot column is reported, not gated, because NULL means a real condition (no stats row,
+or no earlier game that season). `build_lineup_features` now lists `gold.swing_decision_rolling`
+and `src/player_slots.py` as upstream and source.
+
+Functions added: `slot_join_fan_out(connection) -> int`, `slot_pivot_mismatch(connection) -> int` and
+`slot_null_shares(connection) -> dict[str, float]` (the NULL share of every registry slot column).

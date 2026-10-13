@@ -264,6 +264,20 @@ class PairedBrierComparison(BaseModel):
         return self.ci_high < 0 or (consistent and self.mean_difference <= -min_gain)
 
 
+def calendar_day_codes(dates: ArrayLike) -> NDArray[np.int64]:
+    """Integer code of the calendar day of each game.
+
+    First-pitch times are reduced to the Eastern calendar date, so the two games of a doubleheader
+    share a day and an evening game belongs to the day it was played. Plain dates pass through.
+    """
+    stamps = pd.Series(np.asarray(dates)).reset_index(drop=True)
+    stamps = pd.to_datetime(stamps)
+    if isinstance(stamps.dtype, pd.DatetimeTZDtype):
+        stamps = stamps.dt.tz_convert("America/New_York").dt.tz_localize(None)
+    codes, _ = pd.factorize(stamps.dt.normalize())
+    return codes.astype(np.int64)
+
+
 def paired_brier_difference(
     labels: ArrayLike,
     baseline: ArrayLike,
@@ -276,14 +290,14 @@ def paired_brier_difference(
 ) -> PairedBrierComparison:
     """Compare two sets of probabilities on the same games.
 
-    Games on one date share conditions (and doubleheaders share teams), so the bootstrap
-    resamples dates, not games.
+    Games on one calendar day share conditions (and doubleheaders share teams), so the bootstrap
+    resamples calendar days, not games and not first-pitch times.
     """
     outcome = np.asarray(labels, dtype=float)
     difference = (np.asarray(candidate, dtype=float) - outcome) ** 2 - (
         np.asarray(baseline, dtype=float) - outcome
     ) ** 2
-    date_codes, _ = pd.factorize(pd.Series(np.asarray(dates)))
+    date_codes = calendar_day_codes(dates)
     date_sums = np.bincount(date_codes, weights=difference)
     date_counts = np.bincount(date_codes).astype(float)
     rng = np.random.default_rng(seed)

@@ -12,7 +12,7 @@ import duckdb
 import pandas as pd
 
 from src import player_features as pf
-from tests.support import create_table, query_int
+from tests.support import create_game_spine, create_table, query_int
 
 
 def _box_scores() -> pd.DataFrame:
@@ -96,6 +96,10 @@ class TestBullpenGameStats(unittest.TestCase):
         ]
         create_table(self.connection, "silver.team_game", pd.DataFrame(team_games))
         create_table(self.connection, "silver.game_boxscore", _box_scores())
+        create_game_spine(
+            self.connection,
+            pd.DataFrame(team_games).assign(game_date=lambda frame: frame["local_date"]),
+        )
         pf.build_bullpen_game_stats(self.connection)
         rows = self.connection.execute(
             "SELECT game_pk, bp_ip_std, bp_fip FROM gold.bullpen_game_stats WHERE team_id=1 ORDER BY game_pk"
@@ -133,6 +137,52 @@ class TestBullpenGameStats(unittest.TestCase):
             self.connection, "SELECT count(*) FROM gold.bullpen_game_stats WHERE bp_ip_std < 0"
         )
         self.assertEqual(negative, 0)
+
+
+class TestBullpenWindowsFollowFirstPitch(unittest.TestCase):
+    """A doubleheader whose early game (13:05) is game 2 and whose late game (19:05) is game 1.
+
+    Ordered by ``game_pk`` the late game would come first and see nothing, and the early game
+    would see relief innings that had not been pitched yet.
+    """
+
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
+        team_games = [
+            {
+                "game_pk": game_pk,
+                "local_date": "2023-04-01",
+                "season": 2023,
+                "team_id": team_id,
+                "is_home": team_id == 1,
+            }
+            for game_pk in (1, 2)
+            for team_id in (1, 2)
+        ]
+        create_table(self.connection, "silver.team_game", pd.DataFrame(team_games))
+        create_table(self.connection, "silver.game_boxscore", _box_scores())
+        create_game_spine(
+            self.connection,
+            pd.DataFrame(
+                {"game_pk": [2, 1], "game_date": ["2023-04-01 13:05:00", "2023-04-01 19:05:00"]}
+            ),
+        )
+        pf.build_bullpen_game_stats(self.connection)
+        rows = self.connection.execute(
+            "SELECT game_pk, bp_ip_std FROM gold.bullpen_game_stats WHERE team_id=1"
+        ).fetchall()
+        self.innings_before = {row[0]: row[1] for row in rows}
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def test_the_early_game_has_no_earlier_relief_innings(self) -> None:
+        self.assertIsNone(self.innings_before[2])
+
+    def test_the_late_game_sees_the_early_games_relief_innings(self) -> None:
+        # game 2's relief line: 9 team innings minus the starter's 3
+        self.assertAlmostEqual(self.innings_before[1], 6.0, places=1)
 
 
 if __name__ == "__main__":

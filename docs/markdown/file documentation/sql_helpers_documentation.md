@@ -157,3 +157,13 @@ The box-score starter id is the authoritative identity: it excludes relief
 appearances, which Statcast alone cannot distinguish.
 
 Columns: ``game_pk, game_date, season, is_home, pitcher_id``.
+
+## Change of 2026-10-11: start-time ordering
+
+`rolling_table_sql` now orders each entity's games by start time, then `game_pk`
+(`GAME_ORDER_SQL`). A doubleheader's two games share a calendar date, and their `game_pk`
+order often disagrees with the order they were played, so ordering by date and `game_pk` let an
+earlier game's window hold the later game's result. `game_start_source_sql(table)` joins
+`silver.games` (whose `game_date` is the first-pitch timestamp) to provide `game_start`, so
+callers pass the same per-game tables as before. Rolling tables that use it now depend on
+`silver.games`. Tests: `tests/test_sql_helpers.py` (the spine is created from the fixture).

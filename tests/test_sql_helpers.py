@@ -14,6 +14,7 @@ from src.sql_helpers import (
     starting_pitchers_sql,
     table_exists,
 )
+from tests.support import create_game_spine
 
 
 def _per_game_scores() -> pd.DataFrame:
@@ -56,6 +57,7 @@ class TestRollingTableSql(unittest.TestCase):
     def setUp(self) -> None:
         self.connection = duckdb.connect()
         self.connection.register("scores", _per_game_scores())
+        create_game_spine(self.connection, _per_game_scores())
         spec = RollingWindowSpec(entity_column="pitcher_id", window_sizes=(2,))
         sql = rolling_table_sql("scores", ["pitcher_id", "game_pk", "season"], ["score"], spec, 1)
         self.rolled = self.connection.execute(sql).df()
@@ -90,6 +92,53 @@ class TestRollingTableSql(unittest.TestCase):
         next_season = self.rolled[self.rolled["game_pk"] == 200].iloc[0]
         self.assertTrue(pd.isna(next_season["rolling_score_season"]))
         self.assertAlmostEqual(next_season["rolling_score_career"], 20.0)
+
+
+class TestRollingTableSqlFollowsFirstPitch(unittest.TestCase):
+    """A doubleheader whose early game (13:05) has the larger ``game_pk``.
+
+    Ordered by ``game_pk`` the late game would come first, and the early game's window
+    would hold a score that had not happened yet.
+    """
+
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        scores = pd.DataFrame(
+            {
+                "pitcher_id": [1, 1],
+                "game_pk": [500, 400],
+                "game_date": pd.to_datetime(["2021-04-01", "2021-04-01"]),
+                "season": [2021, 2021],
+                "score": [10.0, 99.0],
+            }
+        )
+        self.connection.register("scores", scores)
+        create_game_spine(
+            self.connection,
+            pd.DataFrame(
+                {
+                    "game_pk": [500, 400],
+                    "game_date": ["2021-04-01 13:05:00", "2021-04-01 19:05:00"],
+                }
+            ),
+        )
+        spec = RollingWindowSpec(entity_column="pitcher_id", window_sizes=(2,))
+        sql = rolling_table_sql("scores", ["pitcher_id", "game_pk", "season"], ["score"], spec, 1)
+        self.rolled = self.connection.execute(sql).df().set_index("game_pk")
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def _value(self, game_pk: int, window: str) -> float:
+        return float(self.rolled.loc[[game_pk], window].to_numpy(dtype=float)[0])
+
+    def test_the_early_game_does_not_see_the_late_game(self) -> None:
+        for window in ("rolling_score_2", "rolling_score_season", "rolling_score_career"):
+            self.assertTrue(pd.isna(self._value(500, window)), window)
+
+    def test_the_late_game_sees_the_early_game(self) -> None:
+        for window in ("rolling_score_2", "rolling_score_season", "rolling_score_career"):
+            self.assertAlmostEqual(self._value(400, window), 10.0)
 
 
 class TestStartingPitchersSql(unittest.TestCase):

@@ -23,7 +23,7 @@ from src import data_pipeline as dp
 from src import swing_decision as sd
 from src.functions import SLOT_PA_WEIGHTS
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
-from tests.support import create_table, query_int
+from tests.support import create_game_spine, create_table, query_int
 
 
 def _pitch_row(
@@ -169,6 +169,7 @@ class TestRolling(unittest.TestCase):
         self.connection = duckdb.connect(":memory:")
         self.connection.execute("CREATE SCHEMA gold")
         create_table(self.connection, "gold.swing_decision_game", _game_scores())
+        create_game_spine(self.connection, _game_scores())
         sd.build_swing_decision_rolling(self.connection)
         self.rolling = (
             self.connection.execute(

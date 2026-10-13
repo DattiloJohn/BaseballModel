@@ -53,6 +53,7 @@ class ProjectPaths(BaseModel):
     retrosheet_raw_dir: Path
     retrosheet_processed_dir: Path
     odds_feed_path: Path
+    odds_market_feed_path: Path
 
     @classmethod
     def for_project_root(
@@ -76,6 +77,7 @@ class ProjectPaths(BaseModel):
             retrosheet_raw_dir=data_dir / "raw" / "retrosheet",
             retrosheet_processed_dir=data_dir / "processed" / "retrosheet",
             odds_feed_path=project_root / "mlb-odds-scraper" / "my_data.json",
+            odds_market_feed_path=project_root / "mlb-odds-scraper" / "my_data_spread_total.json",
         )
 
 

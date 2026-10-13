@@ -275,3 +275,14 @@ Drops ``exclude_months`` (default March-May, whose rolling features rest on too 
 games) and adds :data:`LABEL_COLUMN`. With ``lineup_features`` the lineup block is
 joined by ``game_pk`` (skipped when it is already present). Ties are kept, as the notebooks
 always have; ``platinum.training_set`` excludes them.
+
+## Changes of 2026-10-11: the lineup baseline is pinned
+
+`LINEUP_BASE_COLUMNS` pins the 62 numeric lineup columns the V2 baseline has always used.
+`lineup_feature_columns` returns exactly those and raises `LineupColumnsError` when a pinned column is
+missing, or when the table has a numeric column that is neither pinned nor a registry column. A new
+column therefore cannot enter the baseline by appearing in the table; the player-level columns enter
+through `PLAYER_GROUP_COLUMNS`: `build_feature_set(..., player_groups=...)` (V2-only) selects them, and the
+`player_v2` experiments append the same columns as extra columns of the family. The pinned baseline is unchanged either way.
+`PlayerGroup` names the nine groups (batter expected, discipline, contact, decision and matchup;
+starter rates, stuff, recent and contact).

@@ -1070,7 +1070,7 @@ def build_pitcher_rolling_plus_metrics(connection: duckdb.DuckDBPyConnection) ->
         table="gold.pitcher_rolling_plus_metrics",
         layer="gold",
         sources=SOURCES,
-        depends_on=("gold.pitcher_game_plus",),
+        depends_on=("gold.pitcher_game_plus", "silver.games"),
         builder=f"{BUILDER_COMMAND} --rolling-only",
     )
     return materialize_table(connection, build, pitcher_rolling_plus_metrics_sql())

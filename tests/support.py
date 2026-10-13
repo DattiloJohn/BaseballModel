@@ -17,6 +17,40 @@ def create_table(
         connection.unregister("_test_frame")
 
 
+TYPICAL_FIRST_PITCH: str = " 19:05:00"
+"""Start time given to a date-only game (a typical evening first pitch)."""
+
+
+def create_game_spine(connection: duckdb.DuckDBPyConnection, games: pd.DataFrame) -> None:
+    """Create ``silver.games`` with the start times the rolling windows order by.
+
+    Args:
+        connection: Connection whose ``silver`` schema is created if missing.
+        games: One row per game with ``game_pk`` and ``game_date``. A date-only
+            ``game_date`` starts at :data:`TYPICAL_FIRST_PITCH`; a timestamp is used as given,
+            which is how a doubleheader's start order is set.
+    """
+    spine = games[["game_pk", "game_date"]].drop_duplicates(subset=["game_pk"]).copy()
+    spine["game_date"] = pd.to_datetime(
+        spine["game_date"]
+        .astype(str)
+        .where(
+            spine["game_date"].astype(str).str.contains(":"),
+            spine["game_date"].astype(str) + TYPICAL_FIRST_PITCH,
+        )
+    )
+    connection.execute("CREATE SCHEMA IF NOT EXISTS silver")
+    connection.register("_test_spine", spine)
+    try:
+        connection.execute(
+            "CREATE OR REPLACE TABLE silver.games AS "
+            "SELECT CAST(game_pk AS BIGINT) AS game_pk, CAST(game_date AS TIMESTAMP) AS game_date "
+            "FROM _test_spine"
+        )
+    finally:
+        connection.unregister("_test_spine")
+
+
 def query_value(connection: duckdb.DuckDBPyConnection, sql: str) -> object:
     """First column of the first row (``None`` for SQL NULL)."""
     row = connection.execute(sql).fetchone()

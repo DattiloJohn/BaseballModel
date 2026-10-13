@@ -7,7 +7,7 @@ suite's baseline, so results are comparable and reproducible:
   each season is predicted by a model fitted on earlier seasons only.
 * **Scored** on June–September games (:data:`ValidationProtocol.scored_months`) that both
   the candidate and the baseline predict.
-* **Chosen on 2017-2021, confirmed on 2022-2025.** The adoption rule
+* **Chosen on 2017-2021, confirmed on 2022-2026** (ends at ``CONFIRMATION_LAST_SEASON``). The adoption rule
   (:meth:`src.calibration_metrics.PairedBrierComparison.meets_adoption_rule`) must hold
   in *both* periods; the confirmation period never informs a choice.
 * **Metrics:** Brier (primary), log loss, ROC AUC, accuracy at
@@ -96,7 +96,14 @@ from src.run_models import (
 from src.warehouse import EARLY_SEASON_MONTHS, connect
 
 Suite: TypeAlias = Literal[
-    "compact", "v2", "market", "weather_compact", "weather_v2", "umpire_compact", "umpire_v2"
+    "compact",
+    "v2",
+    "market",
+    "weather_compact",
+    "weather_v2",
+    "umpire_compact",
+    "umpire_v2",
+    "player_v2",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ParameterValue: TypeAlias = float | int | str | bool | None
@@ -112,6 +119,14 @@ COMPACT_LIGHTGBM_PARAMETERS: Final[dict[str, Any]] = {
 SPLINE_FEATURES: Final[tuple[str, ...]] = (elo_model.ELO_LOGIT, "strength_rd_pg_diff")
 
 
+CONFIRMATION_LAST_SEASON: Final[int] = 2026
+"""The last season of the confirmation period. Until 2026-10-11 the period had no end, so it grew
+with the warehouse: experiments recorded before the 2026 season was ingested (2026-10-09) were
+confirmed on 2022-2025, and those recorded since on 2022-2026. Each row of
+``meta.model_experiments`` stores its own protocol and game count. The market suite stops at 2025,
+as its opening lines are documented to be confirmed on 2024-2025."""
+
+
 class ValidationProtocol(BaseModel):
     """How every experiment is scored."""
 
@@ -120,12 +135,17 @@ class ValidationProtocol(BaseModel):
     selection_first_season: int = 2017
     selection_last_season: int = GRADER_LAST_TRAINING_SEASON
     confirmation_first_season: int = GRADER_LAST_TRAINING_SEASON + 1
+    confirmation_last_season: int = CONFIRMATION_LAST_SEASON
+    """Fixed in the protocol, like the other periods: a season ingested later is not scored
+    until this is raised deliberately, so no new season enters a comparison by accident."""
     scored_months: tuple[int, ...] = elo_model.SCORED_MONTHS
 
     def period_of(self, seasons: pd.Series[int]) -> pd.Series[str]:
         """``selection`` / ``confirmation`` / ``""`` (unscored) for each season."""
         selection = seasons.between(self.selection_first_season, self.selection_last_season)
-        confirmation = seasons >= self.confirmation_first_season
+        confirmation = seasons.between(
+            self.confirmation_first_season, self.confirmation_last_season
+        )
         periods: pd.Series[str] = pd.Series(
             np.select([selection, confirmation], ["selection", "confirmation"], ""),
             index=seasons.index,
@@ -135,7 +155,10 @@ class ValidationProtocol(BaseModel):
 
 PROTOCOL: Final[ValidationProtocol] = ValidationProtocol()
 MARKET_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
-    selection_first_season=2022, selection_last_season=2023, confirmation_first_season=2024
+    selection_first_season=2022,
+    selection_last_season=2023,
+    confirmation_first_season=2024,
+    confirmation_last_season=2025,
 )
 """Opening lines start in 2021, so the first walk-forward season with a trained market model
 is 2022: choose on 2022-2023, confirm on 2024-2025."""
@@ -147,6 +170,7 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "weather_v2": PROTOCOL,
     "umpire_compact": PROTOCOL,
     "umpire_v2": PROTOCOL,
+    "player_v2": PROTOCOL,
 }
 MIN_MARKET_TRAINING_GAMES: Final[int] = 500
 """A market model trains only once this many earlier games have an opening line."""
@@ -487,11 +511,84 @@ UMPIRE_FAMILY: Final[FeatureFamily] = FeatureFamily(
         ),
     ),
 )
+PLAYER_FAMILY: Final[FeatureFamily] = FeatureFamily(
+    name="player",
+    group_columns=dict(feature_sets.PLAYER_GROUP_COLUMNS.items()),
+    variants=(
+        ("no player features", "the V2 baseline without player-level columns (baseline)", ()),
+        (
+            "batter expected",
+            "each batting slot's xwOBA (empirical Bayes and last 30 games) and xBA",
+            ("batter_expected",),
+        ),
+        (
+            "batter plate discipline",
+            "slot K%, BB%, chase, Z-swing and whiff rates (empirical Bayes)",
+            ("batter_discipline",),
+        ),
+        (
+            "batter contact",
+            "slot barrel, hard-hit, exit velocity, sweet-spot and pull-air rates (empirical Bayes)",
+            ("batter_contact",),
+        ),
+        (
+            "batter decision",
+            "slot Swing Decision+, Chase, Two-Strike and Take Quality+ (season to date)",
+            ("batter_decision",),
+        ),
+        (
+            "batter slots",
+            "every batter group except the platoon matchup",
+            ("batter_expected", "batter_discipline", "batter_contact", "batter_decision"),
+        ),
+        (
+            "starter extension",
+            "starter K%, BB%, K-BB%, innings per start, Stuff-prior rates, "
+            "last-10-start FIP and xwOBA allowed, barrels allowed",
+            ("starter_rates", "starter_stuff", "starter_recent", "starter_contact"),
+        ),
+        (
+            "batter slots and starter extension",
+            "the batter slots and the starter extension together",
+            (
+                "batter_expected",
+                "batter_discipline",
+                "batter_contact",
+                "batter_decision",
+                "starter_rates",
+                "starter_stuff",
+                "starter_recent",
+                "starter_contact",
+            ),
+        ),
+        (
+            "slot matchup",
+            "each hitter's split against the opposing starter's hand (empirical Bayes)",
+            ("batter_matchup",),
+        ),
+        (
+            "everything",
+            "batter slots, the platoon matchup and the starter extension",
+            (
+                "batter_expected",
+                "batter_discipline",
+                "batter_contact",
+                "batter_decision",
+                "batter_matchup",
+                "starter_rates",
+                "starter_stuff",
+                "starter_recent",
+                "starter_contact",
+            ),
+        ),
+    ),
+)
 FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal["compact", "v2"]]]] = {
     "weather_compact": (WEATHER_FAMILY, "compact"),
     "weather_v2": (WEATHER_FAMILY, "v2"),
     "umpire_compact": (UMPIRE_FAMILY, "compact"),
     "umpire_v2": (UMPIRE_FAMILY, "v2"),
+    "player_v2": (PLAYER_FAMILY, "v2"),
 }
 """Each feature-family suite: the family and the model it is added to."""
 
@@ -768,8 +865,19 @@ def compact_data(
 
     ``extra_game_features`` appends those ``platinum.game_features`` columns (a feature
     family's columns).
+
+    Raises:
+        ValueError: If ``include_market`` and no game has an opening line. ``platinum.game_odds``
+            holds the Odds API closing lines, which have no opening line; the SBR opening lines
+            are in ``archive.platinum_game_odds``.
     """
     frame = elo_model.load_compact_frame(connection, extra_game_features)
+    if include_market and not frame[elo_model.HAS_OPEN].any():
+        raise ValueError(
+            "no game has an opening line, so the market experiments cannot run: "
+            "platinum.game_odds now holds closing lines only (src.odds_api_close); "
+            "the SBR opening lines are in archive.platinum_game_odds"
+        )
     market = [elo_model.OPEN_LOGIT, elo_model.HAS_OPEN] if include_market else []
     features = frame[[*elo_model.COMPACT_FEATURES, *market, *extra_game_features]].copy()
     features[SEASON_HELPER] = frame["season"].to_numpy()
@@ -785,7 +893,9 @@ def v2_data(
 ) -> ExperimentData:
     """The V2 notebook's frame and columns (with team strength), optionally every month.
 
-    ``extra_columns`` appends those ``game_features`` columns (a feature family's columns).
+    ``extra_columns`` appends a feature family's columns, from ``platinum.game_features`` (weather,
+    umpire) or ``platinum.lineup_features`` (player). Every ``game_features`` column must be in the
+    pre-game allowlist; only columns that really are in the lineup table are exempt from it.
     """
     from src.data_pipeline import build_game_features
 
@@ -806,6 +916,15 @@ def v2_data(
         game_features,
         lineup_features,
         exclude_months=() if all_months else EARLY_SEASON_MONTHS,
+    )
+    lineup_table_columns = set(lineup_features.columns)
+    feature_sets.require_pre_game_features(
+        feature_sets.FeatureSet(version="v2", columns=columns),
+        feature_sets.load_allowed_feature_columns(connection),
+        lineup_columns=[
+            *feature_sets.LINEUP_BASE_COLUMNS,
+            *(column for column in extra_columns if column in lineup_table_columns),
+        ],
     )
     return ExperimentData(
         frame[list(columns)], frame[feature_sets.LABEL_COLUMN], frame[feature_sets.SEASON_COLUMN],

@@ -13,9 +13,10 @@ analog of the team features' lag of one game.
 
 **Small samples.** Raw rates are NULL until a player has prior games (an honest "no
 data"). The ``*_eb`` columns are what the model consumes: season-to-date is shrunk toward
-the player's own career rate, which is itself shrunk toward that season's FanGraphs
-league wOBA. A veteran's season opener therefore falls back to his career level and a
-rookie's to league average, and ``*_eb`` is always populated. FIP/xFIP use the
+the player's rate over EARLIER seasons (the prior), which is itself shrunk toward that season's
+FanGraphs league wOBA. The current season enters only the season term, never the prior, so no
+game is counted twice. A veteran's season opener therefore falls back to his earlier-season level
+and a rookie's to league average, and ``*_eb`` is always populated. FIP/xFIP use the
 season-correct FIP constant. The paired ``*_pa`` sample sizes let the model discount thin
 splits.
 
@@ -44,12 +45,22 @@ from typing import Final, Literal
 import duckdb
 from pydantic import BaseModel, ConfigDict
 
+from src.batter_rates import (
+    batter_pitch_counts_sql,
+    league_rates_cte,
+    rate_eb_sql,
+    rate_output_sql,
+    rate_priors_sql,
+    rate_window_sums_sql,
+    require_league_seasons,
+)
 from src.config import get_logger
 from src.functions import BARREL_CODE, CALLED_STRIKE_DESCRIPTION, HARD_HIT_MPH, WHIFF_DESCRIPTIONS
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.sql_helpers import (
     SqlText,
     fetch_count,
+    game_start_source_sql,
     sql_in_list,
 )
 from src.warehouse import connect
@@ -65,10 +76,13 @@ logger = get_logger(__name__)
 
 SOURCES: Final[tuple[str, ...]] = (
     "src/player_features.py",
+    "src/batter_rates.py",  # the batter rate SQL, its stabilization points and league rates
+    "src/statcast_aggregates.py",  # the pull-side definition the batter rates import
     "src/sql_helpers.py",
     "src/functions.py",
     "src/lightgbm_params.py",
 )
+"""Source files whose contents determine these tables. A change to any marks the tables stale."""
 BUILDER_COMMAND: Final[str] = "python -m src.player_features"
 
 TableChoice = Literal["batter", "pitcher", "bullpen"]
@@ -168,9 +182,13 @@ def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
     league_woba = f"COALESCE(lg.lg_woba, {priors.fallback_league_woba})"
     return f"""
         WITH {league_constants_cte()},
+        {league_rates_cte()},
+        starts AS (   -- first-pitch time of each game: orders a doubleheader's two games
+            SELECT game_pk, game_date AS game_start FROM silver.games
+        ),
         game_agg AS (
             -- per (batter, game) counts over PA-ending events (woba_denom > 0)
-            SELECT batter AS mlbam_id, game_pk, game_date, game_year AS season,
+            SELECT batter AS mlbam_id, game_pk, game_date, game_year AS season, game_start,
                    count(*)                                                    AS pa,
                    count(*) FILTER (WHERE events NOT IN {non_at_bat_events})  AS ab,
                    count(*) FILTER (WHERE events='single')                     AS singles,
@@ -196,9 +214,14 @@ def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    sum(woba_denom) FILTER (WHERE p_throws='R')                 AS woba_den_vsR,
                    {_expected_woba_numerator("p_throws='L'")}                  AS xwoba_num_vsL,
                    {_expected_woba_numerator("p_throws='R'")}                  AS xwoba_num_vsR
-            FROM silver.pitches
+            FROM silver.pitches JOIN starts USING (game_pk)
             WHERE woba_denom > 0 AND batter IS NOT NULL
-            GROUP BY batter, game_pk, game_date, game_year
+            GROUP BY batter, game_pk, game_date, game_year, game_start
+        ),
+        pitch_counts AS ({batter_pitch_counts_sql()}),
+        counts AS (   -- PA-level and pitch-level counts for each (batter, game)
+            SELECT g.*, pc.* EXCLUDE (mlbam_id, game_pk)
+            FROM game_agg g LEFT JOIN pitch_counts pc USING (mlbam_id, game_pk)
         ),
         rolled AS (
             SELECT g.*,
@@ -228,6 +251,9 @@ def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    sum(woba_num) OVER w_career AS c_woba_num,
                    sum(woba_den) OVER w_career AS c_woba_den,
                    sum(xwoba_num) OVER w_career AS c_xwoba_num,
+                   sum(woba_num) OVER w_prior AS p_woba_num,
+                   sum(woba_den) OVER w_prior AS p_woba_den,
+                   sum(xwoba_num) OVER w_prior AS p_xwoba_num,
                    sum(pa_vsL)       OVER w_season AS s_pa_vsL,
                    sum(pa_vsR)       OVER w_season AS s_pa_vsR,
                    sum(woba_num_vsL) OVER w_season AS s_woba_num_vsL,
@@ -235,27 +261,33 @@ def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    sum(woba_num_vsR) OVER w_season AS s_woba_num_vsR,
                    sum(woba_den_vsR) OVER w_season AS s_woba_den_vsR,
                    sum(xwoba_num_vsL) OVER w_season AS s_xwoba_num_vsL,
-                   sum(xwoba_num_vsR) OVER w_season AS s_xwoba_num_vsR
-            FROM game_agg g
+                   sum(xwoba_num_vsR) OVER w_season AS s_xwoba_num_vsR,
+                   {rate_window_sums_sql()}
+            FROM counts g
             WINDOW
-                w_season AS (PARTITION BY mlbam_id, season ORDER BY game_date, game_pk
+                w_season AS (PARTITION BY mlbam_id, season ORDER BY game_start, game_pk
                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),
-                w_r15    AS (PARTITION BY mlbam_id, season ORDER BY game_date, game_pk
+                w_r15    AS (PARTITION BY mlbam_id, season ORDER BY game_start, game_pk
                              ROWS BETWEEN 15 PRECEDING AND 1 PRECEDING),
-                w_r30    AS (PARTITION BY mlbam_id, season ORDER BY game_date, game_pk
+                w_r30    AS (PARTITION BY mlbam_id, season ORDER BY game_start, game_pk
                              ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING),
-                w_career AS (PARTITION BY mlbam_id ORDER BY season, game_date, game_pk
-                             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+                w_career AS (PARTITION BY mlbam_id ORDER BY season, game_start, game_pk
+                             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),
+                w_prior  AS (PARTITION BY mlbam_id ORDER BY season
+                             RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
         ),
-        -- the hierarchical prior: the player's career rate shrunk toward the season league mean
+        -- the hierarchical prior: the player's rate over EARLIER seasons, shrunk toward the league
+        -- mean. Earlier seasons only: a current-season game would otherwise enter both the prior and
+        -- the season term that shrinks toward it.
         priored AS (
             SELECT r.*,
                    {league_woba} AS lg_woba,
-                   (COALESCE(c_woba_num,0)  + {league_woba}*{priors.career_stabilization_pa})
-                       / (COALESCE(c_woba_den,0) + {priors.career_stabilization_pa}) AS prior_woba,
-                   (COALESCE(c_xwoba_num,0) + {league_woba}*{priors.career_stabilization_pa})
-                       / (COALESCE(c_woba_den,0) + {priors.career_stabilization_pa}) AS prior_xwoba
-            FROM rolled r LEFT JOIN lg USING (season)
+                   (COALESCE(p_woba_num,0)  + {league_woba}*{priors.career_stabilization_pa})
+                       / (COALESCE(p_woba_den,0) + {priors.career_stabilization_pa}) AS prior_woba,
+                   (COALESCE(p_xwoba_num,0) + {league_woba}*{priors.career_stabilization_pa})
+                       / (COALESCE(p_woba_den,0) + {priors.career_stabilization_pa}) AS prior_xwoba,
+                   {rate_priors_sql()}
+            FROM rolled r LEFT JOIN lg USING (season) LEFT JOIN lg_rates USING (season)
         ),
         -- season-to-date shrunk toward that career-informed prior
         eb AS (
@@ -263,7 +295,8 @@ def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    (COALESCE(s_woba_num,0)  + prior_woba*{priors.woba_stabilization_pa})
                        / (COALESCE(s_woba_den,0) + {priors.woba_stabilization_pa}) AS woba_eb_raw,
                    (COALESCE(s_xwoba_num,0) + prior_xwoba*{priors.xwoba_stabilization_pa})
-                       / (COALESCE(s_woba_den,0) + {priors.xwoba_stabilization_pa}) AS xwoba_eb_raw
+                       / (COALESCE(s_woba_den,0) + {priors.xwoba_stabilization_pa}) AS xwoba_eb_raw,
+                   {rate_eb_sql()}
             FROM priored p
         )
         SELECT
@@ -294,19 +327,31 @@ def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
             round((COALESCE(s_woba_num_vsL,0) + woba_eb_raw*{priors.platoon_stabilization_pa})
                   / (COALESCE(s_woba_den_vsL,0) + {priors.platoon_stabilization_pa}), 4) AS woba_vs_L_eb,
             round((COALESCE(s_woba_num_vsR,0) + woba_eb_raw*{priors.platoon_stabilization_pa})
-                  / (COALESCE(s_woba_den_vsR,0) + {priors.platoon_stabilization_pa}), 4) AS woba_vs_R_eb
+                  / (COALESCE(s_woba_den_vsR,0) + {priors.platoon_stabilization_pa}), 4) AS woba_vs_R_eb,
+            {rate_output_sql()}
         FROM eb
-        ORDER BY mlbam_id, season, game_date, game_pk
+        ORDER BY mlbam_id, season, game_start, game_pk
     """
 
 
 def build_batter_game_stats(connection: duckdb.DuckDBPyConnection) -> int:
-    """Materialise ``gold.batter_game_stats`` and return its row count."""
+    """Materialise ``gold.batter_game_stats`` and return its row count.
+
+    Fails before writing if a season with plate appearances in ``silver.pitches`` has no league
+    batter rates.
+    """
+    seasons = [
+        int(row[0])
+        for row in connection.execute(
+            "SELECT DISTINCT game_year FROM silver.pitches WHERE woba_denom > 0"
+        ).fetchall()
+    ]
+    require_league_seasons(seasons)
     build = TableBuild(
         table="gold.batter_game_stats",
         layer="gold",
         sources=SOURCES,
-        depends_on=("silver.pitches",),
+        depends_on=("silver.pitches", "silver.games"),
         builder=f"{BUILDER_COMMAND} --table batter",
     )
     return materialize_table(connection, build, batter_game_stats_sql())
@@ -354,13 +399,14 @@ def pitcher_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
             SELECT g.game_pk, g.local_date AS game_date, CAST(g.season AS SMALLINT) AS season,
                    TRUE AS is_home, b.homeSP_ID AS mlbam_id,
                    b.homeSP_IP AS ip, b.homeSP_K AS k, b.homeSP_BB AS bb, b.homeSP_HR AS hr,
-                   b.homeSP_H AS h, b.homeSP_ER AS er, b.homeSP_PC AS pc, b.homeSP_STR AS strk
+                   b.homeSP_H AS h, b.homeSP_ER AS er, b.homeSP_PC AS pc, b.homeSP_STR AS strk,
+                   g.game_date AS game_start
             FROM silver.game_boxscore b JOIN silver.games g USING (game_pk)
             WHERE b.homeSP_ID IS NOT NULL
             UNION ALL
             SELECT g.game_pk, g.local_date, CAST(g.season AS SMALLINT), FALSE, b.awaySP_ID,
                    b.awaySP_IP, b.awaySP_K, b.awaySP_BB, b.awaySP_HR,
-                   b.awaySP_H, b.awaySP_ER, b.awaySP_PC, b.awaySP_STR
+                   b.awaySP_H, b.awaySP_ER, b.awaySP_PC, b.awaySP_STR, g.game_date
             FROM silver.game_boxscore b JOIN silver.games g USING (game_pk)
             WHERE b.awaySP_ID IS NOT NULL
         ),
@@ -433,15 +479,19 @@ def pitcher_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    sum(bb)        OVER w_career AS c_bb,
                    sum(hr)        OVER w_career AS c_hr,
                    sum(woba_den)  OVER w_career AS c_woba_den,
-                   sum(xwoba_num) OVER w_career AS c_xwoba_num
+                   sum(xwoba_num) OVER w_career AS c_xwoba_num,
+                   sum(woba_den)  OVER w_prior AS p_woba_den,
+                   sum(xwoba_num) OVER w_prior AS p_xwoba_num
             FROM game_agg g
             WINDOW
-                w_season AS (PARTITION BY mlbam_id, season ORDER BY game_date, game_pk
+                w_season AS (PARTITION BY mlbam_id, season ORDER BY game_start, game_pk
                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),
-                w_r10    AS (PARTITION BY mlbam_id, season ORDER BY game_date, game_pk
+                w_r10    AS (PARTITION BY mlbam_id, season ORDER BY game_start, game_pk
                              ROWS BETWEEN 10 PRECEDING AND 1 PRECEDING),
-                w_career AS (PARTITION BY mlbam_id ORDER BY season, game_date, game_pk
-                             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+                w_career AS (PARTITION BY mlbam_id ORDER BY season, game_start, game_pk
+                             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),
+                w_prior  AS (PARTITION BY mlbam_id ORDER BY season
+                             RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
         ),
         shifted AS (   -- Stuff+ distance from the average starter (0 without a history)
             SELECT r.*, COALESCE(r.stuff_career - f.stuff_center, 0) AS stuff_shift,
@@ -453,11 +503,11 @@ def pitcher_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
         priored AS (   -- season FIP constant + hierarchical career->league xwOBA-allowed prior
             SELECT r.*,
                    COALESCE(lg.cfip, {priors.fallback_fip_constant}) AS cfip,
-                   (COALESCE(c_xwoba_num,0) + {league_woba}*{priors.career_stabilization_pa})
-                       / (COALESCE(c_woba_den,0) + {priors.career_stabilization_pa}) AS prior_xwoba,
-                   (COALESCE(c_xwoba_num,0)
+                   (COALESCE(p_xwoba_num,0) + {league_woba}*{priors.career_stabilization_pa})
+                       / (COALESCE(p_woba_den,0) + {priors.career_stabilization_pa}) AS prior_xwoba,
+                   (COALESCE(p_xwoba_num,0)
                     + ({league_woba} + xwoba_per_stuff*stuff_shift)*{priors.career_stabilization_pa})
-                       / (COALESCE(c_woba_den,0) + {priors.career_stabilization_pa}) AS prior_xwoba_stuff,
+                       / (COALESCE(p_woba_den,0) + {priors.career_stabilization_pa}) AS prior_xwoba_stuff,
                    {priors.league_strikeout_rate} + k_per_stuff*stuff_shift AS prior_k_stuff,
                    {priors.league_walk_rate} + bb_per_stuff*stuff_shift AS prior_bb_stuff
             FROM shifted r LEFT JOIN lg USING (season)
@@ -497,7 +547,7 @@ def pitcher_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
             round((COALESCE(s_bb,0) + prior_bb_stuff*{priors.walk_rate_stabilization_bf})
                   / (COALESCE({batters_faced},0) + {priors.walk_rate_stabilization_bf}), 4) AS bb_pct_eb_stuff
         FROM priored
-        ORDER BY mlbam_id, season, game_date, game_pk
+        ORDER BY mlbam_id, season, game_start, game_pk
     """
 
 
@@ -546,9 +596,11 @@ def bullpen_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    {_relief_line("K")} AS bp_k,
                    {_relief_line("BB")} AS bp_bb,
                    {_relief_line("HR")} AS bp_hr,
-                   {_relief_line("H")} AS bp_h
+                   {_relief_line("H")} AS bp_h,
+                   spine.game_date AS game_start
             FROM silver.team_game tg
             JOIN silver.game_boxscore b USING (game_pk)
+            JOIN silver.games spine USING (game_pk)
         ),
         rolled AS (
             SELECT bp.*,
@@ -560,9 +612,9 @@ def bullpen_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    sum(bp_h)  OVER w_r30 AS r30_h
             FROM bp
             WINDOW
-                w_season AS (PARTITION BY team_id, season ORDER BY game_date, game_pk
+                w_season AS (PARTITION BY team_id, season ORDER BY game_start, game_pk
                              ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),
-                w_r30    AS (PARTITION BY team_id, season ORDER BY game_date, game_pk
+                w_r30    AS (PARTITION BY team_id, season ORDER BY game_start, game_pk
                              ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING)
         ),
         priored AS (
@@ -580,7 +632,7 @@ def bullpen_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                CASE WHEN r30_ip >= {minimum_innings}
                     THEN round((13*r30_hr + 3*r30_bb - 2*r30_k) / r30_ip + cfip, 3) END AS bp_fip_r30
         FROM priored
-        ORDER BY team_id, season, game_date, game_pk
+        ORDER BY team_id, season, game_start, game_pk
     """
 
 
@@ -590,7 +642,7 @@ def build_bullpen_game_stats(connection: duckdb.DuckDBPyConnection) -> int:
         table="gold.bullpen_game_stats",
         layer="gold",
         sources=SOURCES,
-        depends_on=("silver.team_game", "silver.game_boxscore"),
+        depends_on=("silver.team_game", "silver.game_boxscore", "silver.games"),
         builder=f"{BUILDER_COMMAND} --table bullpen",
     )
     return materialize_table(connection, build, bullpen_game_stats_sql())
@@ -670,12 +722,17 @@ def _duplicate_grain_rows(connection: duckdb.DuckDBPyConnection, table: str, key
 def _first_row_with_value(
     connection: duckdb.DuckDBPyConnection, table: str, column: str, partition: str, ordering: str
 ) -> int:
+    """Partitions whose first game (by start time, as the windows order them) carries a value.
+
+    ``ordering`` may use ``game_start``, which is joined from ``silver.games`` here, so the check
+    finds the same first game the windows start from, doubleheaders included.
+    """
     return fetch_count(
         connection,
         f"""
         SELECT count(*) FROM (
             SELECT {column}, row_number() OVER (PARTITION BY {partition} ORDER BY {ordering}) AS rn
-            FROM {table}
+            FROM {game_start_source_sql(table)} AS games
         ) WHERE rn = 1 AND {column} IS NOT NULL""",
     )
 
@@ -689,7 +746,7 @@ def batter_quality_report(connection: duckdb.DuckDBPyConnection) -> BatterQualit
         duplicate_grain_rows=_duplicate_grain_rows(connection, table, "mlbam_id"),
         null_woba_eb=fetch_count(connection, f"SELECT count(*) FROM {table} WHERE woba_eb IS NULL"),
         first_game_with_season_rate=_first_row_with_value(
-            connection, table, "woba_std", "mlbam_id", "season, game_date, game_pk"
+            connection, table, "woba_std", "mlbam_id", "season, game_start, game_pk"
         ),
         woba_eb_out_of_range=fetch_count(
             connection, f"SELECT count(*) FROM {table} WHERE woba_eb < 0.1 OR woba_eb > 0.7"
@@ -708,7 +765,7 @@ def pitcher_quality_report(connection: duckdb.DuckDBPyConnection) -> PitcherQual
             connection, f"SELECT count(*) FROM {table} WHERE xwoba_allowed_eb IS NULL"
         ),
         first_start_with_season_fip=_first_row_with_value(
-            connection, table, "fip_std", "mlbam_id", "season, game_date, game_pk"
+            connection, table, "fip_std", "mlbam_id", "season, game_start, game_pk"
         ),
         xwoba_allowed_eb_out_of_range=fetch_count(
             connection,
@@ -725,7 +782,7 @@ def bullpen_quality_report(connection: duckdb.DuckDBPyConnection) -> BullpenQual
         teams=fetch_count(connection, f"SELECT count(DISTINCT team_id) FROM {table}"),
         duplicate_grain_rows=_duplicate_grain_rows(connection, table, "team_id"),
         first_game_with_season_fip=_first_row_with_value(
-            connection, table, "bp_fip", "team_id, season", "game_date, game_pk"
+            connection, table, "bp_fip", "team_id, season", "game_start, game_pk"
         ),
         negative_bullpen_innings=fetch_count(
             connection, f"SELECT count(*) FROM {table} WHERE bp_ip_std < 0"
