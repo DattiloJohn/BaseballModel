@@ -6,6 +6,8 @@ walk-forward are verified against recorded results outside the unit suite.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import unittest
 import warnings
 from typing import Any
@@ -341,6 +343,43 @@ class TestRunAllModels(unittest.TestCase):
         return run_models.run_all_models(
             self.x_train, self.x_test, self.y_train, y_test, registry=_tiny_registry()
         )
+
+    def test_the_progress_bar_counts_each_model_family_and_names_it(self) -> None:
+        registry = _tiny_registry()
+        written = io.StringIO()
+        with contextlib.redirect_stderr(written):
+            run_models.run_all_models(
+                self.x_train, self.x_test, self.y_train, self.y_test, registry=registry
+            )
+        text = written.getvalue()
+        self.assertIn(f"{len(registry)}/{len(registry)}", text)
+        for name in registry:
+            self.assertIn(f"searching {name} (", text)
+
+    def test_the_progress_bar_can_be_turned_off(self) -> None:
+        written = io.StringIO()
+        with contextlib.redirect_stderr(written):
+            run_models.run_all_models(
+                self.x_train, self.x_test, self.y_train, self.y_test,
+                registry=_tiny_registry(), show_progress=False,
+            )  # fmt: skip
+        self.assertNotIn("searching", written.getvalue())
+        self.assertNotIn("model/s", written.getvalue())
+
+    def test_a_search_runs_its_candidates_on_every_fold(self) -> None:
+        cv = TimeSeriesSplit(n_splits=5)
+        grid = run_models.ModelSpec(
+            estimator=LogisticRegression(),
+            parameter_space=[{"C": [0.1, 1.0]}, {"C": [10.0], "fit_intercept": [True, False]}],
+            search_iterations=None,
+        )
+        sampled = run_models.ModelSpec(
+            estimator=LogisticRegression(),
+            parameter_space={"C": [0.1, 1.0, 10.0]},
+            search_iterations=7,
+        )
+        self.assertEqual(run_models.search_fit_count(grid, cv), 4 * 5)
+        self.assertEqual(run_models.search_fit_count(sampled, cv), 7 * 5)
 
     def test_the_winner_is_chosen_on_the_selection_slice(self) -> None:
         result = self._run(self.y_test)

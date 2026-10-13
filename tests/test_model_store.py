@@ -13,12 +13,14 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import joblib
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
 from xgboost import XGBClassifier
 
 from src import model_store as ms
+from src import run_models
 from src.model_runs import to_json
 
 
@@ -208,6 +210,85 @@ class TestSaveAndLoad(unittest.TestCase):
         features, labels = _data()
         self._save(_fitted(LogisticRegression(), features, labels))
         self.assertEqual(len(ms.load_artifacts(self.connection)), 1)
+
+
+class TestSavedSearch(unittest.TestCase):
+    """A whole model search is reused only for exactly the data it was run on."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.directory = Path(self._tmp.name) / "searches"
+        rng = np.random.default_rng(0)
+        self.features = pd.DataFrame({"a": rng.normal(size=60), "b": rng.normal(size=60)})
+        self.labels = pd.Series((self.features["a"] > 0).astype(int))
+        model = LogisticRegression().fit(self.features, self.labels)
+        self.result = run_models.ModelSearchResult(
+            best_model_name="Logistic",
+            best_estimator=model,
+            search_scores={},
+            models={"Logistic": model},
+            deployed_models={"Logistic": model},
+            shrinkage={},
+            test_brier={"Logistic": 0.21},
+            base_rate=0.5,
+            training_seconds=12.0,
+        )
+
+    def test_a_saved_search_comes_back_with_its_models(self) -> None:
+        path = ms.save_search(self.result, self.features, self.labels, self.directory)
+        self.assertTrue(path.exists())
+        loaded = ms.load_search(self.features, self.labels, self.directory)
+        self.assertEqual(loaded.best_model_name, "Logistic")
+        self.assertEqual(loaded.test_brier, {"Logistic": 0.21})
+        np.testing.assert_allclose(
+            loaded.models["Logistic"].predict_proba(self.features),
+            self.result.models["Logistic"].predict_proba(self.features),
+        )
+
+    def test_nothing_saved_for_this_data_is_an_error(self) -> None:
+        with self.assertRaisesRegex(ms.ModelLoadError, "no saved model search"):
+            ms.load_search(self.features, self.labels, self.directory)
+
+    def test_a_search_is_not_reused_for_other_columns_rows_or_labels(self) -> None:
+        ms.save_search(self.result, self.features, self.labels, self.directory)
+        others = {
+            "another column set": (self.features[["a"]], self.labels),
+            "one value changed": (
+                self.features.assign(b=self.features["b"].where(self.features.index > 0, 9.0)),
+                self.labels,
+            ),
+            "another row order": (self.features.iloc[::-1], self.labels.iloc[::-1]),
+            "other labels": (self.features, 1 - self.labels),
+        }
+        for name, (features, labels) in others.items():
+            with self.assertRaises(ms.ModelLoadError, msg=name):
+                ms.load_search(features, labels, self.directory)
+
+    def test_saving_again_for_the_same_data_replaces_the_file(self) -> None:
+        first = ms.save_search(self.result, self.features, self.labels, self.directory)
+        second = ms.save_search(
+            self.result.model_copy(update={"training_seconds": 99.0}),
+            self.features,
+            self.labels,
+            self.directory,
+        )
+        self.assertEqual(first, second)
+        self.assertEqual(len(list(self.directory.glob("*.joblib"))), 1)
+        self.assertEqual(
+            ms.load_search(self.features, self.labels, self.directory).training_seconds, 99.0
+        )
+
+    def test_other_library_versions_are_refused_unless_allowed(self) -> None:
+        path = ms.save_search(self.result, self.features, self.labels, self.directory)
+        saved = joblib.load(path)
+        joblib.dump(saved._replace(environment={**saved.environment, "scikit-learn": "0.0"}), path)
+        with self.assertRaisesRegex(ms.ModelLoadError, "scikit-learn 0.0 ->"):
+            ms.load_search(self.features, self.labels, self.directory)
+        loaded = ms.load_search(
+            self.features, self.labels, self.directory, allow_version_mismatch=True
+        )
+        self.assertEqual(loaded.best_model_name, "Logistic")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,11 @@ file is indexed by one row of ``meta.model_artifacts``: its SHA-256, the library
 was built with, the code and data builds, the training window and its holdout scores (the
 same metrics a recorded run stores: Brier, log loss, AUC and accuracy).
 
+:func:`save_search` and :func:`load_search` keep a whole model search (every calibrated model,
+not only the winner) so a notebook can reuse it instead of searching again. A saved search is
+filed under the hash of the features and labels it was run on, so it is only ever loaded for
+exactly that data.
+
 :func:`load_model` checks the file's SHA-256 against the index, and the library versions
 against the saved ones, before unpickling. :func:`home_win_probabilities` then scores raw
 feature rows the way the V2 notebook scores its test set.
@@ -39,9 +44,17 @@ from pydantic import BaseModel, ConfigDict
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
 
 from src.config import PROJECT_ROOT
-from src.model_runs import code_state, data_versions, environment, insert_frame, to_json
+from src.model_runs import (
+    code_state,
+    data_versions,
+    environment,
+    input_hash,
+    insert_frame,
+    to_json,
+)
 from src.run_models import (
     DECISION_THRESHOLD,
+    ModelSearchResult,
     Probabilities,
     ProbabilityModel,
     home_win_probability,
@@ -50,6 +63,8 @@ from src.warehouse import connect
 
 MODELS_DIR: Final[Path] = PROJECT_ROOT / "data" / "models"
 ARTIFACTS_TABLE: Final[str] = "meta.model_artifacts"
+SEARCHES_DIR: Final[Path] = MODELS_DIR / "searches"
+"""Saved model searches, one file per training matrix: ``search_<input hash>.joblib``."""
 _TABLE_DDL: Final[str] = f"""
     CREATE TABLE IF NOT EXISTS {ARTIFACTS_TABLE} (
         artifact_id VARCHAR PRIMARY KEY, saved_at TIMESTAMP, name VARCHAR, file_name VARCHAR,
@@ -273,6 +288,81 @@ def load_model(
         )
     fitted: FittedModel = joblib.load(io.BytesIO(content))
     return SavedModel(artifact, fitted)
+
+
+class SavedSearch(NamedTuple):
+    """A model search as written to disk, with what is needed to trust it on load."""
+
+    result: ModelSearchResult
+    input_hash: str
+    environment: dict[str, str]
+    saved_at: datetime
+
+
+def search_path(
+    features: pd.DataFrame, labels: pd.Series[int], directory: Path = SEARCHES_DIR
+) -> Path:
+    """Where the search for exactly these features and labels is (or would be) saved."""
+    return directory / f"search_{input_hash(features, labels)[:20]}.joblib"
+
+
+def save_search(
+    result: ModelSearchResult,
+    features: pd.DataFrame,
+    labels: pd.Series[int],
+    directory: Path = SEARCHES_DIR,
+) -> Path:
+    """Write a whole model search to ``directory``, replacing an earlier one for the same data.
+
+    Args:
+        result: What :func:`src.run_models.run_all_models` returned.
+        features: The full feature matrix the train and test sets were cut from, in order.
+        labels: Its labels.
+        directory: Where the file goes.
+    """
+    path = search_path(features, labels, directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    saved = SavedSearch(result, input_hash(features, labels), environment(), datetime.now())
+    joblib.dump(saved, path)
+    return path
+
+
+def load_search(
+    features: pd.DataFrame,
+    labels: pd.Series[int],
+    directory: Path = SEARCHES_DIR,
+    *,
+    allow_version_mismatch: bool = False,
+) -> ModelSearchResult:
+    """The model search saved for exactly these features and labels.
+
+    The file is found by the hash of the data, so a search run on other columns, other rows or
+    another row order is never returned.
+
+    Raises:
+        ModelLoadError: If no search was saved for this data, or it was built with other
+            library versions (unless ``allow_version_mismatch``).
+    """
+    path = search_path(features, labels, directory)
+    if not path.exists():
+        raise ModelLoadError(
+            f"no saved model search for these features and labels ({path.name}); "
+            "run the search once and save it"
+        )
+    saved: SavedSearch = joblib.load(path)
+    current = environment()
+    if saved.environment != current and not allow_version_mismatch:
+        changed = [
+            f"{key} {saved.environment.get(key)} -> {current.get(key)}"
+            for key in sorted(set(saved.environment) | set(current))
+            if saved.environment.get(key) != current.get(key)
+        ]
+        raise ModelLoadError(
+            "the saved search was built with different library versions ("
+            + ", ".join(changed)
+            + "); pass allow_version_mismatch=True to load it anyway"
+        )
+    return saved.result
 
 
 def home_win_probabilities(fitted: FittedModel, features: pd.DataFrame) -> Probabilities:

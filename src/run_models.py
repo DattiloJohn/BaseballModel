@@ -53,10 +53,12 @@ from sklearn.model_selection import (
     TimeSeriesSplit,
     train_test_split,
 )
+from sklearn.model_selection import ParameterGrid as GridCandidates
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
+from tqdm import tqdm
 from xgboost import XGBClassifier
 
 from src.config import get_logger, get_settings
@@ -614,16 +616,32 @@ def make_search(spec: ModelSpec, cv: TimeSeriesSplit) -> GridSearchCV | Randomiz
     )
 
 
+def search_fit_count(spec: ModelSpec, cv: TimeSeriesSplit) -> int:
+    """Model fits one family's search runs: its candidates times the folds."""
+    candidates = spec.search_iterations or len(GridCandidates(spec.parameter_space))
+    return candidates * cv.get_n_splits()
+
+
 def search_models(
-    registry: Mapping[str, ModelSpec], x_fit: Features, y_fit: Labels, cv: TimeSeriesSplit
+    registry: Mapping[str, ModelSpec],
+    x_fit: Features,
+    y_fit: Labels,
+    cv: TimeSeriesSplit,
+    show_progress: bool = False,
 ) -> dict[str, GridSearchCV | RandomizedSearchCV]:
     """Fit every family's hyper-parameter search on the fit slice.
 
     ``ConvergenceWarning`` is silenced here only: the MLP's stopping rule usually ends
     training before ``max_iter``, and a warning when it does not is expected, not news.
+
+    With ``show_progress`` a bar counts the families searched and names the one in progress
+    with its number of fits. A family's own fits run in parallel workers, so the bar moves
+    once per family, not once per fit.
     """
     searches: dict[str, GridSearchCV | RandomizedSearchCV] = {}
-    for name, spec in registry.items():
+    progress = tqdm(registry.items(), total=len(registry), unit="model", disable=not show_progress)
+    for name, spec in progress:
+        progress.set_postfix_str(f"searching {name} ({search_fit_count(spec, cv)} fits)")
         search = make_search(spec, cv)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=ConvergenceWarning)
@@ -739,6 +757,7 @@ def run_all_models(
     y_train: Labels,
     y_test: Labels,
     registry: Mapping[str, ModelSpec] | None = None,
+    show_progress: bool = True,
 ) -> ModelSearchResult:
     """Search, calibrate, ensemble and shrink every model; pick the best on the selection slice.
 
@@ -755,6 +774,7 @@ def run_all_models(
         y_train: Training labels aligned to ``x_train``.
         y_test: Holdout labels aligned to ``x_test``.
         registry: Model families to search; defaults to :func:`build_model_registry`.
+        show_progress: Show a bar counting the model families searched so far.
     """
     started_at = time.time()
     base_rate = float(np.asarray(y_train).mean())
@@ -764,6 +784,7 @@ def run_all_models(
         splits.x_fit,
         splits.y_fit,
         TimeSeriesSplit(n_splits=CV_SPLITS),
+        show_progress=show_progress,
     )
     models: dict[str, ProbabilityModel] = dict(calibrate_best_estimators(searches, splits))
     ensemble = weighted_booster_ensemble(models, splits)
