@@ -270,6 +270,7 @@ label.toggle[data-def] span { cursor: help; }
     <p><strong>Settlement.</strong> One unit per bet. A moneyline bet is settled on the final score of an official game, including a game suspended and finished on a later day; a tie is void. A total stands only on a regulation game (nine innings, extra innings count) that finished the day it started; otherwise it is void. A total on the line is a push: the stake comes back and still counts as staked. The interval resamples whole game days 1,000 times.</p>
     <p><strong>Price beat the close</strong> (closing-line value) is the bet's decimal odds times the market's no-vig chance of the same side at the close, minus 1. It is the usual sign of a real edge because it needs far fewer bets than profit to show. Compare a model with the no-skill line rather than with 0: betting every side at the best price scores about −2.3% at the close, because the margin is still there. Only the market-consensus reference is positive at the close by construction, since it bets only when a price beats that same consensus. For totals it counts only bets on the closing line.</p>
     <p><strong>Model's expected return</strong> is what the model itself expects from its bets (its chance times the price, minus 1). When it is far above the actual return, the model is overconfident against the market.</p>
+    <p><strong>Calibrated expected return</strong> corrects the model's expected return for the winner's curse: picking the games with the largest edge picks the games where the model is most wrong. Each bet is rescored with the chance sigmoid(L(market) + c × (L(model) − L(market))), where L is the log-odds, the market chance is the median no-vig price of every book at that hour (for totals, at the bet's own line, from at least 3 books; the push chance stays the model's), and c is a one-number logistic regression of the results on the model's disagreement with that market chance, fitted on every earlier season and kept between 0 and 1. A negative fit (the disagreement pointing the wrong way) stops at 0, the market itself. The first season has no earlier one, so its bets have no calibrated value, and the tile compares the calibrated return with the actual return on the same bets. The references are scored at the market chance.</p>
     <p><strong>Models.</strong> V2 ensemble: the recorded walk-forward run <code id="v2-run"></code> (June to September only). Elo-anchored and Elo alone: walk-forward over every month. Market consensus: the median no-vig price of all books at that hour, as a no-model reference that bets only where one book's price beats the others. Totals model and compact totals model: the totals notebook's walk-forward, regulation games from June on. No skill: one unit on both sides of every game at the best price (for totals, on the line most of your books quote); the edge settings do not apply to it. V2 and the totals models cover June to September only, so with the whole season selected they are marked and compared on fewer games. "Most used book" splits a bet evenly among books tied at the best price.</p>
     <p><strong>Limits.</strong> The predictions use each game's posted lineups and starting pitchers (and the totals models the game-time temperature), which are often not public 6 hours out; the market prices the lineups mostly 4 to 1 hours before first pitch. So the early hours are an optimistic test for the models. In a doubleheader, game 2's prediction already includes game 1's result even before game 1 ends (about 80 games; it does not help the results). These are backtests of quoted prices, at one unit, with no account limits. Off-market prices can be gone within minutes: at the default settings the same book's price was worse 15 minutes later for about 7% (6 hours) to 12% (1 hour) of the models' bets, and for 38% of the bets of this project's outlier-price strategy. 2026 has no Retrosheet file yet, so the totals models' 2026 inputs lack temperature, umpire and park detail. The V2 run was developed on seasons that include 2024 and 2025 and recorded from a working tree with uncommitted changes; the totals models were designed while looking at 2024–2026 backtests. Both flatter the models a little. Probabilities are stored to 4 decimals and expected totals to 3, which moves at most a few bets. With many hours, books, sides and edges to pick from, some setting will look profitable by chance: the 95% label holds for one setting chosen in advance. A return whose interval crosses 0 is consistent with no edge.</p>
   </div>
@@ -320,6 +321,30 @@ const DATA = __DATA__;
   const CLOSE_HOME = Float64Array.from(DATA.market.close_home, v => v ? v / 10000 : NaN);
   const CLOSE_LINE = Float64Array.from(DATA.market.close_line, v => v ? v / 2 : NaN);
   const CLOSE_OVER = Float64Array.from(DATA.market.close_over, v => v ? v / 10000 : NaN);
+
+  // calibrated chance: sigmoid(L(market) + c * (L(model) - L(market))), c fitted on earlier seasons
+  const CAL = DATA.calibration;
+  const MIN_CONSENSUS_BOOKS = 3;
+  const SEASON_POS = G.season.map(s => CAL.seasons.indexOf(s));
+  const logit = p => Math.log(p / (1 - p));
+  const calibrated = (market, model, c) => 1 / (1 + Math.exp(-(logit(market) + c * (logit(model) - logit(market)))));
+  function weightFor(model, li, i) {
+    if (model.kind === "market" || model.kind === "noskill") return 0;
+    const w = CAL[state.market][model.key][li][SEASON_POS[i]];
+    return w == null ? NaN : w;
+  }
+  // median no-vig over chance of every book quoting the line (not only the picked books)
+  function marketOver(li, i, line) {
+    const chances = [];
+    for (let b = 0; b < BOOKS.length; b++) {
+      const o = TOT.over[li][b][i], u = TOT.under[li][b][i];
+      if (TOT.line[li][b][i] === line && o > 1 && u > 1) chances.push((1 / o) / (1 / o + 1 / u));
+    }
+    if (chances.length < MIN_CONSENSUS_BOOKS) return NaN;
+    chances.sort((a, b) => a - b);
+    const mid = chances.length >> 1;
+    return chances.length % 2 ? chances[mid] : (chances[mid - 1] + chances[mid]) / 2;
+  }
 
   const NO_SKILL = { key: "noskill", name: "No skill: every side at the best price", color: "--ink-2", kind: "noskill", dotted: true, early: true };
   const coversEarly = values => values.some((v, i) => v > 0 && MONTH[i] < 6);
@@ -417,7 +442,9 @@ const DATA = __DATA__;
       if (state.side === "fav" && !(dec < other)) continue;
       if (state.side === "dog" && !(dec >= other)) continue;
       const chance = isHome ? p : 1 - p;
-      bets.push(settleMoneyline(i, isHome, dec, isHome ? best.homeBooks : best.awayBooks, edge, chance * dec - 1));
+      const bet = settleMoneyline(i, isHome, dec, isHome ? best.homeBooks : best.awayBooks, edge, chance * dec - 1);
+      calibrateMoneyline(bet, model, li, p);
+      bets.push(bet);
     }
     return bets;
   }
@@ -434,7 +461,7 @@ const DATA = __DATA__;
     return { home: bh, away: ba, homeBooks: hTie, awayBooks: aTie };
   }
   function settleMoneyline(i, isHome, dec, credit, edge, expected) {
-    const bet = { i, side: isHome ? "home" : "away", book: credit[0], credit, dec, edge, expected, staked: 1, profit: 0, result: "", clv: NaN };
+    const bet = { i, side: isHome ? "home" : "away", book: credit[0], credit, dec, edge, expected, cal: NaN, calEdge: NaN, staked: 1, profit: 0, result: "", clv: NaN };
     const ch = CLOSE_HOME[i];
     if (ch > 0) bet.clv = dec * (isHome ? ch : 1 - ch) - 1;
     if (G.tie[i]) { bet.staked = 0; bet.result = "void"; }
@@ -446,8 +473,26 @@ const DATA = __DATA__;
     }
     return bet;
   }
+  function calibrateMoneyline(bet, model, li, p) {
+    const market = CONS[li][bet.i], c = weightFor(model, li, bet.i);
+    if (!(market > 0) || !isFinite(c)) return;
+    const home = calibrated(market, p > 0 ? p : market, c);
+    const win = bet.side === "home" ? home : 1 - home;
+    bet.cal = win * bet.dec - 1; bet.calEdge = win - 1 / bet.dec;
+  }
+  function calibrateTotal(bet, model, li) {
+    const market = marketOver(li, bet.i, bet.line), c = weightFor(model, li, bet.i);
+    if (!isFinite(market) || !isFinite(c)) return;
+    let over = market, push = 0;
+    if (model.kind === "total") {
+      const ch = lineChances(model, bet.i, bet.line);
+      over = calibrated(market, ch.over / (ch.over + ch.under), c); push = ch.push;
+    }
+    const decided = bet.side === "over" ? over : 1 - over;
+    bet.cal = decided * (1 - push) * bet.dec + push - 1; bet.calEdge = decided - 1 / bet.dec;
+  }
   function settleTotal(i, side, line, dec, credit, edge, expected) {
-    const bet = { i, side, line, book: credit[0], credit, dec, edge, expected, staked: 1, profit: 0, result: "", clv: NaN };
+    const bet = { i, side, line, book: credit[0], credit, dec, edge, expected, cal: NaN, calEdge: NaN, staked: 1, profit: 0, result: "", clv: NaN };
     if (CLOSE_LINE[i] === line && CLOSE_OVER[i] > 0) bet.clv = dec * (side === "over" ? CLOSE_OVER[i] : 1 - CLOSE_OVER[i]) - 1;
     if (G.regulation[i] !== 1) { bet.staked = 0; bet.result = "void"; }
     else {
@@ -480,7 +525,9 @@ const DATA = __DATA__;
           if (state.side === "away" && isHome) continue;
           if (state.side === "fav" && !(dec < other)) continue;
           if (state.side === "dog" && !(dec >= other)) continue;
-          bets.push(settleMoneyline(i, isHome, dec, isHome ? best.homeBooks : best.awayBooks, NaN, NaN));
+          const bet = settleMoneyline(i, isHome, dec, isHome ? best.homeBooks : best.awayBooks, NaN, NaN);
+          calibrateMoneyline(bet, NO_SKILL, li, NaN);
+          bets.push(bet);
         }
       }
       return bets;
@@ -501,7 +548,9 @@ const DATA = __DATA__;
         const prices = side === "over" ? TOT.over[li] : TOT.under[li];
         let dec = -Infinity;
         for (const b of books) if (TOT.line[li][b][i] === line && TOT.over[li][b][i] > 1 && TOT.under[li][b][i] > 1 && prices[b][i] > dec) dec = prices[b][i];
-        bets.push(settleTotal(i, side, line, dec, tiedTotalBooks(li, books, i, side, line, dec), NaN, NaN));
+        const bet = settleTotal(i, side, line, dec, tiedTotalBooks(li, books, i, side, line, dec), NaN, NaN);
+        calibrateTotal(bet, NO_SKILL, li);
+        bets.push(bet);
       }
     }
     return bets;
@@ -529,7 +578,9 @@ const DATA = __DATA__;
       const win = pick.side === "over" ? pick.chances.over : pick.chances.under;
       const tied = tiedTotalBooks(li, books, i, pick.side, pick.line, pick.dec);
       const credit = [pick.book].concat(tied.filter(b => b !== pick.book));
-      bets.push(settleTotal(i, pick.side, pick.line, pick.dec, credit, best, win * pick.dec + pick.chances.push - 1));
+      const bet = settleTotal(i, pick.side, pick.line, pick.dec, credit, best, win * pick.dec + pick.chances.push - 1);
+      calibrateTotal(bet, model, li);
+      bets.push(bet);
     }
     return bets;
   }
@@ -553,11 +604,14 @@ const DATA = __DATA__;
   }
   function summarize(bets, withInterval) {
     const placed = bets.filter(b => b.staked > 0);
-    const s = { bets: placed.length, wins: 0, losses: 0, pushes: 0, staked: 0, profit: 0, edge: 0, expected: 0, clv: 0, clvN: 0, dec: 0, books: new Map(), lo: NaN, hi: NaN };
+    const s = { bets: placed.length, wins: 0, losses: 0, pushes: 0, staked: 0, profit: 0, edge: 0, expected: 0, clv: 0, clvN: 0, dec: 0, books: new Map(), lo: NaN, hi: NaN,
+      cal: 0, calN: 0, calProfit: 0, calStaked: 0, calModel: 0 };
     for (const b of placed) {
       if (b.result === "win") s.wins++; else if (b.result === "loss") s.losses++; else s.pushes++;
       s.staked += b.staked; s.profit += b.profit; s.edge += b.edge; s.expected += b.expected; s.dec += b.dec;
       if (isFinite(b.clv)) { s.clv += b.clv; s.clvN++; }
+      // calibrated and actual return compared on the same bets (those with a fitted weight)
+      if (isFinite(b.cal)) { s.cal += b.cal; s.calN++; s.calProfit += b.profit; s.calStaked += b.staked; s.calModel += b.expected; }
       for (const k of b.credit) s.books.set(k, (s.books.get(k) || 0) + 1 / b.credit.length);
     }
     s.roi = s.staked ? s.profit / s.staked : NaN;
@@ -565,6 +619,9 @@ const DATA = __DATA__;
     s.expected = s.bets ? s.expected / s.bets : NaN;
     s.dec = s.bets ? s.dec / s.bets : NaN;
     s.clv = s.clvN ? s.clv / s.clvN : NaN;
+    s.calModel = s.calN ? s.calModel / s.calN : NaN;
+    s.cal = s.calN ? s.cal / s.calN : NaN;
+    s.calActual = s.calStaked ? s.calProfit / s.calStaked : NaN;
     if (withInterval && s.bets >= 10) {
       const days = new Map();
       for (const b of placed) {
@@ -608,6 +665,10 @@ const DATA = __DATA__;
     units: "Profit in units at one unit per bet: a win at +150 earns 1.5 units, a loss costs 1.",
     clv: "Closing-line value: the bet's decimal odds × the market's no-vig chance of the same side at the close, − 1. Positive means the price beat the close. Compare with the no-skill line (about −2.3% at the close), not with 0.",
     expected: "What the model expects its bets to return: its chance × decimal odds − 1, averaged over the bets. Far above the actual return means the model is overconfident against the market.",
+    "cal-expected": "The bets' expected return if the model's disagreement with the market is trusted only as far as it held up before: chance = sigmoid(L(market) + c × (L(model) − L(market))) on the log-odds scale, × decimal odds − 1. The market chance is the median no-vig price of every book at that hour (for totals, at the bet's line, with at least 3 books). c is fitted on earlier seasons only, so the first season (2024) has none.",
+    "cal-same": "The actual return on exactly the bets that have a calibrated value, so the two numbers compare like with like.",
+    weight: "c, the weight on the model's disagreement with the market, for each season shown, fitted on the seasons before it at this hour (kept between 0 and 1). 0 means the market alone; 1 means the model as it is.",
+    "cal-edge": "The bet's edge with the calibrated chance: calibrated chance of the side minus the price's implied chance, in percentage points. Blank in the first season or without a market chance.",
     "mean-edge": "The bets' average edge: model chance minus the price's implied chance, in percentage points.",
     "avg-price": "The bets' average decimal odds, shown as American odds.",
     "top-book": "The book that had the best price most often. A bet tied between books is split evenly among them.",
@@ -799,8 +860,18 @@ const DATA = __DATA__;
       tile(units(s.profit), def("units", "Units won"), `${s.staked.toFixed(0)} units staked`),
       tile(pct(s.clv, 2), def("clv", "Price beat the close by"), !s.bets ? "no bets" : s.clvN ? `${s.clvN.toLocaleString()} bets compared` : "no closing price"),
       tile(pct(s.expected), def("expected", "Model's expected return"), `${def("mean-edge", "mean edge")} ${isFinite(s.edge) ? (s.edge * 100).toFixed(1) + " pts" : "–"}`),
+      tile(pct(s.cal), def("cal-expected", "Calibrated expected return"), calSub(m, s)),
       tile(isFinite(s.dec) ? american(s.dec) : "–", def("avg-price", "Average price"), topBook(s)),
     ].join("");
+  }
+  function calSub(m, s) {
+    if (!s.bets) return "";
+    if (!s.calN) return "no fitted weight (first season)";
+    const same = `${def("cal-same", "actual")} ${pct(s.calActual)} on ${s.calN.toLocaleString()} bets`;
+    if (m.kind === "market" || m.kind === "noskill") return same + "<br>at the market chance";
+    const li = LEADS.indexOf(state.lead);
+    const weights = CAL.seasons.map((season, k) => [season, CAL[state.market][m.key][li][k]]).filter(e => e[1] != null && state.seasons.has(e[0]));
+    return same + "<br>" + def("weight", "weight") + " " + weights.map(e => `${e[0]} ${e[1].toFixed(2)}`).join(" · ");
   }
   function topBook(s) {
     if (!s.bets) return "";
@@ -896,7 +967,7 @@ const DATA = __DATA__;
 
   function renderTable() {
     const models = visibleModels();
-    const head = `<thead><tr><th>Model</th><th>${def("hour", "Hour")}</th><th class="num">${def("bets", "Bets")}</th><th class="num">${def("record", "Record")}</th><th class="num">${def("units", "Units")}</th><th class="num">${def("roi", "Return")}</th><th class="num">${def("interval", "95% interval")}</th><th class="num">${def("clv", "Beat close")}</th><th class="num">${def("expected", "Model expected")}</th><th class="num">${def("avg-price", "Avg price")}</th><th>${def("top-book", "Most used book")}</th></tr></thead>`;
+    const head = `<thead><tr><th>Model</th><th>${def("hour", "Hour")}</th><th class="num">${def("bets", "Bets")}</th><th class="num">${def("record", "Record")}</th><th class="num">${def("units", "Units")}</th><th class="num">${def("roi", "Return")}</th><th class="num">${def("interval", "95% interval")}</th><th class="num">${def("clv", "Beat close")}</th><th class="num">${def("expected", "Model expected")}</th><th class="num">${def("cal-expected", "Calibrated expected")}</th><th class="num">${def("avg-price", "Avg price")}</th><th>${def("top-book", "Most used book")}</th></tr></thead>`;
     const rows = models.flatMap(m => LEADS.map((lead, li) => {
       const s = results.get(m.key)[li].summary;
       const cls = !isFinite(s.roi) ? "" : s.roi > 0 ? "up" : "down";
@@ -904,9 +975,9 @@ const DATA = __DATA__;
       return `<tr class="${li === 0 ? "group-start" : ""}"><td>${li === 0 ? def("model-" + m.key, displayName(m)) : ""}</td><td>${hourLabel(lead)}</td><td class="num">${s.bets}</td>` +
         `<td class="num">${s.wins}–${s.losses}${s.pushes ? "–" + s.pushes : ""}</td><td class="num">${units(s.profit)}</td>` +
         `<td class="num ${cls}">${pct(s.roi)}</td><td class="num">${isFinite(s.lo) ? pct(s.lo) + " to " + pct(s.hi) : "–"}${sure}</td>` +
-        `<td class="num">${pct(s.clv, 2)}</td><td class="num">${pct(s.expected)}</td><td class="num">${isFinite(s.dec) ? american(s.dec) : "–"}</td><td>${topBook(s)}</td></tr>`;
+        `<td class="num">${pct(s.clv, 2)}</td><td class="num">${pct(s.expected)}</td><td class="num">${pct(s.cal)}</td><td class="num">${isFinite(s.dec) ? american(s.dec) : "–"}</td><td>${topBook(s)}</td></tr>`;
     }));
-    $("summary-table").innerHTML = head + `<tbody>${rows.join("") || `<tr><td colspan="11" class="empty">Pick at least one model.</td></tr>`}</tbody>`;
+    $("summary-table").innerHTML = head + `<tbody>${rows.join("") || `<tr><td colspan="12" class="empty">Pick at least one model.</td></tr>`}</tbody>`;
   }
 
   function renderBets() {
@@ -916,7 +987,7 @@ const DATA = __DATA__;
     $("bets-title").textContent = `${displayName(m)} bets ${hourWords(state.lead)}`;
     $("bets-note").textContent = bets.length ? `${bets.length.toLocaleString()} bets, newest first.` : "";
     const totals = state.market === "totals";
-    const head = `<thead><tr><th>Date</th><th>${def("game", "Game")}</th><th>${def("bet", "Bet")}</th><th>${def("book", "Book")}</th><th class="num">${def("price", "Price")}</th><th class="num">${def("edge", "Edge")}</th><th>${def("result", "Result")}</th><th class="num">${def("bet-units", "Units")}</th><th class="num">${def("clv", "Beat close")}</th></tr></thead>`;
+    const head = `<thead><tr><th>Date</th><th>${def("game", "Game")}</th><th>${def("bet", "Bet")}</th><th>${def("book", "Book")}</th><th class="num">${def("price", "Price")}</th><th class="num">${def("edge", "Edge")}</th><th class="num">${def("cal-edge", "Cal. edge")}</th><th>${def("result", "Result")}</th><th class="num">${def("bet-units", "Units")}</th><th class="num">${def("clv", "Beat close")}</th></tr></thead>`;
     const shown = state.showAll ? bets : bets.slice(0, SHOW_BETS);
     const rows = shown.map(b => {
       const i = b.i;
@@ -924,9 +995,9 @@ const DATA = __DATA__;
       const score = `${G.away[i]} ${G.away_score[i]} @ ${G.home[i]} ${G.home_score[i]}`;
       const cls = b.profit > 0 ? "up" : b.profit < 0 ? "down" : "";
       return `<tr><td class="mono">${G.date[i]}</td><td>${score}</td><td>${what}</td><td>${BOOKS[b.book].name}</td><td class="num mono">${american(b.dec)}</td>` +
-        `<td class="num">${isFinite(b.edge) ? (b.edge * 100).toFixed(1) : "–"}</td><td>${b.result}</td><td class="num ${cls}">${units(b.profit)}</td><td class="num">${pct(b.clv, 1)}</td></tr>`;
+        `<td class="num">${isFinite(b.edge) ? (b.edge * 100).toFixed(1) : "–"}</td><td class="num">${isFinite(b.calEdge) ? (b.calEdge * 100).toFixed(1) : "–"}</td><td>${b.result}</td><td class="num ${cls}">${units(b.profit)}</td><td class="num">${pct(b.clv, 1)}</td></tr>`;
     });
-    $("bets-table").innerHTML = head + `<tbody>${rows.join("") || `<tr><td colspan="9" class="empty">No bets with these settings.</td></tr>`}</tbody>`;
+    $("bets-table").innerHTML = head + `<tbody>${rows.join("") || `<tr><td colspan="10" class="empty">No bets with these settings.</td></tr>`}</tbody>`;
     const more = $("bets-more");
     more.hidden = bets.length <= SHOW_BETS;
     more.textContent = state.showAll ? `Show the newest ${SHOW_BETS}` : `Show all ${bets.length.toLocaleString()} bets`;

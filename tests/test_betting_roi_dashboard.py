@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from numpy.typing import NDArray
 
 from dashboards import build_betting_roi_dashboard as rd
 from src import total_models as tm
@@ -221,6 +222,109 @@ class TestBaselineAndFlags(unittest.TestCase):
         )
         flags = rd.settlement_flags(history, resumed={2})
         self.assertEqual(flags["totals_action"].tolist(), [1, 0, 0, 0])
+
+
+def simulated_games(
+    weight: float, games: int, seed: int
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Market and model chances, and results drawn from ``sigmoid(L(market) + weight * gap)``."""
+    generator = np.random.default_rng(seed)
+    market = 1 / (1 + np.exp(-generator.normal(0.1, 0.4, games)))
+    model = 1 / (1 + np.exp(-(np.log(market / (1 - market)) + generator.normal(0, 0.3, games))))
+    truth = rd.calibrated_chance(market, model, weight)
+    return market, model, (generator.random(games) < truth).astype(np.float64)
+
+
+def moneyline_page(
+    market: NDArray[np.float64],
+    model: NDArray[np.float64],
+    home_won: NDArray[np.float64],
+    season: NDArray[np.int64],
+) -> dict[str, Any]:
+    """Page data with only what the moneyline weight fit reads."""
+    count = len(market)
+    return {
+        "leads": [60],
+        "books": BOOKS,
+        "games": {
+            "pk": list(range(count)),
+            "season": season.tolist(),
+            "tie": [0] * count,
+            "home_score": home_won.astype(int).tolist(),
+            "away_score": [0] * count,
+        },
+        "market": {"consensus": [rd.scaled(market, rd.PROBABILITY_SCALE)]},
+        "models": {
+            "moneyline": [{"key": "m", "p": rd.scaled(model, rd.PROBABILITY_SCALE)}],
+            "totals": [],
+        },
+    }
+
+
+class TestCalibration(unittest.TestCase):
+    def test_calibrated_chance_runs_from_the_market_to_the_model(self) -> None:
+        np.testing.assert_allclose(rd.calibrated_chance([0.55], [0.65], 0.0), [0.55])
+        np.testing.assert_allclose(rd.calibrated_chance([0.55], [0.65], 1.0), [0.65])
+        half = float(rd.calibrated_chance([0.5], [0.6], 0.5)[0])
+        self.assertAlmostEqual(math.log(half / (1 - half)), 0.5 * math.log(0.6 / 0.4))
+
+    def test_fit_recovers_the_weight_and_stops_at_0_and_1(self) -> None:
+        market, model, outcome = simulated_games(0.5, 60_000, seed=1)
+        self.assertAlmostEqual(rd.fit_market_weight(market, model, outcome), 0.5, delta=0.05)
+        # disagreement pointing the wrong way, or stronger than the model claims: clipped
+        market, model, outcome = simulated_games(-0.8, 60_000, seed=2)
+        self.assertEqual(rd.fit_market_weight(market, model, outcome), 0.0)
+        market, model, outcome = simulated_games(1.6, 60_000, seed=3)
+        self.assertEqual(rd.fit_market_weight(market, model, outcome), 1.0)
+
+    def test_market_over_chance_is_the_median_of_enough_books_at_the_line(self) -> None:
+        data = page_data()
+        data["books"] = [*BOOKS, {"key": "c", "name": "C"}]
+        totals = data["prices"]["totals"]
+        totals["line"][0].append([17, 0, 0, 0])
+        totals["over"][0].append([-130, 0, 0, 0])
+        totals["under"][0].append([110, 0, 0, 0])
+        totals["line"][0][1][0] = 17  # book B now also quotes 8.5 (-105 / -115) on game 1
+        chances = [rd._no_vig_over(*pair) for pair in ((-110, -110), (-105, -115), (-130, 110))]
+        self.assertAlmostEqual(rd.market_over_chance(data, 0, 0, 8.5), float(np.median(chances)))
+        self.assertTrue(math.isnan(rd.market_over_chance(data, 0, 0, 8.0)))  # nobody quotes 8.0
+        self.assertTrue(math.isnan(rd.market_over_chance(data, 0, 2, 8.5)))  # one book only
+        self.assertEqual(rd.modal_line(data, 0, 0), 8.5)
+
+    def test_weights_use_earlier_seasons_only(self) -> None:
+        market, model, outcome = simulated_games(0.5, 3_000, seed=4)
+        season = np.repeat([2024, 2025, 2026], 1_000)
+        weights = rd.calibration_weights(moneyline_page(market, model, outcome, season))
+        fitted = weights["moneyline"]["m"][0]
+        self.assertIsNone(fitted[0])  # nothing before the first season
+        # flipping a season's own results must not move its weight, only later seasons'
+        for flipped_season, unchanged in ((2026, 3), (2025, 2)):
+            flipped = np.where(season == flipped_season, 1 - outcome, outcome)
+            again = rd.calibration_weights(moneyline_page(market, model, flipped, season))
+            self.assertEqual(again["moneyline"]["m"][0][:unchanged], fitted[:unchanged])
+        self.assertNotEqual(again["moneyline"]["m"][0][2], fitted[2])
+
+    def test_calibrated_expected_returns(self) -> None:
+        data = page_data()
+        data["market"] = {"consensus": [[5500, 0, 4500, 4000], [0, 0, 0, 0]]}
+        data["calibration"] = {
+            "seasons": [2024, 2025],
+            "moneyline": {"m": [[None, 0.5], [None, 0.5]]},
+            "totals": {"t": [[None, 0.5], [None, 0.5]]},
+        }
+        probability = [6000, 3000, 4000, 3000]
+        bets = rd.moneyline_bets(data, probability, rd.Filters(lead_index=0))
+        calibrated = rd.moneyline_calibrated(data, bets, probability, "m", 0)
+        by_game = dict(zip([bet.game for bet in bets], calibrated, strict=True))
+        self.assertTrue(math.isnan(by_game[0]))  # 2024: no earlier season
+        self.assertTrue(math.isnan(by_game[1]))  # no market chance
+        away = 1 - float(rd.calibrated_chance([0.40], [0.30], 0.5)[0])
+        bet = next(bet for bet in bets if bet.game == 3)
+        self.assertAlmostEqual(by_game[3], away * bet.decimal - 1)
+        # the no-model references are scored at the market chance in every season
+        no_skill = rd.no_skill_moneyline_bets(data, rd.Filters(lead_index=0))
+        first = rd.moneyline_calibrated(data, no_skill, None, None, 0)[0]
+        self.assertAlmostEqual(first, 0.55 * no_skill[0].decimal - 1)
 
 
 if __name__ == "__main__":

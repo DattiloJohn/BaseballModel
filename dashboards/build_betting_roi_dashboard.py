@@ -17,6 +17,14 @@ Predictions, all out of sample (each season predicted by models fitted on earlie
 The functions below the data section re-implement the page's betting rule in Python. The build
 prints their returns at the page's default settings so the two can be checked against each other.
 
+**Calibrated expected return.** A model's own expected return (its chance times the price, minus
+1) is far above what its bets return, because picking the games with the largest edge picks the
+games where the model is most wrong. The page also scores each bet with a calibrated chance,
+``sigmoid(L(market) + c * (L(model) - L(market)))`` on the log-odds scale, where the market chance
+is the books' median no-vig price at that hour and ``c`` (the weight on the model's disagreement
+with it, kept between 0 and 1) is fitted on the seasons before the bet's season only
+(:func:`calibration_weights`).
+
     python -m dashboards.build_betting_roi_dashboard            # compute and build (~5 minutes)
     python -m dashboards.build_betting_roi_dashboard --reuse    # rebuild the page from the data
 """
@@ -75,6 +83,8 @@ BULLPEN_GROUPS: Final[tuple[feature_sets.BullpenGroup, ...]] = ("rest", "roster"
 """The V2 notebook's bullpen groups, which the totals inputs are built from."""
 DEFAULT_MONTHS: Final[tuple[int, ...]] = (6, 7, 8, 9)
 """The page's default months: the V2 run's months."""
+MIN_CALIBRATION_GAMES: Final[int] = 500
+"""Settled games with a market chance needed to fit a model's weight for a season."""
 
 
 # ---------------------------------------------------------------------------
@@ -363,6 +373,8 @@ class Bet(NamedTuple):
     edge: float
     profit: float
     staked: float
+    line: float = float("nan")
+    """The total's line (NaN for a moneyline bet)."""
 
 
 def american_to_decimal(price: ArrayLike) -> NDArray[np.float64]:
@@ -425,12 +437,12 @@ def _settle_total(
 ) -> Bet:
     games = data["games"]
     if games["regulation"][i] != 1:
-        return Bet(i, side, book, decimal, edge, 0.0, 0.0)
+        return Bet(i, side, book, decimal, edge, 0.0, 0.0, line)
     total = games["home_score"][i] + games["away_score"][i]
     if total == line:
-        return Bet(i, side, book, decimal, edge, 0.0, 1.0)
+        return Bet(i, side, book, decimal, edge, 0.0, 1.0, line)
     won = total > line if side == "over" else total < line
-    return Bet(i, side, book, decimal, edge, decimal - 1 if won else -1.0, 1.0)
+    return Bet(i, side, book, decimal, edge, decimal - 1 if won else -1.0, 1.0, line)
 
 
 def moneyline_bets(data: dict[str, Any], probability: Sequence[int], filters: Filters) -> list[Bet]:
@@ -564,6 +576,247 @@ def no_skill_total_bets(data: dict[str, Any], filters: Filters) -> list[Bet]:
     return bets
 
 
+# ---------------------------------------------------------------------------
+# Calibrated expected return
+# ---------------------------------------------------------------------------
+def _logit(probability: ArrayLike) -> NDArray[np.float64]:
+    chance = np.asarray(probability, dtype=np.float64)
+    result: NDArray[np.float64] = np.log(chance / (1 - chance))
+    return result
+
+
+def calibrated_chance(market: ArrayLike, model: ArrayLike, weight: float) -> NDArray[np.float64]:
+    """``sigmoid(L(market) + weight * (L(model) - L(market)))``: the model pulled toward the market."""
+    market_logit = _logit(market)
+    shifted = market_logit + weight * (_logit(model) - market_logit)
+    result: NDArray[np.float64] = 1 / (1 + np.exp(-shifted))
+    return result
+
+
+def fit_market_weight(market: ArrayLike, model: ArrayLike, outcome: ArrayLike) -> float:
+    """Weight ``c`` in ``logit P(outcome) = L(market) + c * (L(model) - L(market))``, kept in [0, 1].
+
+    One-parameter logistic regression with the market's log-odds as a fixed offset (Newton's
+    method; statsmodels is broken in this environment). Below 0 the model's disagreement points
+    the wrong way, which is not used as a signal here, so the weight stops at 0: the market.
+    """
+    offset = _logit(market)
+    gap = _logit(model) - offset
+    result = np.asarray(outcome, dtype=np.float64)
+    weight = 0.0
+    for _ in range(50):
+        chance = 1 / (1 + np.exp(-(offset + weight * gap)))
+        curvature = float(np.sum(gap * gap * chance * (1 - chance)))
+        if curvature <= 0:
+            break
+        step = float(np.sum(gap * (result - chance))) / curvature
+        weight += step
+        if abs(step) < 1e-10:
+            break
+    return float(min(max(weight, 0.0), 1.0))
+
+
+def _no_vig_over(over_price: int, under_price: int) -> float:
+    over, under = american_to_decimal([over_price, under_price])
+    return float((1 / over) / (1 / over + 1 / under))
+
+
+def market_over_chance(data: dict[str, Any], lead_index: int, game: int, line: float) -> float:
+    """The median no-vig over chance of every book quoting ``line`` at the lead.
+
+    NaN with fewer than ``MIN_CONSENSUS_BOOKS`` such books. Every book counts, not only the ones
+    the viewer picks, so the market chance does not move with the page's settings.
+    """
+    prices = data["prices"]["totals"]
+    chances = [
+        _no_vig_over(prices["over"][lead_index][b][game], prices["under"][lead_index][b][game])
+        for b in range(len(data["books"]))
+        if prices["line"][lead_index][b][game] / 2 == line
+        and prices["over"][lead_index][b][game]
+        and prices["under"][lead_index][b][game]
+    ]
+    return float(np.median(chances)) if len(chances) >= MIN_CONSENSUS_BOOKS else float("nan")
+
+
+def modal_line(data: dict[str, Any], lead_index: int, game: int) -> float:
+    """The line most books quote at the lead (ties: the lower line); NaN if none."""
+    prices = data["prices"]["totals"]
+    counts: dict[float, int] = {}
+    for b in range(len(data["books"])):
+        if (
+            prices["line"][lead_index][b][game]
+            and prices["over"][lead_index][b][game]
+            and prices["under"][lead_index][b][game]
+        ):
+            line = prices["line"][lead_index][b][game] / 2
+            counts[line] = counts.get(line, 0) + 1
+    if not counts:
+        return float("nan")
+    most = max(counts.values())
+    return min(line for line, count in counts.items() if count == most)
+
+
+def _moneyline_training(
+    data: dict[str, Any], probability: Sequence[int], lead_index: int
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """``market, model, home_won`` for the settled games with both chances."""
+    games = data["games"]
+    market = np.asarray(data["market"]["consensus"][lead_index], dtype=np.float64)
+    model = np.asarray(probability, dtype=np.float64)
+    keep = (market > 0) & (model > 0) & ~np.asarray(games["tie"], dtype=bool)
+    home_won = np.asarray(games["home_score"]) > np.asarray(games["away_score"])
+    return (
+        np.where(keep, market / PROBABILITY_SCALE, np.nan),
+        np.where(keep, model / PROBABILITY_SCALE, np.nan),
+        home_won.astype(np.float64),
+    )
+
+
+def _totals_training(
+    data: dict[str, Any], mean: Sequence[int], size: Sequence[int], lead_index: int
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """``market, model, went_over`` at each game's most-quoted line (regulation, no push)."""
+    games = data["games"]
+    count = len(games["pk"])
+    means = np.asarray(mean, dtype=np.float64) / TOTAL_SCALE
+    sizes = np.asarray(size, dtype=np.float64) / TOTAL_SCALE
+    lines = np.array([modal_line(data, lead_index, i) for i in range(count)])
+    market = np.array(
+        [
+            market_over_chance(data, lead_index, i, lines[i]) if np.isfinite(lines[i]) else np.nan
+            for i in range(count)
+        ]
+    )
+    total = np.asarray(games["home_score"]) + np.asarray(games["away_score"])
+    keep = (
+        (means > 0)
+        & (sizes > 0)
+        & np.isfinite(market)
+        & (np.asarray(games["regulation"]) == 1)
+        & (total != lines)
+    )
+    chances = tm.line_probabilities(
+        np.where(keep, means, 1.0), np.where(keep, sizes, 1.0), np.where(keep, lines, 0.5)
+    )
+    return (
+        np.where(keep, market, np.nan),
+        np.where(keep, chances.over_without_push(), np.nan),
+        (total > lines).astype(np.float64),
+    )
+
+
+def _season_weights(
+    training: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]],
+    season: NDArray[np.int64],
+    seasons: Sequence[int],
+) -> list[float | None]:
+    market, model, outcome = training
+    usable = np.isfinite(market) & np.isfinite(model)
+    weights: list[float | None] = []
+    for target in seasons:
+        rows = usable & (season < target)
+        if rows.sum() < MIN_CALIBRATION_GAMES:
+            weights.append(None)
+            continue
+        weights.append(round(fit_market_weight(market[rows], model[rows], outcome[rows]), 4))
+    return weights
+
+
+def calibration_weights(data: dict[str, Any]) -> dict[str, Any]:
+    """Each model's walk-forward weight ``c`` by lead and season (None: too few earlier games).
+
+    ``{"seasons": [...], "moneyline": {key: [[c per season] per lead]}, "totals": {...}}``. The
+    weight for a season is fitted on every earlier season's settled games, all months.
+    """
+    season = np.asarray(data["games"]["season"])
+    seasons = sorted({int(s) for s in season})
+    result: dict[str, Any] = {"seasons": seasons, "moneyline": {}, "totals": {}}
+    for model in data["models"]["moneyline"]:
+        result["moneyline"][model["key"]] = [
+            _season_weights(_moneyline_training(data, model["p"], li), season, seasons)
+            for li in range(len(data["leads"]))
+        ]
+    for model in data["models"]["totals"]:
+        result["totals"][model["key"]] = [
+            _season_weights(
+                _totals_training(data, model["mean"], model["size"], li), season, seasons
+            )
+            for li in range(len(data["leads"]))
+        ]
+    return result
+
+
+def _weight(
+    data: dict[str, Any], market: str, key: str | None, lead_index: int, game: int
+) -> float | None:
+    """The fitted weight for a bet's model, lead and season; 0 for the no-model references."""
+    if key is None:
+        return 0.0
+    calibration = data["calibration"]
+    position = calibration["seasons"].index(data["games"]["season"][game])
+    weight: float | None = calibration[market][key][lead_index][position]
+    return weight
+
+
+def moneyline_calibrated(
+    data: dict[str, Any],
+    bets: Sequence[Bet],
+    probability: Sequence[int] | None,
+    key: str | None,
+    lead_index: int,
+) -> NDArray[np.float64]:
+    """Calibrated expected return of each bet (NaN without a market chance or a fitted weight).
+
+    ``key`` is the model's key in ``data["calibration"]``; ``None`` (with ``probability`` None
+    for the no-skill baseline) scores the bet at the market chance itself.
+    """
+    market = (
+        np.asarray(data["market"]["consensus"][lead_index], dtype=np.float64) / PROBABILITY_SCALE
+    )
+    result = np.full(len(bets), np.nan)
+    for n, bet in enumerate(bets):
+        weight = _weight(data, "moneyline", key, lead_index, bet.game)
+        if weight is None or not market[bet.game] > 0:
+            continue
+        model = (
+            market[bet.game] if probability is None else probability[bet.game] / PROBABILITY_SCALE
+        )
+        home = float(calibrated_chance(market[bet.game], model, weight))
+        result[n] = (home if bet.side == "home" else 1 - home) * bet.decimal - 1
+    return result
+
+
+def total_calibrated(
+    data: dict[str, Any],
+    bets: Sequence[Bet],
+    mean: Sequence[int] | None,
+    size: Sequence[int] | None,
+    key: str | None,
+    lead_index: int,
+) -> NDArray[np.float64]:
+    """Calibrated expected return of each totals bet, at the market chance on the bet's own line.
+
+    The push chance is the model's (the market's no-vig price has none); with no model (the
+    no-skill baseline) it is 0.
+    """
+    result = np.full(len(bets), np.nan)
+    for n, bet in enumerate(bets):
+        weight = _weight(data, "totals", key, lead_index, bet.game)
+        market = market_over_chance(data, lead_index, bet.game, bet.line)
+        if weight is None or not np.isfinite(market):
+            continue
+        over, push = market, 0.0
+        if mean is not None and size is not None:
+            chances = tm.line_probabilities(
+                [mean[bet.game] / TOTAL_SCALE], [size[bet.game] / TOTAL_SCALE], [bet.line]
+            )
+            over = float(calibrated_chance(market, chances.over_without_push()[0], weight))
+            push = float(chances.push[0])
+        win = (over if bet.side == "over" else 1 - over) * (1 - push)
+        result[n] = win * bet.decimal + push - 1
+    return result
+
+
 class Summary(NamedTuple):
     """Totals over a set of bets (void bets are left out)."""
 
@@ -640,6 +893,8 @@ def main() -> None:
         data = json.loads(DATA_FILE.read_text(encoding="utf-8"))
     else:
         data = compute()
+    data["calibration"] = calibration_weights(data)
+    if not arguments.reuse:
         DATA_FILE.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
     if arguments.report:
         report = default_report(data)
