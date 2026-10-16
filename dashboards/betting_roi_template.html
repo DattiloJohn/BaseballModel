@@ -1,0 +1,872 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Best-Line Model Returns</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: masthead, one control panel, summary tiles for the focus model, then charts and tables. */
+:root {
+  --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #6b6a65;
+  --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #1f63b8;
+  --pos: #1f63b8; --neg: #c8322f; --ref: #898781;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #4a3aa7;
+  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #8f8d86;
+    --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5;
+    --pos: #5a9cf0; --neg: #e66767; --ref: #8f8d86;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #9085e9;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #8f8d86;
+  --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5;
+  --pos: #5a9cf0; --neg: #e66767; --ref: #8f8d86;
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #9085e9;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 24px 64px;
+}
+main, .masthead { max-width: 1160px; margin-inline: auto; }
+h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; text-wrap: balance; }
+h1 { font-size: 26px; letter-spacing: -0.01em; }
+h2 { font-size: 19px; margin-bottom: 6px; }
+h3 { font-size: 15px; margin-bottom: 4px; }
+p { margin: 0 0 10px; max-width: 72ch; color: var(--ink-2); }
+code { font-family: var(--mono); font-size: 12.5px; }
+.eyebrow { font: 500 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.masthead { border-bottom: 1px solid var(--rule); padding-bottom: 14px; margin-bottom: 8px; }
+.masthead p { margin-top: 6px; }
+section { margin-top: 28px; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 16px 18px; margin-bottom: 14px; min-width: 0; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 14px; }
+.grid-2 > .card { margin-bottom: 0; }
+
+/* controls */
+.panel { display: grid; gap: 12px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-end; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field > .label, .field > label { font: 500 11px/1.2 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+select { font: 13px var(--body); color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 9px; min-width: 0; }
+select:focus-visible, button:focus-visible, .toggle input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.segmented { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; background: var(--surface); }
+.segmented button { all: unset; cursor: pointer; padding: 6px 14px; font: 500 13px var(--body); color: var(--ink-2); }
+.segmented button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.segmented button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.toggles { display: flex; flex-wrap: wrap; gap: 6px; }
+.toggle { position: relative; display: inline-flex; }
+.toggle input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.toggle span { display: inline-flex; align-items: center; gap: 6px; font: 500 12px var(--mono); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--rule); background: var(--wash); color: var(--muted); }
+.toggle input:checked + span { background: var(--surface); color: var(--ink); border-color: var(--ink-2); }
+.swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+.swatch.dash { width: 14px; height: 0; border-radius: 0; border-top: 2px dashed var(--ref); }
+.swatch.dot { width: 14px; height: 0; border-radius: 0; border-top: 2px dotted var(--ink-2); }
+.linkbtn { all: unset; cursor: pointer; font: 500 12px var(--body); color: var(--accent); }
+.linkbtn:hover { text-decoration: underline; }
+
+/* summary tiles */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.kpi { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; min-width: 0; }
+.kpi .value { font: 600 22px/1.2 var(--display); font-variant-numeric: tabular-nums; }
+.kpi .label { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.kpi .sub { font: 12px var(--mono); color: var(--ink-2); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.focus-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 10px; }
+.pill { display: inline-flex; align-items: center; gap: 5px; font: 500 11.5px var(--mono); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--rule); color: var(--ink-2); background: var(--wash); white-space: nowrap; }
+.pill.pos { border-color: var(--pos); color: var(--pos); }
+.pill.neg { border-color: var(--neg); color: var(--neg); }
+.pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+/* charts and tables */
+.chart-box { position: relative; height: 320px; }
+.chart-box.short { height: 260px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); margin-bottom: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); max-height: 560px; }
+table.data { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+table.data th, table.data td { padding: 5px 9px; border-bottom: 1px solid var(--grid); text-align: left; white-space: nowrap; }
+table.data th { position: sticky; top: 0; background: var(--wash); font-weight: 600; font-size: 12px; color: var(--ink-2); z-index: 1; }
+table.data td.num, table.data th.num { text-align: right; }
+table.data td.mono { font-family: var(--mono); font-size: 12px; }
+table.data tr.group-start td { border-top: 1px solid var(--rule); }
+table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.up { color: var(--pos); }
+.down { color: var(--neg); }
+.note { font-size: 12.5px; color: var(--muted); margin-top: 8px; max-width: 80ch; }
+.notes p { max-width: 80ch; }
+.notes strong { color: var(--ink); font-weight: 600; }
+.empty { color: var(--muted); font-style: italic; padding: 10px 0; }
+@media (max-width: 560px) {
+  h1 { font-size: 22px; }
+  .chart-box { height: 270px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="eyebrow">Betting returns · Odds API prices · <span id="built"></span></div>
+  <h1>Model returns at the best line, by hour before first pitch</h1>
+  <p>Each model's bets placed 6, 5, 4, 3, 2 or 1 hour before first pitch, or at the close (the last price before first pitch), at the best price among the books you pick. A bet goes on the side where the model's chance beats the price's implied chance by more than the minimum edge, one unit per game, and is settled on the result. Each season's predictions come from models fitted on earlier seasons only. They use the game-time lineups and starting pitchers at every hour, so from one hour to the next only the price changes.</p>
+</header>
+
+<main>
+<section aria-labelledby="settings-title">
+  <h2 id="settings-title" class="eyebrow" style="font-size:11px;margin-bottom:8px">Settings</h2>
+  <div class="card panel">
+    <div class="row">
+      <div class="field">
+        <span class="label" id="market-label">Market</span>
+        <div class="segmented" role="group" aria-labelledby="market-label" id="market">
+          <button type="button" data-market="moneyline" aria-pressed="true">Moneyline</button>
+          <button type="button" data-market="totals" aria-pressed="false">Totals</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="hour">Hour</label>
+        <select id="hour"></select>
+      </div>
+      <div class="field">
+        <label for="focus">Focus model</label>
+        <select id="focus"></select>
+      </div>
+      <div class="field">
+        <label for="min-edge">Minimum edge</label>
+        <select id="min-edge"></select>
+      </div>
+      <div class="field">
+        <label for="max-edge">Maximum edge</label>
+        <select id="max-edge">
+          <option value="1">None</option>
+          <option value="0.1">10 points</option>
+          <option value="0.15">15 points</option>
+          <option value="0.2">20 points</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="band">Model chance</label>
+        <select id="band">
+          <option value="all">Any</option>
+          <option value="mid">40% to 60% only</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="side">Side</label>
+        <select id="side"></select>
+      </div>
+      <div class="field">
+        <label for="months">Months</label>
+        <select id="months">
+          <option value="jun-sep">June to September</option>
+          <option value="all">Whole season</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <span class="label">Models</span>
+        <div class="toggles" id="models"></div>
+      </div>
+      <div class="field">
+        <span class="label">Seasons</span>
+        <div class="toggles" id="seasons"></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="field">
+        <span class="label">Books you can bet <button type="button" class="linkbtn" id="books-all">all</button> · <button type="button" class="linkbtn" id="books-none">none</button></span>
+        <div class="toggles" id="books"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="focus-title">
+  <div class="focus-line">
+    <h2 id="focus-title"></h2>
+    <span id="focus-verdict"></span>
+  </div>
+  <div class="kpis" id="kpis"></div>
+</section>
+
+<section aria-labelledby="roi-title">
+  <div class="card">
+    <h3 id="roi-title">Return on stake by hour</h3>
+    <p class="note" style="margin:0 0 8px">Profit per unit bet. The shaded band is the focus model's 95% interval from resampling game days; a band that crosses 0 means the return cannot be told from break-even.</p>
+    <div class="legend" id="legend-roi"></div>
+    <div class="chart-box"><canvas id="chart-roi" aria-label="Return on stake by hour before first pitch" role="img"></canvas></div>
+    <p class="note">The models use each game's final lineups and starting pitchers at every hour (Elo alone uses only the starters; the totals models also use the game-time temperature). Six hours out much of that is not public yet, so the early hours flatter the models. The dotted line bets both sides of every game at the best price: what the margin costs with no skill at all.</p>
+  </div>
+  <div class="grid-2">
+    <div class="card">
+      <h3>Bets by hour</h3>
+      <div class="legend" id="legend-bets"></div>
+      <div class="chart-box short"><canvas id="chart-bets" aria-label="Number of bets by hour" role="img"></canvas></div>
+    </div>
+    <div class="card">
+      <h3>Price beat the close by</h3>
+      <div class="legend" id="legend-clv"></div>
+      <div class="chart-box short"><canvas id="chart-clv" aria-label="Closing-line value by hour" role="img"></canvas></div>
+      <p class="note" id="clv-note"></p>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="detail-title">
+  <h2 id="detail-title"></h2>
+  <div class="grid-2">
+    <div class="card">
+      <h3>Return by minimum edge</h3>
+      <div class="legend" id="legend-edge"></div>
+      <div class="chart-box short"><canvas id="chart-edge" aria-label="Return on stake by minimum edge" role="img"></canvas></div>
+      <p class="note">Each point re-runs the bets with that minimum edge; points with fewer than 50 bets are left out. Picking the best threshold after looking at this chart is fitting to these seasons; expect less on new games.</p>
+    </div>
+    <div class="card">
+      <h3>Units won over time</h3>
+      <div class="legend" id="legend-cum"></div>
+      <div class="chart-box short"><canvas id="chart-cum" aria-label="Cumulative units won over time" role="img"></canvas></div>
+    </div>
+  </div>
+</section>
+
+<section aria-labelledby="table-title">
+  <h2 id="table-title">Every model and hour</h2>
+  <div class="table-wrap"><table class="data" id="summary-table"></table></div>
+</section>
+
+<section aria-labelledby="bets-title">
+  <h2 id="bets-title"></h2>
+  <p class="note" id="bets-note" style="margin-top:0"></p>
+  <div class="table-wrap"><table class="data" id="bets-table"></table></div>
+  <p><button type="button" class="linkbtn" id="bets-more" hidden></button></p>
+</section>
+
+<section aria-labelledby="notes-title" class="notes">
+  <h2 id="notes-title">How this is computed</h2>
+  <div class="card">
+    <p><strong>Prices.</strong> Each book's last price before the hour mark, from snapshots taken every 15 minutes (so a 1-hour price is 60 to 75 minutes before first pitch). The close is the last snapshot at most 30 minutes before first pitch. Prices the warehouse marks unusable are left out: invalid margins, a moneyline more than 5 points of no-vig chance from the other books' median, and a total more than 2 runs from theirs. The best line is the highest price on each side among the books you pick; for totals, every book's own line and price is considered.</p>
+    <p><strong>Edge.</strong> The model's chance of the side minus the chance implied by the price (1 ÷ decimal odds), the same rule as the notebooks' backtests. For totals the chance comes from the model's negative binomial at that line, with pushes set aside. The game's bet is the side and book with the largest edge, if it is above the minimum.</p>
+    <p><strong>Settlement.</strong> One unit per bet. A moneyline bet is settled on the final score of an official game, including a game suspended and finished on a later day; a tie is void. A total stands only on a regulation game (nine innings, extra innings count) that finished the day it started; otherwise it is void. A total on the line is a push: the stake comes back and still counts as staked. The interval resamples whole game days 1,000 times.</p>
+    <p><strong>Price beat the close</strong> (closing-line value) is the bet's decimal odds times the market's no-vig chance of the same side at the close, minus 1. It is the usual sign of a real edge because it needs far fewer bets than profit to show. Compare a model with the no-skill line rather than with 0: betting every side at the best price scores about −2.3% at the close, because the margin is still there. Only the market-consensus reference is positive at the close by construction, since it bets only when a price beats that same consensus. For totals it counts only bets on the closing line.</p>
+    <p><strong>Model's expected return</strong> is what the model itself expects from its bets (its chance times the price, minus 1). When it is far above the actual return, the model is overconfident against the market.</p>
+    <p><strong>Models.</strong> V2 ensemble: the recorded walk-forward run <code id="v2-run"></code> (June to September only). Elo-anchored and Elo alone: walk-forward over every month. Market consensus: the median no-vig price of all books at that hour, as a no-model reference that bets only where one book's price beats the others. Totals model and compact totals model: the totals notebook's walk-forward, regulation games from June on. No skill: one unit on both sides of every game at the best price (for totals, on the line most of your books quote); the edge settings do not apply to it. V2 and the totals models cover June to September only, so with the whole season selected they are marked and compared on fewer games. "Most used book" splits a bet evenly among books tied at the best price.</p>
+    <p><strong>Limits.</strong> The predictions use each game's posted lineups and starting pitchers (and the totals models the game-time temperature), which are often not public 6 hours out; the market prices the lineups mostly 4 to 1 hours before first pitch. So the early hours are an optimistic test for the models. In a doubleheader, game 2's prediction already includes game 1's result even before game 1 ends (about 80 games; it does not help the results). These are backtests of quoted prices, at one unit, with no account limits. Off-market prices can be gone within minutes: at the default settings the same book's price was worse 15 minutes later for about 7% (6 hours) to 12% (1 hour) of the models' bets, and for 38% of the bets of this project's outlier-price strategy. 2026 has no Retrosheet file yet, so the totals models' 2026 inputs lack temperature, umpire and park detail. The V2 run was developed on seasons that include 2024 and 2025 and recorded from a working tree with uncommitted changes; the totals models were designed while looking at 2024–2026 backtests. Both flatter the models a little. Probabilities are stored to 4 decimals and expected totals to 3, which moves at most a few bets. With many hours, books, sides and edges to pick from, some setting will look profitable by chance: the 95% label holds for one setting chosen in advance. A return whose interval crosses 0 is consistent with no edge.</p>
+  </div>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const DATA = __DATA__;
+(function () {
+  "use strict";
+  const G = DATA.games;
+  const N = G.pk.length;
+  const LEADS = DATA.leads;
+  const BOOKS = DATA.books;
+  const EDGES = [0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.1];
+  const SEASONS = Array.from(new Set(G.season)).sort();
+  const MONTH = G.date.map(d => +d.slice(5, 7));
+  const DAY_LIST = Array.from(new Set(G.date)).sort();
+  const DAY_INDEX = new Map(DAY_LIST.map((d, i) => [d, i]));
+  const DAY = G.date.map(d => DAY_INDEX.get(d));
+  const SHOW_BETS = 200;
+
+  const hourLabel = lead => lead === 0 ? "Close" : (lead / 60) + " h";
+  const hourWords = lead => lead === 0 ? "at the close" : (lead / 60) + (lead === 60 ? " hour" : " hours") + " before first pitch";
+  const decimal = am => am > 0 ? 1 + am / 100 : 1 + 100 / -am;
+  const american = dec => dec >= 2 ? "+" + Math.round((dec - 1) * 100) : String(-Math.round(100 / (dec - 1)));
+  const pct = (v, digits = 1) => v == null || !isFinite(v) ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(digits) + "%";
+  const units = v => !isFinite(v) ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1);
+  const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+  // decoded prices: [lead][book] -> Float64Array (NaN = no price)
+  function decode(grid, fn) {
+    return grid.map(perBook => perBook.map(arr => {
+      const out = new Float64Array(N);
+      for (let i = 0; i < N; i++) out[i] = arr[i] ? fn(arr[i]) : NaN;
+      return out;
+    }));
+  }
+  const ML = { home: decode(DATA.prices.moneyline.home, decimal), away: decode(DATA.prices.moneyline.away, decimal) };
+  const TOT = {
+    line: decode(DATA.prices.totals.line, v => v / 2),
+    over: decode(DATA.prices.totals.over, decimal),
+    under: decode(DATA.prices.totals.under, decimal),
+  };
+  const CONS = DATA.market.consensus.map(arr => Float64Array.from(arr, v => v ? v / 10000 : NaN));
+  const CLOSE_HOME = Float64Array.from(DATA.market.close_home, v => v ? v / 10000 : NaN);
+  const CLOSE_LINE = Float64Array.from(DATA.market.close_line, v => v ? v / 2 : NaN);
+  const CLOSE_OVER = Float64Array.from(DATA.market.close_over, v => v ? v / 10000 : NaN);
+
+  const NO_SKILL = { key: "noskill", name: "No skill: every side at the best price", color: "--ink-2", kind: "noskill", dotted: true, early: true };
+  const coversEarly = values => values.some((v, i) => v > 0 && MONTH[i] < 6);
+  const MODELS = {
+    moneyline: DATA.models.moneyline.map((m, k) => ({
+      key: m.key, name: m.name, color: "--s" + (k + 1), kind: "model",
+      p: Float64Array.from(m.p, v => v ? v / 10000 : NaN), early: coversEarly(m.p),
+    })).concat([
+      { key: "market", name: "Market consensus (no model)", color: "--ref", kind: "market", dashed: true, early: true },
+      Object.assign({}, NO_SKILL),
+    ]),
+    totals: DATA.models.totals.map((m, k) => ({
+      key: m.key, name: m.name, color: "--s" + (k + 1), kind: "total",
+      mean: Float64Array.from(m.mean, v => v ? Math.max(v / 1000, 0.5) : NaN),
+      size: Float64Array.from(m.size, v => v ? v / 1000 : NaN),
+      cdf: new Array(N), pmf: new Array(N), early: coversEarly(m.mean),
+    })).concat([Object.assign({}, NO_SKILL)]),
+  };
+  const displayName = m => m.name + (state.months === "all" && !m.early ? " (June–Sept only)" : "");
+
+  // negative binomial (scipy's nbinom with n = size, p = size / (size + mean))
+  const MAX_RUNS = 60;
+  function distribution(model, i) {
+    if (model.cdf[i]) return;
+    const r = model.size[i], mu = model.mean[i];
+    const p = r / (r + mu), q = 1 - p;
+    const pmf = new Float64Array(MAX_RUNS + 1), cdf = new Float64Array(MAX_RUNS + 1);
+    pmf[0] = Math.pow(p, r);
+    for (let k = 1; k <= MAX_RUNS; k++) pmf[k] = pmf[k - 1] * (k - 1 + r) / k * q;
+    let s = 0;
+    for (let k = 0; k <= MAX_RUNS; k++) { s += pmf[k]; cdf[k] = s; }
+    model.pmf[i] = pmf; model.cdf[i] = cdf;
+  }
+  function lineChances(model, i, line) {
+    distribution(model, i);
+    const cdf = model.cdf[i], pmf = model.pmf[i];
+    const whole = Math.abs(line - Math.round(line)) < 1e-9;
+    if (whole) {
+      const L = Math.round(line);
+      return { under: L >= 1 ? cdf[L - 1] : 0, push: pmf[L], over: 1 - cdf[L] };
+    }
+    const f = Math.floor(line);
+    return { under: cdf[f], push: 0, over: 1 - cdf[f] };
+  }
+
+  // ---------------------------------------------------------------- state
+  const state = {
+    market: "moneyline", lead: 60, focus: { moneyline: "v2", totals: "total" },
+    minEdge: 0, maxEdge: 1, band: "all", side: "both", months: "jun-sep",
+    models: { moneyline: new Set(MODELS.moneyline.map(m => m.key)), totals: new Set(MODELS.totals.map(m => m.key)) },
+    seasons: new Set(SEASONS), books: new Set(BOOKS.map((b, k) => k)), showAll: false,
+  };
+  try {
+    const saved = JSON.parse(localStorage.getItem("best-line-returns") || "null");
+    if (saved) {
+      if (saved.market) state.market = saved.market;
+      if (LEADS.includes(saved.lead)) state.lead = saved.lead;
+      if (EDGES.includes(saved.minEdge)) state.minEdge = saved.minEdge;
+      if (Array.isArray(saved.books)) state.books = new Set(saved.books.filter(k => k < BOOKS.length));
+    }
+  } catch (e) { /* storage unavailable */ }
+  function remember() {
+    try {
+      localStorage.setItem("best-line-returns", JSON.stringify({
+        market: state.market, lead: state.lead, minEdge: state.minEdge, books: Array.from(state.books),
+      }));
+    } catch (e) { /* storage unavailable */ }
+  }
+
+  // ---------------------------------------------------------------- bets
+  function gameOk(i) {
+    return state.seasons.has(G.season[i]) && (state.months === "all" || (MONTH[i] >= 6 && MONTH[i] <= 9));
+  }
+  function inBand(p) { return state.band === "all" || (p >= 0.4 && p <= 0.6); }
+  const bookOrder = () => BOOKS.map((b, k) => k).filter(k => state.books.has(k));
+
+  function moneylineBets(model, li, minEdge, books) {
+    const bets = [];
+    const home = ML.home[li], away = ML.away[li];
+    for (let i = 0; i < N; i++) {
+      if (!gameOk(i)) continue;
+      const p = model.kind === "market" ? CONS[li][i] : model.p[i];
+      if (!(p > 0)) continue;
+      const best = bestMoneyline(home, away, books, i);
+      if (!best) continue;
+      const bh = best.home, ba = best.away;
+      const eh = p - 1 / bh, ea = (1 - p) - 1 / ba;
+      const isHome = eh >= ea;
+      const edge = isHome ? eh : ea;
+      if (!(edge > minEdge) || edge > state.maxEdge) continue;
+      if (!inBand(p)) continue;
+      const dec = isHome ? bh : ba, other = isHome ? ba : bh;
+      if (state.side === "home" && !isHome) continue;
+      if (state.side === "away" && isHome) continue;
+      if (state.side === "fav" && !(dec < other)) continue;
+      if (state.side === "dog" && !(dec >= other)) continue;
+      const chance = isHome ? p : 1 - p;
+      bets.push(settleMoneyline(i, isHome, dec, isHome ? best.homeBooks : best.awayBooks, edge, chance * dec - 1));
+    }
+    return bets;
+  }
+
+  // best price on each side over the chosen books, with every book tied at it
+  function bestMoneyline(home, away, books, i) {
+    let bh = -Infinity, ba = -Infinity, hTie = [], aTie = [];
+    for (const b of books) {
+      const h = home[b][i], a = away[b][i];
+      if (h > bh) { bh = h; hTie = [b]; } else if (h === bh) hTie.push(b);
+      if (a > ba) { ba = a; aTie = [b]; } else if (a === ba) aTie.push(b);
+    }
+    if (!hTie.length || !aTie.length || !isFinite(bh) || !isFinite(ba)) return null;
+    return { home: bh, away: ba, homeBooks: hTie, awayBooks: aTie };
+  }
+  function settleMoneyline(i, isHome, dec, credit, edge, expected) {
+    const bet = { i, side: isHome ? "home" : "away", book: credit[0], credit, dec, edge, expected, staked: 1, profit: 0, result: "", clv: NaN };
+    const ch = CLOSE_HOME[i];
+    if (ch > 0) bet.clv = dec * (isHome ? ch : 1 - ch) - 1;
+    if (G.tie[i]) { bet.staked = 0; bet.result = "void"; }
+    else {
+      const homeWon = G.home_score[i] > G.away_score[i];
+      const won = isHome ? homeWon : !homeWon;
+      bet.result = won ? "win" : "loss";
+      bet.profit = won ? dec - 1 : -1;
+    }
+    return bet;
+  }
+  function settleTotal(i, side, line, dec, credit, edge, expected) {
+    const bet = { i, side, line, book: credit[0], credit, dec, edge, expected, staked: 1, profit: 0, result: "", clv: NaN };
+    if (CLOSE_LINE[i] === line && CLOSE_OVER[i] > 0) bet.clv = dec * (side === "over" ? CLOSE_OVER[i] : 1 - CLOSE_OVER[i]) - 1;
+    if (G.regulation[i] !== 1) { bet.staked = 0; bet.result = "void"; }
+    else {
+      const total = G.home_score[i] + G.away_score[i];
+      if (total === line) bet.result = "push";
+      else {
+        const won = side === "over" ? total > line : total < line;
+        bet.result = won ? "win" : "loss";
+        bet.profit = won ? dec - 1 : -1;
+      }
+    }
+    return bet;
+  }
+  function tiedTotalBooks(li, books, i, side, line, dec) {
+    const prices = side === "over" ? TOT.over[li] : TOT.under[li];
+    return books.filter(b => TOT.line[li][b][i] === line && prices[b][i] === dec && TOT.over[li][b][i] > 1 && TOT.under[li][b][i] > 1);
+  }
+
+  // the no-skill baseline: one unit on both sides of every game at the best price
+  function noSkillBets(li, books) {
+    const bets = [];
+    if (state.market === "moneyline") {
+      for (let i = 0; i < N; i++) {
+        if (!gameOk(i)) continue;
+        const best = bestMoneyline(ML.home[li], ML.away[li], books, i);
+        if (!best) continue;
+        for (const isHome of [true, false]) {
+          const dec = isHome ? best.home : best.away, other = isHome ? best.away : best.home;
+          if (state.side === "home" && !isHome) continue;
+          if (state.side === "away" && isHome) continue;
+          if (state.side === "fav" && !(dec < other)) continue;
+          if (state.side === "dog" && !(dec >= other)) continue;
+          bets.push(settleMoneyline(i, isHome, dec, isHome ? best.homeBooks : best.awayBooks, NaN, NaN));
+        }
+      }
+      return bets;
+    }
+    for (let i = 0; i < N; i++) {
+      if (!gameOk(i)) continue;
+      const counts = new Map();
+      for (const b of books) {
+        const line = TOT.line[li][b][i];
+        if (line > 0 && TOT.over[li][b][i] > 1 && TOT.under[li][b][i] > 1) counts.set(line, (counts.get(line) || 0) + 1);
+      }
+      if (!counts.size) continue;
+      const most = Math.max(...counts.values());
+      const line = Math.min(...Array.from(counts).filter(e => e[1] === most).map(e => e[0]));
+      for (const side of ["over", "under"]) {
+        if (state.side === "over" && side !== "over") continue;
+        if (state.side === "under" && side !== "under") continue;
+        const prices = side === "over" ? TOT.over[li] : TOT.under[li];
+        let dec = -Infinity;
+        for (const b of books) if (TOT.line[li][b][i] === line && TOT.over[li][b][i] > 1 && TOT.under[li][b][i] > 1 && prices[b][i] > dec) dec = prices[b][i];
+        bets.push(settleTotal(i, side, line, dec, tiedTotalBooks(li, books, i, side, line, dec), NaN, NaN));
+      }
+    }
+    return bets;
+  }
+
+  function totalBets(model, li, minEdge, books) {
+    const bets = [];
+    const lines = TOT.line[li], overs = TOT.over[li], unders = TOT.under[li];
+    for (let i = 0; i < N; i++) {
+      if (!gameOk(i) || !(model.mean[i] > 0) || !(model.size[i] > 0)) continue;
+      let best = -Infinity, pick = null;
+      for (const b of books) {
+        const line = lines[b][i], o = overs[b][i], u = unders[b][i];
+        if (!(line > 0) || !(o > 1) || !(u > 1)) continue;
+        const c = lineChances(model, i, line);
+        const decided = c.over / (c.over + c.under);
+        const eo = decided - 1 / o, eu = (1 - decided) - 1 / u;
+        if (eo > best) { best = eo; pick = { side: "over", book: b, dec: o, line, chances: c, decided }; }
+        if (eu > best) { best = eu; pick = { side: "under", book: b, dec: u, line, chances: c, decided }; }
+      }
+      if (!pick || !(best > minEdge) || best > state.maxEdge) continue;
+      if (!inBand(pick.decided)) continue;
+      if (state.side === "over" && pick.side !== "over") continue;
+      if (state.side === "under" && pick.side !== "under") continue;
+      const win = pick.side === "over" ? pick.chances.over : pick.chances.under;
+      const tied = tiedTotalBooks(li, books, i, pick.side, pick.line, pick.dec);
+      const credit = [pick.book].concat(tied.filter(b => b !== pick.book));
+      bets.push(settleTotal(i, pick.side, pick.line, pick.dec, credit, best, win * pick.dec + pick.chances.push - 1));
+    }
+    return bets;
+  }
+
+  function betsFor(model, li, minEdge) {
+    const books = bookOrder();
+    if (model.kind === "noskill") return noSkillBets(li, books);
+    return state.market === "moneyline" ? moneylineBets(model, li, minEdge, books) : totalBets(model, li, minEdge, books);
+  }
+
+  // seeded generator so intervals do not move between redraws
+  function generator(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function summarize(bets, withInterval) {
+    const placed = bets.filter(b => b.staked > 0);
+    const s = { bets: placed.length, wins: 0, losses: 0, pushes: 0, staked: 0, profit: 0, edge: 0, expected: 0, clv: 0, clvN: 0, dec: 0, books: new Map(), lo: NaN, hi: NaN };
+    for (const b of placed) {
+      if (b.result === "win") s.wins++; else if (b.result === "loss") s.losses++; else s.pushes++;
+      s.staked += b.staked; s.profit += b.profit; s.edge += b.edge; s.expected += b.expected; s.dec += b.dec;
+      if (isFinite(b.clv)) { s.clv += b.clv; s.clvN++; }
+      for (const k of b.credit) s.books.set(k, (s.books.get(k) || 0) + 1 / b.credit.length);
+    }
+    s.roi = s.staked ? s.profit / s.staked : NaN;
+    s.edge = s.bets ? s.edge / s.bets : NaN;
+    s.expected = s.bets ? s.expected / s.bets : NaN;
+    s.dec = s.bets ? s.dec / s.bets : NaN;
+    s.clv = s.clvN ? s.clv / s.clvN : NaN;
+    if (withInterval && s.bets >= 10) {
+      const days = new Map();
+      for (const b of placed) {
+        const d = DAY[b.i];
+        const v = days.get(d) || [0, 0];
+        v[0] += b.profit; v[1] += b.staked;
+        days.set(d, v);
+      }
+      const vals = Array.from(days.values());
+      const D = vals.length, draws = 1000, rois = new Float64Array(draws);
+      const rand = generator(20261015);
+      for (let k = 0; k < draws; k++) {
+        let p = 0, st = 0;
+        for (let j = 0; j < D; j++) { const v = vals[(rand() * D) | 0]; p += v[0]; st += v[1]; }
+        rois[k] = st ? p / st : 0;
+      }
+      rois.sort();
+      s.lo = rois[Math.floor(0.025 * draws)]; s.hi = rois[Math.ceil(0.975 * draws) - 1];
+    }
+    return s;
+  }
+
+  // ---------------------------------------------------------------- controls
+  const $ = id => document.getElementById(id);
+  $("built").textContent = "built " + DATA.built;
+  $("v2-run").textContent = DATA.v2_run.slice(0, 8);
+  $("hour").innerHTML = LEADS.map(l => `<option value="${l}">${hourLabel(l)}</option>`).join("");
+  const points = e => Math.round(e * 100) + (Math.round(e * 100) === 1 ? " point" : " points");
+  $("min-edge").innerHTML = EDGES.map(e => `<option value="${e}">${e === 0 ? "Above 0" : points(e)}</option>`).join("");
+  $("seasons").innerHTML = SEASONS.map(s => `<label class="toggle"><input type="checkbox" id="season-${s}" value="${s}"><span>${s}</span></label>`).join("");
+  $("books").innerHTML = BOOKS.map((b, k) => `<label class="toggle"><input type="checkbox" id="book-${b.key}" value="${k}"><span>${b.name}</span></label>`).join("");
+
+  function visibleModels() { return MODELS[state.market].filter(m => state.models[state.market].has(m.key)); }
+  function focusModel() { return MODELS[state.market].find(m => m.key === state.focus[state.market]); }
+
+  function renderControls() {
+    document.querySelectorAll("#market button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.market === state.market)));
+    $("hour").value = String(state.lead);
+    $("min-edge").value = String(state.minEdge);
+    $("max-edge").value = String(state.maxEdge);
+    $("band").value = state.band;
+    $("months").value = state.months;
+    const sides = state.market === "moneyline"
+      ? [["both", "Both"], ["home", "Home only"], ["away", "Away only"], ["fav", "Favourites"], ["dog", "Underdogs"]]
+      : [["both", "Both"], ["over", "Overs only"], ["under", "Unders only"]];
+    if (!sides.some(s => s[0] === state.side)) state.side = "both";
+    $("side").innerHTML = sides.map(s => `<option value="${s[0]}">${s[1]}</option>`).join("");
+    $("side").value = state.side;
+    $("focus").innerHTML = MODELS[state.market].map(m => `<option value="${m.key}">${displayName(m)}</option>`).join("");
+    $("focus").value = state.focus[state.market];
+    $("models").innerHTML = MODELS[state.market].map(m => `<label class="toggle"><input type="checkbox" id="model-${m.key}" value="${m.key}"${state.models[state.market].has(m.key) ? " checked" : ""}><span>${swatch(m)}${displayName(m)}</span></label>`).join("");
+    SEASONS.forEach(s => { $("season-" + s).checked = state.seasons.has(s); });
+    BOOKS.forEach((b, k) => { $("book-" + b.key).checked = state.books.has(k); });
+  }
+
+  document.querySelectorAll("#market button").forEach(b => b.addEventListener("click", () => { state.market = b.dataset.market; state.showAll = false; update(true); }));
+  $("hour").addEventListener("change", e => { state.lead = +e.target.value; state.showAll = false; update(); });
+  $("focus").addEventListener("change", e => { state.focus[state.market] = e.target.value; state.models[state.market].add(e.target.value); update(true); });
+  $("min-edge").addEventListener("change", e => { state.minEdge = +e.target.value; update(); });
+  $("max-edge").addEventListener("change", e => { state.maxEdge = +e.target.value; update(); });
+  $("band").addEventListener("change", e => { state.band = e.target.value; update(); });
+  $("side").addEventListener("change", e => { state.side = e.target.value; update(); });
+  $("months").addEventListener("change", e => { state.months = e.target.value; update(true); });
+  $("models").addEventListener("change", e => {
+    const set = state.models[state.market];
+    if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
+    update();
+  });
+  $("seasons").addEventListener("change", e => {
+    const s = +e.target.value;
+    if (e.target.checked) state.seasons.add(s); else state.seasons.delete(s);
+    update();
+  });
+  $("books").addEventListener("change", e => {
+    const k = +e.target.value;
+    if (e.target.checked) state.books.add(k); else state.books.delete(k);
+    update();
+  });
+  $("books-all").addEventListener("click", () => { state.books = new Set(BOOKS.map((b, k) => k)); update(true); });
+  $("books-none").addEventListener("click", () => { state.books = new Set(); update(true); });
+  $("bets-more").addEventListener("click", () => { state.showAll = !state.showAll; renderBets(); });
+
+  // ---------------------------------------------------------------- charts
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.font.size = 12;
+  Chart.defaults.animation = false;
+  const zeroLine = {
+    id: "zeroLine",
+    beforeDatasetsDraw(chart) {
+      const y = chart.scales.y;
+      if (!y || y.min > 0 || y.max < 0) return;
+      const yy = y.getPixelForValue(0), ctx = chart.ctx;
+      ctx.save(); ctx.strokeStyle = css("--ink-2"); ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(chart.chartArea.left, yy); ctx.lineTo(chart.chartArea.right, yy); ctx.stroke(); ctx.restore();
+    },
+  };
+  const charts = {};
+  function axisColors() { return { grid: css("--grid"), ticks: css("--muted"), ink: css("--ink-2") }; }
+  function baseOptions(yTitle, yFormat) {
+    const c = axisColors();
+    return {
+      responsive: true, maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: false }, tooltip: { callbacks: {} } },
+      scales: {
+        x: { grid: { display: false }, ticks: { color: c.ticks, maxRotation: 0 }, border: { color: c.grid } },
+        y: { grid: { color: c.grid }, ticks: { color: c.ticks, callback: yFormat }, border: { display: false },
+             title: { display: !!yTitle, text: yTitle, color: c.ticks } },
+      },
+    };
+  }
+  function draw(id, config) {
+    if (charts[id]) charts[id].destroy();
+    charts[id] = new Chart($(id), config);
+  }
+  function swatch(m) {
+    if (m.dotted) return `<i class="swatch dot"></i>`;
+    if (m.dashed) return `<i class="swatch dash"></i>`;
+    return `<i class="swatch" style="background:var(${m.color})"></i>`;
+  }
+  function legend(id, models) {
+    $(id).innerHTML = models.map(m => `<span>${swatch(m)}${displayName(m)}</span>`).join("");
+  }
+  const lineStyle = m => ({ borderColor: css(m.color), backgroundColor: css(m.color), borderWidth: 2, pointRadius: m.dotted ? 3 : 4, pointHoverRadius: 6,
+    borderDash: m.dashed ? [6, 4] : m.dotted ? [2, 3] : [], pointBorderColor: css("--surface"), pointBorderWidth: 1.5, spanGaps: true });
+
+  // ---------------------------------------------------------------- render
+  let results = null;
+  function compute() {
+    const models = visibleModels();
+    const focus = focusModel();
+    const all = models.some(m => m.key === focus.key) ? models : models.concat([focus]);
+    results = new Map();
+    for (const m of all) {
+      results.set(m.key, LEADS.map((lead, li) => {
+        const bets = betsFor(m, li, state.minEdge);
+        return { bets, summary: summarize(bets, true) };
+      }));
+    }
+  }
+
+  function renderSummary() {
+    const m = focusModel();
+    const li = LEADS.indexOf(state.lead);
+    const s = results.get(m.key)[li].summary;
+    $("focus-title").textContent = `${displayName(m)}, ${hourWords(state.lead)}`;
+    let verdict = "";
+    if (!s.bets) verdict = `<span class="pill">No bets</span>`;
+    else if (s.lo > 0) verdict = `<span class="pill pos"><i class="dot"></i>Return above 0 with 95% confidence</span>`;
+    else if (s.hi < 0) verdict = `<span class="pill neg"><i class="dot"></i>Return below 0 with 95% confidence</span>`;
+    else verdict = `<span class="pill"><i class="dot"></i>Cannot be told from break-even</span>`;
+    $("focus-verdict").innerHTML = verdict;
+    const tile = (value, label, sub, cls) => `<div class="kpi"><div class="value ${cls || ""}">${value}</div><div class="label">${label}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
+    const record = `${s.wins}–${s.losses}${s.pushes ? "–" + s.pushes : ""}`;
+    $("kpis").innerHTML = [
+      tile(s.bets.toLocaleString(), "Bets", record + (s.pushes ? " (W–L–P)" : " (W–L)")),
+      tile(pct(s.roi), "Return on stake", isFinite(s.lo) ? `95%: ${pct(s.lo)} to ${pct(s.hi)}` : "", s.roi > 0 ? "up" : s.roi < 0 ? "down" : ""),
+      tile(units(s.profit), "Units won", `${s.staked.toFixed(0)} units staked`),
+      tile(pct(s.clv, 2), "Price beat the close by", !s.bets ? "no bets" : s.clvN ? `${s.clvN.toLocaleString()} bets compared` : "no closing price"),
+      tile(pct(s.expected), "Model's expected return", `mean edge ${isFinite(s.edge) ? (s.edge * 100).toFixed(1) + " pts" : "–"}`),
+      tile(isFinite(s.dec) ? american(s.dec) : "–", "Average price", topBook(s)),
+    ].join("");
+  }
+  function topBook(s) {
+    if (!s.bets) return "";
+    let best = -1, n = 0;
+    s.books.forEach((v, k) => { if (v > n) { n = v; best = k; } });
+    return `${Math.round(100 * n / s.bets)}% at ${BOOKS[best].name}`;
+  }
+
+  function renderCharts() {
+    const models = visibleModels();
+    const focus = focusModel();
+    const labels = LEADS.map(hourLabel);
+    // ROI by hour, with the focus model's interval as a band
+    const fs = results.get(focus.key).map(r => r.summary);
+    const band = models.some(m => m.key === focus.key) ? [
+      { label: "upper", data: fs.map(s => isFinite(s.hi) ? s.hi * 100 : null), borderWidth: 0, pointRadius: 0, pointHoverRadius: 0, fill: "+1",
+        backgroundColor: css(focus.color) ? hexAlpha(css(focus.color), 0.14) : "rgba(0,0,0,0.08)", spanGaps: true },
+      { label: "lower", data: fs.map(s => isFinite(s.lo) ? s.lo * 100 : null), borderWidth: 0, pointRadius: 0, pointHoverRadius: 0, fill: false, spanGaps: true },
+    ] : [];
+    const roiSets = models.map(m => ({ label: m.name, data: results.get(m.key).map(r => isFinite(r.summary.roi) ? r.summary.roi * 100 : null), ...lineStyle(m) }));
+    const roiOpts = baseOptions("Return on stake", v => v + "%");
+    roiOpts.plugins.tooltip.filter = item => item.dataset.label !== "upper" && item.dataset.label !== "lower";
+    roiOpts.plugins.tooltip.callbacks.label = item => {
+      const m = models[item.datasetIndex - band.length];
+      const s = results.get(m.key)[item.dataIndex].summary;
+      return `${displayName(m)}: ${pct(s.roi)} on ${s.bets} bets` + (isFinite(s.lo) ? ` (95% ${pct(s.lo)} to ${pct(s.hi)})` : "");
+    };
+    draw("chart-roi", { type: "line", data: { labels, datasets: band.concat(roiSets) }, options: roiOpts, plugins: [zeroLine] });
+    legend("legend-roi", models);
+
+    // bets by hour
+    const betOpts = baseOptions("Bets", v => v);
+    betOpts.scales.y.beginAtZero = true;
+    draw("chart-bets", { type: "bar", data: { labels, datasets: models.map(m => ({
+      label: m.name, data: results.get(m.key).map(r => r.summary.bets),
+      backgroundColor: m.dashed ? css("--ref") : css(m.color), borderRadius: 4, borderSkipped: "start",
+      borderColor: css("--surface"), borderWidth: 1, maxBarThickness: 18 })) }, options: betOpts });
+    legend("legend-bets", models);
+
+    // closing-line value by hour
+    const clvOpts = baseOptions("Beat the close by", v => v + "%");
+    clvOpts.plugins.tooltip.callbacks.label = item => {
+      const m = models[item.datasetIndex];
+      const s = results.get(m.key)[item.dataIndex].summary;
+      return `${displayName(m)}: ${pct(s.clv, 2)} on ${s.clvN} bets`;
+    };
+    draw("chart-clv", { type: "line", data: { labels, datasets: models.map(m => ({ label: m.name,
+      data: results.get(m.key).map(r => isFinite(r.summary.clv) ? r.summary.clv * 100 : null), ...lineStyle(m) })) }, options: clvOpts, plugins: [zeroLine] });
+    legend("legend-clv", models);
+    $("clv-note").textContent = state.market === "moneyline"
+      ? "Against the median no-vig price of all books at the close. Compare with the dotted no-skill line, not with 0."
+      : "Against the closing consensus at the closing line; bets on any other line are not compared. Compare with the dotted no-skill line.";
+
+    // detail hour: ROI by minimum edge, cumulative units
+    const li = LEADS.indexOf(state.lead);
+    $("detail-title").textContent = `Detail ${hourWords(state.lead)}`;
+    const edgeOpts = baseOptions("Return on stake", v => v + "%");
+    edgeOpts.scales.x.title = { display: true, text: "Minimum edge (points)", color: css("--muted") };
+    const edgeModels = models.filter(m => m.kind !== "noskill");
+    const edgeRows = new Map(edgeModels.map(m => [m.key, EDGES.map(e => summarize(betsFor(m, li, e), false))]));
+    edgeOpts.plugins.tooltip.callbacks.label = item => {
+      const m = edgeModels[item.datasetIndex];
+      const s = edgeRows.get(m.key)[item.dataIndex];
+      return `${displayName(m)}: ${pct(s.roi)} on ${s.bets} bets`;
+    };
+    draw("chart-edge", { type: "line", data: { labels: EDGES.map(e => String(Math.round(e * 100))), datasets: edgeModels.map(m => ({
+      label: m.name, data: edgeRows.get(m.key).map(s => s.bets >= 50 && isFinite(s.roi) ? s.roi * 100 : null), ...lineStyle(m), spanGaps: false })) }, options: edgeOpts, plugins: [zeroLine] });
+    legend("legend-edge", edgeModels);
+
+    const cumOpts = baseOptions("Units won", v => v);
+    cumOpts.interaction = { mode: "nearest", intersect: false };
+    cumOpts.scales.x = { type: "linear", grid: { display: false }, border: { color: css("--grid") },
+      ticks: { color: css("--muted"), maxTicksLimit: 6, callback: v => DAY_LIST[Math.round(v)] ? DAY_LIST[Math.round(v)].slice(0, 7) : "" } };
+    cumOpts.plugins.tooltip.callbacks.title = items => items.length ? DAY_LIST[Math.round(items[0].parsed.x)] : "";
+    cumOpts.plugins.tooltip.callbacks.label = item => `${displayName(models[item.datasetIndex])}: ${units(item.parsed.y)} units`;
+    let first = Infinity, last = -Infinity;
+    for (const m of models) for (const b of results.get(m.key)[li].bets) if (b.staked > 0) { first = Math.min(first, DAY[b.i]); last = Math.max(last, DAY[b.i]); }
+    if (isFinite(first)) { cumOpts.scales.x.min = first; cumOpts.scales.x.max = last; }
+    draw("chart-cum", { type: "line", data: { datasets: models.map(m => {
+      const byDay = new Map();
+      for (const b of results.get(m.key)[li].bets) if (b.staked > 0) byDay.set(DAY[b.i], (byDay.get(DAY[b.i]) || 0) + b.profit);
+      let run = 0;
+      const pts = Array.from(byDay.keys()).sort((a, b) => a - b).map(d => { run += byDay.get(d); return { x: d, y: run }; });
+      return { label: m.name, data: pts, ...lineStyle(m), pointRadius: 0, pointHoverRadius: 4 };
+    }) }, options: cumOpts, plugins: [zeroLine] });
+    legend("legend-cum", models);
+  }
+  function hexAlpha(hex, a) {
+    const h = hex.replace("#", "");
+    if (h.length !== 6) return hex;
+    return `rgba(${parseInt(h.slice(0, 2), 16)}, ${parseInt(h.slice(2, 4), 16)}, ${parseInt(h.slice(4, 6), 16)}, ${a})`;
+  }
+
+  function renderTable() {
+    const models = visibleModels();
+    const head = `<thead><tr><th>Model</th><th>Hour</th><th class="num">Bets</th><th class="num">Record</th><th class="num">Units</th><th class="num">Return</th><th class="num">95% interval</th><th class="num">Beat close</th><th class="num">Model expected</th><th class="num">Avg price</th><th>Most used book</th></tr></thead>`;
+    const rows = models.flatMap(m => LEADS.map((lead, li) => {
+      const s = results.get(m.key)[li].summary;
+      const cls = !isFinite(s.roi) ? "" : s.roi > 0 ? "up" : "down";
+      const sure = s.lo > 0 ? ` <span class="pill pos">above 0</span>` : "";
+      return `<tr class="${li === 0 ? "group-start" : ""}"><td>${li === 0 ? displayName(m) : ""}</td><td>${hourLabel(lead)}</td><td class="num">${s.bets}</td>` +
+        `<td class="num">${s.wins}–${s.losses}${s.pushes ? "–" + s.pushes : ""}</td><td class="num">${units(s.profit)}</td>` +
+        `<td class="num ${cls}">${pct(s.roi)}</td><td class="num">${isFinite(s.lo) ? pct(s.lo) + " to " + pct(s.hi) : "–"}${sure}</td>` +
+        `<td class="num">${pct(s.clv, 2)}</td><td class="num">${pct(s.expected)}</td><td class="num">${isFinite(s.dec) ? american(s.dec) : "–"}</td><td>${topBook(s)}</td></tr>`;
+    }));
+    $("summary-table").innerHTML = head + `<tbody>${rows.join("") || `<tr><td colspan="11" class="empty">Pick at least one model.</td></tr>`}</tbody>`;
+  }
+
+  function renderBets() {
+    const m = focusModel();
+    const li = LEADS.indexOf(state.lead);
+    const bets = results.get(m.key)[li].bets.slice().sort((a, b) => b.i - a.i);
+    $("bets-title").textContent = `${displayName(m)} bets ${hourWords(state.lead)}`;
+    $("bets-note").textContent = bets.length ? `${bets.length.toLocaleString()} bets, newest first.` : "";
+    const totals = state.market === "totals";
+    const head = `<thead><tr><th>Date</th><th>Game</th><th>Bet</th><th>Book</th><th class="num">Price</th><th class="num">Edge</th><th>Result</th><th class="num">Units</th><th class="num">Beat close</th></tr></thead>`;
+    const shown = state.showAll ? bets : bets.slice(0, SHOW_BETS);
+    const rows = shown.map(b => {
+      const i = b.i;
+      const what = totals ? `${b.side === "over" ? "Over" : "Under"} ${b.line}` : (b.side === "home" ? G.home[i] : G.away[i]);
+      const score = `${G.away[i]} ${G.away_score[i]} @ ${G.home[i]} ${G.home_score[i]}`;
+      const cls = b.profit > 0 ? "up" : b.profit < 0 ? "down" : "";
+      return `<tr><td class="mono">${G.date[i]}</td><td>${score}</td><td>${what}</td><td>${BOOKS[b.book].name}</td><td class="num mono">${american(b.dec)}</td>` +
+        `<td class="num">${isFinite(b.edge) ? (b.edge * 100).toFixed(1) : "–"}</td><td>${b.result}</td><td class="num ${cls}">${units(b.profit)}</td><td class="num">${pct(b.clv, 1)}</td></tr>`;
+    });
+    $("bets-table").innerHTML = head + `<tbody>${rows.join("") || `<tr><td colspan="9" class="empty">No bets with these settings.</td></tr>`}</tbody>`;
+    const more = $("bets-more");
+    more.hidden = bets.length <= SHOW_BETS;
+    more.textContent = state.showAll ? `Show the newest ${SHOW_BETS}` : `Show all ${bets.length.toLocaleString()} bets`;
+  }
+
+  function update(controls) {
+    if (controls) renderControls();
+    remember();
+    compute();
+    renderSummary();
+    renderCharts();
+    renderTable();
+    renderBets();
+  }
+
+  // redraw charts when the theme changes, so their colors follow it
+  const redraw = () => { if (results) update(); };
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
+  new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+  update(true);
+  window.__bestLine = { state, betsFor, summarize, MODELS, LEADS, update };
+})();
+</script>
+</body>
+</html>
