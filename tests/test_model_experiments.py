@@ -15,7 +15,7 @@ import pandas as pd
 from numpy.typing import NDArray
 from scipy.special import expit
 
-from src import elo_model, feature_sets, player_slots
+from src import bullpen_availability, elo_model, feature_sets, player_slots
 from src import model_experiments as me
 from src.calibration_metrics import calibration_slope_intercept
 from src.run_models import default_ensemble_estimators, walk_forward_predictions
@@ -87,6 +87,36 @@ class TestCatalog(unittest.TestCase):
         np.testing.assert_array_equal(
             model.predict_proba(shifted), model.predict_proba(data.features)
         )
+
+    def test_the_ridge_model_gives_bounded_probabilities_that_follow_the_signal(self) -> None:
+        entry = next(e for e in me.experiment_catalog("v2") if e.spec.name == "ridge linear model")
+        self.assertEqual(entry.spec.parameters["model"], "ridge")
+        self.assertFalse(entry.all_months)
+        data = _compact_frame(rows_per_season=400)
+        inputs = me.without_bookkeeping(data.features)
+        predictions = walk_forward_predictions(inputs, data.labels, data.seasons, entry.builder)
+        probabilities = predictions["probability"]
+        floor = me.RIDGE_PROBABILITY_FLOOR
+        self.assertTrue(((probabilities >= floor) & (probabilities <= 1 - floor)).all())
+        # the labels are drawn from the Elo log-odds, so the model must beat a coin flip
+        brier = float(((probabilities - predictions["label"]) ** 2).mean())
+        self.assertLess(brier, 0.24)
+
+    def test_a_linear_probability_is_kept_inside_the_floor_and_sums_to_one(self) -> None:
+        wild = SimpleNamespace(predict=lambda features: np.array([-0.4, 0.3, 1.7]))
+        both = me.LinearProbability(wild).predict_proba(pd.DataFrame({"x": [0, 0, 0]}))
+        floor = me.RIDGE_PROBABILITY_FLOOR
+        np.testing.assert_allclose(both[:, 1], [floor, 0.3, 1 - floor])
+        np.testing.assert_allclose(both.sum(axis=1), 1.0)
+
+    def test_the_ridge_fit_uses_the_calibration_rows_too(self) -> None:
+        data = _compact_frame(rows_per_season=200)
+        inputs = me.without_bookkeeping(data.features)
+        half = len(inputs) // 2
+        builder = me.ridge_builder()
+        split = builder(inputs[:half], data.labels[:half], inputs[half:], data.labels[half:])
+        whole = builder(inputs, data.labels, inputs[:0], data.labels[:0])
+        np.testing.assert_allclose(split.predict_proba(inputs), whole.predict_proba(inputs))
 
     def test_v2_presets_differ_in_capacity(self) -> None:
         shallow, deep = default_ensemble_estimators("shallow"), default_ensemble_estimators("deep")
@@ -266,6 +296,42 @@ class TestV2DataLeakGuard(unittest.TestCase):
         self._allow(self.game_columns)
         data = self._load((self.SLOT_COLUMN,))
         self.assertIn(self.SLOT_COLUMN, data.features.columns)
+
+    def _build_bullpen_table(self) -> None:
+        rows = pd.DataFrame(
+            {
+                "team_id": [1, 2],
+                "game_pk": [1, 1],
+                "is_home": [True, False],
+                **{column: [0.75, 0.5] for column in bullpen_availability.TEAM_COLUMNS},
+            }
+        )
+        self.connection.execute("CREATE SCHEMA gold")
+        self.connection.register("_bullpen", rows)
+        self.connection.execute(
+            f"CREATE TABLE {bullpen_availability.BULLPEN_TABLE} AS SELECT * FROM _bullpen"
+        )
+        self.connection.unregister("_bullpen")
+
+    def test_a_bullpen_column_comes_from_its_own_table(self) -> None:
+        self._allow(self.game_columns)
+        self._build_bullpen_table()
+        column = bullpen_availability.MODEL_COLUMNS[0]
+        data = self._load((column,))
+        self.assertEqual(data.features[column].tolist(), [0.25])
+        self.assertEqual(list(data.features.columns)[-1], column)
+
+    def test_a_bullpen_column_needs_its_table(self) -> None:
+        self._allow(self.game_columns)
+        with self.assertRaisesRegex(ValueError, "python -m src.bullpen_availability"):
+            self._load((bullpen_availability.MODEL_COLUMNS[0],))
+
+    def test_a_game_feature_named_like_a_bullpen_column_is_still_refused(self) -> None:
+        self._allow(self.game_columns)
+        self._build_bullpen_table()
+        self.game_features["home_bp_rested_share"] = 0.9  # a team value, not a model column
+        with self.assertRaisesRegex(feature_sets.FeatureLeakageError, "home_bp_rested_share"):
+            self._load(("home_bp_rested_share",))
 
 
 class TestTracking(unittest.TestCase):

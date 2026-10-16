@@ -37,8 +37,13 @@ Two suites exist:
     score, starters' border-share gap and their product), and categories with the
     border-pitcher terms.
 
-Each weather and umpire suite tests a :class:`FeatureFamily`: its baseline is the same model
-on the same frame with every column of the family removed.
+``bullpen_compact`` / ``bullpen_v2``
+    Bullpen availability (:mod:`src.bullpen_availability`) added to the same two models: how
+    rested the relievers on hand are, the quality of everyone on hand, the quality of the
+    rested ones, and all three together.
+
+Each weather, umpire, player and bullpen suite tests a :class:`FeatureFamily`: its baseline is
+the same model on the same frame with every column of the family removed.
 
 Results go to ``meta.model_experiments`` (one row per experiment and period) with the
 code version, seed, protocol and configuration.
@@ -48,6 +53,7 @@ CLI
     python -m src.model_experiments --suite compact           # run and print
     python -m src.model_experiments --suite v2 --record       # also record in the warehouse
     python -m src.model_experiments --suite weather_compact   # weather in the Elo-anchored model
+    python -m src.model_experiments --suite bullpen_v2        # bullpen availability in V2
     python -m src.model_experiments --history                 # recorded experiments
 """
 
@@ -69,12 +75,12 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 from scipy.special import expit
 from sklearn.compose import ColumnTransformer
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LogisticRegression, RidgeCV
 from sklearn.metrics import log_loss, roc_auc_score
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import PolynomialFeatures, SplineTransformer, StandardScaler
 
-from src import elo_model, feature_sets
+from src import bullpen_availability, elo_model, feature_sets
 from src.calibration_metrics import calibration_slope_intercept, paired_brier_difference
 from src.config import PROJECT_ROOT
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
@@ -104,6 +110,8 @@ Suite: TypeAlias = Literal[
     "umpire_compact",
     "umpire_v2",
     "player_v2",
+    "bullpen_compact",
+    "bullpen_v2",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ParameterValue: TypeAlias = float | int | str | bool | None
@@ -171,6 +179,8 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "umpire_compact": PROTOCOL,
     "umpire_v2": PROTOCOL,
     "player_v2": PROTOCOL,
+    "bullpen_compact": PROTOCOL,
+    "bullpen_v2": PROTOCOL,
 }
 MIN_MARKET_TRAINING_GAMES: Final[int] = 500
 """A market model trains only once this many earlier games have an opening line."""
@@ -310,6 +320,49 @@ def logistic_model(inverse_regularization: float) -> Callable[[], Pipeline]:
     )
 
 
+RIDGE_STRENGTHS: Final[tuple[float, ...]] = tuple(float(value) for value in np.logspace(0, 5, 11))
+"""Ridge strengths tried in each training set; the best by leave-one-out error is used."""
+RIDGE_PROBABILITY_FLOOR: Final[float] = 0.01
+"""A linear model of the 0/1 label can stray outside (0, 1); its output is kept this far inside."""
+
+
+class LinearProbability:
+    """A fitted linear model of the 0/1 home-win label, read as a probability."""
+
+    def __init__(self, model: Pipeline) -> None:
+        """Wrap ``model``, whose ``predict`` returns the fitted value of the home-win label."""
+        self.model = model
+
+    def predict_proba(self, features: pd.DataFrame) -> NDArray[np.float64]:
+        """Probabilities of (away win, home win), inside :data:`RIDGE_PROBABILITY_FLOOR`."""
+        home = np.clip(
+            np.asarray(self.model.predict(features), dtype=np.float64),
+            RIDGE_PROBABILITY_FLOOR,
+            1 - RIDGE_PROBABILITY_FLOOR,
+        )
+        return np.column_stack([1 - home, home])
+
+
+def ridge_builder() -> EstimatorBuilder:
+    """A walk-forward builder fitting a standardised ridge regression of the label.
+
+    Like :func:`compact_builder`, the calibration slice is folded back into the fit: the
+    model is linear in the inputs and its strength is chosen inside the training rows, so
+    nothing is left to calibrate.
+    """
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        features = pd.concat([x_fit, x_cal])
+        labels = np.concatenate([np.asarray(y_fit, dtype=float), np.asarray(y_cal, dtype=float)])
+        model = make_pipeline(StandardScaler(), RidgeCV(alphas=RIDGE_STRENGTHS))
+        model.fit(features, labels)
+        return LinearProbability(model)
+
+    return build
+
+
 def brier_logistic_model(l2_strength: float) -> Callable[[], Pipeline]:
     """Standardised linear-logistic model fitted on the Brier score."""
     return lambda: make_pipeline(StandardScaler(), BrierLogisticRegression(l2_strength=l2_strength))
@@ -444,7 +497,7 @@ def ensemble_builder(
 
 
 # ---------------------------------------------------------------------------
-# Feature-family suites (weather, umpire)
+# Feature-family suites (weather, umpire, player, bullpen)
 # ---------------------------------------------------------------------------
 Variant: TypeAlias = tuple[str, str, tuple[str, ...]]
 """A pre-registered experiment: name, description and the column groups it keeps."""
@@ -583,12 +636,41 @@ PLAYER_FAMILY: Final[FeatureFamily] = FeatureFamily(
         ),
     ),
 )
+BULLPEN_FAMILY: Final[FeatureFamily] = FeatureFamily(
+    name="bullpen",
+    group_columns=dict(feature_sets.BULLPEN_GROUP_COLUMNS.items()),
+    variants=(
+        ("no bullpen availability", "the same model without the columns (baseline)", ()),
+        (
+            "bullpen rest",
+            "share of the bullpen's usual work that is rested, and relief pitches in three days",
+            ("rest",),
+        ),
+        (
+            "bullpen roster quality",
+            "expected wOBA allowed of the relievers on hand, weighted by their recent work",
+            ("roster",),
+        ),
+        (
+            "bullpen available quality",
+            "the same weighted again by availability, and its gap to everyone on hand",
+            ("available",),
+        ),
+        (
+            "bullpen availability: everything",
+            "rest, roster quality and available quality together",
+            ("rest", "roster", "available"),
+        ),
+    ),
+)
 FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal["compact", "v2"]]]] = {
     "weather_compact": (WEATHER_FAMILY, "compact"),
     "weather_v2": (WEATHER_FAMILY, "v2"),
     "umpire_compact": (UMPIRE_FAMILY, "compact"),
     "umpire_v2": (UMPIRE_FAMILY, "v2"),
     "player_v2": (PLAYER_FAMILY, "v2"),
+    "bullpen_compact": (BULLPEN_FAMILY, "compact"),
+    "bullpen_v2": (BULLPEN_FAMILY, "v2"),
 }
 """Each feature-family suite: the family and the model it is added to."""
 
@@ -850,12 +932,67 @@ def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
             False,
             _leaf_sizes(STUMP_CAPACITY, "small"),
         ),
+        CatalogEntry(
+            ExperimentSpec(
+                name="ridge linear model",
+                suite="v2",
+                description=(
+                    "a ridge regression of the 0/1 home-win label on the same inputs, read as a "
+                    "probability (registered after the win-explainer screen of 2026-10-13 had "
+                    "shown its result on these periods)"
+                ),
+                parameters={
+                    "model": "ridge",
+                    "strengths": "1 to 1e5, 11 log-spaced, chosen by leave-one-out in each fold",
+                    "probability_floor": RIDGE_PROBABILITY_FLOOR,
+                },
+            ),
+            ridge_builder(),
+        ),
     ]
 
 
 # ---------------------------------------------------------------------------
 # Data, scoring and the runner
 # ---------------------------------------------------------------------------
+def bullpen_columns(columns: tuple[str, ...]) -> tuple[str, ...]:
+    """The ``columns`` that ``gold.bullpen_availability`` supplies."""
+    return tuple(
+        column for column in columns if column in bullpen_availability.MODEL_COLUMNS
+    )  # fmt: skip
+
+
+def with_bullpen_availability(
+    connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame, columns: tuple[str, ...]
+) -> pd.DataFrame:
+    """``frame`` with ``columns`` of ``gold.bullpen_availability`` joined by ``game_pk``.
+
+    The table is lag-1 by construction and gated on it (:mod:`src.bullpen_availability`); like
+    the lineup table it is not part of the ``game_features`` allowlist, so only its own model
+    columns can be asked for here. Rows keep their order and index.
+
+    Raises:
+        FeatureLeakageError: If a column is not one of the table's model columns.
+        ValueError: If the table is not built.
+    """
+    if not columns:
+        return frame
+    unknown = [column for column in columns if column not in bullpen_availability.MODEL_COLUMNS]
+    if unknown:
+        raise feature_sets.FeatureLeakageError(f"not bullpen-availability columns: {unknown}")
+    table = bullpen_availability.load_game_features(connection)
+    if table is None:
+        raise ValueError(
+            f"{bullpen_availability.BULLPEN_TABLE} is not built: "
+            f"{bullpen_availability.BUILDER_COMMAND}"
+        )
+    merged = frame.merge(
+        table[["game_pk", *columns]], on="game_pk", how="left", validate="many_to_one"
+    )
+    merged.index = frame.index
+    return merged
+
+
 def compact_data(
     connection: duckdb.DuckDBPyConnection,
     include_market: bool = False,
@@ -863,15 +1000,22 @@ def compact_data(
 ) -> ExperimentData:
     """The Elo-anchored model's frame with :data:`SEASON_HELPER` (and the opening line).
 
-    ``extra_game_features`` appends those ``platinum.game_features`` columns (a feature
-    family's columns).
+    ``extra_game_features`` appends a feature family's columns: those of
+    ``platinum.game_features``, or of ``gold.bullpen_availability``
+    (:func:`with_bullpen_availability`).
 
     Raises:
         ValueError: If ``include_market`` and no game has an opening line. ``platinum.game_odds``
             holds the Odds API closing lines, which have no opening line; the SBR opening lines
             are in ``archive.platinum_game_odds``.
     """
-    frame = elo_model.load_compact_frame(connection, extra_game_features)
+    from_bullpen = bullpen_columns(extra_game_features)
+    from_game_features = tuple(
+        column for column in extra_game_features if column not in from_bullpen
+    )
+    frame = with_bullpen_availability(
+        connection, elo_model.load_compact_frame(connection, from_game_features), from_bullpen
+    )
     if include_market and not frame[elo_model.HAS_OPEN].any():
         raise ValueError(
             "no game has an opening line, so the market experiments cannot run: "
@@ -894,8 +1038,9 @@ def v2_data(
     """The V2 notebook's frame and columns (with team strength), optionally every month.
 
     ``extra_columns`` appends a feature family's columns, from ``platinum.game_features`` (weather,
-    umpire) or ``platinum.lineup_features`` (player). Every ``game_features`` column must be in the
-    pre-game allowlist; only columns that really are in the lineup table are exempt from it.
+    umpire), ``platinum.lineup_features`` (player) or ``gold.bullpen_availability`` (bullpen).
+    Every ``game_features`` column must be in the pre-game allowlist; only columns that really are
+    in the lineup table, or are model columns of the bullpen table, are exempt from it.
     """
     from src.data_pipeline import build_game_features
 
@@ -912,10 +1057,15 @@ def v2_data(
         ).columns
         + extra_columns
     )
-    frame = feature_sets.prepare_model_frame(
-        game_features,
-        lineup_features,
-        exclude_months=() if all_months else EARLY_SEASON_MONTHS,
+    from_bullpen = bullpen_columns(extra_columns)
+    frame = with_bullpen_availability(
+        connection,
+        feature_sets.prepare_model_frame(
+            game_features,
+            lineup_features,
+            exclude_months=() if all_months else EARLY_SEASON_MONTHS,
+        ),
+        from_bullpen,
     )
     lineup_table_columns = set(lineup_features.columns)
     feature_sets.require_pre_game_features(
@@ -924,6 +1074,7 @@ def v2_data(
         lineup_columns=[
             *feature_sets.LINEUP_BASE_COLUMNS,
             *(column for column in extra_columns if column in lineup_table_columns),
+            *from_bullpen,
         ],
     )
     return ExperimentData(

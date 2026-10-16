@@ -28,13 +28,15 @@ import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from src import player_slots, umpire, weather
+from src import bullpen_availability, player_slots, umpire, weather
 from src.data_pipeline import DEFAULT_FEATURE_WINDOWS, ROLLING_TEAM_METRICS
 from src.warehouse import EARLY_SEASON_MONTHS
 
-FeatureSetVersion = Literal["v1", "v2"]
+FeatureSetVersion = Literal["v1", "v2", "total"]
+"""``total`` is the totals model's level set, built by :mod:`src.total_features`."""
 WeatherGroup = Literal["indicators", "power", "favorite"]
 UmpireGroup = Literal["categories", "flag", "border"]
+BullpenGroup = Literal["rest", "roster", "available"]
 PlayerGroup = Literal[
     "batter_expected",
     "batter_discipline",
@@ -249,6 +251,18 @@ pitcher-friendly flag, and the umpire score with the starters' border-share gap 
 interaction. Opt-in via
 ``umpire_groups``; no default set uses them until an experiment adopts them."""
 
+BULLPEN_GROUP_COLUMNS: Final[dict[BullpenGroup, tuple[str, ...]]] = {
+    "rest": bullpen_availability.difference_columns(bullpen_availability.REST_COLUMNS),
+    "roster": bullpen_availability.difference_columns(bullpen_availability.ROSTER_COLUMNS),
+    "available": bullpen_availability.difference_columns(bullpen_availability.AVAILABLE_COLUMNS),
+}
+"""Bullpen availability (:mod:`src.bullpen_availability`), home minus away: how rested the
+relievers on hand are and how much they have just thrown, the quality of everyone on hand, and
+the quality of those who are rested with its gap to everyone's. The columns live in
+``gold.bullpen_availability``, not in ``platinum.game_features``; only the ``bullpen_*``
+experiment suites and the opt-in ``bullpen_groups`` read them. The 2026-10-13 experiments did
+not adopt them; the V2 notebook uses them by the user's choice."""
+
 LINEUP_SWING_DECISION_LONG_COLUMNS: Final[tuple[str, ...]] = (
     "home_lineup_decision_quality_plus_45",
     "away_lineup_decision_quality_plus_45",
@@ -371,6 +385,7 @@ def build_feature_set(
     weather_groups: Sequence[WeatherGroup] = (),
     umpire_groups: Sequence[UmpireGroup] = (),
     player_groups: Sequence[PlayerGroup] = (),
+    bullpen_groups: Sequence[BullpenGroup] = (),
 ) -> FeatureSet:
     """Assemble a feature set.
 
@@ -383,10 +398,14 @@ def build_feature_set(
         weather_groups: Append these :data:`WEATHER_GROUP_COLUMNS` groups.
         umpire_groups: Append these :data:`UMPIRE_GROUP_COLUMNS` groups.
         player_groups: Append these :data:`PLAYER_GROUP_COLUMNS` groups (``v2`` only).
+        bullpen_groups: Append these :data:`BULLPEN_GROUP_COLUMNS` groups. The frame needs
+            ``bullpen_features`` in :func:`prepare_model_frame`.
 
     Raises:
         ValueError: If ``lineup_columns`` or ``player_groups`` is given for ``v1``.
     """
+    if version == "total":
+        raise ValueError("the totals set is built by src.total_features.build_total_feature_set")
     if version == "v1" and lineup_columns:
         raise ValueError("lineup_columns only apply to the v2 feature set")
     if version == "v1" and player_groups:
@@ -408,6 +427,7 @@ def build_feature_set(
         *(TEAM_STRENGTH_COLUMNS if include_team_strength else ()),
         *(column for group in weather_groups for column in WEATHER_GROUP_COLUMNS[group]),
         *(column for group in umpire_groups for column in UMPIRE_GROUP_COLUMNS[group]),
+        *(column for group in bullpen_groups for column in BULLPEN_GROUP_COLUMNS[group]),
     ]
     return FeatureSet(version=version, columns=tuple(columns))
 
@@ -416,18 +436,26 @@ def prepare_model_frame(
     game_features: pd.DataFrame,
     lineup_features: pd.DataFrame | None = None,
     exclude_months: Sequence[int] = EARLY_SEASON_MONTHS,
+    bullpen_features: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """The modeled games with the label attached.
 
     Drops ``exclude_months`` (default March-May, whose rolling features rest on too few
     games) and adds :data:`LABEL_COLUMN`. With ``lineup_features`` the lineup block is
     joined by ``game_pk`` (skipped when it is already present). Ties are kept, as the notebooks
-    always have; ``platinum.training_set`` excludes them.
+    always have; ``platinum.training_set`` excludes them. With ``bullpen_features``
+    (:func:`src.bullpen_availability.load_game_features`) its model columns are joined by
+    ``game_pk``; a game without a row gets missing values.
     """
     model_frame = game_features.copy()
     model_frame["game_date"] = pd.to_datetime(model_frame["game_date"])
     if lineup_features is not None and "net_matchup_woba" not in model_frame.columns:
         model_frame = model_frame.merge(lineup_features, on="game_pk", how="left")
+    if bullpen_features is not None:
+        bullpen_columns = ["game_pk", *bullpen_availability.MODEL_COLUMNS]
+        model_frame = model_frame.merge(
+            bullpen_features[bullpen_columns], on="game_pk", how="left", validate="many_to_one"
+        )
     model_frame = model_frame[~model_frame["game_date"].dt.month.isin(list(exclude_months))].copy()
     model_frame[LABEL_COLUMN] = (model_frame["home_score"] > model_frame["away_score"]).astype(int)
     return model_frame
