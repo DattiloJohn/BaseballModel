@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import duckdb
+import numpy as np
 import pandas as pd
 
 
@@ -71,3 +72,30 @@ def query_int(connection: duckdb.DuckDBPyConnection, sql: str) -> int:
     value = query_value(connection, sql)
     assert isinstance(value, int), f"expected an integer, got {value!r}"
     return value
+
+
+FRONT_OF_PLATE_FT: float = 1.417
+"""Front of home plate as the builders place it (17 in), written out independently of the source."""
+MIDDLE_OF_PLATE_FT: float = 8.5 / 12
+"""Middle of home plate (8.5 in), where Statcast measures the plate from 2026."""
+
+
+def flight_time_to_plane(velocity_y: float, acceleration_y: float, plane_ft: float) -> float:
+    """Seconds from the y = 50 ft reference plane to ``plane_ft``, from numpy's polynomial roots."""
+    roots = np.roots([acceleration_y / 2, velocity_y, 50.0 - plane_ft])
+    return float(min(root.real for root in roots if abs(root.imag) < 1e-12 and root.real > 0))
+
+
+def front_minus_middle_ft(
+    velocity: float, acceleration: float, velocity_y: float, acceleration_y: float
+) -> float:
+    """How far a pitch is displaced along one axis between the middle and the front of the plate.
+
+    Positive when the pitch sits higher (or further toward +x) at the front than at the middle.
+    """
+
+    def position(plane_ft: float) -> float:
+        time = flight_time_to_plane(velocity_y, acceleration_y, plane_ft)
+        return velocity * time + acceleration * time * time / 2
+
+    return position(FRONT_OF_PLATE_FT) - position(MIDDLE_OF_PLATE_FT)

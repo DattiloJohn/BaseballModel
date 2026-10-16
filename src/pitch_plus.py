@@ -92,7 +92,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src.config import get_logger, get_settings
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams, frozen_categories
-from src.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql
+from src.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql, plate_at_front_sql
 from src.sql_helpers import (
     RollingWindowSpec,
     SqlText,
@@ -421,7 +421,10 @@ def pitch_features_sql() -> SqlText:
 
     The approach-angle residual is computed over values the inner layers produce: the
     inner layer emits raw VAA/HAA at the front of the plate, the outer layer subtracts
-    the (pitch type, location bin) mean. The bin means come from the training seasons
+    the (pitch type, location bin) mean. The bins locate the pitch at the front of the
+    plate in every season (:func:`~src.pitch_trajectory.plate_at_front_sql`): from 2026
+    Statcast measures the plate at its middle, which would put a pitch about an inch
+    lower and in a steeper bin. The bin means come from the training seasons
     only (``GRADER_LAST_TRAINING_SEASON``), so a new season never shifts them; a
     (pitch type, bin) never seen in training leaves the residual NULL. The reference
     frames differ on purpose: HAA is an arm-side property (mirrored by ``p_throws``)
@@ -550,8 +553,12 @@ def pitch_features_sql() -> SqlText:
             -- the pitch's place in the pitcher's season arsenal
             asp.arsenal_types, asp.arsenal_velo_spread, asp.arsenal_move_spread,
             nr.nearest_move_gap, nr.nearest_velo_gap,
-            p.plate_x * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END) AS _plate_x_pit,
-            -- Location+ inputs (location and count only)
+            -- the approach-angle bins locate the pitch at the front of the plate in every season
+            {plate_at_front_sql("p", "x")} * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END)
+                AS _plate_x_pit,
+            {plate_at_front_sql("p", "z")} AS _plate_z_front,
+            -- Location+ inputs (location and count only), as stored: from 2026 they compare the
+            -- middle of the plate with the called ABS zone, which the frozen grader fits best
             p.plate_x * (CASE WHEN p.stand = 'L' THEN -1.0 ELSE 1.0 END) AS plate_x_adj,
             p.plate_z AS plate_z,
             (p.plate_z - p.sz_bot) / NULLIF(p.sz_top - p.sz_bot, 0) AS plate_z_norm,
@@ -572,7 +579,7 @@ def pitch_features_sql() -> SqlText:
             -- the clamps pool sparse tails into the edge bin rather than letting them
             -- self-cancel
             SELECT *,
-                   round(LEAST(GREATEST(plate_z, 0.0), 5.0) * {bins}) AS _vaa_bin,
+                   round(LEAST(GREATEST(_plate_z_front, 0.0), 5.0) * {bins}) AS _vaa_bin,
                    round(LEAST(GREATEST(_plate_x_pit, -2.5), 2.5) * {bins}) AS _haa_bin
             FROM base
             WHERE outcome_class IS NOT NULL
@@ -585,7 +592,7 @@ def pitch_features_sql() -> SqlText:
             SELECT pitch_type, _haa_bin, avg(haa_raw) AS haa_mean FROM binned
             WHERE season <= {GRADER_LAST_TRAINING_SEASON} GROUP BY ALL
         )
-        SELECT b.* EXCLUDE (vaa_raw, haa_raw, _plate_x_pit, _vaa_bin, _haa_bin,
+        SELECT b.* EXCLUDE (vaa_raw, haa_raw, _plate_x_pit, _plate_z_front, _vaa_bin, _haa_bin,
                             _vx, _vy, _vz, _gx, _gy, _gz, _spin),
                b.vaa_raw - v.vaa_mean AS vaa_adj,
                b.haa_raw - h.haa_mean AS haa_adj,

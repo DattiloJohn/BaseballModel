@@ -25,7 +25,8 @@ from numpy.typing import NDArray
 from src import data_pipeline as dp
 from src import pitch_plus as pp
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
-from tests.support import create_game_spine, create_table, query_int
+from src.pitch_trajectory import PLATE_AT_MIDDLE_FIRST_SEASON
+from tests.support import create_game_spine, create_table, front_minus_middle_ft, query_int
 
 
 # ---------------------------------------------------------------------------
@@ -545,6 +546,56 @@ class TestFrozenResidualReference(unittest.TestCase):
         features = _pitch_features([self.flatter, self.steeper, later_sweeper])
         self.assertTrue(pd.isna(features["vaa_adj"].iloc[2]))
         self.assertTrue(pd.isna(features["haa_adj"].iloc[2]))
+
+
+def _measured_at_middle(front_row: dict[str, object], season: int) -> dict[str, object]:
+    """``front_row``'s flight as a later game whose plate location is stored at the plate's middle."""
+    fit = {key: float(str(front_row[key])) for key in ("vx0", "vy0", "vz0", "ax", "ay", "az")}
+    shift_x = front_minus_middle_ft(fit["vx0"], fit["ax"], fit["vy0"], fit["ay"])
+    shift_z = front_minus_middle_ft(fit["vz0"], fit["az"], fit["vy0"], fit["ay"])
+    return front_row | {
+        "game_pk": 2,
+        "game_year": season,
+        "plate_x": float(str(front_row["plate_x"])) - shift_x,
+        "plate_z": float(str(front_row["plate_z"])) - shift_z,
+    }
+
+
+class TestFrontOfPlateBins(unittest.TestCase):
+    """From 2026 Statcast measures the plate at its middle; the residual bins move it back."""
+
+    def test_the_height_bin_is_taken_at_the_front_of_the_plate(self) -> None:
+        # 2.65 ft at the front is bin 11; the same flight measured at the middle is ~0.06 ft
+        # lower, in bin 10, which training never saw.
+        training = _mixed_pitches()[0] | {"plate_z": 2.65}
+        later = _measured_at_middle(training, PLATE_AT_MIDDLE_FIRST_SEASON)
+        self.assertEqual(round(float(str(later["plate_z"])) * pp.RESIDUAL_BINS_PER_FT), 10)
+        features = _pitch_features([training, later])
+        self.assertEqual(float(features["vaa_adj"].iloc[1]), 0.0)
+
+    def test_before_2026_the_stored_height_is_the_front(self) -> None:
+        training = _mixed_pitches()[0] | {"plate_z": 2.65}
+        stored_at_front = _measured_at_middle(training, PLATE_AT_MIDDLE_FIRST_SEASON - 1)
+        features = _pitch_features([training, stored_at_front])
+        self.assertTrue(pd.isna(features["vaa_adj"].iloc[1]))
+
+    def test_the_side_bin_is_taken_at_the_front_of_the_plate(self) -> None:
+        moving = _mixed_pitches()[0] | {"vx0": 8.0, "plate_z": 2.5}
+        fit = {key: float(str(moving[key])) for key in ("vx0", "ax", "vy0", "ay")}
+        shift = front_minus_middle_ft(fit["vx0"], fit["ax"], fit["vy0"], fit["ay"])
+        # front and middle straddle the bin edge at 0.125 ft
+        training = moving | {"plate_x": 0.125 + shift / 2}
+        later = _measured_at_middle(training, PLATE_AT_MIDDLE_FIRST_SEASON)
+        features = _pitch_features([training, later])
+        self.assertEqual(float(features["haa_adj"].iloc[1]), 0.0)
+        self.assertEqual(float(features["vaa_adj"].iloc[1]), 0.0)
+
+    def test_location_plus_inputs_keep_the_stored_plate(self) -> None:
+        training = _mixed_pitches()[0] | {"plate_z": 2.65}
+        later = _measured_at_middle(training, PLATE_AT_MIDDLE_FIRST_SEASON)
+        features = _pitch_features([training, later])
+        self.assertAlmostEqual(float(features["plate_z"].iloc[1]), float(str(later["plate_z"])))
+        self.assertAlmostEqual(float(features["plate_x_adj"].iloc[1]), float(str(later["plate_x"])))
 
 
 def _run_value_pitches(season: int, run_value_shift: float) -> pd.DataFrame:
