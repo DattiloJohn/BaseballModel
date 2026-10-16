@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Win Explainer</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: one scrolling column. A game picker first, then the league-wide breakdown, then the
+   comparison with the win model. Same tokens as the other two project dashboards. */
+:root {
+  --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #898781;
+  --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6; --accent-rgb: 42, 120, 214;
+  --pos-rgb: 42, 120, 214; --neg-rgb: 200, 50, 47; --rest: #b9b7ae;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a;
+  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
+    --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
+    --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --rest: #55544f;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
+  --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
+  --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --rest: #55544f;
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body); padding-inline: 16px; padding-block: 24px 64px; }
+main, .masthead { max-width: 1160px; margin-inline: auto; }
+h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; text-wrap: balance; }
+h1 { font-size: 26px; letter-spacing: -0.01em; }
+h2 { font-size: 19px; margin-bottom: 6px; }
+h3 { font-size: 15px; margin-bottom: 4px; }
+p { margin: 0 0 10px; max-width: 72ch; color: var(--ink-2); }
+ul.plain { margin: 0 0 10px; padding-left: 18px; max-width: 76ch; color: var(--ink-2); }
+ul.plain li { margin-bottom: 5px; }
+code, .mono { font-family: var(--mono); font-size: 12.5px; }
+.eyebrow { font: 500 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.masthead { border-bottom: 1px solid var(--rule); padding-bottom: 14px; margin-bottom: 8px; }
+.masthead p { margin-top: 6px; }
+nav.sections { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 12px; font-size: 13px; }
+nav.sections a { color: var(--accent); text-decoration: none; }
+nav.sections a:hover { text-decoration: underline; }
+section { margin-top: 36px; }
+section > .lede { margin-bottom: 14px; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 16px 18px; margin-bottom: 14px; min-width: 0; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 14px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.kpi { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; }
+.kpi .value { font: 600 22px/1.2 var(--display); font-variant-numeric: tabular-nums; }
+.kpi .label { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; font-size: 13px; }
+.controls label { color: var(--ink-2); display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+select, input[type="range"] { font: 13px var(--body); color: var(--ink); min-width: 0; max-width: 100%; }
+select { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 9px; }
+select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input[type="range"] { accent-color: var(--accent); width: 130px; }
+#game-select { width: min(100%, 420px); }
+.scoreline { font: 600 17px/1.3 var(--display); margin-bottom: 2px; }
+.subline { font-size: 13px; color: var(--ink-2); margin-bottom: 10px; }
+.chart-box { position: relative; height: 340px; }
+.chart-box.tall { height: 640px; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink-2); margin-bottom: 8px; }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.legend .swatch { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); max-height: 560px; }
+table.data { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+table.data th, table.data td { padding: 5px 8px; border-bottom: 1px solid var(--grid); text-align: left; white-space: nowrap; }
+table.data th { position: sticky; top: 0; background: var(--wash); font-weight: 600; font-size: 12px; color: var(--ink-2); z-index: 1; }
+table.data th.sortable { cursor: pointer; user-select: none; }
+table.data th.sortable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+table.data th[aria-sort="ascending"]::after { content: " ▲"; font-size: 10px; }
+table.data th[aria-sort="descending"]::after { content: " ▼"; font-size: 10px; }
+table.data td.num, table.data th.num { text-align: right; }
+table.data td.mono { font-family: var(--mono); font-size: 12px; }
+table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.note { font-size: 12.5px; color: var(--muted); margin-top: 8px; max-width: 80ch; }
+.tag { font: 500 11px var(--mono); color: var(--ink-2); background: var(--wash); border-radius: 4px; padding: 1px 5px; }
+dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 13px; }
+dl.facts dt { color: var(--muted); }
+dl.facts dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.empty { color: var(--muted); font-style: italic; }
+[data-defn] { cursor: help; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+#defn { position: fixed; z-index: 20; max-width: min(360px, calc(100vw - 32px)); background: var(--ink); color: var(--bg); font: 12.5px/1.45 var(--body); padding: 8px 10px; border-radius: 6px; pointer-events: none; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
+@media (max-width: 560px) {
+  h1 { font-size: 22px; }
+  .chart-box { height: 300px; }
+  .chart-box.tall { height: 620px; }
+}
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="eyebrow">Game outcomes · run accounting · <span id="built"></span></div>
+  <h1>Why a team won</h1>
+  <p>Every game's final margin, split into 24 pieces that add up to it exactly: what each team's hitters did against the starter and the bullpen, what its pitchers and fielders prevented, when the hits came, and the rule that the home team bats last. The same pieces then show what the win model already anticipates before a game and what it does not.</p>
+  <nav class="sections" aria-label="Sections">
+    <a href="#overview">Overview</a>
+    <a href="#game">One game</a>
+    <a href="#overall">All games</a>
+    <a href="#finder">Improvement finder</a>
+    <a href="#misses">Model misses</a>
+    <a href="#method">Method</a>
+  </nav>
+</header>
+
+<main>
+<section id="overview" aria-labelledby="overview-title">
+  <h2 id="overview-title">Overview</h2>
+  <div class="kpis" id="kpis"></div>
+  <div class="card">
+    <h3>How to read this page</h3>
+    <p><strong>Run value.</strong> A team's runs are the expectation it starts each half-inning with (about half a run) plus the value of every pitch: the runs that scored plus the change in run expectancy, the average number of runs a team scores from a base-out state to the end of the inning. That sum is exact for every team in every game.</p>
+    <p><strong>Pieces.</strong> Each plate appearance is worth its <em>event value</em>, the season's average for a strikeout, a walk, a single and so on. For a batted ball that splits into <em>contact</em> (what balls hit that hard and at that angle are worth on average) and <em>results</em> (what it became, less that). <em>Sequencing</em> is what is left: the same events worth more or less because of the base-out state they came in. Steals, pickoffs and wild pitches are baserunning.</p>
+    <p><strong>Against the league.</strong> Strikeouts, walks, contact and results are measured against the league rate for the same number of batters, separately for the starter and the bullpen. A long start at the league's strikeout rate is worth nothing, however long it is.</p>
+    <p><strong>Sides.</strong> The pieces are shown from one team's side: what its hitters did, and what its pitching and fielding prevented. Positive always helps that team. Hover a piece's name for its definition.</p>
+    <p><strong>Kinds.</strong> <span class="tag">skill</span> is what players did: strikeouts, walks, contact quality, baserunning. <span class="tag">mixed</span> is results on contact, where defense, the ballpark, runner speed and luck cannot be told apart here. <span class="tag">timing</span> is sequencing. <span class="tag">rule</span> is bookkeeping the rules force.</p>
+    <p><strong>Not model inputs.</strong> Everything on this page is known only after the game. The improvement finder uses histories that stop at the previous game, and it is a screen with plain linear models. A new input still has to be built by the feature pipeline and pass the pre-registered test.</p>
+  </div>
+</section>
+
+<section id="game" aria-labelledby="game-title">
+  <h2 id="game-title">One game</h2>
+  <p class="lede">The largest pieces of a game, from the winner's side. The bars always total the winning margin.</p>
+  <div class="card">
+    <div class="controls">
+      <label for="season-select">Season <select id="season-select"></select></label>
+      <label for="team-select">Team <select id="team-select"></select></label>
+      <label for="game-select">Game <select id="game-select"></select></label>
+      <label for="top-x">Pieces shown <input type="range" id="top-x" min="3" max="12" value="6"> <span class="mono" id="top-x-value">6</span></label>
+    </div>
+    <div class="scoreline" id="scoreline"></div>
+    <div class="subline" id="subline"></div>
+    <div class="legend" aria-hidden="true">
+      <span class="key"><span class="swatch" id="swatch-pos"></span>helped the winner</span>
+      <span class="key"><span class="swatch" id="swatch-neg"></span>helped the loser</span>
+      <span class="key"><span class="swatch" id="swatch-rest"></span>every other piece together</span>
+    </div>
+    <div class="chart-box" id="game-box"><canvas id="game-chart" role="img" aria-label="The largest pieces of the selected game, in runs"></canvas></div>
+    <p class="note">Runs, from the winner's side. Sequencing and results on contact are large in single games: a game is short, and when the hits came matters as much as how many there were.</p>
+  </div>
+  <h3>Every piece of this game</h3>
+  <div id="game-table"></div>
+</section>
+
+<section id="overall" aria-labelledby="overall-title">
+  <h2 id="overall-title">All games</h2>
+  <p class="lede">How much of the margin's variation each piece carries, over every game. A piece's share is its covariance with the margin over the margin's variance, so the shares sum to 100%.</p>
+  <div class="grid-2">
+    <div class="card">
+      <h3>Share of the margin, by piece</h3>
+      <div class="legend" id="nature-legend" aria-hidden="true"></div>
+      <div class="chart-box tall"><canvas id="overall-chart" role="img" aria-label="Share of the run margin's variation carried by each piece"></canvas></div>
+      <p class="note">The last at-bat rule is negative because the home team bats less exactly when it is ahead.</p>
+    </div>
+    <div class="card">
+      <h3>By component</h3>
+      <div id="kind-table"></div>
+      <p class="note">Hitters' and pitchers' pieces are added together here, as are the starter's and the bullpen's.</p>
+    </div>
+  </div>
+  <div id="overall-table"></div>
+</section>
+
+<section id="finder" aria-labelledby="finder-title">
+  <h2 id="finder-title">Improvement finder</h2>
+  <p class="lede">For each piece: how much of the margin it carries, how much of that the model's pre-game inputs anticipate, and how much more the piece's own recent history would add. A piece with a large share, little of it anticipated, and a gain from history that is clear of zero is where a new input could help.</p>
+  <div class="card">
+    <div class="controls">
+      <label for="set-select">Model inputs <select id="set-select"></select></label>
+      <span class="note" id="finder-scope" style="margin-top:0"></span>
+    </div>
+    <div class="chart-box tall"><canvas id="finder-chart" role="img" aria-label="For each piece, the part of the margin it carries that the inputs anticipate, the part history would add, and the rest"></canvas></div>
+    <p class="note">Percentage points of the margin's out-of-sample variation. The whole bar is the piece's share; the first segment is what the inputs anticipate through that piece, the second what its history adds. Segments are floored at zero in the chart; the table has the signed figures.</p>
+  </div>
+  <div id="finder-table"></div>
+  <div style="margin-top:14px">
+    <div class="card">
+      <h3>The margin as a whole</h3>
+      <dl class="facts" id="margin-facts"></dl>
+      <p class="note">Out-of-sample R² of the run margin itself, from the same models. This is the test that matters: a piece can be more predictable from its history without the margin being.</p>
+    </div>
+    <div class="card">
+      <h3>Does the history help pick winners?</h3>
+      <div id="win-table"></div>
+      <p class="note">Walk-forward Brier of a linear model of the home-win label on the inputs, with and without all the histories, scored as the project scores experiments (June to September, 95% interval over game days). Negative is better. A screen only: the model here is plain, not the project's ensemble.</p>
+    </div>
+  </div>
+</section>
+
+<section id="misses" aria-labelledby="misses-title">
+  <h2 id="misses-title">Model misses</h2>
+  <p class="lede" id="misses-lede"></p>
+  <div class="card" id="misses-card">
+    <div class="chart-box tall"><canvas id="misses-chart" role="img" aria-label="Each piece's share of the margin next to its share of what the model did not anticipate"></canvas></div>
+    <p class="note">Where the two bars are equal the model anticipates none of the piece. Where the second is shorter, the model saw part of it coming.</p>
+  </div>
+  <div id="misses-table"></div>
+</section>
+
+<section id="method" aria-labelledby="method-title">
+  <h2 id="method-title">Method</h2>
+  <div class="controls">
+    <label for="reference-season">Season <select id="reference-season"></select></label>
+  </div>
+  <div class="grid-2">
+    <div class="card">
+      <h3>Run expectancy</h3>
+      <p>Average runs from each base-out state to the end of the half-inning, from innings 1 to 8.</p>
+      <div id="expectancy-table"></div>
+    </div>
+    <div class="card">
+      <h3>Event values</h3>
+      <p>The season's average change in run expectancy for each outcome, whatever the base-out state.</p>
+      <div id="event-table"></div>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Limits</h3>
+    <ul class="plain">
+      <li>The starter and bullpen pieces depend on when the pitcher was changed, and that depends on the score. A team far ahead faces weaker relievers.</li>
+      <li>Results on contact is defense, the ballpark, runner speed and luck together. It is not all luck.</li>
+      <li>Run expectancy, event values and contact values are each season's own averages, known only once the season is over. A piece describes a finished game.</li>
+      <li>Contact quality uses Statcast's expected wOBA. Batted balls without one are valued at the average of such balls.</li>
+      <li>A double play's second out, a sacrifice fly's run and a runner taking an extra base are sequencing here.</li>
+      <li>The finder's histories are a team's rate per batter over its previous 30 games of the season (at least 10) and a starter's over his previous 10 starts (at least 3). One window each, and linear models, so it can miss signal a richer model would find.</li>
+      <li>The finder is scored on the model's games, June onward. The seasons from 2022 have been used in earlier comparisons, so nothing here is a fresh test.</li>
+    </ul>
+  </div>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+const DATA = __DATA__;
+
+/* ---------- helpers ---------- */
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const isNil = (v) => v === null || v === undefined || (typeof v === "number" && Number.isNaN(v));
+const fmt = (v, d = 3) => (isNil(v) ? "–" : Number(v).toFixed(d));
+const signed = (v, d = 2) => (isNil(v) ? "–" : (v < 0 ? "−" : "+") + Math.abs(v).toFixed(d));
+const points = (v, d = 1) => (isNil(v) ? "–" : (100 * v).toFixed(d));
+const signedPoints = (v, d = 2) => (isNil(v) ? "–" : signed(100 * v, d));
+const interval = (lo, hi, d = 2) => (isNil(lo) || isNil(hi) ? "–" : `${signedPoints(lo, d)} to ${signedPoints(hi, d)}`);
+const PIECES = DATA.pieces;
+const PIECE = Object.fromEntries(PIECES.map((piece, index) => [piece.name, { ...piece, index }]));
+const NATURE_TEXT = { skill: "skill", mixed: "mixed", timing: "timing", rule: "rule" };
+const natureColour = (nature) => ({ skill: css("--s1"), mixed: css("--s2"), timing: css("--s3"), rule: css("--rest") })[nature];
+
+/* One definition bubble for the page: shown on hover or keyboard focus of any [data-defn]. */
+const defnTip = document.createElement("div");
+defnTip.id = "defn";
+defnTip.setAttribute("role", "tooltip");
+defnTip.hidden = true;
+document.body.append(defnTip);
+function showDefn(target) {
+  defnTip.textContent = target.dataset.defn;
+  defnTip.hidden = false;
+  const box = target.getBoundingClientRect();
+  const tip = defnTip.getBoundingClientRect();
+  const left = Math.max(16, Math.min(box.left, window.innerWidth - tip.width - 16));
+  const below = box.bottom + 6;
+  defnTip.style.left = `${left}px`;
+  defnTip.style.top = `${below + tip.height > window.innerHeight ? Math.max(8, box.top - tip.height - 6) : below}px`;
+}
+const hideDefn = () => { defnTip.hidden = true; };
+document.addEventListener("pointerover", (event) => { const t = event.target.closest && event.target.closest("[data-defn]"); if (t) showDefn(t); });
+document.addEventListener("pointerout", (event) => { if (event.target.closest && event.target.closest("[data-defn]")) hideDefn(); });
+document.addEventListener("focusin", (event) => { const t = event.target.closest && event.target.closest("[data-defn]"); if (t) showDefn(t); });
+document.addEventListener("focusout", hideDefn);
+document.addEventListener("scroll", hideDefn, true);
+
+function el(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value;
+    else if (key === "text") node.textContent = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of [].concat(children)) {
+    if (child === null || child === undefined) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function compareValues(a, b) {
+  const na = isNil(a), nb = isNil(b);
+  if (na || nb) return (na ? 1 : 0) - (nb ? 1 : 0);
+  if (typeof a === "string") return a.localeCompare(b);
+  return a - b;
+}
+
+/* A sortable table. Columns: {id, label, num, mono, get(row), fmt(value, row), defn(row), sortable} */
+function table(columns, rows, options = {}) {
+  let data = rows;
+  const thead = el("thead");
+  const tbody = el("tbody");
+  let key = options.sort ? options.sort.id : null;
+  let direction = options.sort ? options.sort.dir : -1;
+  const headers = columns.map((column) => {
+    const th = el("th", { scope: "col", class: column.num ? "num" : "" }, [column.label]);
+    if (column.sortable !== false) {
+      th.classList.add("sortable");
+      th.tabIndex = 0;
+      const activate = () => {
+        if (key === column.id) direction = -direction;
+        else { key = column.id; direction = -1; }
+        draw();
+      };
+      th.addEventListener("click", activate);
+      th.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activate(); }
+      });
+    }
+    return th;
+  });
+  thead.append(el("tr", {}, headers));
+  const valueOf = (row, column) => (column.get ? column.get(row) : row[column.id]);
+  function draw() {
+    const sortColumn = columns.find((column) => column.id === key);
+    const ordered = sortColumn
+      ? [...data].sort((a, b) => {
+          const va = valueOf(a, sortColumn), vb = valueOf(b, sortColumn);
+          if (isNil(va) || isNil(vb)) return compareValues(va, vb);
+          return direction * compareValues(va, vb);
+        })
+      : data;
+    tbody.replaceChildren(
+      ...ordered.map((row) =>
+        el("tr", {}, columns.map((column) => {
+          const value = valueOf(row, column);
+          const content = column.fmt ? column.fmt(value, row) : isNil(value) ? "–" : String(value);
+          const cell = el("td", { class: [column.num ? "num" : "", column.mono ? "mono" : ""].join(" ").trim() }, [content]);
+          if (column.defn) {
+            const text = column.defn(row);
+            if (text) { cell.dataset.defn = text; cell.tabIndex = 0; }
+          }
+          return cell;
+        })),
+      ),
+    );
+    headers.forEach((th, index) => {
+      const column = columns[index];
+      if (column.sortable === false) return;
+      th.setAttribute("aria-sort", column.id === key ? (direction === 1 ? "ascending" : "descending") : "none");
+    });
+  }
+  const wrap = el("div", { class: "table-wrap" });
+  wrap.append(el("table", { class: "data" }, [thead, tbody]));
+  draw();
+  return { node: wrap, setRows(newRows) { data = newRows; draw(); } };
+}
+
+const pieceColumn = { id: "label", label: "Piece", get: (row) => PIECE[row.name].label, defn: (row) => PIECE[row.name].definition };
+const groupColumn = { id: "group", label: "Belongs to", get: (row) => PIECE[row.name].group };
+const natureColumn = { id: "nature", label: "Kind", get: (row) => NATURE_TEXT[PIECE[row.name].nature] };
+
+const charts = new Map();
+function chartOn(canvasId, config) {
+  if (charts.has(canvasId)) charts.get(canvasId).destroy();
+  const chart = new Chart(document.getElementById(canvasId), config);
+  charts.set(canvasId, chart);
+  return chart;
+}
+function applyChartDefaults() {
+  Chart.defaults.font.family = css("--body") || "sans-serif";
+  Chart.defaults.font.size = 12;
+  Chart.defaults.color = css("--ink-2");
+  Chart.defaults.borderColor = css("--grid");
+}
+
+/* Writes each bar's value at its end, in ink, for single-series horizontal bars. */
+const valueLabels = {
+  id: "valueLabels",
+  afterDatasetsDraw(chart, _args, options) {
+    if (!options || !options.format) return;
+    const ctx = chart.ctx;
+    ctx.save();
+    ctx.fillStyle = css("--ink");
+    ctx.font = `500 11.5px ${css("--mono") || "monospace"}`;
+    ctx.textBaseline = "middle";
+    chart.getDatasetMeta(0).data.forEach((bar, index) => {
+      const value = chart.data.datasets[0].data[index];
+      if (isNil(value)) return;
+      ctx.textAlign = value >= 0 ? "left" : "right";
+      ctx.fillText(options.format(value), bar.x + (value >= 0 ? 6 : -6), bar.y);
+    });
+    ctx.restore();
+  },
+};
+const horizontalBars = (extra = {}) => ({
+  responsive: true,
+  maintainAspectRatio: false,
+  indexAxis: "y",
+  animation: false,
+  ...extra,
+});
+const symmetric = (values, pad = 1.3) => {
+  const largest = Math.max(0.1, ...values.map((value) => Math.abs(value)));
+  return { min: -largest * pad, max: largest * pad };
+};
+
+/* ---------- header and overview ---------- */
+document.getElementById("built").textContent = `built ${DATA.built}`;
+function drawOverview() {
+  const share = (natures) => DATA.importance.filter((row) => natures.includes(PIECE[row.name].nature)).reduce((sum, row) => sum + row.variance_share, 0);
+  const baseline = DATA.finder.sets[0];
+  const seasons = DATA.kpi.seasons;
+  const tiles = [
+    [DATA.kpi.games.toLocaleString("en-US"), `games, ${seasons[0]} to ${seasons[seasons.length - 1]}`],
+    [`${fmt(DATA.kpi.largest_gap, 2)} runs`, "largest gap between a game's pieces and its score"],
+    [`${points(share(["timing", "mixed"]), 0)}%`, "of the margin is sequencing or results on contact"],
+    [`${points(share(["skill"]), 0)}%`, `is strikeouts, walks, contact quality and baserunning (the last at-bat rule takes back ${points(-share(["rule"]), 0)}%)`],
+    [`${points(baseline.totals.anticipated, 1)}%`, `of the run margin's variation is predictable from the ${baseline.label}'s ${baseline.inputs} pre-game inputs`],
+  ];
+  document.getElementById("kpis").replaceChildren(
+    ...tiles.map(([value, label]) => el("div", { class: "kpi" }, [el("div", { class: "value", text: value }), el("div", { class: "label", text: label })])),
+  );
+}
+
+/* ---------- one game ---------- */
+const G = DATA.games;
+const N = PIECES.length;
+const DAY = 86400000;
+const EPOCH = Date.parse(`${G.epoch}T00:00:00Z`);
+const dateText = (i, options) => new Date(EPOCH + G.day[i] * DAY).toLocaleDateString("en-US", { timeZone: "UTC", ...options });
+const marginOf = (i) => G.home_score[i] - G.away_score[i];
+/* The game's pieces in runs from the winner's side: an away win turns every sign and swaps hitters with pitching. */
+function winnerValues(i) {
+  const home = G.values.slice(i * N, (i + 1) * N).map((value) => value / G.scale);
+  return marginOf(i) >= 0 ? home : PIECES.map((piece) => -home[piece.swap]);
+}
+const seasonSelect = document.getElementById("season-select");
+const teamSelect = document.getElementById("team-select");
+const gameSelect = document.getElementById("game-select");
+const topX = document.getElementById("top-x");
+let gameTable = null;
+
+function fillGameControls() {
+  const seasons = [...new Set(G.season)].sort((a, b) => b - a);
+  seasonSelect.replaceChildren(...seasons.map((season) => el("option", { value: season }, [season])));
+  teamSelect.replaceChildren(el("option", { value: "" }, ["All teams"]), ...G.teams.map((team, index) => el("option", { value: index }, [team])));
+}
+function fillGames() {
+  const season = Number(seasonSelect.value);
+  const team = teamSelect.value === "" ? null : Number(teamSelect.value);
+  const options = [];
+  for (let i = 0; i < G.pk.length; i += 1) {
+    if (G.season[i] !== season) continue;
+    if (team !== null && G.home[i] !== team && G.away[i] !== team) continue;
+    const text = `${dateText(i, { month: "short", day: "numeric" })} · ${G.teams[G.away[i]]} ${G.away_score[i]} at ${G.teams[G.home[i]]} ${G.home_score[i]}`;
+    options.push(el("option", { value: i }, [text]));
+  }
+  gameSelect.replaceChildren(...options);
+  if (options.length) gameSelect.value = options[options.length - 1].value;
+  drawGame();
+}
+function drawGame() {
+  const count = Number(topX.value);
+  document.getElementById("top-x-value").textContent = count;
+  if (gameSelect.value === "") return;
+  const i = Number(gameSelect.value);
+  const margin = marginOf(i);
+  const values = winnerValues(i);
+  const homeWon = margin >= 0;
+  const winner = G.teams[homeWon ? G.home[i] : G.away[i]];
+  document.getElementById("scoreline").textContent = `${G.teams[G.away[i]]} ${G.away_score[i]} at ${G.teams[G.home[i]]} ${G.home_score[i]}`;
+  const probability = G.probability[i];
+  const modelText = isNil(probability)
+    ? "No recorded model probability for this game."
+    : `The model gave the home team ${(probability / 10).toFixed(1)}% before the game.`;
+  const result = margin === 0 ? "Ended level; shown from the home side." : `${winner} won by ${Math.abs(margin)}.`;
+  document.getElementById("subline").textContent = `${dateText(i, { month: "long", day: "numeric", year: "numeric" })} · starters ${G.starters[G.away_starter[i]]} and ${G.starters[G.home_starter[i]]} · ${result} ${modelText}`;
+
+  const order = PIECES.map((_, index) => index).sort((a, b) => Math.abs(values[b]) - Math.abs(values[a]));
+  const shown = order.slice(0, count);
+  const rest = Math.abs(margin) - shown.reduce((sum, index) => sum + values[index], 0);
+  const labels = [...shown.map((index) => PIECES[index].label), "Everything else"];
+  const data = [...shown.map((index) => values[index]), rest];
+  const colours = data.map((value, index) => (index === shown.length ? css("--rest") : `rgba(${css(value >= 0 ? "--pos-rgb" : "--neg-rgb")}, 0.85)`));
+  document.getElementById("game-box").style.height = `${labels.length * 30 + 70}px`;
+  chartOn("game-chart", {
+    type: "bar",
+    data: { labels, datasets: [{ data, backgroundColor: colours, borderRadius: 4, borderSkipped: false, barPercentage: 0.78 }] },
+    options: horizontalBars({
+      plugins: {
+        legend: { display: false },
+        valueLabels: { format: (value) => signed(value) },
+        tooltip: {
+          callbacks: {
+            label: (context) => `${signed(context.parsed.x)} runs for the winner`,
+            afterLabel: (context) => (context.dataIndex < shown.length ? PIECES[shown[context.dataIndex]].definition.match(/.{1,60}(\s|$)/g) : "The sum of the pieces not shown."),
+          },
+        },
+      },
+      scales: {
+        x: { ...symmetric(data), title: { display: true, text: "runs, from the winner's side" }, grid: { color: css("--grid") } },
+        y: { grid: { display: false }, ticks: { color: css("--ink") } },
+      },
+    }),
+    plugins: [valueLabels],
+  });
+  const rows = PIECES.map((piece, index) => ({ name: piece.name, runs: values[index], size: Math.abs(values[index]) }));
+  if (gameTable) gameTable.setRows(rows);
+  else {
+    gameTable = table(
+      [pieceColumn, groupColumn, natureColumn, { id: "runs", label: "Runs for the winner", num: true, fmt: (value) => signed(value) }, { id: "size", label: "Size", num: true, fmt: (value) => fmt(value, 2) }],
+      rows,
+      { sort: { id: "size", dir: -1 } },
+    );
+    document.getElementById("game-table").replaceChildren(gameTable.node);
+  }
+}
+seasonSelect.addEventListener("change", fillGames);
+teamSelect.addEventListener("change", fillGames);
+gameSelect.addEventListener("change", drawGame);
+topX.addEventListener("input", drawGame);
+
+/* ---------- all games ---------- */
+function drawOverall() {
+  const rows = [...DATA.importance].sort((a, b) => b.variance_share - a.variance_share);
+  document.getElementById("nature-legend").replaceChildren(
+    ...["skill", "mixed", "timing", "rule"].map((nature) => {
+      const swatch = el("span", { class: "swatch" });
+      swatch.style.background = natureColour(nature);
+      return el("span", { class: "key" }, [swatch, NATURE_TEXT[nature]]);
+    }),
+  );
+  const data = rows.map((row) => 100 * row.variance_share);
+  chartOn("overall-chart", {
+    type: "bar",
+    data: {
+      labels: rows.map((row) => PIECE[row.name].label),
+      datasets: [{ data, backgroundColor: rows.map((row) => natureColour(PIECE[row.name].nature)), borderRadius: 4, borderSkipped: false, barPercentage: 0.8 }],
+    },
+    options: horizontalBars({
+      plugins: {
+        legend: { display: false },
+        valueLabels: { format: (value) => value.toFixed(1) },
+        tooltip: { callbacks: { label: (context) => `${context.parsed.x.toFixed(1)}% of the margin's variation (${NATURE_TEXT[PIECE[rows[context.dataIndex].name].nature]})` } },
+      },
+      scales: {
+        x: { min: Math.min(-7, Math.floor(Math.min(...data)) - 2), max: Math.ceil(Math.max(...data)) + 2, title: { display: true, text: "% of the margin's variation" }, grid: { color: css("--grid") } },
+        y: { grid: { display: false }, ticks: { color: css("--ink"), autoSkip: false } },
+      },
+    }),
+    plugins: [valueLabels],
+  });
+}
+function overallTables() {
+  const kinds = new Map();
+  for (const row of DATA.importance) {
+    const piece = PIECE[row.name];
+    const component = piece.name.replace(/^(hit|pit)_/, "").replace(/_(starter|bullpen)$/, "");
+    const key = { strikeouts: "Strikeouts", walks: "Walks and hit batters", contact: "Contact quality", results: "Results on contact", sequencing: "Sequencing", running: "Baserunning", other: "Other plays", last_at_bat: "Last at-bat rule", untracked: "Untracked runs" }[component];
+    const entry = kinds.get(key) || { kind: key, nature: NATURE_TEXT[piece.nature], share: 0, runs: 0 };
+    entry.share += row.variance_share;
+    entry.runs += row.mean_absolute_runs;
+    kinds.set(key, entry);
+  }
+  document.getElementById("kind-table").replaceChildren(
+    table(
+      [
+        { id: "kind", label: "Component" },
+        { id: "nature", label: "Kind" },
+        { id: "share", label: "% of margin", num: true, fmt: (value) => points(value, 1) },
+      ],
+      [...kinds.values()],
+      { sort: { id: "share", dir: -1 } },
+    ).node,
+  );
+  document.getElementById("overall-table").replaceChildren(
+    table(
+      [
+        pieceColumn, groupColumn, natureColumn,
+        { id: "variance_share", label: "% of margin", num: true, fmt: (value) => points(value, 1) },
+        { id: "mean_absolute_runs", label: "Average size, runs", num: true, fmt: (value) => fmt(value, 2) },
+        { id: "top_reason_share", label: "Largest piece for the winner, % of games", num: true, fmt: (value) => points(value, 1) },
+      ],
+      DATA.importance,
+      { sort: { id: "variance_share", dir: -1 } },
+    ).node,
+  );
+}
+
+/* ---------- improvement finder ---------- */
+const setSelect = document.getElementById("set-select");
+let finderTable = null;
+function currentSet() { return DATA.finder.sets.find((set) => set.key === setSelect.value) || DATA.finder.sets[0]; }
+function drawFinder() {
+  const set = currentSet();
+  const rows = [...set.pieces].sort((a, b) => b.share - a.share);
+  const clamp = (value, top) => Math.max(0, Math.min(value, top));
+  const anticipated = rows.map((row) => 100 * clamp(row.anticipated, Math.max(row.share, 0)));
+  const extra = rows.map((row, index) => clamp(100 * row.extra_value, Math.max(100 * row.share - anticipated[index], 0)));
+  const rest = rows.map((row, index) => Math.max(0, 100 * row.share - anticipated[index] - extra[index]));
+  const gap = { borderColor: css("--surface"), borderWidth: { top: 0, bottom: 0, left: 0, right: 2 } };
+  chartOn("finder-chart", {
+    type: "bar",
+    data: {
+      labels: rows.map((row) => PIECE[row.name].label),
+      datasets: [
+        { label: "Anticipated by the inputs", data: anticipated, backgroundColor: css("--s1"), ...gap },
+        { label: "Added by the piece's history", data: extra, backgroundColor: css("--s3"), ...gap },
+        { label: "Not anticipated", data: rest, backgroundColor: css("--rest"), borderRadius: { topRight: 4, bottomRight: 4 } },
+      ],
+    },
+    options: horizontalBars({
+      plugins: {
+        legend: { position: "top", align: "start", labels: { boxWidth: 11, boxHeight: 11, color: css("--ink-2") } },
+        tooltip: { mode: "index", intersect: false, callbacks: { label: (context) => `${context.dataset.label}: ${context.parsed.x.toFixed(2)} points` } },
+      },
+      scales: {
+        x: { stacked: true, title: { display: true, text: "percentage points of the margin's variation" }, grid: { color: css("--grid") } },
+        y: { stacked: true, grid: { display: false }, ticks: { color: css("--ink"), autoSkip: false } },
+      },
+    }),
+  });
+  document.getElementById("finder-scope").textContent = `${set.inputs} inputs · ${set.games.toLocaleString("en-US")} games scored (${DATA.finder.scored_seasons[0]} to ${DATA.finder.scored_seasons[DATA.finder.scored_seasons.length - 1]}, June onward) · ${DATA.finder.histories} history columns`;
+  const columns = [
+    pieceColumn, natureColumn,
+    { id: "share", label: "% of margin", num: true, fmt: (value) => points(value, 1) },
+    { id: "anticipated", label: "Anticipated, points", num: true, fmt: (value) => points(value, 2) },
+    { id: "extra_value", label: "History adds, points", num: true, fmt: (value) => signedPoints(value, 3) },
+    { id: "extra_interval", label: "95% interval", num: true, sortable: false, get: (row) => row.extra_ci_low, fmt: (_, row) => interval(row.extra_ci_low, row.extra_ci_high, 3) },
+    { id: "r2_inputs", label: "Piece R², inputs", num: true, fmt: (value) => points(value, 2) },
+    { id: "r2_history", label: "Piece R², history", num: true, fmt: (value) => points(value, 2) },
+    { id: "r2_both", label: "Piece R², both", num: true, fmt: (value) => points(value, 2) },
+    { id: "gain_value", label: "R² gain", num: true, fmt: (value) => signedPoints(value) },
+    { id: "gain_interval", label: "95% interval", num: true, sortable: false, get: (row) => row.gain_ci_low, fmt: (_, row) => interval(row.gain_ci_low, row.gain_ci_high) },
+  ];
+  if (finderTable) finderTable.setRows(set.pieces);
+  else {
+    finderTable = table(columns, set.pieces, { sort: { id: "share", dir: -1 } });
+    document.getElementById("finder-table").replaceChildren(finderTable.node);
+  }
+  const facts = [
+    ["R² from the inputs", `${points(set.margin.r2_inputs, 2)}%`],
+    ["R² from the histories alone", `${points(set.margin.r2_history, 2)}%`],
+    ["R² from both", `${points(set.margin.r2_both, 2)}%`],
+    ["Gain from adding the histories", `${signedPoints(set.margin.gain_value)} points (${interval(set.margin.gain_ci_low, set.margin.gain_ci_high)})`],
+    ["Anticipated through the pieces", `${points(set.totals.anticipated, 2)} of ${points(set.totals.share, 1)} points`],
+  ];
+  document.getElementById("margin-facts").replaceChildren(...facts.flatMap(([name, value]) => [el("dt", {}, [name]), el("dd", {}, [value])]));
+  const periods = [["selection", "Chosen on"], ["confirmation", "Confirmed on"]].filter(([key]) => set.win[key]).map(([key, label]) => ({ period: label, ...set.win[key] }));
+  document.getElementById("win-table").replaceChildren(
+    table(
+      [
+        { id: "period", label: "Period", sortable: false },
+        { id: "games", label: "Games", num: true, sortable: false, fmt: (value) => value.toLocaleString("en-US") },
+        { id: "brier_inputs", label: "Brier, inputs", num: true, sortable: false, fmt: (value) => fmt(value, 5) },
+        { id: "brier_both", label: "With histories", num: true, sortable: false, fmt: (value) => fmt(value, 5) },
+        { id: "difference", label: "Difference", num: true, sortable: false, fmt: (value) => signed(value, 5) },
+        { id: "ci", label: "95% interval", num: true, sortable: false, get: (row) => row.ci_low, fmt: (_, row) => `${signed(row.ci_low, 5)} to ${signed(row.ci_high, 5)}` },
+        { id: "seasons_improved", label: "Seasons better", num: true, sortable: false, fmt: (value, row) => `${value} of ${row.seasons}` },
+        { id: "meets_rule", label: "Passes the rule", sortable: false, fmt: (value) => (value ? "yes" : "no") },
+      ],
+      periods,
+    ).node,
+  );
+}
+setSelect.addEventListener("change", drawFinder);
+
+/* ---------- model misses ---------- */
+function drawMisses() {
+  const misses = DATA.misses;
+  const lede = document.getElementById("misses-lede");
+  if (!misses) {
+    lede.textContent = "No recorded walk-forward run to compare with.";
+    document.getElementById("misses-card").hidden = true;
+    return;
+  }
+  lede.textContent = `The recorded run "${misses.run}" gave ${misses.games.toLocaleString("en-US")} games a home-win probability before they were played. The surprise is the part of the margin that probability does not explain. Each piece's share of the surprise sits next to its share of the margin on the same games.`;
+  const rows = [...misses.rows].sort((a, b) => b.variance_share - a.variance_share);
+  chartOn("misses-chart", {
+    type: "bar",
+    data: {
+      labels: rows.map((row) => PIECE[row.name].label),
+      datasets: [
+        { label: "Share of the margin", data: rows.map((row) => 100 * row.variance_share), backgroundColor: css("--s1"), borderRadius: 3, borderSkipped: false },
+        { label: "Share of the model's surprise", data: rows.map((row) => 100 * row.surprise_share), backgroundColor: css("--s2"), borderRadius: 3, borderSkipped: false },
+      ],
+    },
+    options: horizontalBars({
+      plugins: {
+        legend: { position: "top", align: "start", labels: { boxWidth: 11, boxHeight: 11, color: css("--ink-2") } },
+        tooltip: { mode: "index", intersect: false, callbacks: { label: (context) => `${context.dataset.label}: ${context.parsed.x.toFixed(1)}%` } },
+      },
+      scales: {
+        x: { title: { display: true, text: "%" }, grid: { color: css("--grid") } },
+        y: { grid: { display: false }, ticks: { color: css("--ink"), autoSkip: false } },
+      },
+    }),
+  });
+}
+function missesTable() {
+  if (!DATA.misses) return;
+  document.getElementById("misses-table").replaceChildren(
+    table(
+      [
+        pieceColumn, natureColumn,
+        { id: "variance_share", label: "% of margin", num: true, fmt: (value) => points(value, 1) },
+        { id: "surprise_share", label: "% of the surprise", num: true, fmt: (value) => points(value, 1) },
+        { id: "seen", label: "Seen coming, points", num: true, get: (row) => row.variance_share - row.surprise_share, fmt: (value) => signedPoints(value) },
+      ],
+      DATA.misses.rows,
+      { sort: { id: "seen", dir: -1 } },
+    ).node,
+  );
+}
+
+/* ---------- method ---------- */
+const referenceSeason = document.getElementById("reference-season");
+const OUTCOME_TEXT = { home_run: "Home run", triple: "Triple", double: "Double", single: "Single", reached: "Reached on an error or fielder's choice", hit_by_pitch: "Hit by pitch", walk: "Walk", intent_walk: "Intentional walk", other: "Other", out_in_play: "Out on a ball in play", strikeout: "Strikeout" };
+function drawReference() {
+  const season = referenceSeason.value;
+  const expectancy = DATA.reference.run_expectancy[season];
+  document.getElementById("expectancy-table").replaceChildren(
+    table(
+      [
+        { id: "runners", label: "Runners on", sortable: false },
+        ...[0, 1, 2].map((outs) => ({ id: `o${outs}`, label: `${outs} out`, num: true, sortable: false, get: (row) => row.values[outs], fmt: (value) => fmt(value, 3) })),
+      ],
+      DATA.reference.bases.map((runners, index) => ({ runners, values: expectancy[index] })),
+    ).node,
+  );
+  const events = Object.entries(DATA.reference.event_values[season]).map(([outcome, value]) => ({ outcome: OUTCOME_TEXT[outcome] || outcome, value }));
+  document.getElementById("event-table").replaceChildren(
+    table(
+      [{ id: "outcome", label: "Outcome" }, { id: "value", label: "Runs", num: true, fmt: (value) => signed(value, 3) }],
+      events,
+      { sort: { id: "value", dir: -1 } },
+    ).node,
+  );
+}
+referenceSeason.addEventListener("change", drawReference);
+
+/* ---------- start, and redraw the charts when the theme changes ---------- */
+function drawCharts() {
+  applyChartDefaults();
+  for (const [id, name] of [["swatch-pos", "--pos-rgb"], ["swatch-neg", "--neg-rgb"]]) document.getElementById(id).style.background = `rgba(${css(name)}, 0.85)`;
+  document.getElementById("swatch-rest").style.background = css("--rest");
+  drawGame();
+  drawOverall();
+  drawFinder();
+  drawMisses();
+}
+setSelect.replaceChildren(...DATA.finder.sets.map((set) => el("option", { value: set.key }, [`${set.label} (${set.inputs} inputs)`])));
+const referenceSeasons = Object.keys(DATA.reference.run_expectancy).sort((a, b) => b - a);
+referenceSeason.replaceChildren(...referenceSeasons.map((season) => el("option", { value: season }, [season])));
+drawOverview();
+fillGameControls();
+applyChartDefaults();
+fillGames();
+drawCharts();
+overallTables();
+missesTable();
+drawReference();
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawCharts);
+new MutationObserver(drawCharts).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+</script>
+</body>
+</html>
