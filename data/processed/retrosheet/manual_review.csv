@@ -1,6 +1,0 @@
-retrosheet_game_id,mlb_gamepk,confidence_score,matched_fields,matching_method,validation_status,matching_timestamp,season,game_date,home_team,away_team
-MIL201709150,,,,,unmatched,2026-10-05T02:55:45.399503+00:00,2017,2017-09-15,MIL,MIA
-MIL201709160,,,,,unmatched,2026-10-05T02:55:45.399503+00:00,2017,2017-09-16,MIL,MIA
-MIL201709170,,,,,unmatched,2026-10-05T02:55:45.399503+00:00,2017,2017-09-17,MIL,MIA
-ANA202108101,,,,,unmatched,2026-10-05T02:55:45.399503+00:00,2021,2021-08-10,ANA,TOR
-DET202205101,,,,,unmatched,2026-10-05T02:55:45.399503+00:00,2022,2022-05-10,DET,OAK
