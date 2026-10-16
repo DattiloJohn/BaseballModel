@@ -108,6 +108,14 @@ table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transp
 .note { font-size: 12.5px; color: var(--muted); margin-top: 8px; max-width: 80ch; }
 .notes p { max-width: 80ch; }
 .notes strong { color: var(--ink); font-weight: 600; }
+.def { text-decoration: underline dotted color-mix(in srgb, currentColor 55%, transparent); text-underline-offset: 3px; text-decoration-thickness: 1px; cursor: help; }
+.def:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+label.toggle[data-def] span { cursor: help; }
+#tip { position: fixed; z-index: 50; top: 0; left: 0; max-width: min(320px, calc(100vw - 32px)); padding: 8px 11px; border-radius: 6px;
+  background: var(--ink); color: var(--bg); font: 400 12.5px/1.45 var(--body); letter-spacing: normal; text-transform: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); pointer-events: none; }
+#tip[hidden] { display: none; }
+#tip strong { font-weight: 600; }
 .empty { color: var(--muted); font-style: italic; padding: 10px 0; }
 @media (max-width: 560px) {
   h1 { font-size: 22px; }
@@ -129,26 +137,26 @@ table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transp
   <div class="card panel">
     <div class="row">
       <div class="field">
-        <span class="label" id="market-label">Market</span>
+        <span class="label" id="market-label"><span class="def" data-def="market" tabindex="0">Market</span></span>
         <div class="segmented" role="group" aria-labelledby="market-label" id="market">
           <button type="button" data-market="moneyline" aria-pressed="true">Moneyline</button>
           <button type="button" data-market="totals" aria-pressed="false">Totals</button>
         </div>
       </div>
       <div class="field">
-        <label for="hour">Hour</label>
+        <label for="hour"><span class="def" data-def="hour" tabindex="0">Hour</span></label>
         <select id="hour"></select>
       </div>
       <div class="field">
-        <label for="focus">Focus model</label>
+        <label for="focus"><span class="def" data-def="focus" tabindex="0">Focus model</span></label>
         <select id="focus"></select>
       </div>
       <div class="field">
-        <label for="min-edge">Minimum edge</label>
+        <label for="min-edge"><span class="def" data-def="min-edge" tabindex="0">Minimum edge</span></label>
         <select id="min-edge"></select>
       </div>
       <div class="field">
-        <label for="max-edge">Maximum edge</label>
+        <label for="max-edge"><span class="def" data-def="max-edge" tabindex="0">Maximum edge</span></label>
         <select id="max-edge">
           <option value="1">None</option>
           <option value="0.1">10 points</option>
@@ -157,18 +165,18 @@ table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transp
         </select>
       </div>
       <div class="field">
-        <label for="band">Model chance</label>
+        <label for="band"><span class="def" data-def="band" tabindex="0">Model chance</span></label>
         <select id="band">
           <option value="all">Any</option>
           <option value="mid">40% to 60% only</option>
         </select>
       </div>
       <div class="field">
-        <label for="side">Side</label>
+        <label for="side"><span class="def" data-def="side" tabindex="0">Side</span></label>
         <select id="side"></select>
       </div>
       <div class="field">
-        <label for="months">Months</label>
+        <label for="months"><span class="def" data-def="months" tabindex="0">Months</span></label>
         <select id="months">
           <option value="jun-sep">June to September</option>
           <option value="all">Whole season</option>
@@ -177,17 +185,17 @@ table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transp
     </div>
     <div class="row">
       <div class="field">
-        <span class="label">Models</span>
+        <span class="label"><span class="def" data-def="models" tabindex="0">Models</span></span>
         <div class="toggles" id="models"></div>
       </div>
       <div class="field">
-        <span class="label">Seasons</span>
+        <span class="label"><span class="def" data-def="seasons" tabindex="0">Seasons</span></span>
         <div class="toggles" id="seasons"></div>
       </div>
     </div>
     <div class="row">
       <div class="field">
-        <span class="label">Books you can bet <button type="button" class="linkbtn" id="books-all">all</button> · <button type="button" class="linkbtn" id="books-none">none</button></span>
+        <span class="label"><span class="def" data-def="books" tabindex="0">Books you can bet</span> <button type="button" class="linkbtn" id="books-all">all</button> · <button type="button" class="linkbtn" id="books-none">none</button></span>
         <div class="toggles" id="books"></div>
       </div>
     </div>
@@ -204,20 +212,20 @@ table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transp
 
 <section aria-labelledby="roi-title">
   <div class="card">
-    <h3 id="roi-title">Return on stake by hour</h3>
-    <p class="note" style="margin:0 0 8px">Profit per unit bet. The shaded band is the focus model's 95% interval from resampling game days; a band that crosses 0 means the return cannot be told from break-even.</p>
+    <h3 id="roi-title"><span class="def" data-def="roi" tabindex="0">Return on stake</span> by hour</h3>
+    <p class="note" style="margin:0 0 8px">Profit per unit bet. The shaded band is the focus model's <span class="def" data-def="interval" tabindex="0">95% interval</span> from resampling game days; a band that crosses 0 means the return cannot be told from break-even.</p>
     <div class="legend" id="legend-roi"></div>
     <div class="chart-box"><canvas id="chart-roi" aria-label="Return on stake by hour before first pitch" role="img"></canvas></div>
     <p class="note">The models use each game's final lineups and starting pitchers at every hour (Elo alone uses only the starters; the totals models also use the game-time temperature). Six hours out much of that is not public yet, so the early hours flatter the models. The dotted line bets both sides of every game at the best price: what the margin costs with no skill at all.</p>
   </div>
   <div class="grid-2">
     <div class="card">
-      <h3>Bets by hour</h3>
+      <h3><span class="def" data-def="bets" tabindex="0">Bets</span> by hour</h3>
       <div class="legend" id="legend-bets"></div>
       <div class="chart-box short"><canvas id="chart-bets" aria-label="Number of bets by hour" role="img"></canvas></div>
     </div>
     <div class="card">
-      <h3>Price beat the close by</h3>
+      <h3><span class="def" data-def="clv" tabindex="0">Price beat the close by</span></h3>
       <div class="legend" id="legend-clv"></div>
       <div class="chart-box short"><canvas id="chart-clv" aria-label="Closing-line value by hour" role="img"></canvas></div>
       <p class="note" id="clv-note"></p>
@@ -229,13 +237,13 @@ table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transp
   <h2 id="detail-title"></h2>
   <div class="grid-2">
     <div class="card">
-      <h3>Return by minimum edge</h3>
+      <h3>Return by <span class="def" data-def="min-edge" tabindex="0">minimum edge</span></h3>
       <div class="legend" id="legend-edge"></div>
       <div class="chart-box short"><canvas id="chart-edge" aria-label="Return on stake by minimum edge" role="img"></canvas></div>
       <p class="note">Each point re-runs the bets with that minimum edge; points with fewer than 50 bets are left out. Picking the best threshold after looking at this chart is fitting to these seasons; expect less on new games.</p>
     </div>
     <div class="card">
-      <h3>Units won over time</h3>
+      <h3><span class="def" data-def="units" tabindex="0">Units won</span> over time</h3>
       <div class="legend" id="legend-cum"></div>
       <div class="chart-box short"><canvas id="chart-cum" aria-label="Cumulative units won over time" role="img"></canvas></div>
     </div>
@@ -268,6 +276,7 @@ table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transp
 </section>
 </main>
 
+<div id="tip" role="tooltip" hidden></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <script>
 const DATA = __DATA__;
@@ -578,6 +587,80 @@ const DATA = __DATA__;
     return s;
   }
 
+  // ---------------------------------------------------------------- definitions
+  // Hover (or focus, or tap) any dotted-underlined term to see what it means.
+  const DEFS = {
+    market: "<strong>Moneyline</strong>: a bet on which team wins. <strong>Totals</strong>: a bet on whether the two teams' combined runs go over or under the posted line.",
+    hour: "When the bet is placed: each book's last price at least this long before first pitch (snapshots every 15 minutes, so 1 h is 60 to 75 minutes out). <strong>Close</strong> is the last price at most 30 minutes before first pitch.",
+    focus: "The model shown in the summary tiles, the shaded 95% band on the return chart and the bet list.",
+    "min-edge": "Bet only when the model's chance of a side beats the chance implied by the price (1 ÷ decimal odds) by more than this many percentage points.",
+    "max-edge": "Skip bets whose edge is above this. Very large edges are more often a model miss or a stale price than real value.",
+    band: "Keep only games where the model gives the home team (for totals, the over, pushes aside) between a 40% and 60% chance.",
+    side: "Keep only bets on one kind of side. A favourite is the side whose best price is shorter than the other side's.",
+    months: "June to September matches the V2 and totals models' coverage. Whole season adds the other months for the models that cover them.",
+    models: "Which models appear in the charts and tables. Hover a model's name to see what it is.",
+    seasons: "Seasons to include. Each season's predictions come from models fitted on earlier seasons only.",
+    books: "The sportsbooks you can bet at. The best line is the highest price on each side among these books.",
+    bets: "Bets that were placed and staked. Void bets (a tie, or a total on a non-regulation game) are left out.",
+    record: "Wins–losses, plus pushes for totals (W–L–P).",
+    roi: "Return on stake: units won ÷ units staked. −5% means losing 5 cents for every dollar bet.",
+    interval: "The 95% interval for the return, from resampling whole game days 1,000 times. If it crosses 0, the return cannot be told from break-even.",
+    units: "Profit in units at one unit per bet: a win at +150 earns 1.5 units, a loss costs 1.",
+    clv: "Closing-line value: the bet's decimal odds × the market's no-vig chance of the same side at the close, − 1. Positive means the price beat the close. Compare with the no-skill line (about −2.3% at the close), not with 0.",
+    expected: "What the model expects its bets to return: its chance × decimal odds − 1, averaged over the bets. Far above the actual return means the model is overconfident against the market.",
+    "mean-edge": "The bets' average edge: model chance minus the price's implied chance, in percentage points.",
+    "avg-price": "The bets' average decimal odds, shown as American odds.",
+    "top-book": "The book that had the best price most often. A bet tied between books is split evenly among them.",
+    game: "Final score, away team first.",
+    bet: "The team bet on, or over/under and the line.",
+    book: "The book with the best price (the first one listed if several tied).",
+    price: "The American odds taken at the best book.",
+    edge: "The model's chance of the side minus the price's implied chance, in percentage points.",
+    result: "<strong>win</strong> or <strong>loss</strong>; <strong>push</strong>: the total landed on the line and the stake comes back; <strong>void</strong>: a tie, or a total on a game that was not regulation or not finished the day it started (not counted).",
+    "bet-units": "Units won or lost on the bet, at one unit staked.",
+    "model-v2": "V2 ensemble: the main notebook's recorded walk-forward ML ensemble. June to September only.",
+    "model-elo_model": "Elo-anchored: a heavily regularized logistic regression on Elo's log-odds plus twelve pre-game home − away differences (lineups, starters, bullpens, rest). Walk-forward over every month.",
+    "model-elo": "Elo alone: the Elo team ratings with their starting-pitcher adjustment, nothing else. Walk-forward over every month.",
+    "model-market": "Market consensus: the median no-vig price of all books at that hour, used in place of a model. It bets only where one book's price beats the others, so it is a no-model reference.",
+    "model-noskill": "No skill: one unit on both sides of every game at the best price (for totals, on the line most of your books quote). Shows what the margin costs with no skill at all; the edge settings do not apply.",
+    "model-total": "Totals model: the totals notebook's walk-forward ensemble for expected runs, with a negative binomial spread. Regulation games from June on.",
+    "model-compact": "Compact totals model: one Poisson GLM on a few inputs (park, run environment, temperature, run rates, starters, lineups, bullpens), with the same walk-forward and spread.",
+  };
+  const def = (key, text) => DEFS[key] ? `<span class="def" data-def="${key}" tabindex="0">${text}</span>` : text;
+  (function tooltips() {
+    const tip = document.getElementById("tip");
+    let current = null;
+    const show = el => {
+      const html = DEFS[el.dataset.def];
+      if (!html) return;
+      current = el;
+      tip.innerHTML = html;
+      tip.style.left = "0px"; tip.style.top = "0px";
+      tip.hidden = false;
+      el.setAttribute("aria-describedby", "tip");
+      const r = el.getBoundingClientRect(), t = tip.getBoundingClientRect();
+      const left = Math.min(Math.max(8, r.left + r.width / 2 - t.width / 2), window.innerWidth - t.width - 8);
+      const top = r.bottom + 8 + t.height <= window.innerHeight ? r.bottom + 8 : Math.max(8, r.top - t.height - 8);
+      tip.style.left = left + "px"; tip.style.top = top + "px";
+    };
+    const hide = () => {
+      if (current) current.removeAttribute("aria-describedby");
+      current = null; tip.hidden = true;
+    };
+    const target = e => e.target.closest && e.target.closest("[data-def]");
+    document.addEventListener("pointerover", e => { if (e.pointerType !== "touch") { const el = target(e); if (el) show(el); } });
+    document.addEventListener("pointerout", e => { const el = target(e); if (el && el === current && !el.contains(e.relatedTarget)) hide(); });
+    document.addEventListener("focusin", e => { const el = target(e); if (el) show(el); else hide(); });
+    document.addEventListener("focusout", e => { if (target(e) === current) hide(); });
+    document.addEventListener("pointerdown", e => {
+      if (e.pointerType !== "touch") return;
+      const el = target(e);
+      if (el && el !== current) show(el); else if (!el) hide();
+    });
+    document.addEventListener("keydown", e => { if (e.key === "Escape") hide(); });
+    window.addEventListener("scroll", hide, { passive: true });
+  })();
+
   // ---------------------------------------------------------------- controls
   const $ = id => document.getElementById(id);
   $("built").textContent = "built " + DATA.built;
@@ -606,7 +689,7 @@ const DATA = __DATA__;
     $("side").value = state.side;
     $("focus").innerHTML = MODELS[state.market].map(m => `<option value="${m.key}">${displayName(m)}</option>`).join("");
     $("focus").value = state.focus[state.market];
-    $("models").innerHTML = MODELS[state.market].map(m => `<label class="toggle"><input type="checkbox" id="model-${m.key}" value="${m.key}"${state.models[state.market].has(m.key) ? " checked" : ""}><span>${swatch(m)}${displayName(m)}</span></label>`).join("");
+    $("models").innerHTML = MODELS[state.market].map(m => `<label class="toggle" data-def="model-${m.key}"><input type="checkbox" id="model-${m.key}" value="${m.key}"${state.models[state.market].has(m.key) ? " checked" : ""}><span>${swatch(m)}${displayName(m)}</span></label>`).join("");
     SEASONS.forEach(s => { $("season-" + s).checked = state.seasons.has(s); });
     BOOKS.forEach((b, k) => { $("book-" + b.key).checked = state.books.has(k); });
   }
@@ -677,7 +760,7 @@ const DATA = __DATA__;
     return `<i class="swatch" style="background:var(${m.color})"></i>`;
   }
   function legend(id, models) {
-    $(id).innerHTML = models.map(m => `<span>${swatch(m)}${displayName(m)}</span>`).join("");
+    $(id).innerHTML = models.map(m => `<span>${swatch(m)}${def("model-" + m.key, displayName(m))}</span>`).join("");
   }
   const lineStyle = m => ({ borderColor: css(m.color), backgroundColor: css(m.color), borderWidth: 2, pointRadius: m.dotted ? 3 : 4, pointHoverRadius: 6,
     borderDash: m.dashed ? [6, 4] : m.dotted ? [2, 3] : [], pointBorderColor: css("--surface"), pointBorderWidth: 1.5, spanGaps: true });
@@ -706,24 +789,24 @@ const DATA = __DATA__;
     if (!s.bets) verdict = `<span class="pill">No bets</span>`;
     else if (s.lo > 0) verdict = `<span class="pill pos"><i class="dot"></i>Return above 0 with 95% confidence</span>`;
     else if (s.hi < 0) verdict = `<span class="pill neg"><i class="dot"></i>Return below 0 with 95% confidence</span>`;
-    else verdict = `<span class="pill"><i class="dot"></i>Cannot be told from break-even</span>`;
+    else verdict = `<span class="pill"><i class="dot"></i>${def("interval", "Cannot be told from break-even")}</span>`;
     $("focus-verdict").innerHTML = verdict;
     const tile = (value, label, sub, cls) => `<div class="kpi"><div class="value ${cls || ""}">${value}</div><div class="label">${label}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
     const record = `${s.wins}–${s.losses}${s.pushes ? "–" + s.pushes : ""}`;
     $("kpis").innerHTML = [
-      tile(s.bets.toLocaleString(), "Bets", record + (s.pushes ? " (W–L–P)" : " (W–L)")),
-      tile(pct(s.roi), "Return on stake", isFinite(s.lo) ? `95%: ${pct(s.lo)} to ${pct(s.hi)}` : "", s.roi > 0 ? "up" : s.roi < 0 ? "down" : ""),
-      tile(units(s.profit), "Units won", `${s.staked.toFixed(0)} units staked`),
-      tile(pct(s.clv, 2), "Price beat the close by", !s.bets ? "no bets" : s.clvN ? `${s.clvN.toLocaleString()} bets compared` : "no closing price"),
-      tile(pct(s.expected), "Model's expected return", `mean edge ${isFinite(s.edge) ? (s.edge * 100).toFixed(1) + " pts" : "–"}`),
-      tile(isFinite(s.dec) ? american(s.dec) : "–", "Average price", topBook(s)),
+      tile(s.bets.toLocaleString(), def("bets", "Bets"), record + (s.pushes ? " (W–L–P)" : " (W–L)")),
+      tile(pct(s.roi), def("roi", "Return on stake"), isFinite(s.lo) ? `${def("interval", "95%")}: ${pct(s.lo)} to ${pct(s.hi)}` : "", s.roi > 0 ? "up" : s.roi < 0 ? "down" : ""),
+      tile(units(s.profit), def("units", "Units won"), `${s.staked.toFixed(0)} units staked`),
+      tile(pct(s.clv, 2), def("clv", "Price beat the close by"), !s.bets ? "no bets" : s.clvN ? `${s.clvN.toLocaleString()} bets compared` : "no closing price"),
+      tile(pct(s.expected), def("expected", "Model's expected return"), `${def("mean-edge", "mean edge")} ${isFinite(s.edge) ? (s.edge * 100).toFixed(1) + " pts" : "–"}`),
+      tile(isFinite(s.dec) ? american(s.dec) : "–", def("avg-price", "Average price"), topBook(s)),
     ].join("");
   }
   function topBook(s) {
     if (!s.bets) return "";
     let best = -1, n = 0;
     s.books.forEach((v, k) => { if (v > n) { n = v; best = k; } });
-    return `${Math.round(100 * n / s.bets)}% at ${BOOKS[best].name}`;
+    return def("top-book", `${Math.round(100 * n / s.bets)}% at ${BOOKS[best].name}`);
   }
 
   function renderCharts() {
@@ -813,12 +896,12 @@ const DATA = __DATA__;
 
   function renderTable() {
     const models = visibleModels();
-    const head = `<thead><tr><th>Model</th><th>Hour</th><th class="num">Bets</th><th class="num">Record</th><th class="num">Units</th><th class="num">Return</th><th class="num">95% interval</th><th class="num">Beat close</th><th class="num">Model expected</th><th class="num">Avg price</th><th>Most used book</th></tr></thead>`;
+    const head = `<thead><tr><th>Model</th><th>${def("hour", "Hour")}</th><th class="num">${def("bets", "Bets")}</th><th class="num">${def("record", "Record")}</th><th class="num">${def("units", "Units")}</th><th class="num">${def("roi", "Return")}</th><th class="num">${def("interval", "95% interval")}</th><th class="num">${def("clv", "Beat close")}</th><th class="num">${def("expected", "Model expected")}</th><th class="num">${def("avg-price", "Avg price")}</th><th>${def("top-book", "Most used book")}</th></tr></thead>`;
     const rows = models.flatMap(m => LEADS.map((lead, li) => {
       const s = results.get(m.key)[li].summary;
       const cls = !isFinite(s.roi) ? "" : s.roi > 0 ? "up" : "down";
       const sure = s.lo > 0 ? ` <span class="pill pos">above 0</span>` : "";
-      return `<tr class="${li === 0 ? "group-start" : ""}"><td>${li === 0 ? displayName(m) : ""}</td><td>${hourLabel(lead)}</td><td class="num">${s.bets}</td>` +
+      return `<tr class="${li === 0 ? "group-start" : ""}"><td>${li === 0 ? def("model-" + m.key, displayName(m)) : ""}</td><td>${hourLabel(lead)}</td><td class="num">${s.bets}</td>` +
         `<td class="num">${s.wins}–${s.losses}${s.pushes ? "–" + s.pushes : ""}</td><td class="num">${units(s.profit)}</td>` +
         `<td class="num ${cls}">${pct(s.roi)}</td><td class="num">${isFinite(s.lo) ? pct(s.lo) + " to " + pct(s.hi) : "–"}${sure}</td>` +
         `<td class="num">${pct(s.clv, 2)}</td><td class="num">${pct(s.expected)}</td><td class="num">${isFinite(s.dec) ? american(s.dec) : "–"}</td><td>${topBook(s)}</td></tr>`;
@@ -833,7 +916,7 @@ const DATA = __DATA__;
     $("bets-title").textContent = `${displayName(m)} bets ${hourWords(state.lead)}`;
     $("bets-note").textContent = bets.length ? `${bets.length.toLocaleString()} bets, newest first.` : "";
     const totals = state.market === "totals";
-    const head = `<thead><tr><th>Date</th><th>Game</th><th>Bet</th><th>Book</th><th class="num">Price</th><th class="num">Edge</th><th>Result</th><th class="num">Units</th><th class="num">Beat close</th></tr></thead>`;
+    const head = `<thead><tr><th>Date</th><th>${def("game", "Game")}</th><th>${def("bet", "Bet")}</th><th>${def("book", "Book")}</th><th class="num">${def("price", "Price")}</th><th class="num">${def("edge", "Edge")}</th><th>${def("result", "Result")}</th><th class="num">${def("bet-units", "Units")}</th><th class="num">${def("clv", "Beat close")}</th></tr></thead>`;
     const shown = state.showAll ? bets : bets.slice(0, SHOW_BETS);
     const rows = shown.map(b => {
       const i = b.i;
