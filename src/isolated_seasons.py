@@ -318,7 +318,10 @@ def build(seasons: tuple[int, ...] = ISOLATED_SEASONS) -> dict[str, int]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Build or check the ``isolated`` schema that holds 2020 apart from every model.
+
+    ``--build`` writes it, ``--check`` verifies it (read-only).
+    """
     parser = argparse.ArgumentParser(description="Seasons stored for analysis, out of every model")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--build", action="store_true", help="fetch, build and copy them")

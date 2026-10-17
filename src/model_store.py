@@ -393,7 +393,7 @@ def load_artifacts(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """List the saved fitted models (``--list``)."""
     parser = argparse.ArgumentParser(description="Saved fitted models")
     parser.add_argument("--list", action="store_true", help="print the saved models")
     args = parser.parse_args(argv)

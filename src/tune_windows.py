@@ -208,7 +208,10 @@ def sweep(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Sweep the feature-window lengths by walk-forward Brier score.
+
+    ``--dims`` picks the windows to sweep; the results go to ``--out``.
+    """
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )

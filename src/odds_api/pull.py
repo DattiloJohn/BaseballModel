@@ -37,7 +37,6 @@ import math
 import os
 import re
 import sys
-import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
@@ -48,12 +47,12 @@ from zoneinfo import ZoneInfo
 import requests
 
 from src.config import get_logger, get_settings
-from src.http_client import JsonGetter, StatusGetter, StatusResponse
+from src.http_client import JsonGetter, RetryPolicy, StatusGetter, StatusResponse, with_retries
+from src.mlb_api import SCHEDULE_URL
 
 logger = get_logger(__name__, timestamped=True)
 
 API_ROOT: Final[str] = "https://api.the-odds-api.com/v4"
-SCHEDULE_URL: Final[str] = "https://statsapi.mlb.com/api/v1/schedule"
 SPORT: Final[str] = "baseball_mlb"
 ALL_MARKETS: Final[tuple[str, ...]] = ("h2h", "spreads", "totals")
 """Market keys the pull accepts, in the order they appear in file names."""
@@ -72,6 +71,10 @@ SLOT: Final[dt.timedelta] = dt.timedelta(minutes=15)
 CREDITS_PER_MARKET_REGION: Final[int] = 10
 BOOKS_PER_REGION: Final[int] = 10
 MAX_ATTEMPTS: Final[int] = 5
+RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(
+    attempts=MAX_ATTEMPTS, first_wait_seconds=1.0, growth="exponential", max_wait_seconds=60.0
+)
+"""Five tries for a snapshot, waiting 1, 2, 4 and 8 seconds (at most 60)."""
 REQUEST_TIMEOUT_SECONDS: Final[int] = 60
 IN_FLIGHT_PER_WORKER: Final[int] = 2
 """Requests queued per worker. A fatal error or a low reserve stops new requests, so at most
@@ -254,24 +257,37 @@ def fetch_snapshot(
         "date": iso_utc(instant),
     }
     url = f"{API_ROOT}/historical/sports/{SPORT}/odds"
-    failure = ""
-    for attempt in range(MAX_ATTEMPTS):
+
+    def request_snapshot(_attempt: int) -> Snapshot:
         try:
             response = get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
         except requests.RequestException as error:
             # the error text can carry the request URL, and the URL carries the key
-            failure = redact(f"{type(error).__name__}: {error}", api_key)
-        else:
-            if response.status_code == 200:
-                return _snapshot(response, instant, api_key)
-            if response.status_code != 429 and response.status_code < 500:
-                detail = redact(response.text[:200], api_key)
-                raise OddsApiError(f"HTTP {response.status_code} at {iso_utc(instant)}: {detail}")
-            failure = f"HTTP {response.status_code}"
-        wait = min(60, 2**attempt)
-        logger.warning("%s at %s; retrying in %ds", failure, iso_utc(instant), wait)
-        time.sleep(wait)
-    raise OddsApiError(f"no success after {MAX_ATTEMPTS} attempts at {iso_utc(instant)}: {failure}")
+            raise _TransientRequestError(
+                redact(f"{type(error).__name__}: {error}", api_key)
+            ) from None
+        if response.status_code == 200:
+            return _snapshot(response, instant, api_key)
+        if response.status_code != 429 and response.status_code < 500:
+            detail = redact(response.text[:200], api_key)
+            raise OddsApiError(f"HTTP {response.status_code} at {iso_utc(instant)}: {detail}")
+        raise _TransientRequestError(f"HTTP {response.status_code}")
+
+    def log_retry(_attempt: int, failure: Exception, wait_seconds: float) -> None:
+        logger.warning("%s at %s; retrying in %ds", failure, iso_utc(instant), wait_seconds)
+
+    try:
+        return with_retries(
+            request_snapshot, RETRY_POLICY, (_TransientRequestError,), on_retry=log_retry
+        )
+    except _TransientRequestError as failure:
+        raise OddsApiError(
+            f"no success after {MAX_ATTEMPTS} attempts at {iso_utc(instant)}: {failure}"
+        ) from None
+
+
+class _TransientRequestError(Exception):
+    """A failure worth another try: a network error, a 429 (rate limit) or a 5xx."""
 
 
 def _snapshot(response: StatusResponse, instant: dt.datetime, api_key: str) -> Snapshot:
@@ -471,7 +487,10 @@ def output_path(args: argparse.Namespace) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Pull the historical odds snapshots still missing from the output file.
+
+    ``--dry-run`` only prints the plan and its credit cost; no odds request is made.
+    """
     args = parse_args(argv)
     dates = game_dates(args.start, args.end, requests.get)
     if args.dry_run:

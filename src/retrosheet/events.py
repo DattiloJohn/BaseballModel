@@ -28,7 +28,6 @@ import argparse
 import csv
 import io
 import sys
-import time
 import zipfile
 from pathlib import Path
 from typing import Final, TypeAlias
@@ -38,6 +37,7 @@ import pandas as pd
 import requests
 
 from src.config import get_logger
+from src.http_client import RetryPolicy, with_retries
 from src.retrosheet.config import EVENTS_DIR, EVENTS_URL_TEMPLATE, SEASONS
 from src.warehouse import connect
 from src.warehouse_meta import TableBuild, materialize_table
@@ -47,7 +47,10 @@ logger = get_logger("retrosheet.events", timestamped=True)
 SOURCES: Final[tuple[str, ...]] = ("src/retrosheet/events.py",)
 BUILDER_COMMAND: Final[str] = "python -m src.retrosheet.events --seasons all"
 EVENT_FILE_GLOB: Final[str] = "*.EV*"
-MAX_DOWNLOAD_ATTEMPTS: Final[int] = 4
+DOWNLOAD_RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(
+    attempts=4, first_wait_seconds=1.0, growth="exponential"
+)
+"""Four tries, waiting 1, 2 and 4 seconds."""
 DOWNLOAD_TIMEOUT_SECONDS: Final[int] = 60
 PITCHER_POSITION: Final[int] = 1
 OFFENSIVE_SUBSTITUTION_POSITIONS: Final[frozenset[int]] = frozenset({11, 12})
@@ -79,24 +82,23 @@ def download_season_events(season: int) -> Path | None:
     """Download and extract one season's event files; ``None`` if every attempt fails."""
     season_dir = EVENTS_DIR / str(season)
     url = EVENTS_URL_TEMPLATE.format(season=season)
-    for attempt in range(MAX_DOWNLOAD_ATTEMPTS):
-        try:
-            response = requests.get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS)
-            response.raise_for_status()
-            season_dir.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-                archive.extractall(season_dir)
-        except (requests.RequestException, zipfile.BadZipFile, OSError) as error:
-            if attempt == MAX_DOWNLOAD_ATTEMPTS - 1:
-                logger.warning("%s: event download failed (%s)", season, error)
-                return None
-            time.sleep(2**attempt)
-            continue
-        logger.info(
-            "%s: downloaded %d event files", season, len(list(season_dir.glob(EVENT_FILE_GLOB)))
-        )
-        return season_dir
-    return None
+    download_errors = (requests.RequestException, zipfile.BadZipFile, OSError)
+
+    def download_and_extract(_attempt: int) -> None:
+        response = requests.get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        season_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            archive.extractall(season_dir)
+
+    try:
+        with_retries(download_and_extract, DOWNLOAD_RETRY_POLICY, download_errors)
+    except download_errors as error:
+        logger.warning("%s: event download failed (%s)", season, error)
+        return None
+    event_files = len(list(season_dir.glob(EVENT_FILE_GLOB)))
+    logger.info("%s: downloaded %d event files", season, event_files)
+    return season_dir
 
 
 def download_events(seasons: tuple[int, ...] = SEASONS, force: bool = False) -> list[Path]:
@@ -261,7 +263,10 @@ def load_into(connection: duckdb.DuckDBPyConnection, tables: dict[str, pd.DataFr
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Download and load the Retrosheet event files of ``--seasons``.
+
+    ``--skip-download`` loads the files already on disk.
+    """
     parser = argparse.ArgumentParser(description="Ingest Retrosheet event files into DuckDB")
     parser.add_argument("--seasons", nargs="+", default=["all"], help="seasons, or 'all'")
     parser.add_argument("--skip-download", action="store_true")

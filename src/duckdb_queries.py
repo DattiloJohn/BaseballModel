@@ -1,11 +1,13 @@
-"""Typed answers from DuckDB queries that ``src.sql_helpers`` does not cover yet.
+"""Typed answers from DuckDB queries that ``src.sql_helpers`` does not cover.
 
 ``connection.execute(sql).fetchone()`` is typed as ``tuple | None``, so indexing it directly
 hides the empty case from the type checker. Counts and single numbers have helpers in
 :mod:`src.sql_helpers` (``fetch_count``, ``fetch_optional_float``, ``table_exists``); this module
-adds a whole row and a table check by qualified name. It is separate only because every edit to
-``sql_helpers`` marks 29 warehouse tables stale (the code fingerprint); the two functions move
-there with the next rebuild of those tables.
+adds a whole row and a table check by qualified name.
+
+They live here rather than in ``sql_helpers`` because every edit to ``sql_helpers`` marks the
+tables built from it stale, the silver layer included, and rebuilding silver needs the
+Retrosheet crosswalk files (README §9 item 23).
 """
 
 from __future__ import annotations

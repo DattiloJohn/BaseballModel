@@ -64,7 +64,11 @@ from src.warehouse_meta import (
 
 logger = get_logger(__name__)
 
-SOURCES: Final[tuple[str, ...]] = ("src/weather.py", "src/retrosheet/config.py")
+SOURCES: Final[tuple[str, ...]] = (
+    "src/weather.py",
+    "src/retrosheet/config.py",
+    "src/sql_helpers.py",
+)
 BUILDER_COMMAND: Final[str] = "python -m src.weather"
 TABLE: Final[str] = "gold.game_weather"
 

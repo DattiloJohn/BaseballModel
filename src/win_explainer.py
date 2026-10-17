@@ -995,7 +995,11 @@ def format_game(pieces: pd.DataFrame, game_pk: int, count: int) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Print one game's run margin in pieces, or a summary over every game.
+
+    ``--game`` picks the game, ``--top`` the number of pieces shown, ``--summary`` the
+    all-games view.
+    """
     parser = argparse.ArgumentParser(description="Why a team won: the run margin in pieces")
     parser.add_argument("--game", type=int, help="explain this game_pk")
     parser.add_argument("--top", type=int, default=5, help="pieces to name (default 5)")

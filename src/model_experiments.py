@@ -1375,7 +1375,11 @@ def format_results(results: list[ExperimentResult]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Run a pre-registered experiment suite and print its comparison table.
+
+    ``--only`` runs some of its experiments, ``--record`` stores the results in the
+    warehouse, and ``--history`` lists the recorded ones.
+    """
     parser = argparse.ArgumentParser(description="Pre-registered model experiments")
     parser.add_argument("--suite", choices=get_args(Suite))
     parser.add_argument("--only", nargs="+", help="run only these experiment names")

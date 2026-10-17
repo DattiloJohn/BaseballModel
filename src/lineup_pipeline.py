@@ -70,6 +70,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/player_slots.py",
     "src/functions.py",
     "src/teams.py",
+    "src/sql_helpers.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.lineup_pipeline"
 
@@ -895,7 +896,11 @@ def build(build_actual: bool = True, build_features: bool = True) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Build ``silver.lineup_actual`` and ``platinum.lineup_features``.
+
+    ``--no-features`` or ``--features-only`` builds one of them; ``--check`` prints the
+    coverage and gates (read-only).
+    """
     parser = argparse.ArgumentParser(
         description="Build silver.lineup_actual and platinum.lineup_features"
     )

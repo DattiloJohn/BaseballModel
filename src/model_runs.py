@@ -319,7 +319,7 @@ def load_runs(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """List the recorded walk-forward runs (``--history``)."""
     parser = argparse.ArgumentParser(description="Saved model runs")
     parser.add_argument("--history", action="store_true", help="print recorded runs")
     args = parser.parse_args(argv)

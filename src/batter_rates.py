@@ -34,9 +34,15 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from src.functions import SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS
 from src.sql_helpers import SqlText, sql_in_list
-from src.statcast_aggregates import _PULLED_TO_PULL_FIELD
+from src.statcast_sql import (
+    IN_ZONE,
+    OUT_OF_ZONE,
+    PULLED_TO_PULL_FIELD,
+    SWING_IN_LIST,
+    WHIFF_IN_LIST,
+    tracked_batted_ball,
+)
 
 NON_AT_BAT_EVENTS: Final[tuple[str, ...]] = (
     "walk",
@@ -47,20 +53,13 @@ NON_AT_BAT_EVENTS: Final[tuple[str, ...]] = (
 )
 """Plate-appearance events that are not at-bats (the same list as the batter table)."""
 
-TRACKED_BATTED_BALL_SQL: Final[SqlText] = (
-    "type = 'X' AND hc_x IS NOT NULL AND hc_y IS NOT NULL AND launch_angle IS NOT NULL"
-)
+TRACKED_BATTED_BALL_SQL: Final[SqlText] = tracked_batted_ball()
 """A batted ball whose spray and launch angle were both tracked (the pull-air denominator)."""
 
 PULLED_AIR_SQL: Final[SqlText] = (
-    f"{TRACKED_BATTED_BALL_SQL} AND launch_angle >= 10 AND {_PULLED_TO_PULL_FIELD}"
+    f"{TRACKED_BATTED_BALL_SQL} AND launch_angle >= 10 AND {PULLED_TO_PULL_FIELD}"
 )
 """A tracked batted ball in the air (launch angle 10 degrees or more) hit to the pull side."""
-
-SWING_LIST: Final[SqlText] = sql_in_list(sorted(SWING_DESCRIPTIONS))
-WHIFF_LIST: Final[SqlText] = sql_in_list(sorted(WHIFF_DESCRIPTIONS))
-IN_ZONE: Final[SqlText] = "zone BETWEEN 1 AND 9"
-OUT_OF_ZONE: Final[SqlText] = "zone BETWEEN 11 AND 14"
 
 
 class BatterRate(BaseModel):
@@ -97,12 +96,12 @@ batted ball here, matching the team-level pull-air."""
 
 BATTER_PITCH_COUNTS: Final[dict[str, SqlText]] = {
     "pitches": "count(*)",
-    "swings": f"count(*) FILTER (WHERE description IN {SWING_LIST})",
-    "whiffs": f"count(*) FILTER (WHERE description IN {WHIFF_LIST})",
+    "swings": f"count(*) FILTER (WHERE description IN {SWING_IN_LIST})",
+    "whiffs": f"count(*) FILTER (WHERE description IN {WHIFF_IN_LIST})",
     "in_zone_pitches": f"count(*) FILTER (WHERE {IN_ZONE})",
-    "in_zone_swings": f"count(*) FILTER (WHERE {IN_ZONE} AND description IN {SWING_LIST})",
+    "in_zone_swings": f"count(*) FILTER (WHERE {IN_ZONE} AND description IN {SWING_IN_LIST})",
     "out_zone_pitches": f"count(*) FILTER (WHERE {OUT_OF_ZONE})",
-    "out_zone_swings": f"count(*) FILTER (WHERE {OUT_OF_ZONE} AND description IN {SWING_LIST})",
+    "out_zone_swings": f"count(*) FILTER (WHERE {OUT_OF_ZONE} AND description IN {SWING_IN_LIST})",
     "batted_ev": f"count(*) FILTER (WHERE {PA_ENDING} AND type='X' AND launch_speed IS NOT NULL)",
     "exit_velocity_sum": (
         f"COALESCE(sum(launch_speed) FILTER (WHERE {PA_ENDING} AND type='X' "

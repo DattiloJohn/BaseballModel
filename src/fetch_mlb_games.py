@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import sys
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Final, TypeAlias
 
@@ -28,20 +27,25 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from pydantic.alias_generators import to_camel
 
 from src.config import get_logger
+from src.http_client import RetryPolicy, with_retries
+from src.mlb_api import OFFICIAL_GAME_STATES, SCHEDULE_URL
 from src.sql_helpers import count_rows, table_exists
 from src.warehouse import connect
 from src.warehouse_meta import TableBuild, record_build, record_ingest
 
 logger = get_logger(__name__)
 
-SCHEDULE_URL: Final[str] = "https://statsapi.mlb.com/api/v1/schedule"
 GAME_URL: Final[str] = "https://statsapi.mlb.com/api/v1/game/{game_pk}/{endpoint}"
-MAX_ATTEMPTS: Final[int] = 3
+"""One game's endpoint (``boxscore``, ``linescore``...)."""
+RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(
+    attempts=3, first_wait_seconds=1.0, growth="exponential"
+)
+"""Three tries, waiting 1 and then 2 seconds."""
 REQUEST_TIMEOUT_SECONDS: Final[int] = 15
 DEFAULT_WORKERS: Final[int] = 24
+"""Parallel boxscore requests."""
 PROGRESS_EVERY_GAMES: Final[int] = 500
-OFFICIAL_GAME_STATES: Final[frozenset[str]] = frozenset({"Final", "Completed Early"})
-"""Schedule ``detailedState`` values of a finished, official game."""
+"""Log progress after this many boxscores."""
 
 BronzeValue: TypeAlias = str | int | None
 """A raw box-score value as received from the API (text, integer or missing)."""
@@ -260,19 +264,23 @@ def _session() -> requests.Session:
 
 
 def fetch_json(url: str) -> object | None:
-    """GET ``url`` with retries and exponential backoff; ``None`` if every attempt fails."""
-    for attempt in range(MAX_ATTEMPTS):
-        try:
-            response = _session().get(url, timeout=REQUEST_TIMEOUT_SECONDS)
-            response.raise_for_status()
-            payload: object = response.json()
-            return payload
-        except (requests.RequestException, ValueError) as error:
-            if attempt == MAX_ATTEMPTS - 1:
-                logger.warning("  giving up on %s: %s", url, error)
-                return None
-            time.sleep(2**attempt)
-    return None
+    """GET ``url`` and decode its JSON, retrying as :data:`RETRY_POLICY` says.
+
+    Returns:
+        The decoded body, or ``None`` when every attempt failed (the failure is logged).
+    """
+
+    def get_json(_attempt: int) -> object:
+        response = _session().get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+        response.raise_for_status()
+        payload: object = response.json()
+        return payload
+
+    try:
+        return with_retries(get_json, RETRY_POLICY, (requests.RequestException, ValueError))
+    except (requests.RequestException, ValueError) as error:
+        logger.warning("  giving up on %s: %s", url, error)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -559,7 +567,10 @@ def load_to_warehouse(new_games: pd.DataFrame, replace: bool = False) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Fetch ``--seasons`` from the MLB Stats API into ``bronze.mlb_boxscore``.
+
+    Each official regular-season game's schedule row and box score.
+    """
     parser = argparse.ArgumentParser(description="Fetch MLB Stats API game rows into the warehouse")
     parser.add_argument("--seasons", type=int, nargs="+", required=True)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)

@@ -56,7 +56,11 @@ from src.warehouse_meta import (
 
 logger = get_logger(__name__)
 
-SOURCES: Final[tuple[str, ...]] = ("src/team_strength.py", "src/teams.py")
+SOURCES: Final[tuple[str, ...]] = (
+    "src/team_strength.py",
+    "src/teams.py",
+    "src/sql_helpers.py",
+)
 BUILDER_COMMAND: Final[str] = "python -m src.team_strength"
 TABLE: Final[str] = "gold.team_strength"
 
@@ -223,7 +227,7 @@ def load_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
             "SELECT DISTINCT season FROM bronze.retro_games"
         ).fetchall()
     }
-    missing = sorted(s for s in retro_seasons - mlb_seasons if s <= max(mlb_seasons))
+    missing = sorted(season for season in retro_seasons - mlb_seasons if season <= max(mlb_seasons))
     games = pd.concat([mlb, _retrosheet_games(connection, missing)], ignore_index=True)
     games["start_time"] = pd.to_datetime(games["start_time"])
     return games.sort_values(["start_time", "game_pk"], kind="mergesort").reset_index(drop=True)
@@ -629,7 +633,10 @@ def tune_elo(games: pd.DataFrame) -> pd.DataFrame:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Build ``gold.team_strength`` (the Marcel prior and Elo).
+
+    ``--check`` prints its gates (read-only).
+    """
     parser = argparse.ArgumentParser(description="Build team-strength priors (Marcel + Elo)")
     parser.add_argument("--check", action="store_true", help="data-quality report, no writes")
     parser.add_argument(

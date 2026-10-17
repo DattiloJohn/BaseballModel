@@ -178,7 +178,7 @@ def resolve_seasons(requested: list[int] | None) -> tuple[int, ...]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Run the Retrosheet game-log ETL and rebuild the MLB crosswalk."""
     parser = argparse.ArgumentParser(description="Retrosheet ETL + MLB gamePk crosswalk")
     parser.add_argument(
         "--seasons", nargs="*", type=int, default=None,

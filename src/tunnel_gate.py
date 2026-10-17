@@ -350,7 +350,10 @@ def format_report(report: TunnelGateReport) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Run the pitch-level tunneling gate and print its result.
+
+    Does a pitch's tunnel with the previous pitch predict how it fares?
+    """
     argparse.ArgumentParser(description="Pitch-level tunneling gate").parse_args(argv)
     with connect(read_only=True) as connection:
         report = evaluate(connection)
