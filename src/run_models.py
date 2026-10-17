@@ -58,7 +58,7 @@ from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier
-from tqdm import tqdm
+from tqdm import tqdm  # type: ignore[import-untyped]  # no stubs installed
 from xgboost import XGBClassifier
 
 from src.config import get_logger, get_settings
@@ -599,17 +599,24 @@ def split_for_selection(x_train: Features, y_train: Labels) -> SelectionSplits:
     )
 
 
-def make_search(spec: ModelSpec, cv: TimeSeriesSplit) -> GridSearchCV | RandomizedSearchCV:
-    """Full grid search for small spaces, randomised search otherwise."""
+def make_search(
+    spec: ModelSpec, cv: TimeSeriesSplit, scoring: str = SCORING
+) -> GridSearchCV | RandomizedSearchCV:
+    """A hyper-parameter search over ``spec``'s space, scored by ``scoring``.
+
+    The full grid when ``spec`` sets no ``search_iterations``, otherwise that many random draws
+    (seeded by :data:`SEED`). ``scoring`` is the scikit-learn scorer to maximise: the Brier score
+    here, squared error for the totals model (:mod:`src.total_models`).
+    """
     if spec.search_iterations is None:
         return GridSearchCV(
-            spec.estimator, spec.parameter_space, scoring=SCORING, cv=cv, n_jobs=N_JOBS
+            spec.estimator, spec.parameter_space, scoring=scoring, cv=cv, n_jobs=N_JOBS
         )
     return RandomizedSearchCV(
         spec.estimator,
         spec.parameter_space,
         n_iter=spec.search_iterations,
-        scoring=SCORING,
+        scoring=scoring,
         cv=cv,
         n_jobs=N_JOBS,
         random_state=SEED,
@@ -619,7 +626,7 @@ def make_search(spec: ModelSpec, cv: TimeSeriesSplit) -> GridSearchCV | Randomiz
 def search_fit_count(spec: ModelSpec, cv: TimeSeriesSplit) -> int:
     """Model fits one family's search runs: its candidates times the folds."""
     candidates = spec.search_iterations or len(GridCandidates(spec.parameter_space))
-    return candidates * cv.get_n_splits()
+    return int(candidates * cv.get_n_splits())
 
 
 def search_models(

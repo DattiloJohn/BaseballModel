@@ -14,8 +14,8 @@ that has no closing line there; the SBR closes for 2021-2023 are in
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Final
+from collections.abc import Callable, Sequence
+from typing import Final, Protocol
 
 import duckdb
 import numpy as np
@@ -161,13 +161,40 @@ def value_bets(
     )
 
 
+class BandedBetSettings(Protocol):
+    """The settings a threshold table reads: stake, probability band and edge thresholds."""
+
+    @property
+    def stake(self) -> float: ...  # noqa: D102
+    @property
+    def band_low(self) -> float: ...  # noqa: D102
+    @property
+    def band_high(self) -> float: ...  # noqa: D102
+    @property
+    def min_edges(self) -> tuple[float, ...]: ...  # noqa: D102
+
+
+BetsAtEdge = Callable[[pd.DataFrame, float, float, "tuple[float, float] | None"], BacktestResultRow]
+"""A betting rule: ``(games, min_edge, stake, band) -> result``, e.g. :func:`value_bets`."""
+
+
+def threshold_table(
+    games: pd.DataFrame, settings: BandedBetSettings, bets_at_edge: BetsAtEdge, use_band: bool
+) -> pd.DataFrame:
+    """One row per edge threshold in ``settings.min_edges``: the betting rule's result there.
+
+    With ``use_band`` the bets are limited to ``settings``' probability band.
+    """
+    band = (settings.band_low, settings.band_high) if use_band else None
+    results = [bets_at_edge(games, edge, settings.stake, band) for edge in settings.min_edges]
+    return pd.DataFrame([result.model_dump() for result in results])
+
+
 def value_bet_table(
     games: pd.DataFrame, settings: BacktestSettings, use_band: bool = True
 ) -> pd.DataFrame:
     """:func:`value_bets` at every threshold in ``settings.min_edges``."""
-    band = (settings.band_low, settings.band_high) if use_band else None
-    rows = [value_bets(games, edge, settings.stake, band) for edge in settings.min_edges]
-    return pd.DataFrame([row.model_dump() for row in rows])
+    return threshold_table(games, settings, value_bets, use_band)
 
 
 def bet_all_home_roi_pct(games: pd.DataFrame, stake: float) -> float:

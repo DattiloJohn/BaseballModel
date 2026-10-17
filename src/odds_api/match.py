@@ -32,14 +32,15 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Callable, Sequence
-from typing import Any, Final
+from collections.abc import Sequence
+from typing import Any, Final, cast
 
 import duckdb
 import pandas as pd
 import requests
 
 from src.config import get_logger
+from src.http_client import JsonGetter
 from src.teams import fullname_to_retro
 from src.warehouse import connect
 from src.warehouse_meta import TableBuild, materialize_table
@@ -93,8 +94,6 @@ SCHEDULE_QUERY: Final[str] = """
     FROM bronze.mlb_schedule_games
 """
 
-Getter = Callable[..., requests.Response]
-
 
 def parse_schedule(payload: dict[str, Any]) -> list[dict[str, object]]:
     """The games of the wanted types in one schedule response, as schedule rows."""
@@ -119,7 +118,7 @@ def parse_schedule(payload: dict[str, Any]) -> list[dict[str, object]]:
     return rows
 
 
-def fetch_schedule(get: Getter = requests.get) -> pd.DataFrame:
+def fetch_schedule(get: JsonGetter = requests.get) -> pd.DataFrame:
     """The MLB schedule for the seasons this project covers, one request per year."""
     rows: list[dict[str, object]] = []
     for year in range(SCHEDULE_FIRST_YEAR, SCHEDULE_LAST_YEAR + 1):
@@ -135,7 +134,8 @@ def fetch_schedule(get: Getter = requests.get) -> pd.DataFrame:
     return frame
 
 
-def _codes(names: pd.Series) -> pd.Series:
+def _codes(names: pd.Series[str]) -> pd.Series[Any]:
+    """Each team name's Retrosheet franchise code (missing when the name is not a franchise)."""
     return names.map(fullname_to_retro)
 
 
@@ -148,8 +148,8 @@ ALL_STAR_NAMES: Final[dict[str, str]] = {
 
 def _team_key(name: str, code: object) -> str:
     """The franchise code when the name maps to one, otherwise the name as the schedule spells it."""
-    if pd.notna(code):
-        return str(code)
+    if isinstance(code, str):
+        return code
     return ALL_STAR_NAMES.get(name, name)
 
 
@@ -260,38 +260,40 @@ def match_events(events: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     )
     taken_instances: set[str] = set()
     assigned: dict[str, dict[str, object]] = {}
-    for row in ordered.itertuples(index=False):
-        if row.event_id in assigned or row.instance in taken_instances:
+    for pair in ordered.itertuples(index=False):
+        event_id, instance = str(pair.event_id), str(pair.instance)
+        if event_id in assigned or instance in taken_instances:
             continue
-        assigned[row.event_id] = _pair_info(row)
-        taken_instances.add(row.instance)
+        assigned[event_id] = _pair_info(pair)
+        taken_instances.add(instance)
 
     nearest = pairs.sort_values(
         ["tier_rank", "gap_min", "home_away_swapped", "instance"]
     ).drop_duplicates("event_id")
-    nearest_map = {r.event_id: _pair_info(r) for r in nearest.itertuples(index=False)}
+    nearest_map = {str(pair.event_id): _pair_info(pair) for pair in nearest.itertuples(index=False)}
     candidate_count = pairs.groupby("event_id").size()
 
     rows: list[dict[str, object]] = []
     for event in events.itertuples(index=False):
+        event_id = str(event.event_id)
         base: dict[str, object] = {
             "event_id": event.event_id,
-            "n_candidates": int(candidate_count.get(event.event_id, 0)),
-            "n_instants": int(event.n_instants),
+            "n_candidates": int(candidate_count.get(event_id, 0)),
+            "n_instants": int(cast(int, event.n_instants)),
             "commence_ts": event.commence_ts,
             "local_date": event.local_date,
             "home_team": event.home_team,
             "away_team": event.away_team,
         }
-        if event.event_id in assigned:
-            info = assigned[event.event_id]
+        if event_id in assigned:
+            info = assigned[event_id]
             role = ROLE_PRIMARY if info["status"] in PLAYED_STATUSES else ROLE_UNPLAYED
             rows.append({**base, **info, "role": role, "reason": None})
-        elif event.event_id in nearest_map:
-            info = nearest_map[event.event_id]
+        elif event_id in nearest_map:
+            info = nearest_map[event_id]
             rows.append({**base, **info, "role": ROLE_SECONDARY, "reason": None})
         else:
-            if _is_league_name(event.home_team) or _is_league_name(event.away_team):
+            if _is_league_name(str(event.home_team)) or _is_league_name(str(event.away_team)):
                 reason = REASON_LEAGUE_NAME
             elif pd.isna(event.home_code) or pd.isna(event.away_code):
                 reason = REASON_UNMAPPED

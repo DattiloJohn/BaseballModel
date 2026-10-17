@@ -41,7 +41,6 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Final, TextIO
 from zoneinfo import ZoneInfo
@@ -49,6 +48,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from src.config import get_logger, get_settings
+from src.http_client import JsonGetter, StatusGetter, StatusResponse
 
 logger = get_logger(__name__, timestamped=True)
 
@@ -97,7 +97,6 @@ Hard Rock is in the ``us2`` region; a bookmaker list may mix regions."""
 RECORD_START: Final[re.Pattern[str]] = re.compile(r'^\{"requested": "([^"]+)"')
 """Start of one output line; used to read the completed instants cheaply."""
 
-Getter = Callable[..., requests.Response]
 Snapshot = tuple[dict[str, object], str | None]
 """The response body and the remaining-credits header of one historical request."""
 
@@ -132,7 +131,7 @@ def request_plan(dates: Iterable[dt.date]) -> list[dt.datetime]:
     return sorted({instant for day in dates for instant in day_instants(day)})
 
 
-def game_dates(start: dt.date, end: dt.date, get: Getter) -> list[dt.date]:
+def game_dates(start: dt.date, end: dt.date, get: JsonGetter) -> list[dt.date]:
     """Dates with at least one regular-season or postseason game, from the MLB Stats API.
 
     The schedule is requested one calendar year at a time to keep each response small.
@@ -235,7 +234,7 @@ def redact(text: str, api_key: str) -> str:
 
 
 def fetch_snapshot(
-    get: Getter,
+    get: StatusGetter,
     api_key: str,
     instant: dt.datetime,
     books: Sequence[str],
@@ -275,7 +274,7 @@ def fetch_snapshot(
     raise OddsApiError(f"no success after {MAX_ATTEMPTS} attempts at {iso_utc(instant)}: {failure}")
 
 
-def _snapshot(response: requests.Response, instant: dt.datetime, api_key: str) -> Snapshot:
+def _snapshot(response: StatusResponse, instant: dt.datetime, api_key: str) -> Snapshot:
     """The body and remaining-credits header of a 200 response that holds a snapshot."""
     try:
         body = response.json()
@@ -332,7 +331,7 @@ def _drain(
     *,
     pending: Sequence[dt.datetime],
     out: Path,
-    get: Getter,
+    get: StatusGetter,
     api_key: str,
     books: Sequence[str],
     markets: Sequence[str],
@@ -349,7 +348,12 @@ def _drain(
     in_flight: dict[Future[Snapshot], dt.datetime] = {}
     progress = _Progress()
     with out.open("a") as sink, ThreadPoolExecutor(max_workers=workers) as pool:
-        submit = partial(pool.submit, fetch_snapshot, get, api_key)
+
+        def submit(
+            instant: dt.datetime, books: Sequence[str], markets: Sequence[str]
+        ) -> Future[Snapshot]:
+            return pool.submit(fetch_snapshot, get, api_key, instant, books, markets)
+
         try:
             while True:
                 if not progress.below(reserve):
@@ -374,7 +378,7 @@ def run_pull(
     markets: Sequence[str] = DEFAULT_MARKETS,
     out: Path,
     api_key: str,
-    get: Getter,
+    get: StatusGetter,
     workers: int,
     reserve: int,
     max_requests: int,
@@ -462,7 +466,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def output_path(args: argparse.Namespace) -> Path:
     """The ``--out`` file, or the default file for the chosen markets."""
     if args.out is not None:
-        return args.out
+        return Path(args.out)
     return get_settings().paths.data_dir / "raw" / "odds_api" / default_output_name(args.markets)
 
 

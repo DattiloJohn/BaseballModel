@@ -67,7 +67,9 @@ import pandas as pd
 import requests
 
 from src.config import get_logger, get_settings
+from src.duckdb_queries import qualified_table_exists, query_row
 from src.functions import american_to_decimal, american_to_probability
+from src.http_client import JsonGetter
 from src.odds_api.match import (
     ALL_STAR_NAMES,
     PARK_TIME_ZONE,
@@ -88,6 +90,7 @@ from src.odds_join import (
     VALID_OVERROUND,
     load_mlb_games,
 )
+from src.sql_helpers import fetch_count
 from src.teams import fullname_to_retro
 from src.warehouse import connect
 from src.warehouse_meta import QualityRule, TableBuild, enforce_quality_rules, materialize_table
@@ -149,8 +152,6 @@ PLAYED_SQL: Final[str] = ", ".join(f"'{status}'" for status in sorted(PLAYED_STA
 ROW_KEYS: Final[list[str]] = ["game_pk", "event_id", "snapshot_ts", "bookmaker_key"]
 """One book row: a book's two-sided price for an event in one snapshot."""
 BOOK_KEYS: Final[list[str]] = ["game_pk", "bookmaker_key"]
-
-Getter = Callable[..., requests.Response]
 
 
 class ArchiveError(RuntimeError):
@@ -283,7 +284,7 @@ def parse_first_pitch(payload: dict[str, Any]) -> list[dict[str, object]]:
     return rows
 
 
-def fetch_first_pitch(get: Getter = requests.get) -> pd.DataFrame:
+def fetch_first_pitch(get: JsonGetter = requests.get) -> pd.DataFrame:
     """Scheduled time and first pitch of every game the project covers, one request per year.
 
     Raises:
@@ -322,8 +323,8 @@ def write_first_pitch(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame
             stays played, so fewer means the fetch came back incomplete.
     """
     played = int(frame["status"].isin(PLAYED_STATUSES).sum())
-    if _table_exists(connection, FIRST_PITCH_TABLE):
-        stored = _count(
+    if qualified_table_exists(connection, FIRST_PITCH_TABLE):
+        stored = fetch_count(
             connection, f"SELECT count(*) FROM {FIRST_PITCH_TABLE} WHERE status IN ({PLAYED_SQL})"
         )
         if played < stored:
@@ -460,9 +461,11 @@ def pair_outcomes(
     else:
         outcomes = outcomes.merge(cutoffs[["game_pk", "home_key", "away_key"]], on="game_pk")
         team = outcomes["outcome_name"].map(team_key)
-        outcomes["side"] = np.select(
-            [team == outcomes["home_key"], team == outcomes["away_key"]], ["home", "away"], None
-        )
+        side = pd.Series(None, index=outcomes.index, dtype=object)
+        # the home match is assigned last so it wins if a team were both (as np.select did)
+        side[team == outcomes["away_key"]] = "away"
+        side[team == outcomes["home_key"]] = "home"
+        outcomes["side"] = side.to_numpy()
     first, second = market.sides
     carried = ["role", "requested_ts", "commence_ts", "cutoff_ts", "market_last_update"]
     left = outcomes.loc[outcomes["side"] == first, [*ROW_KEYS, *carried, "price", "point"]]
@@ -590,11 +593,14 @@ def book_closes(book_rows: pd.DataFrame, chosen: pd.DataFrame) -> pd.DataFrame:
 
 def _gap_from_others(values: pd.Series[float]) -> pd.Series[float]:
     """Each value's distance from the median of the group's other values; NaN when alone."""
-    array = values.to_numpy(dtype=float)
-    if len(array) < 2:
-        return pd.Series(np.nan, index=values.index)
-    gaps = [abs(array[i] - float(np.median(np.delete(array, i)))) for i in range(len(array))]
-    return pd.Series(gaps, index=values.index)
+    group_values = values.to_numpy(dtype=float)
+    if len(group_values) < 2:
+        return pd.Series(np.nan, index=values.index, dtype=float)
+    gaps = [
+        abs(value - float(np.median(np.delete(group_values, position))))
+        for position, value in enumerate(group_values)
+    ]
+    return pd.Series(gaps, index=values.index, dtype=float)
 
 
 def flag_usable(closes: pd.DataFrame, cutoffs: pd.DataFrame, market: Market) -> pd.DataFrame:
@@ -851,27 +857,16 @@ GAME_ODDS_SQL: Final[str] = _platinum_sql(GAME_ODDS_COLUMNS)
 GAME_SPREAD_TOTAL_SQL: Final[str] = _platinum_sql(GAME_SPREAD_TOTAL_COLUMNS)
 
 
-def _count(connection: duckdb.DuckDBPyConnection, sql: str) -> int:
-    return int(connection.execute(sql).fetchone()[0])
-
-
-def _table_exists(connection: duckdb.DuckDBPyConnection, table: str) -> bool:
-    schema, name = table.split(".")
-    found = connection.execute(
-        "SELECT count(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?",
-        [schema, name],
-    ).fetchone()[0]
-    return bool(found)
-
-
 def _has_column(connection: duckdb.DuckDBPyConnection, table: str, column: str) -> bool:
+    """Whether the schema-qualified ``table`` has a column named ``column``."""
     schema, name = table.split(".")
-    found = connection.execute(
+    matching_columns = fetch_count(
+        connection,
         """SELECT count(*) FROM information_schema.columns
            WHERE table_schema = ? AND table_name = ? AND column_name = ?""",
         [schema, name, column],
-    ).fetchone()[0]
-    return bool(found)
+    )
+    return matching_columns > 0
 
 
 # ---------------------------------------------------------------------------
@@ -902,7 +897,7 @@ def _zero_rules(
 ) -> list[QualityRule]:
     """One rule per named condition: no row of ``stage`` may satisfy it."""
     return [
-        _rule(name, _count(connection, f"SELECT count(*) FROM {stage} WHERE {where}"))
+        _rule(name, fetch_count(connection, f"SELECT count(*) FROM {stage} WHERE {where}"))
         for name, where in checks.items()
     ]
 
@@ -917,18 +912,21 @@ def _grain_rules(connection: duckdb.DuckDBPyConnection, stage: str) -> list[Qual
             SELECT count(*) FROM {stage}
             WHERE gamePk IS NULL OR gamePk NOT IN (SELECT game_pk FROM silver.games)""",
     }
-    return [_rule(name, _count(connection, sql)) for name, sql in counts.items()]
+    return [_rule(name, fetch_count(connection, sql)) for name, sql in counts.items()]
 
 
 def coverage_rule(
     connection: duckdb.DuckDBPyConnection, stage: str, label: str, name: str
 ) -> QualityRule:
     """Of the MLB games with a primary event, :data:`MIN_CLOSE_COVERAGE` must have a close."""
-    with_close, expected = connection.execute(f"""
+    with_close, expected = query_row(
+        connection,
+        f"""
         SELECT count(*) FILTER (WHERE {label} = '{MATCH_SCHEDULE}'), count(*)
         FROM {stage}
         WHERE gamePk IN (SELECT game_pk FROM {EVENT_GAMES_TABLE} WHERE role = '{ROLE_PRIMARY}')
-    """).fetchone()
+    """,
+    )
     passed = bool(expected > 0 and with_close >= MIN_CLOSE_COVERAGE * expected)
     detail = f"{name}: {with_close} of {expected} games with a matched event have a close"
     return QualityRule(check_name=name, passed=passed, detail=detail)
@@ -948,10 +946,10 @@ def not_fewer_rule(
     SBR table is not, because the two sources cover different seasons.
     """
     closes = f"SELECT count(*) FROM {{}} WHERE {label} = '{MATCH_SCHEDULE}'"
-    new = _count(connection, closes.format(stage))
+    new = fetch_count(connection, closes.format(stage))
     current = 0
-    if _table_exists(connection, table) and _has_column(connection, table, "close_source"):
-        current = _count(connection, closes.format(table))
+    if qualified_table_exists(connection, table) and _has_column(connection, table, "close_source"):
+        current = fetch_count(connection, closes.format(table))
     detail = f"{name}: {new} closes; the table being replaced has {current}"
     return QualityRule(check_name=name, passed=bool(allow_fewer or new >= current), detail=detail)
 
@@ -1097,7 +1095,7 @@ def close_table_rules(
         + " OR ".join(f"{column} IS NULL" for column in needed)
         + ")",
     }
-    duplicates = _count(
+    duplicates = fetch_count(
         connection, f"SELECT count(*) - count(DISTINCT (game_pk, bookmaker_key)) FROM {stage}"
     )
     return [
@@ -1255,9 +1253,9 @@ def table_fingerprint(connection: duckdb.DuckDBPyConnection, table: str) -> tupl
         [schema, name],
     ).fetchall()
     names = ", ".join(f'"{column}"' for column, _ in columns)
-    rows, row_hash = connection.execute(
-        f"SELECT count(*), coalesce(sum(hash({names})), 0)::VARCHAR FROM {table}"
-    ).fetchone()
+    rows, row_hash = query_row(
+        connection, f"SELECT count(*), coalesce(sum(hash({names})), 0)::VARCHAR FROM {table}"
+    )
     return int(rows), str(row_hash), "; ".join(f"{column} {kind}" for column, kind in columns)
 
 
@@ -1317,7 +1315,7 @@ def _require_sbr_source(connection: duckdb.DuckDBPyConnection, source: str) -> t
         builder = None if record is None else record[0]
         raise ArchiveError(f"{source} was last built by {builder!r}, not by {SBR_BUILDER!r}")
     column = SBR_ONLY_COLUMN.get(source)
-    if column and _count(connection, f"SELECT count({column}) FROM {source}") == 0:
+    if column and fetch_count(connection, f"SELECT count({column}) FROM {source}") == 0:
         raise ArchiveError(f"{source} holds no {column}, so it is not the SBR table")
     return str(record[0]), str(record[1])
 
@@ -1423,7 +1421,7 @@ def restore_archive(connection: duckdb.DuckDBPyConnection, directory: Path) -> l
     restored: list[str] = []
     for entry in json.loads(manifest_file.read_text()):
         target = entry["archive_table"]
-        if _table_exists(connection, target):
+        if qualified_table_exists(connection, target):
             continue
         file = _file_of(directory, target)
         if not file.exists():
@@ -1461,12 +1459,12 @@ def archive_sbr_odds(
         restore_archive(connection, directory)
     copied: list[str] = []
     for source, target in ARCHIVE_TABLES.items():
-        if _table_exists(connection, target):
+        if qualified_table_exists(connection, target):
             _verify_archive_table(connection, target)
             continue
         if _manifest_rows(connection, target):
             raise ArchiveError(f"{target} is in the manifest but the table is missing")
-        if not _table_exists(connection, source):
+        if not qualified_table_exists(connection, source):
             logger.warning("%s does not exist and was never archived: nothing to archive", source)
             continue
         builder, built_at = _require_sbr_source(connection, source)
@@ -1518,7 +1516,7 @@ def run(
         ArchiveError: If the SBR tables cannot be archived safely.
         DataQualityError: If a staged table fails a gate. Nothing is replaced then.
     """
-    if first_pitch is None and not _table_exists(connection, FIRST_PITCH_TABLE):
+    if first_pitch is None and not qualified_table_exists(connection, FIRST_PITCH_TABLE):
         raise ValueError(f"{FIRST_PITCH_TABLE} does not exist yet: build once without --no-fetch")
     if first_pitch is not None:
         write_first_pitch(connection, first_pitch)
@@ -1552,7 +1550,7 @@ def run(
         non_primary_closes=sorted(
             int(pk) for pk in used.loc[used["h2h_event_role"] != ROLE_PRIMARY, "game_pk"]
         ),
-        mlb_games_with_close={name: _count(connection, sql) for name, sql in mlb.items()},
+        mlb_games_with_close={name: fetch_count(connection, sql) for name, sql in mlb.items()},
         archived_now=archived,
     )
 

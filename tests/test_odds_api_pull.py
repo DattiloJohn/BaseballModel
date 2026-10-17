@@ -8,9 +8,13 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import tempfile
+import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 from unittest import mock
 
 import requests
@@ -39,18 +43,32 @@ class FakeResponse:
             raise RuntimeError(f"HTTP {self.status_code}")
 
 
-def fake_getter(responses: list[FakeResponse]):
-    calls: list[dict[str, object]] = []
+class RecordedCall(NamedTuple):
+    """One request a fake getter received."""
 
-    def get(url: str, params: dict[str, str] | None = None, timeout: int = 0) -> FakeResponse:
-        calls.append({"url": url, "params": params})
-        return responses.pop(0)
-
-    get.calls = calls  # type: ignore[attr-defined]
-    return get
+    url: str
+    params: dict[str, str]
 
 
-def failing_then_ok(errors: list[Exception], response: FakeResponse):
+class RecordingGetter:
+    """A stand-in for ``requests.get``: returns the queued responses in order, records each call."""
+
+    def __init__(self, responses: list[FakeResponse]) -> None:
+        self.responses = responses
+        self.calls: list[RecordedCall] = []
+
+    def __call__(
+        self, url: str, params: dict[str, str] | None = None, timeout: int = 0
+    ) -> FakeResponse:
+        self.calls.append(RecordedCall(url, params or {}))
+        return self.responses.pop(0)
+
+
+def fake_getter(responses: list[FakeResponse]) -> RecordingGetter:
+    return RecordingGetter(responses)
+
+
+def failing_then_ok(errors: list[Exception], response: FakeResponse) -> Callable[..., FakeResponse]:
     """A getter that raises each error in turn, then returns ``response``."""
     pending = list(errors)
 
@@ -152,7 +170,7 @@ class TestGameDates(unittest.TestCase):
         empty = FakeResponse(200, {"dates": []})
         get = fake_getter([empty, empty, empty])
         oap.game_dates(dt.date(2024, 1, 1), dt.date(2026, 9, 30), get)
-        windows = [(c["params"]["startDate"], c["params"]["endDate"]) for c in get.calls]
+        windows = [(call.params["startDate"], call.params["endDate"]) for call in get.calls]
         self.assertEqual(
             windows,
             [
@@ -186,7 +204,7 @@ class TestFetch(unittest.TestCase):
                 FakeResponse(200, {"timestamp": "x", "data": []}, {"x-requests-remaining": "4990"}),
             ]
         )
-        with mock.patch.object(oap.time, "sleep"):
+        with mock.patch.object(time, "sleep"):
             body, remaining = oap.fetch_snapshot(
                 get, "SECRET-KEY", dt.datetime(2024, 6, 1, 4, tzinfo=dt.UTC), oap.DEFAULT_BOOKS
             )
@@ -197,11 +215,11 @@ class TestFetch(unittest.TestCase):
     def test_request_parameters_name_books_and_one_market(self) -> None:
         get = fake_getter([FakeResponse(200, {"data": []})])
         oap.fetch_snapshot(get, "K", dt.datetime(2024, 6, 1, 4, tzinfo=dt.UTC), ("draftkings",))
-        params = get.calls[0]["params"]
+        params = get.calls[0].params
         self.assertEqual(params["markets"], "h2h")
         self.assertEqual(params["bookmakers"], "draftkings")
         self.assertEqual(params["date"], "2024-06-01T04:00:00Z")
-        self.assertIn("/historical/sports/baseball_mlb/odds", get.calls[0]["url"])
+        self.assertIn("/historical/sports/baseball_mlb/odds", get.calls[0].url)
 
     def test_spreads_and_totals_are_requested_in_one_call(self) -> None:
         get = fake_getter([FakeResponse(200, {"data": []})])
@@ -212,7 +230,7 @@ class TestFetch(unittest.TestCase):
             ("draftkings",),
             ("spreads", "totals"),
         )
-        self.assertEqual(get.calls[0]["params"]["markets"], "spreads,totals")
+        self.assertEqual(get.calls[0].params["markets"], "spreads,totals")
 
     def test_unauthorised_error_raises_without_leaking_the_key(self) -> None:
         get = fake_getter([FakeResponse(401, text="invalid key SECRET-KEY")])
@@ -237,8 +255,8 @@ class TestRunPull(unittest.TestCase):
             )
 
         with (
-            mock.patch.object(oap.requests, "get", side_effect=schedule_only),
-            mock.patch.dict(oap.os.environ, {}, clear=True),
+            mock.patch.object(requests, "get", side_effect=schedule_only),
+            mock.patch.dict(os.environ, {}, clear=True),
         ):
             self.assertEqual(
                 oap.main(["--dry-run", "--start", "2024-06-01", "--end", "2024-06-01"]), 0
@@ -255,8 +273,8 @@ class TestRunPull(unittest.TestCase):
             )
 
         with (
-            mock.patch.object(oap.requests, "get", side_effect=schedule_only),
-            mock.patch.dict(oap.os.environ, {}, clear=True),
+            mock.patch.object(requests, "get", side_effect=schedule_only),
+            mock.patch.dict(os.environ, {}, clear=True),
         ):
             self.assertEqual(
                 oap.main(
@@ -287,7 +305,7 @@ class TestRunPull(unittest.TestCase):
                 reserve=0,
                 max_requests=2,
             )
-        self.assertEqual({c["params"]["markets"] for c in get.calls}, {"spreads,totals"})
+        self.assertEqual({call.params["markets"] for call in get.calls}, {"spreads,totals"})
 
     def test_resume_skips_instants_already_written(self) -> None:
         responses = [FakeResponse(200, {"data": []}, {"x-requests-remaining": "100"})] * 3
@@ -308,7 +326,7 @@ class TestRunPull(unittest.TestCase):
                 reserve=0,
                 max_requests=3,
             )
-            requested = [c["params"]["date"] for c in get.calls]
+            requested = [call.params["date"] for call in get.calls]
             self.assertNotIn("2024-06-01T04:00:00Z", requested)
             self.assertEqual(len(requested), 3)
 
@@ -340,17 +358,19 @@ class TestFailures(unittest.TestCase):
             [requests.ConnectionError("connection reset")],
             FakeResponse(200, {"data": []}),
         )
-        with mock.patch.object(oap.time, "sleep"):
+        with mock.patch.object(time, "sleep"):
             body, _ = oap.fetch_snapshot(
                 get, "K", dt.datetime(2024, 6, 1, 4, tzinfo=dt.UTC), oap.DEFAULT_BOOKS
             )
         self.assertEqual(body, {"data": []})
 
     def test_network_error_text_never_shows_the_key(self) -> None:
-        def unreachable(url: str, params=None, timeout: int = 0) -> FakeResponse:
+        def unreachable(
+            url: str, params: dict[str, str] | None = None, timeout: int = 0
+        ) -> FakeResponse:
             raise requests.ConnectionError(f"failed for {url}?apiKey=SECRET-KEY")
 
-        with mock.patch.object(oap.time, "sleep"), self.assertRaises(oap.OddsApiError) as caught:
+        with mock.patch.object(time, "sleep"), self.assertRaises(oap.OddsApiError) as caught:
             oap.fetch_snapshot(
                 unreachable,
                 "SECRET-KEY",
@@ -435,7 +455,7 @@ class TestPartialLine(unittest.TestCase):
                 reserve=0,
                 max_requests=2,
             )
-            requested = [c["params"]["date"] for c in get.calls]
+            requested = [call.params["date"] for call in get.calls]
             # every line must parse on its own: the fragment is gone, not merged into a record
             parsed = [json.loads(line) for line in out.read_text().splitlines()]
         self.assertIn("2024-06-01T04:15:00Z", requested)

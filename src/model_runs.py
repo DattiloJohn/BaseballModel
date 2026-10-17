@@ -28,7 +28,7 @@ import platform
 import subprocess
 import sys
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from importlib import metadata
 from pathlib import Path
@@ -45,6 +45,9 @@ from src.run_models import DECISION_THRESHOLD, SEED, season_table
 from src.warehouse import connect
 from src.warehouse_meta import read_build_state
 
+ADOPTED_V2_RUN_ID: Final[str] = "cdbae570196a48fba78acc2a798d0cf9"
+"""The recorded walk-forward run of the adopted V2 model (README §9). Dashboards pin it by
+id, so a later run saved under the same name cannot change which run they describe."""
 RUNS_TABLE: Final[str] = "meta.model_runs"
 RUN_SEASONS_TABLE: Final[str] = "meta.model_run_seasons"
 RUN_PREDICTIONS_TABLE: Final[str] = "meta.model_run_predictions"
@@ -158,19 +161,25 @@ def environment() -> dict[str, str]:
     return versions
 
 
-def data_versions(connection: duckdb.DuckDBPyConnection) -> dict[str, dict[str, object] | None]:
-    """Rows, build time and code fingerprint of each :data:`DATA_TABLES` build (None if absent)."""
+def data_versions(
+    connection: duckdb.DuckDBPyConnection, tables: Sequence[str] = DATA_TABLES
+) -> dict[str, dict[str, object] | None]:
+    """The build each of ``tables`` was read from: its rows, build time and code fingerprint.
+
+    Recorded with a run or a saved model so the exact inputs can be identified later. A table
+    with no build record maps to None.
+    """
     state = read_build_state(connection)
     versions: dict[str, dict[str, object] | None] = {}
-    for table in DATA_TABLES:
-        row = state.get(table)
+    for table in tables:
+        build = state.get(table)
         versions[table] = (
             None
-            if row is None
+            if build is None
             else {
-                "rows": row.rows,
-                "built_at": row.built_at.isoformat(),
-                "code_fingerprint": row.code_fingerprint,
+                "rows": build.rows,
+                "built_at": build.built_at.isoformat(),
+                "code_fingerprint": build.code_fingerprint,
             }
         )
     return versions
@@ -286,11 +295,16 @@ def record_run(
     return run
 
 
+def create_meta_tables(connection: duckdb.DuckDBPyConnection, ddl: Sequence[str]) -> None:
+    """Create the ``meta`` schema and run each ``CREATE TABLE IF NOT EXISTS`` statement in ``ddl``."""
+    connection.execute("CREATE SCHEMA IF NOT EXISTS meta")
+    for statement in ddl:
+        connection.execute(statement)
+
+
 def ensure_run_tables(connection: duckdb.DuckDBPyConnection) -> None:
     """Create the three run tables in the ``meta`` schema if they are absent."""
-    connection.execute("CREATE SCHEMA IF NOT EXISTS meta")
-    for ddl in _TABLE_DDL:
-        connection.execute(ddl)
+    create_meta_tables(connection, _TABLE_DDL)
 
 
 def load_runs(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:

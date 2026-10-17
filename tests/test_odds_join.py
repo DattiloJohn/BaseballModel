@@ -398,9 +398,9 @@ class TestRunLineFlatten(unittest.TestCase):
 
     def test_home_cover_probability_is_no_vig_at_the_home_line(self) -> None:
         row = self.lines.loc["book_ok"]
-        self.assertAlmostEqual(row["close_home_cover_prob_novig"], _novig_first(-150, 125))
-        self.assertAlmostEqual(row["close_home_dec"], 1 + 100 / 150)
-        self.assertAlmostEqual(row["close_away_dec"], 1 + 125 / 100)
+        self.assertAlmostEqual(float(row["close_home_cover_prob_novig"]), _novig_first(-150, 125))
+        self.assertAlmostEqual(float(row["close_home_dec"]), 1 + 100 / 150)
+        self.assertAlmostEqual(float(row["close_away_dec"]), 1 + 125 / 100)
         self.assertTrue(row["close_usable"])
 
     def test_invalid_run_lines_keep_raw_values_and_get_no_derived_ones(self) -> None:
@@ -449,10 +449,9 @@ class TestTotalFlatten(unittest.TestCase):
         )
 
     def test_over_probability_is_no_vig(self) -> None:
-        self.assertAlmostEqual(
-            self.totals.loc["book_c", "close_over_prob_novig"], _novig_first(-120, 100)
-        )
-        self.assertAlmostEqual(self.totals.loc["book_c", "close_over_dec"], 1 + 100 / 120)
+        book_c = self.totals.loc["book_c"]
+        self.assertAlmostEqual(float(book_c["close_over_prob_novig"]), _novig_first(-120, 100))
+        self.assertAlmostEqual(float(book_c["close_over_dec"]), 1 + 100 / 120)
 
 
 class TestMarketConsensus(unittest.TestCase):
