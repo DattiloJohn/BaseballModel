@@ -3,7 +3,7 @@
 The protocol matches the home-win backtest (:mod:`src.backtest`): train on every earlier
 season, recalibrate on the tail of that data, predict every game of the test season. Bets are
 placed against the multi-book consensus closing total (``platinum.game_spread_total``, written
-by ``src.odds_api_close``, 2024 on): for each game, the side whose model chance beats the
+by ``src.odds_api.close``, 2024 on): for each game, the side whose model chance beats the
 book's vig-included implied probability by more than ``min_edge``, a flat stake, settled at
 the consensus decimal odds. A push (the total lands exactly on a whole-number line) returns
 the stake, so the model's chance is compared after setting the push aside.
@@ -76,7 +76,7 @@ def out_of_sample_totals(
 
 
 def load_game_totals(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """``platinum.game_spread_total`` as written by ``src.odds_api_close``."""
+    """``platinum.game_spread_total`` as written by ``src.odds_api.close``."""
     return connection.execute("SELECT * FROM platinum.game_spread_total").df()
 
 

@@ -18,10 +18,10 @@ has no US key (only Bet365 AU), so it is left out. Pass ``--books`` to change th
 Set the key in your terminal, never in a file:
 
     export ODDS_API_KEY=...
-    python -m src.odds_api_pull --dry-run
-    python -m src.odds_api_pull --max-requests 2
-    python -m src.odds_api_pull
-    python -m src.odds_api_pull --markets spreads,totals
+    python -m src.odds_api.pull --dry-run
+    python -m src.odds_api.pull --max-requests 2
+    python -m src.odds_api.pull
+    python -m src.odds_api.pull --markets spreads,totals
 
 Output is JSON Lines under ``data/raw/odds_api/`` (gitignored), one line per instant. The file
 name follows the markets: ``h2h_moneyline_since_2024.jsonl`` or ``spreads_totals_since_2024.jsonl``.

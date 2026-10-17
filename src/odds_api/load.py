@@ -1,6 +1,6 @@
 """Load the raw Odds API pull into the warehouse.
 
-Reads a JSON Lines file written by src.odds_api_pull (one line per 15-minute instant) and
+Reads a JSON Lines file written by src.odds_api.pull (one line per 15-minute instant) and
 rebuilds three tables for that file's markets. Each table is rebuilt from the file on every run.
 
 Moneyline (``--markets h2h``, the default):
@@ -29,7 +29,7 @@ row carries commence_ts, the bookmaker's last_update and the market's last_updat
 can be chosen later: the last snapshot before commence_ts, priced by a market whose last_update
 is no later than that snapshot.
 
-    python -m src.odds_api_load [--markets h2h|spreads,totals] [--in PATH]
+    python -m src.odds_api.load [--markets h2h|spreads,totals] [--in PATH]
 """
 
 from __future__ import annotations
@@ -48,13 +48,13 @@ import duckdb
 import pandas as pd
 
 from src.config import get_logger, get_settings
-from src.odds_api_pull import default_output_name, parse_markets
+from src.odds_api.pull import default_output_name, parse_markets
 from src.warehouse import connect
 from src.warehouse_meta import TableBuild, materialize_table
 
 logger = get_logger(__name__, timestamped=True)
 
-SOURCES: Final[tuple[str, ...]] = ("src/odds_api_load.py", "src/odds_api_pull.py")
+SOURCES: Final[tuple[str, ...]] = ("src/odds_api/load.py", "src/odds_api/pull.py")
 BATCH_INSTANTS: Final[int] = 500
 """Instants read per batch; each batch is written to the staging tables in one insert."""
 MONEYLINE: Final[tuple[str, ...]] = ("h2h",)
@@ -111,14 +111,14 @@ TARGETS: Final[dict[tuple[str, ...], Targets]] = {
         events="silver.odds_api_events",
         prices="silver.odds_api_h2h_prices",
         price_select=", ".join(SILVER_COLUMNS),
-        builder="python -m src.odds_api_load",
+        builder="python -m src.odds_api.load",
     ),
     SPREADS_AND_TOTALS: Targets(
         bronze="bronze.odds_api_spread_total_snapshots",
         events="silver.odds_api_spread_total_events",
         prices="silver.odds_api_spread_total_prices",
         price_select=SPREAD_TOTAL_SELECT,
-        builder="python -m src.odds_api_load --markets spreads,totals",
+        builder="python -m src.odds_api.load --markets spreads,totals",
     ),
 }
 

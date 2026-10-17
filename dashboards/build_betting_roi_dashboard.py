@@ -44,10 +44,11 @@ import numpy as np
 import pandas as pd
 from numpy.typing import ArrayLike, NDArray
 
-from src import elo_model, feature_sets, odds_api_close
+from src import elo_model, feature_sets
 from src import total_backtest as tb
 from src import total_features as tf
 from src import total_models as tm
+from src.odds_api import close as odds_api_close
 from src.odds_join import MATCH_UNMATCHED
 from src.warehouse import connect
 
@@ -100,7 +101,7 @@ def lead_prices(
 
     A lead's price is the book's last snapshot before (first pitch minus the lead), taken within
     30 minutes of it, with the same validity and outlier rules as the warehouse's close
-    (:func:`src.odds_api_close.market_closes` on cutoffs moved earlier by the lead).
+    (:func:`src.odds_api.close.market_closes` on cutoffs moved earlier by the lead).
 
     Raises:
         ValueError: If a (game, lead, book) has more than one usable price.

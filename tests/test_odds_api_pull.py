@@ -1,4 +1,4 @@
-"""Tests for src/odds_api_pull.py: the request grid, cost, resume and error handling.
+"""Tests for src/odds_api/pull.py: the request grid, cost, resume and error handling.
 
 Fake HTTP getters only; no network call and no API key.
 """
@@ -15,7 +15,7 @@ from unittest import mock
 
 import requests
 
-from src import odds_api_pull as oap
+from src.odds_api import pull as oap
 
 
 class FakeResponse:

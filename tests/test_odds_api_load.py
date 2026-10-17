@@ -1,4 +1,4 @@
-"""Tests for src/odds_api_load.py: flattening, staging checks and the two loaded tables.
+"""Tests for src/odds_api/load.py: flattening, staging checks and the two loaded tables.
 
 A two-instant pull file in a temporary folder and an in-memory DuckDB; no network, no warehouse.
 """
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import duckdb
 
-from src import odds_api_load as oal
+from src.odds_api import load as oal
 from tests.support import query_int
 
 
