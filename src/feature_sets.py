@@ -22,13 +22,13 @@ Every column is a pre-first-pitch feature (see ``warehouse.feature_columns``).
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Final, Literal
+from typing import Final, Literal, get_args
 
 import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from src import bullpen_availability, player_slots, umpire, weather
+from src import bullpen_availability, player_slots, swing_timing, umpire, weather
 from src.data_pipeline import DEFAULT_FEATURE_WINDOWS, ROLLING_TEAM_METRICS
 from src.warehouse import EARLY_SEASON_MONTHS
 
@@ -262,6 +262,15 @@ the quality of those who are rested with its gap to everyone's. The columns live
 ``gold.bullpen_availability``, not in ``platinum.game_features``; only the ``bullpen_*``
 experiment suites and the opt-in ``bullpen_groups`` read them. The 2026-10-13 experiments did
 not adopt them; the V2 notebook uses them by the user's choice."""
+
+SWING_GROUP_COLUMNS: Final[dict[swing_timing.SwingGroup, tuple[str, ...]]] = {
+    group: swing_timing.group_columns(group) for group in get_args(swing_timing.SwingGroup)
+}
+"""Swing timing and contact (:mod:`src.swing_timing`): lineup whiff rates by fastball velocity
+band, zone and two-strike contact with pull and opposite-field shares, each lineup's expected
+whiff rate against the opposing starter's mix, a few per-slot hitter columns, and bat tracking
+(2023 on). The columns live in ``gold.lineup_swing_matchup``; only the ``swing_*`` experiment
+suites read them, and no default set uses them until an experiment adopts them."""
 
 LINEUP_SWING_DECISION_LONG_COLUMNS: Final[tuple[str, ...]] = (
     "home_lineup_decision_quality_plus_45",

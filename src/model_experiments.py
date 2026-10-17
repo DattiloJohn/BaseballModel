@@ -80,7 +80,7 @@ from sklearn.metrics import log_loss, roc_auc_score
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import PolynomialFeatures, SplineTransformer, StandardScaler
 
-from src import bullpen_availability, elo_model, feature_sets
+from src import bullpen_availability, elo_model, feature_sets, swing_timing
 from src.calibration_metrics import calibration_slope_intercept, paired_brier_difference
 from src.config import PROJECT_ROOT
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
@@ -112,6 +112,8 @@ Suite: TypeAlias = Literal[
     "player_v2",
     "bullpen_compact",
     "bullpen_v2",
+    "swing_compact",
+    "swing_v2",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ParameterValue: TypeAlias = float | int | str | bool | None
@@ -181,6 +183,8 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "player_v2": PROTOCOL,
     "bullpen_compact": PROTOCOL,
     "bullpen_v2": PROTOCOL,
+    "swing_compact": PROTOCOL,
+    "swing_v2": PROTOCOL,
 }
 MIN_MARKET_TRAINING_GAMES: Final[int] = 500
 """A market model trains only once this many earlier games have an opening line."""
@@ -663,6 +667,46 @@ BULLPEN_FAMILY: Final[FeatureFamily] = FeatureFamily(
         ),
     ),
 )
+SWING_FAMILY: Final[FeatureFamily] = FeatureFamily(
+    name="swing",
+    group_columns={
+        group: columns
+        for group, columns in feature_sets.SWING_GROUP_COLUMNS.items()
+        if group
+        not in swing_timing.RECENT_ONLY_GROUPS  # 2023 on only: evaluated on its own seasons
+    },
+    variants=(
+        ("no swing features", "the same model without swing-timing columns (baseline)", ()),
+        (
+            "swing velocity",
+            "lineup whiff rates in three fastball velocity bands and hard-hit rate on 96+ mph",
+            ("velocity",),
+        ),
+        (
+            "swing contact and direction",
+            "lineup zone contact, two-strike and high-fastball whiff, pull share and "
+            "opposite-field share on 96+ mph fastballs",
+            ("contact_direction",),
+        ),
+        (
+            "swing starter matchup",
+            "each lineup's expected whiff rate against the opposing starter's pitch-family "
+            "and fastball-velocity mix",
+            ("matchup",),
+        ),
+        (
+            "swing compact: all",
+            "velocity, contact and direction, and the starter matchup together",
+            ("velocity", "contact_direction", "matchup"),
+        ),
+        (
+            "swing slots",
+            "each batting slot's whiff rate on 96+ mph fastballs, zone contact and starter "
+            "matchup (54 columns)",
+            ("slots",),
+        ),
+    ),
+)
 FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal["compact", "v2"]]]] = {
     "weather_compact": (WEATHER_FAMILY, "compact"),
     "weather_v2": (WEATHER_FAMILY, "v2"),
@@ -671,6 +715,8 @@ FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal["compact", "v2"]]]
     "player_v2": (PLAYER_FAMILY, "v2"),
     "bullpen_compact": (BULLPEN_FAMILY, "compact"),
     "bullpen_v2": (BULLPEN_FAMILY, "v2"),
+    "swing_compact": (SWING_FAMILY, "compact"),
+    "swing_v2": (SWING_FAMILY, "v2"),
 }
 """Each feature-family suite: the family and the model it is added to."""
 
@@ -955,21 +1001,48 @@ def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
 # ---------------------------------------------------------------------------
 # Data, scoring and the runner
 # ---------------------------------------------------------------------------
-def bullpen_columns(columns: tuple[str, ...]) -> tuple[str, ...]:
-    """The ``columns`` that ``gold.bullpen_availability`` supplies."""
+class FamilyTable(NamedTuple):
+    """A feature family's own game-level table, joined to the model frame by ``game_pk``.
+
+    Such a table is lag-1 by construction and gated on it in its own module. It is not part of
+    the ``game_features`` allowlist, so only its model columns can be asked for.
+    """
+
+    table: str
+    builder_command: str
+    model_columns: tuple[str, ...]
+    load: Callable[[duckdb.DuckDBPyConnection], pd.DataFrame | None]
+
+
+BULLPEN_TABLE: Final[FamilyTable] = FamilyTable(
+    bullpen_availability.BULLPEN_TABLE,
+    bullpen_availability.BUILDER_COMMAND,
+    bullpen_availability.MODEL_COLUMNS,
+    bullpen_availability.load_game_features,
+)
+SWING_TABLE: Final[FamilyTable] = FamilyTable(
+    swing_timing.LINEUP_TABLE,
+    swing_timing.BUILDER_COMMAND,
+    swing_timing.MODEL_COLUMNS,
+    swing_timing.load_game_features,
+)
+FAMILY_TABLES: Final[tuple[FamilyTable, ...]] = (BULLPEN_TABLE, SWING_TABLE)
+
+
+def family_table_columns(columns: tuple[str, ...]) -> tuple[str, ...]:
+    """The ``columns`` that some family table supplies."""
     return tuple(
-        column for column in columns if column in bullpen_availability.MODEL_COLUMNS
-    )  # fmt: skip
+        column for column in columns if any(column in t.model_columns for t in FAMILY_TABLES)
+    )
 
 
-def with_bullpen_availability(
-    connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame, columns: tuple[str, ...]
+def with_family_table(
+    connection: duckdb.DuckDBPyConnection,
+    frame: pd.DataFrame,
+    columns: tuple[str, ...],
+    table: FamilyTable,
 ) -> pd.DataFrame:
-    """``frame`` with ``columns`` of ``gold.bullpen_availability`` joined by ``game_pk``.
-
-    The table is lag-1 by construction and gated on it (:mod:`src.bullpen_availability`); like
-    the lineup table it is not part of the ``game_features`` allowlist, so only its own model
-    columns can be asked for here. Rows keep their order and index.
+    """``frame`` with ``columns`` of ``table`` joined by ``game_pk``; rows keep order and index.
 
     Raises:
         FeatureLeakageError: If a column is not one of the table's model columns.
@@ -977,20 +1050,39 @@ def with_bullpen_availability(
     """
     if not columns:
         return frame
-    unknown = [column for column in columns if column not in bullpen_availability.MODEL_COLUMNS]
+    unknown = [column for column in columns if column not in table.model_columns]
     if unknown:
-        raise feature_sets.FeatureLeakageError(f"not bullpen-availability columns: {unknown}")
-    table = bullpen_availability.load_game_features(connection)
-    if table is None:
-        raise ValueError(
-            f"{bullpen_availability.BULLPEN_TABLE} is not built: "
-            f"{bullpen_availability.BUILDER_COMMAND}"
-        )
+        raise feature_sets.FeatureLeakageError(f"not {table.table} model columns: {unknown}")
+    loaded = table.load(connection)
+    if loaded is None:
+        raise ValueError(f"{table.table} is not built: {table.builder_command}")
     merged = frame.merge(
-        table[["game_pk", *columns]], on="game_pk", how="left", validate="many_to_one"
+        loaded[["game_pk", *columns]], on="game_pk", how="left", validate="many_to_one"
     )
     merged.index = frame.index
     return merged
+
+
+def with_family_tables(
+    connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame, columns: tuple[str, ...]
+) -> pd.DataFrame:
+    """``frame`` with each family table's share of ``columns`` joined (see :func:`with_family_table`)."""
+    for table in FAMILY_TABLES:
+        own = tuple(column for column in columns if column in table.model_columns)
+        frame = with_family_table(connection, frame, own, table)
+    return frame
+
+
+def bullpen_columns(columns: tuple[str, ...]) -> tuple[str, ...]:
+    """The ``columns`` that ``gold.bullpen_availability`` supplies."""
+    return tuple(column for column in columns if column in BULLPEN_TABLE.model_columns)
+
+
+def with_bullpen_availability(
+    connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame, columns: tuple[str, ...]
+) -> pd.DataFrame:
+    """``frame`` with ``columns`` of ``gold.bullpen_availability`` joined by ``game_pk``."""
+    return with_family_table(connection, frame, columns, BULLPEN_TABLE)
 
 
 def compact_data(
@@ -1001,20 +1093,20 @@ def compact_data(
     """The Elo-anchored model's frame with :data:`SEASON_HELPER` (and the opening line).
 
     ``extra_game_features`` appends a feature family's columns: those of
-    ``platinum.game_features``, or of ``gold.bullpen_availability``
-    (:func:`with_bullpen_availability`).
+    ``platinum.game_features``, or of a family table such as ``gold.bullpen_availability``
+    or ``gold.lineup_swing_matchup`` (:func:`with_family_tables`).
 
     Raises:
         ValueError: If ``include_market`` and no game has an opening line. ``platinum.game_odds``
             holds the Odds API closing lines, which have no opening line; the SBR opening lines
             are in ``archive.platinum_game_odds``.
     """
-    from_bullpen = bullpen_columns(extra_game_features)
+    from_tables = family_table_columns(extra_game_features)
     from_game_features = tuple(
-        column for column in extra_game_features if column not in from_bullpen
+        column for column in extra_game_features if column not in from_tables
     )
-    frame = with_bullpen_availability(
-        connection, elo_model.load_compact_frame(connection, from_game_features), from_bullpen
+    frame = with_family_tables(
+        connection, elo_model.load_compact_frame(connection, from_game_features), from_tables
     )
     if include_market and not frame[elo_model.HAS_OPEN].any():
         raise ValueError(
@@ -1038,9 +1130,9 @@ def v2_data(
     """The V2 notebook's frame and columns (with team strength), optionally every month.
 
     ``extra_columns`` appends a feature family's columns, from ``platinum.game_features`` (weather,
-    umpire), ``platinum.lineup_features`` (player) or ``gold.bullpen_availability`` (bullpen).
+    umpire), ``platinum.lineup_features`` (player) or a family table (bullpen, swing).
     Every ``game_features`` column must be in the pre-game allowlist; only columns that really are
-    in the lineup table, or are model columns of the bullpen table, are exempt from it.
+    in the lineup table, or are model columns of a family table, are exempt from it.
     """
     from src.data_pipeline import build_game_features
 
@@ -1057,15 +1149,15 @@ def v2_data(
         ).columns
         + extra_columns
     )
-    from_bullpen = bullpen_columns(extra_columns)
-    frame = with_bullpen_availability(
+    from_tables = family_table_columns(extra_columns)
+    frame = with_family_tables(
         connection,
         feature_sets.prepare_model_frame(
             game_features,
             lineup_features,
             exclude_months=() if all_months else EARLY_SEASON_MONTHS,
         ),
-        from_bullpen,
+        from_tables,
     )
     lineup_table_columns = set(lineup_features.columns)
     feature_sets.require_pre_game_features(
@@ -1074,7 +1166,7 @@ def v2_data(
         lineup_columns=[
             *feature_sets.LINEUP_BASE_COLUMNS,
             *(column for column in extra_columns if column in lineup_table_columns),
-            *from_bullpen,
+            *from_tables,
         ],
     )
     return ExperimentData(

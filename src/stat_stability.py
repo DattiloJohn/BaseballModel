@@ -66,6 +66,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from src.functions import BARREL_CODE, HARD_HIT_MPH, SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS
 from src.sql_helpers import sql_in_list
+from src.swing_timing import (
+    CONTACT_DEPTH,
+    timing_context_sql,
+    timing_windows_sql,
+    tracked_swing_sql,
+)
+from src.swing_timing import SETTINGS as TIMING_SETTINGS
 from src.warehouse import connect
 
 if TYPE_CHECKING:
@@ -262,6 +269,8 @@ class StatDefinition(BaseModel):
     source: str = PITCHES_SOURCE
     player_columns: dict[str, str] = Field(default_factory=dict)
     """For a game table: its player column per entity (``silver.pitches`` uses the entity name)."""
+    join_sql: str = ""
+    """Joins a pitch stat reads besides ``silver.pitches p`` and ``silver.games g`` (the timing windows)."""
 
 
 def _flag(condition: str) -> str:
@@ -514,6 +523,45 @@ _RATES: Final[tuple[StatDefinition, ...]] = (
 )
 
 
+_TIMING_WINDOWS: Final[str] = (
+    f"LEFT JOIN ({timing_windows_sql(TIMING_SETTINGS)}) tw "
+    f"ON tw.context = {timing_context_sql(TIMING_SETTINGS)}"
+)
+"""Each pitch's timing window, from :mod:`src.swing_timing` (fitted on 2023-24, then frozen)."""
+_TIMED_SWINGS: Final[str] = (
+    f"{tracked_swing_sql(TIMING_SETTINGS)} AND p.{CONTACT_DEPTH} IS NOT NULL "
+    "AND tw.depth_low IS NOT NULL"
+)
+"""A tracked swing with a contact point, on a pitch that has a timing window.
+
+The same swings as ``good_timing_pct`` in :mod:`src.swing_timing` (its SQL is unqualified;
+the columns it reads are only in ``silver.pitches``).
+"""
+
+
+def _timing_rate(name: str, label: str, value: str) -> StatDefinition:
+    return StatDefinition(
+        name=name,
+        label=label,
+        unit="swing",
+        value_sql=_flag(value),
+        event_filter_sql=_TIMED_SWINGS,
+        join_sql=_TIMING_WINDOWS,
+    )
+
+
+# met inside the window is on time, further out in front is early, deeper is late
+_TIMING: Final[tuple[StatDefinition, ...]] = (
+    _timing_rate(
+        "good_timing_pct",
+        "Well-timed swing share",
+        f"p.{CONTACT_DEPTH} BETWEEN tw.depth_low AND tw.depth_high",
+    ),
+    _timing_rate("early_timing_pct", "Early swing share", f"p.{CONTACT_DEPTH} > tw.depth_high"),
+    _timing_rate("late_timing_pct", "Late swing share", f"p.{CONTACT_DEPTH} < tw.depth_low"),
+)
+
+
 def _game_grade(
     table: str, column: str, label: str, entity: Entity, player_column: str, filter_sql: str
 ) -> StatDefinition:
@@ -575,7 +623,7 @@ _GAME_GRADES: Final[tuple[StatDefinition, ...]] = (
 )
 
 STATS: Final[dict[str, StatDefinition]] = {
-    stat.name: stat for stat in (*_MEASUREMENTS, *_RATES, *_GAME_GRADES)
+    stat.name: stat for stat in (*_MEASUREMENTS, *_RATES, *_TIMING, *_GAME_GRADES)
 }
 """Every registered stat by name (see :func:`available_stats`)."""
 
@@ -717,6 +765,18 @@ STAT_DEFINITIONS: Final[dict[str, str]] = {
     "intercept_ball_minus_batter_pos_y_inches": (
         "The other of Statcast's two measures of where the bat met the ball, "
         "in inches from the batter's position."
+    ),
+    "good_timing_pct": (
+        "Share of tracked swings met inside the timing window: the middle half of the contact "
+        "points of well-hit balls on that pitch type and location (fitted on 2023-24)."
+    ),
+    "early_timing_pct": (
+        "Share of tracked swings met further out in front than the timing window for that pitch "
+        "type and location."
+    ),
+    "late_timing_pct": (
+        "Share of tracked swings met deeper (closer to the catcher) than the timing window for "
+        "that pitch type and location."
     ),
     "k_pct": "Share of plate appearances that end in a strikeout.",
     "bb_pct": "Share of plate appearances that end in a walk, intentional walks included.",
@@ -915,6 +975,7 @@ def events_sql(
                    p.game_date, {stat.value_sql} AS value
             FROM silver.pitches p
             JOIN silver.games g ON g.game_pk = p.game_pk
+            {stat.join_sql}
             WHERE ({stat.event_filter_sql}) AND ({stat.value_sql}) IS NOT NULL
               AND {pitch_filter} AND {_season_filter("p.game_year", seasons)}
             ORDER BY player_id, season, g.game_date, p.game_pk, p.at_bat_number, p.pitch_number
