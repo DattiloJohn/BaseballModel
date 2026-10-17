@@ -253,7 +253,7 @@ raise `DataQualityError` on failure.
 | `functions.py` | Pure sabermetric formulas (rates on PA / batters faced, WHIP, FIP…), innings-pitched notation, canonical swing/whiff description sets, batting-order PA weights, American-odds conversion and the lag-1 rolling-mean helper. No I/O. |
 | `teams.py` | Team identity maps across Statcast abbreviations, Retrosheet codes and MLB full names. |
 | `lightgbm_params.py` | Validated `LightGBMParams` for the pitch-level graders (deterministic fits), the grader freeze `GRADER_LAST_TRAINING_SEASON` (2021) and `frozen_categories`. |
-| `pitch_trajectory.py` | Constant-acceleration flight-time SQL shared by tunneling and Stuff+ (kept separate so editing one builder never invalidates the other's provenance). |
+| `pitch_trajectory.py` | Constant-acceleration flight-time SQL shared by tunneling and Stuff+ (kept separate so editing one builder never invalidates the other's provenance), and `plate_at_front_sql`: the plate location at the front of the plate in every season. From 2026 Statcast measures it at the middle, and the helper moves those pitches back along their own trajectory (§9, gap 19). |
 
 ### Warehouse and ingest
 
@@ -707,7 +707,7 @@ nothing in the warehouse confirms 2026 venues). A 2025 test with the same three 
 cost +0.13 squared error, so 2026 scores are not like-for-like.
 Closing totals exist only for 2024–2026 (the SBR totals for 2021–2023 are in `archive`).
 
-### Tests (`tests/`, 960 tests)
+### Tests (`tests/`, 972 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -721,9 +721,10 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_functions.py` | Formulas, rate denominators, description sets, odds conversion, innings notation. |
 | `test_config.py`, `test_sql_helpers.py`, `test_warehouse_meta.py` | Settings validation, SQL helpers, provenance/freshness convergence, a cached aggregate rebuilt once its upstream is, DQ persistence, `materialize_table`. |
 | `test_player_features.py`, `test_bullpen_features.py`, `test_sp_rest_days.py` | Player/bullpen form and starter rest; Stuff+-informed starter priors and the weighted slope. |
-| `test_pitch_plus.py`, `test_lightgbm_params.py` | Rolling SQL, feature SQL, outcome classes, approach-angle residual, run-value pricing, season scaling, start-only join, quality gates, frozen graders (a later season leaves earlier grades bit-identical), deterministic LightGBM, frozen categories, hand-neutral Stuff+ (a pitch grades the same whichever batter it met), optional spin-axis input. |
+| `test_pitch_plus.py`, `test_lightgbm_params.py` | Rolling SQL, feature SQL, outcome classes, approach-angle residual, run-value pricing, season scaling, start-only join, quality gates, frozen graders (a later season leaves earlier grades bit-identical), deterministic LightGBM, frozen categories, hand-neutral Stuff+ (a pitch grades the same whichever batter it met), optional spin-axis input, approach-angle bins taken at the front of the plate from 2026 while the Location+ inputs keep the stored plate. |
+| `test_pitch_trajectory.py` | The front-of-plate location: seasons before 2026 keep the stored value to the bit, a 2026 or later pitch measured at the middle lands on an independent numpy solve of the front, a descending pitch rises by about an inch, and a pitch without a trajectory fit has no front position. |
 | `test_tunnel_gate.py` | Consecutive-pitch pairs, outcome filters, per-row log loss, date-block interval, gate verdict. |
-| `test_pitch_tunnel.py` | Trajectory reconstruction, rolling SQL, deterministic tie-breaks, pipeline join, frozen scale and percentiles. |
+| `test_pitch_tunnel.py` | Trajectory reconstruction, the plate position at the front of the plate from 2026, rolling SQL, deterministic tie-breaks, pipeline join, frozen scale and percentiles. |
 | `test_swing_decision.py` | Decision SQL, per-game aggregation and plus scale, rolling SQL, lineup aggregate and thin-lineup guard, pipeline join, frozen models and scale. |
 | `test_mlb_lineups.py` | Starters picked by `battingOrder` (substitutes and non-batters ignored), the starting position from `allPositions`, a raw non-numeric position code kept, a side without nine clean slots dropping the game, unknown payload fields ignored, idempotent loading, and the per-season agreement counts. |
 | `test_lineup_pipeline.py`, `test_player_xwalk.py` | Lineups built from the MLB API rows (Retrosheet team codes, the two-way DH rule, retro ids from the player crosswalk), the completeness gate and features, the Statcast agreement check (a swapped crosswalk link is flagged; home vs away leadoff); crosswalk conform, dedup, coverage and ingest. |
@@ -843,8 +844,8 @@ Every documented table's existence, binding, grain and game keys are checked by
 | | `pitch_plus.DESCRIPTIONS_BY_OUTCOME` | Five outcome classes; HBP folds into `ball`; bunts and pitchouts excluded. |
 | Fastball | `pitch_plus`, `pitch_tunnel` | `FF`, `SI`, `FC` (per-pitcher reference / anchor). |
 | | `statcast_aggregates.FASTBALL_TYPES_FOR_STARTER_STUFF` | `FF`, `SI`, `FT`, `FA` (starter fastball velocity and movement). |
-| In zone | `statcast_aggregates` (team plate discipline) | Statcast `zone` 1–9 vs 11–14. |
-| | `swing_decision` | Geometry: `|plate_x| ≤ 0.83` and `sz_bot ≤ plate_z ≤ sz_top`. |
+| In zone | `statcast_aggregates` (team plate discipline) | Statcast `zone` 1–9 vs 11–14. From 2026 it compares the middle of the plate with the batter's ABS zone (§9, gap 19). |
+| | `swing_decision` | Geometry: `|plate_x| ≤ 0.83` and `sz_bot ≤ plate_z ≤ sz_top`. Same 2026 change. |
 | Batted ball | `statcast_aggregates` | `type='X'` with spray coordinates (pull-air); `type='X'` with exit velocity (team EV); `launch_speed` present and not a foul (batted-ball types); `type='X'` (starter hard-hit/barrel). |
 | | `player_features` | `type='X' AND launch_speed IS NOT NULL`. |
 | Starter rest | `data_pipeline.sp_rest_days_diff` | Days between the starter's box-score starts within the season. |
@@ -960,7 +961,7 @@ $PY -m src.win_explainer --game 745804 --top 6   # why one game was won (--summa
 $PY -m dashboards.build_win_explainer_dashboard   # win-explainer dashboard (about 45 seconds)
 $PY -m dashboards.build_betting_roi_dashboard --report   # best-line returns by hour (about 40 seconds)
 $PY -m src.tunnel_gate                   # pitch-level tunneling gate (read-only)
-$PY -m pytest -q                         # 960 tests
+$PY -m pytest -q                         # 972 tests
 $PY -m mypy src tests                    # strict type check
 $PY -m ruff check src tests && $PY -m ruff format --check src tests   # notebooks included
 ```
@@ -1297,3 +1298,132 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
     confirm.
     From 2026 Statcast measures `plate_x`, `plate_z`, `sz_top` and `sz_bot` differently, which can
     shift location and zone features trained on 2016–2025 (not yet checked).
+19. **Statcast changed its plate location and strike zone in 2026 (measured 2026-10-16; plan
+    step 1 applied the same day).** Savant's CSV documentation says that from 2026 `plate_x`/`plate_z` are measured at
+    the middle of home plate instead of the front, and that `sz_top`/`sz_bot` are each batter's
+    automated (ABS) zone (`data/research/reports/Data sources for a betting edge.md`). The
+    warehouse confirms both:
+    - **Plate plane.** Each pitch's 9-parameter fit was solved for its height at the front of the
+      plate (y = 17/12 ft) and at the middle (y = 17/24 ft). Stored `plate_z` matches the front
+      in 2017–2025 and the middle in 2026, both to a median 0.0025 ft. (2016 could not be checked
+      this way: its release points do not fit its trajectories.) Moving a 2026 pitch back to
+      the front raises it by 0.96 in on average (1st–99th percentile 0.42–1.71 in; four-seamers
+      0.69 in, curveballs 1.45 in) and moves it up to 0.6 in toward the pitcher's arm side. A
+      constant shift would leave 0.30 in RMS error. For the same pitcher and pitch type, 2026
+      pitches sit 0.84 in lower than in 2025 as stored, and 0.09 in higher once moved back
+      (2024→2025: +0.27 in).
+    - **Zone limits.** In 2026 every batter has one `sz_top`/`sz_bot` pair for the whole season,
+      at 53.5% and 27% of one height; the ratio is 1.9815 on every pitch. Before 2026 the zone
+      varied from pitch to pitch, with a median within-batter SD of 0.07 ft. For the 381 batters
+      with 300+ pitches in both seasons, the ABS top is 2.55 in lower and the bottom 0.29 in
+      higher, so the zone is 2.84 in shorter. The change in the top varies by 1.56 in (SD) from
+      batter to batter. Height explains 42% of a batter's pre-2026 zone top; his previous season
+      explains 85%.
+    - **The zone change is a rule change, not only a new measurement.** On takes, the stored
+      2026 zone matches the umpire's ball/strike call 95.0% of the time. The 2025 zone matched
+      92.9%, and so does a 2026 zone rebuilt the old way. Takes over the middle of the plate that
+      were above the batter's ABS top (plus a ball's radius) but inside his old zone were called
+      strikes 71% of the time in 2025 and 47% in 2026. The Gameday `zone` column uses the same
+      rule in both seasons (the zone padded by a ball's radius, 99.86% agreement); only its
+      inputs changed.
+
+    **Effect on the data.** League zone% fell from 50.6% (2025) to 47.5% and chase% rose from
+    28.1% to 30.3%. The largest year-to-year moves in 2021–2025 were 1.1 and 1.5 points. The
+    comparison below restates 2026 under the 2025 definition: the plate moved to the front, each
+    batter's previous-season mean zone (a height fit for batters new in 2026), and `zone`
+    recomputed. Under it, 2026 reads 52.5% and 27.5%: pitchers also threw more pitches inside the
+    old-style zone. Rebuilding 2025 from 2024 zones the same way reproduces its zone% (50.60% vs
+    50.58%). It adds noise to the team zone% difference, however: an SD of 0.004, 31% of the
+    input's own SD.
+
+    **Effect on the model inputs.** The table compares 2026 June–September (1,542 games) as
+    stored with the 2025 definition. Sampling noise is the input's standard error from its window
+    (binomial for team rates; start-to-start or game-to-game SD over √window for the graded
+    scores, and over about eight hitters for lineups).
+
+    | Inputs | 2025 definition − stored | Beyond noise? |
+    |---|---|---|
+    | Team zone%, z-swing% and chase% differences (6, V1 and V2) | Mean 0. Per-game SD is 0.40–0.78 of the sampling error. r = 0.84 (batter zone%) to 0.99. | No |
+    | Starter Stuff+ 5/10 (4) | SD 0.28–0.30, or 0.3–0.4 of the sampling error; r = 0.997 | No |
+    | Starter Location+ 5/10 (4) | SD 0.33–0.36, or 0.66–0.87 of the sampling error; r = 0.91 | No |
+    | Lineup Swing Decision+ over 45 games (8, V1 and V2) and the season (8, V1) | Levels move: decision quality +0.6, chase +1.1, two-strike +0.7, take quality −1.3. That is 1.2–3.1 times the sampling error and 0.6–1.3 training SDs. | Yes |
+    | Lineup decision quality over 10 games (2, V1) | +0.6, or 0.6 of the sampling error | No |
+    | Starter tunneling (8, V1) | −1.46 on every start (stored 2026 is inflated), 0.15 training SD | No, but systematic |
+    | Elo-anchored `sp_stuff_plus_diff` | SD 0.19 against a training SD of 5.06; r = 0.9993 | No |
+
+    No model notices. Scoring 2026 June–September with every input restated changes the Brier of
+    the saved V2 CatBoost winner (trained on 2016–2022) by +0.00001 (95% CI −0.00007 to
+    +0.00010). The saved V2 MLP moves by +0.00030 (CI −0.00008 to +0.00068), and the
+    Elo-anchored model's walk-forward by −0.000004. The frozen graders fit 2026 outcomes best
+    with the stored zone-relative inputs:
+    - Location+ log loss: 1.03039 as stored, 1.03182 under the 2025 definition, and 1.04045 with
+      the plate moved to the front while keeping the ABS zone.
+    - Swing Decision+ mean squared error: 0.046234, 0.046306 and 0.046253 in the same order.
+
+    Stuff+ uses the plate only to bin its approach-angle residuals, and it fits slightly better
+    with the plate at the front: 1.50198 → 1.50194. As stored, 2026 `vaa_adj` is biased by
+    +0.087°.
+
+    **Plan.** Step 1 was applied on 2026-10-16; steps 2, 3 and 5 are open.
+    1. **Move only the plane-dependent physics back to the front of the plate, from 2026 on
+       (applied 2026-10-16).** `pitch_trajectory.plate_at_front_sql` adds the exact per-pitch
+       displacement between the middle (`PLATE_MIDDLE_FT`, 8.5 in) and the front
+       (`PLATE_FRONT_FT`) along the pitch's own 9-parameter fit, from
+       `PLATE_AT_MIDDLE_FIRST_SEASON` (2026). Earlier seasons return the stored column itself, and a
+       2026 pitch without a fit gets NULL (one pitch, which has no approach angle or commit point
+       either). The helper is used in two places:
+       - `pitch_plus.pitch_features_sql`, for the approach-angle residual bins (`_vaa_bin`,
+         `_haa_bin`, `_plate_x_pit`). The Location+ inputs keep the stored plate.
+       - `pitch_tunnel.pitch_shapes_cte`, for the plate position behind the late break.
+
+       **How it was applied.** The warehouse was backed up to
+       `data/warehouse_backup_pre_plate_front_2026-10-16.duckdb`. The change was then built into
+       a copy with `BASEBALL_DUCKDB_THREADS=1`, running runbook steps 8, 13, 9
+       (`--table pitcher`), 15 and 16. Every quality gate passed, and the verified copy was
+       installed as the live file.
+
+       **What the diff against the backup found.** Every table was compared, all 99 of them.
+       Every row of 2016–2025 is identical, and 89 tables did not change at all. Seven tables
+       changed, in 2026 rows only. Three `meta` tables also changed: the build state of those
+       seven was updated, and the quality results and run log gained rows without altering any
+       old one. The seven tables:
+       - `gold.pitcher_game_plus`: `stuff_plus` moves with a per-start SD of 0.38; Location+ is
+         unchanged.
+       - `gold.pitcher_rolling_plus_metrics`: the rolling Stuff+ columns move with an SD of
+         about 0.3.
+       - `gold.pitch_tunnel_game` and `gold.pitch_tunnel_rolling`: the overall score falls by
+         1.48 on average and the percentile by 2.8; 56 starts change their best pair.
+       - `gold.pitcher_game_stats` and `platinum.lineup_features`: the `*_eb_stuff` priors move
+         by at most about 0.001.
+       - `platinum.game_features`: 42 Stuff+ and tunneling columns change. Its `_built_at`
+         timestamp also differs on every row.
+
+       The new values agree with the independent in-memory regrade above (per-start Stuff+
+       r = 0.999999, largest difference 0.08). The remaining differences come from the front
+       plane: the code uses 1.417 ft and the regrade used 17/12 ft, which moves 118 of 714,138
+       pitches across a bin edge. In the in-memory test, the saved CatBoost and MLP moved by
+       +0.000001 and −0.000003 Brier. Main-checkout code older than this change sees the seven
+       tables as stale; rebuilding them with that code would undo the change.
+    2. **Keep the stored zone and plate wherever they are compared with the zone.** That is
+       `sz_top`, `sz_bot` and `zone`, plus the stored plate coordinates, in:
+       - team plate discipline (`statcast_aggregates`);
+       - Location+ and Swing Decision+;
+       - `batter_rates` / `player_slots` chase and zone-swing;
+       - `umpire`;
+       - `stat_stability`, whose `sz_top`/`sz_bot` measures are constant per batter from 2026.
+
+       They describe the zone being called. Restating 2026 into the old frame would hide a real
+       2-point chase rise, and both graders fit worse with it. Rebuilding zones from height is
+       not needed for 2026: they already are height-based. Doing it for earlier seasons is not
+       possible yet. Only 13.5% (2016) to 92% (2025) of pitches have a batter with a measured ABS
+       height, although on those pitches an ABS-style zone matches 2025's calls nearly as well
+       as the operator zone (92.80% vs 92.90%).
+    3. **Record 2026 as a change of regime.** Against 2025, zone% is −3.1 points, chase% +2.2,
+       and lineup Swing Decision+ chase −0.9; the largest earlier year-to-year move was 0.7. The
+       location graders were frozen on 2016–2021, before the called zone moved. No restatement
+       of their inputs can teach them that high pitches are now balls. Refitting them on ABS
+       seasons is a decision for after 2027.
+    4. **Correct the stale text** in `pitch_trajectory.PLATE_FRONT_FT` (done with step 1).
+    5. **Retest after the rebuild.** Rerun the V2 walk-forward and the Elo-anchored model. The
+       helper's own tests are in `tests/test_pitch_trajectory.py`, and the warehouse-level check
+       is the diff in step 1.

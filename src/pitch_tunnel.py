@@ -50,7 +50,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src.config import get_logger
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
-from src.pitch_trajectory import flight_time_sql
+from src.pitch_trajectory import flight_time_sql, plate_at_front_sql
 from src.sql_helpers import (
     RollingWindowSpec,
     SqlText,
@@ -168,7 +168,9 @@ def position_at_commit_point_sql(alias: str) -> tuple[SqlText, SqlText]:
 def pitch_shapes_cte() -> SqlText:
     """CTEs ``raw_shape`` and ``shape``: averaged trajectory per (pitcher, game, pitch type).
 
-    ``shape`` adds the reconstructed commit-point position ``xc``/``zc``.
+    ``shape`` adds the reconstructed commit-point position ``xc``/``zc``. The plate position
+    is taken at the front of the plate in every season (Statcast measures it at the middle
+    from 2026), so the late break between commit point and plate keeps one length.
     """
     commit_x, commit_z = position_at_commit_point_sql("s")
     return f"""
@@ -178,8 +180,9 @@ def pitch_shapes_cte() -> SqlText:
                    avg(release_pos_x) AS rx, avg(release_pos_y) AS ry, avg(release_pos_z) AS rz,
                    avg(vx0) AS vx0, avg(vy0) AS vy0, avg(vz0) AS vz0,
                    avg(ax)  AS ax,  avg(ay)  AS ay,  avg(az)  AS az,
-                   avg(plate_x) AS plate_x, avg(plate_z) AS plate_z
-            FROM silver.pitches
+                   avg({plate_at_front_sql("p", "x")}) AS plate_x,
+                   avg({plate_at_front_sql("p", "z")}) AS plate_z
+            FROM silver.pitches p
             WHERE pitch_type IS NOT NULL AND vy0 IS NOT NULL AND ay IS NOT NULL
               AND release_pos_x IS NOT NULL AND plate_x IS NOT NULL
             GROUP BY pitcher, game_pk, game_year, pitch_type

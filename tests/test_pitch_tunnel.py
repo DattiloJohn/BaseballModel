@@ -21,8 +21,8 @@ from numpy.typing import NDArray
 from src import data_pipeline as dp
 from src import pitch_tunnel as pt
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
-from src.pitch_trajectory import REFERENCE_PLANE_FT
-from tests.support import create_game_spine, create_table, query_int
+from src.pitch_trajectory import PLATE_AT_MIDDLE_FIRST_SEASON, REFERENCE_PLANE_FT
+from tests.support import create_game_spine, create_table, front_minus_middle_ft, query_int
 
 
 # ---------------------------------------------------------------------------
@@ -87,6 +87,65 @@ class TestReconstruction(unittest.TestCase):
         assert row is not None
         self.assertAlmostEqual(row[0], true_x, places=2)
         self.assertAlmostEqual(row[1], true_z, places=2)
+
+
+PLATE_TEST_FIT: dict[str, float] = {
+    "vx0": 6.0,
+    "vy0": -133.0,
+    "vz0": -4.0,
+    "ax": -10.0,
+    "ay": 27.0,
+    "az": -16.0,
+}
+"""A four-seamer's 9-parameter fit for the front-of-plate tests."""
+
+
+class TestPlateAtFront(unittest.TestCase):
+    """The shape's plate position is at the front of the plate in every season."""
+
+    def _shape_plate(self, season: int) -> tuple[float, float]:
+        pitches = pd.DataFrame(
+            [
+                {
+                    "pitcher": 1,
+                    "game_pk": 1,
+                    "game_year": season,
+                    "pitch_type": "FF",
+                    "release_pos_x": -1.5,
+                    "release_pos_y": 54.3,
+                    "release_pos_z": 6.0,
+                    **PLATE_TEST_FIT,
+                    "plate_x": 0.2,
+                    "plate_z": 2.4,
+                }
+                for _ in range(3)
+            ]
+        )
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA silver")
+        create_table(connection, "silver.pitches", pitches)
+        row = connection.execute(
+            f"WITH {pt.pitch_shapes_cte()} SELECT plate_x, plate_z FROM shape"
+        ).fetchone()
+        connection.close()
+        assert row is not None
+        return float(row[0]), float(row[1])
+
+    def test_before_2026_the_stored_plate_is_used(self) -> None:
+        plate_x, plate_z = self._shape_plate(PLATE_AT_MIDDLE_FIRST_SEASON - 1)
+        # the mean of three equal floats can differ from them in the last bit
+        self.assertAlmostEqual(plate_x, 0.2, places=12)
+        self.assertAlmostEqual(plate_z, 2.4, places=12)
+
+    def test_from_2026_the_plate_is_moved_back_to_the_front(self) -> None:
+        plate_x, plate_z = self._shape_plate(PLATE_AT_MIDDLE_FIRST_SEASON)
+        fit = PLATE_TEST_FIT
+        self.assertAlmostEqual(
+            plate_x, 0.2 + front_minus_middle_ft(fit["vx0"], fit["ax"], fit["vy0"], fit["ay"]), 9
+        )
+        self.assertAlmostEqual(
+            plate_z, 2.4 + front_minus_middle_ft(fit["vz0"], fit["az"], fit["vy0"], fit["ay"]), 9
+        )
 
 
 # ---------------------------------------------------------------------------
