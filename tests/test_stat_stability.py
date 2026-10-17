@@ -188,7 +188,7 @@ def _pitches_table(
         | ss.EXCLUDED_PITCH_COLUMNS
         | set(extra_numeric)
     )
-    text = ["pitch_type", "events", "description", "bb_type", "type", "des"]
+    text = ["pitch_type", "events", "description", "bb_type", "type", "des", "stand"]
     columns = ", ".join(
         [f"{name} DOUBLE" for name in numeric] + [f"{name} VARCHAR" for name in text]
     )
@@ -384,6 +384,106 @@ class TestGameOrder(unittest.TestCase):
         connection.close()
         self.assertEqual(events["game_pk"].tolist(), [7, 9, 8])
         self.assertEqual(games.sort_values("game_number")["game_pk"].tolist(), [7, 9, 8])
+
+
+class TestSwingTiming(unittest.TestCase):
+    """Timing shares: contact point against the window of well-hit balls fitted on 2023-24."""
+
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        _pitches_table(self.connection)
+        self.connection.execute(
+            "INSERT INTO silver.games VALUES (1, TIMESTAMP '2023-05-01 19:00'), "
+            "(2, TIMESTAMP '2025-05-01 19:00')"
+        )
+        # five well-hit fastballs down the middle to a righty: the window is 20 to 40 inches
+        for at_bat, depth in enumerate((10, 20, 30, 40, 50), start=1):
+            self._pitch(1, 2023, at_bat, "hit_into_play", depth, launch=(100, 20))
+        # a bunt and a soft fly are not well hit; an inside pitch fits its own window
+        self._pitch(1, 2023, 6, "hit_into_play", 99, launch=(100, 20), bb_type="bunt")
+        self._pitch(1, 2023, 7, "hit_into_play", 99, launch=(80, 20))
+        self._pitch(1, 2023, 8, "hit_into_play", 99, launch=(100, 20), plate_x=-0.5)
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def _pitch(
+        self,
+        game_pk: int,
+        season: int,
+        at_bat: int,
+        description: str,
+        depth: float,
+        *,
+        launch: tuple[float, float] | None = None,
+        bb_type: str = "fly_ball",
+        plate_x: float | None = 0.0,
+        pitch_type: str = "FF",
+        bat_speed: float = 70.0,
+    ) -> None:
+        speed, angle = launch if launch else (None, None)
+        self.connection.execute(
+            "INSERT INTO silver.pitches (batter, pitcher, game_pk, game_year, at_bat_number, "
+            "pitch_number, description, type, woba_denom, launch_speed, launch_angle, bb_type, "
+            "pitch_type, plate_x, stand, bat_speed, intercept_ball_minus_batter_pos_y_inches, "
+            "game_date) VALUES (?, 9, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, 'R', ?, ?, ?)",
+            [
+                at_bat if season == 2025 else 100,
+                game_pk,
+                season,
+                at_bat,
+                description,
+                "X" if launch else "S",
+                1 if launch else None,
+                speed,
+                angle,
+                bb_type,
+                pitch_type,
+                plate_x,
+                bat_speed,
+                depth,
+                f"{season}-05-01",
+            ],
+        )
+
+    def _shares(self, name: str) -> dict[int, float]:
+        events = ss.load_events(name, "batter", seasons=[2025], connection=self.connection)
+        return dict(zip(events["player_id"].astype(int), events["value"], strict=True))
+
+    def test_on_time_early_and_late(self) -> None:
+        # batters 1-5 swing once each: inside, on the far edge, further out, deeper, a whiff
+        for at_bat, (description, depth) in enumerate(
+            (
+                ("foul", 30),
+                ("foul", 40),
+                ("foul", 45),
+                ("hit_into_play", 15),
+                ("swinging_strike", 21),
+            ),
+            start=1,
+        ):
+            self._pitch(2, 2025, at_bat, description, depth)
+        self.assertEqual(self._shares("good_timing_pct"), {1: 1.0, 2: 1.0, 3: 0.0, 4: 0.0, 5: 1.0})
+        self.assertEqual(self._shares("early_timing_pct"), {1: 0.0, 2: 0.0, 3: 1.0, 4: 0.0, 5: 0.0})
+        self.assertEqual(self._shares("late_timing_pct"), {1: 0.0, 2: 0.0, 3: 0.0, 4: 1.0, 5: 0.0})
+
+    def test_swings_without_a_window_or_tracking_are_left_out(self) -> None:
+        self._pitch(2, 2025, 1, "foul", 30, plate_x=None)  # no location: not the middle
+        self._pitch(2, 2025, 2, "foul", 30, pitch_type="KN")  # no timing class
+        self._pitch(2, 2025, 3, "foul", 30, plate_x=0.5)  # outside: no window was fitted
+        self._pitch(2, 2025, 4, "foul", 30, bat_speed=45.0)  # a check-swing-like swing
+        self._pitch(2, 2025, 5, "missed_bunt", 30)
+        self._pitch(2, 2025, 6, "ball", 30)
+        self._pitch(2, 2025, 7, "foul", 30)  # the only timed swing
+        for name in ("good_timing_pct", "early_timing_pct", "late_timing_pct"):
+            self.assertEqual(list(self._shares(name)), [7], name)
+
+    def test_windows_come_from_the_fit_seasons_only(self) -> None:
+        # well-hit 2025 balls met far out in front do not move the window
+        for at_bat in range(1, 30):
+            self._pitch(2, 2025, at_bat, "hit_into_play", 90, launch=(105, 20))
+        self._pitch(2, 2025, 30, "foul", 39)
+        self.assertEqual(self._shares("good_timing_pct")[30], 1.0)
 
 
 class TestWobaWeights(unittest.TestCase):

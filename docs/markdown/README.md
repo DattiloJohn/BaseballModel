@@ -85,6 +85,7 @@ The build is a DAG spread over several commands. A clean rebuild runs them in th
 | 11 | `$PY -m src.weather` | `gold.game_weather`: Retrosheet game-time weather → temperature and wind categories (reads `bronze.retro_weather` through `silver.game_crosswalk`) |
 | 12 | `$PY -m src.umpire` | `gold.umpire_game` (plate umpire's pre-game strikes-above-expected score and category; frozen expected-strike model on seasons ≤ 2021) and `gold.starter_edge_share` (starters' pre-game border-pitch share); reads `silver.pitches`, `silver.games`, `silver.game_boxscore`, `silver.game_crosswalk`, `bronze.retro_umpires` |
 | 12a | `$PY -m src.bullpen_availability` | `gold.pitcher_appearance` (every pitcher's line in every game), `gold.reliever_rest_effect` (how much less a reliever is used in each of ten rest states, frozen on seasons ≤ 2021), `gold.reliever_availability` (each reliever on hand for each team-game) and `gold.bullpen_availability` (five pre-game columns per team-game); reads `silver.pitches`, `silver.games`, `silver.game_boxscore`. About two seconds. Nothing downstream reads it except the `bullpen_*` experiment suites (not adopted, §9 item 16) |
+| 12b | `$PY -m src.swing_timing` | `gold.timing_windows` (the contact-depth window of each timing context, fitted on 2023–2024), `gold.batter_swing_game` (39 swing-timing and contact rates per batter-game, rolled lag-1), `gold.starter_pitch_mix` (each starter's pitch-family and fastball-band mix over his previous starts) `gold.team_timing` (each team's lag-1 share of well-timed swings and its timing level) and `gold.lineup_swing_matchup` (lineup aggregates, starter matchups, per-slot columns and the timing flags and level shares per game); reads `silver.pitches`, `silver.games`, `silver.game_boxscore`, `silver.lineup_actual`. About 20 seconds. Nothing downstream reads it except the `swing_*` experiment suites (not adopted, §9 items 21 and 22) |
 | 13 | `$PY -m src.pitch_tunnel` | tunneling (0–100 scale frozen on seasons ≤ 2021) |
 | 14 | `$PY -m src.swing_decision` (or `--rolling-only`) | Swing Decision+ (a full run retrains the frozen models; reproducible, see §7) |
 | 15 | `$PY -m src.warehouse --layers platinum` | `platinum.game_features`, allowlist, serving views |
@@ -298,6 +299,7 @@ quality report enforced as a gate, a benchmark where useful, and a CLI (`--check
 | `weather.py` | `gold.game_weather` | Game-time weather per game from Retrosheet (recorded at first pitch, wind direction already field-relative): temperature category (`dome`, `cold` < 55 °F, `cool` < 70, `mild` < 80, `warm` < 90, `hot`) and wind category (`dome`, `unknown` = a varying or calm wind per MLB's record, or `out`/`in`/`across` × `light` < 10 mph / `strong`). Also the model columns' definitions: 0/1 indicators (one dome indicator, under temperature), the matchup power gap (barrel-rate differences) and each indicator × the power gap and × Elo log-odds. Tested 2026-09-30, not adopted. |
 | `umpire.py` | `gold.umpire_game`, `gold.starter_edge_share` | Plate-umpire tendency: a frozen LightGBM expected-strike model (location, zone height, hands, count; seasons ≤ 2021) gives each taken pitch's strike chance; residuals are measured against the league on earlier dates of the season (shrunk toward the previous season's mean), and an umpire's pre-game score is his recency-weighted residual per 100 taken pitches over earlier plate games (half-life 365 days), shrunk toward 0 by 1,200 taken pitches; both tuned on 2017–2021 (`--tune`), which made the scores calibrated (slope 1.02 in 2017–21, 1.03 in 2022–25, against 0.82 for the first career-equal version). Five categories on fixed thresholds (≥ +1.5 most pitcher-friendly, ≥ +0.5, ≥ −0.5 neutral, ≥ −1.5, below: most hitter-friendly). Starters' pre-game border share: career share of pitches in Savant's shadow region (67–133% of the zone half-size), shrunk toward the 2016–2021 league share (1,326 pitches). Model columns: 5 category indicators, the pitcher-friendly flag `umpire_pitcher_friendly_flag` (score ≥ +0.5), the score, the border-share gap and score × gap. Tested 2026-09-30, not adopted. |
 | `bullpen_availability.py` | `gold.pitcher_appearance`, `gold.reliever_rest_effect`, `gold.reliever_availability`, `gold.bullpen_availability` | The bullpen rebuilt reliever by reliever from the pitch data (the existing bullpen inputs are team averages). **On hand:** a pitcher who relieved for the team in the previous 14 calendar days (Eastern dates; earlier the same day in a doubleheader), is not the game's starter, and has not pitched for another team since. This finds 92.3% of relief appearances; a team has 10.2 relievers on hand on average. **Rest state:** pitches thrown yesterday or earlier today (none, 1–15, 16–25, 26–35, more) × whether he also pitched two days ago. **Availability:** how often relievers in a state pitch, relative to how often they usually do (their relief games over the team's games in the window), as a share of the rested state's figure, capped at 1; measured once on seasons ≤ 2021 and frozen like the graders: 1.00 rested, 0.81 rested but used two days ago, 0.64 / 0.22 after 1–15 pitches (without / with an outing two days ago), 0.46 / 0.13 after 16–25, 0.21 / 0.05 after 26–35, 0.03 / 0.01 after more. **Quality:** expected wOBA allowed over every earlier plate appearance of his career (the starters' xwOBA definition), shrunk toward the previous season's league wOBA by 150 plate appearances. **Weight:** batters he faced in relief in the window. Team columns: `bp_rested_share` (weighted availability; mean 0.75, SD 0.12), `bp_pitches_3d` (relief pitches in the previous three days), `bp_full_xwoba` (weighted quality of everyone on hand), `bp_avail_xwoba` (weighted again by availability), `bp_fatigue_xwoba` (available minus full). Models read home minus away (`*_diff`) through `load_game_features`; the table is not joined into `platinum.game_features`. Gates: no duplicate keys, every team-game present, no reliever whose counted work includes the game itself, no starter listed in his own game's bullpen, availabilities in 0–1, all ten rest states measured. `--report` prints the rest effect and the gates. Tested 2026-10-13, not adopted (§9 item 16). |
+| `swing_timing.py` | `gold.timing_windows`, `gold.batter_swing_game`, `gold.starter_pitch_mix`, `gold.team_timing`, `gold.lineup_swing_matchup` | Swing timing and contact, kept apart by what Statcast measures. **Rates** (`SWING_RATES`, each a count over a stated denominator, with its kind): fastball (four-seam and sinker) swing, whiff and hard-hit rates in three velocity bands (under 93, 93–96, 96+ mph; `SwingTimingSettings.velocity_bands`); whiff and hard-hit rates for six pitch families (the slider family holds Statcast's sweepers); pull and opposite-field shares (a timing *proxy*); two-strike whiff, zone contact, high-fastball whiff and 96+ chase rates; and bat tracking from 2023 (bat speed, fast-swing share, swing length, attack angle and direction, swing-path tilt, contact point overall and on 96+ fastballs, squared-up share), which is never filled in before it was measured. Each rate is rolled like the batter table's (season, last 15 and 30 games, career, empirical Bayes; every window ends at the previous game, by first pitch), shrunk toward the latest **earlier** season's league rate by its measured alpha = 0.5 point (`STABILIZATION_POINTS`). **Starter mix:** pitch-family and fastball-band shares over the starter's previous 10 starts, shrunk toward the previous season's league mix by 100 pitches. **Lineup table:** batting-order-weighted lineup averages (NULL below 7 hitters), each hitter's expected whiff rate against the opposing starter's mix, home minus away, and three per-slot columns. Models read its `MODEL_COLUMNS` through `load_game_features`. **Timing levels** (§9 item 22): a tracked swing is well timed when its contact point falls in the window where well-hit balls of its pitch class (hard, breaking, off-speed) and location (inside, middle, outside the batter's way) are met, fitted on 2023–2024 (`timing_windows_sql`); `good_timing_pct` is the share of such swings, and a hitter's (empirical Bayes) and a team's (last 15 games) share is placed in one of five levels (`TIMING_LEVELS`: poor, below average, average, good, great) by the previous season's 10th, 30th, 70th and 90th percentiles. The game table carries each team's level as five 0/1 flags and the share of each lineup at each level. Gates: no duplicate keys, no season or career value on a first game, shares in 0–1, no bat tracking or timing before 2023, starter mixes summing to 1, windows with a low edge below the high, levels 1–5, flags one-hot, level shares adding to 1, one row per game. Tested 2026-10-16 and 2026-10-17, not adopted (§9 items 21 and 22). |
 | `lineup_pipeline.py` | `silver.lineup_actual`, `platinum.lineup_features` | Clean nine-vs-nine starting lineups from the MLB Stats API (`bronze.mlb_lineups`, every season; `team_code` is the Retrosheet code, `retro_id` comes from the player crosswalk, and a pitcher batting from 2022 on — Ohtani's two-way starts — is the DH, as Retrosheet records it); lineup wOBA/xwOBA/shape, platoon projection against the opposing starter's hand, starter and bullpen blocks, `net_matchup_woba`. Its gate checks the lineups against Statcast: away leadoff = Statcast's first batter, and both Retrosheet's (through the game crosswalk, which weather and umpires still read) and the box score's starter = Statcast's first pitcher; home leadoff differences are reported only (a starter hurt fielding the top of the 1st never bats). Since 2026-10-11 `platinum.lineup_features` also carries the hitter-level columns of `src/player_slots.py` (each batting slot's own lag-1 values, `home_batter_3_xwoba_eb` and so on) and the starter extension (`home_SP_k_pct_eb`, `SP_k_pct_eb_diff`), with two gates: no join fan-out, and a pivot that carries every non-NULL hitter value. |
 
 ### Features
@@ -328,7 +330,7 @@ quality report enforced as a gate, a benchmark where useful, and a CLI (`--check
 | `total_reporting.py` | The totals notebook's reports: the leaderboard by holdout squared error (with each model's gain over the training mean on train and test, since a raw train−test gap mostly measures how variable the seasons are), predicted-vs-actual deciles, over/under calibration at 7.5/8.5/9.5, the comparison with the closing total, walk-forward, permutation importance and the backtest. |
 | `total_store.py` | Saved totals models (`save_total_model`, `load_total_model`, `expected_totals`; files in `data/models/totals/`, indexed in `meta.total_model_artifacts`) and recorded totals walk-forward runs (`record_total_run`: `meta.total_model_runs`, `meta.total_model_run_seasons`, `meta.total_model_run_predictions`). Separate from the home-win tables, which the dashboards read. CLI `--list`, `--history`. |
 | `tune_windows.py` | Window sweep scored by walk-forward Brier on the prepared model frame and curated feature set. |
-| `stat_stability.py` | Analysis only (read-only, never feeds the model). A registry (`STATS`, `available_stats()`) of every stat in the warehouse, each the mean of a per-event value: Statcast measurements per pitch / batted ball / swing, derived rates (K%, BB%, wOBA, xwOBA, wOBAcon, barrel%, whiff%, chase%, CSW%…) and per-game grades (Stuff+, Location+, tunnel scores, Swing Decision+). `stabilization` (Cronbach's alpha and Spearman–Brown split-half vs sample size over player-seasons) with `stabilization_point`; `predictive_power` (Pearson r with a Fisher-z interval between a stat over a player's first K games and a target over the next N games, or season → next season; `TopPercent` and `SampleBin` options); `season_to_season` (a full season vs the next, each stat needing a full season in its own unit, `season_minimum_events`: 300 PA, 1,500 pitches, 200 batted balls, 20 starts); `threshold_curve` ("best speed" sweep); `plot_stabilization` / `plot_prediction` in a minimal style (red dashed reference lines at alpha 0.5 and 0.7); `STAT_DEFINITIONS` (a plain-English definition of each stat, shown on hover in the dashboard; a test fails if a registered stat lacks one); `plot_stabilization` layout options: `title_loc`, `reference_legend`, `mark_crossings` (dots the first sample reaching each reference level), `x_scale="log"`, `x_max`, `line_width`. `plot_stabilization_options` draws the alpha curves once per layout (`StabilizationPlotOption`: end labels, legend, marked points, log axis, first 150 events, references at 0.6/0.8, thin lines), each with a centred title and a legend for the reference lines. `plot_stabilization_grid` draws one small panel per stat (`columns`, default 5, tight layout; alpha solid, split-half dotted, red reference lines, one shared legend), readable for all 62 batter stats at once. `plot_prediction_grid` does the same for predictive power: one panel per stat (or per sample-size `bin`), correlation with its 95% interval shaded, optional `series` lines, a shared y-axis and legend. Both grids share one layout (`_grid_layout` / `_finish_grid`) and are only as wide as their panels when there are fewer than `columns`. Beyond 8 series, lines cycle dotted then dash-dot (`series_style`) so every stat stays distinct. `unregistered_pitch_columns` flags new Statcast columns. Events and games are ordered by start time (doubleheader `game_pk`s often run backwards). Validated 2026-10-01: the reliability, pairing and correlation maths match an independent implementation to machine precision, and the stat definitions match Baseball Savant's 2024 leaderboards within rounding for AVG/OBP/SLG/BABIP/K%/BB%/xwOBAcon, exit velocity and launch angle (bunts excluded), barrel%/hard-hit%, batted-ball types and the swing/zone/chase/whiff/contact rates (Savant's swing set). wOBA, wOBAcon and xwOBA use season weights (`WOBA_WEIGHTS`, recovered from Savant's 2016–2025 leaderboards; median gap to Savant's wOBA 0.0004–0.0006 since 2021, against 0.007–0.017 for Statcast's fixed per-pitch `woba_value`). Known by-definition differences: bat speed/swing length average all tracked swings; sweet-spot% half-counts the rounded 8° and 32°; first-pitch strike% is ~0.1 pt from Savant. CLI `--list`, `--stabilize`. |
+| `stat_stability.py` | Analysis only (read-only, never feeds the model). A registry (`STATS`, `available_stats()`) of every stat in the warehouse, each the mean of a per-event value: Statcast measurements per pitch / batted ball / swing, derived rates (K%, BB%, wOBA, xwOBA, wOBAcon, barrel%, whiff%, chase%, CSW%…) per-game grades (Stuff+, Location+, tunnel scores, Swing Decision+) and the bat-tracking timing shares (`good_timing_pct`, `early_timing_pct`, `late_timing_pct`: a tracked swing's contact point inside, in front of or behind its `swing_timing` window; `StatDefinition.join_sql` joins the windows computed from `silver.pitches`, so they need no `gold.timing_windows`). `stabilization` (Cronbach's alpha and Spearman–Brown split-half vs sample size over player-seasons) with `stabilization_point`; `predictive_power` (Pearson r with a Fisher-z interval between a stat over a player's first K games and a target over the next N games, or season → next season; `TopPercent` and `SampleBin` options); `season_to_season` (a full season vs the next, each stat needing a full season in its own unit, `season_minimum_events`: 300 PA, 1,500 pitches, 200 batted balls, 20 starts); `threshold_curve` ("best speed" sweep); `plot_stabilization` / `plot_prediction` in a minimal style (red dashed reference lines at alpha 0.5 and 0.7); `STAT_DEFINITIONS` (a plain-English definition of each stat, shown on hover in the dashboard; a test fails if a registered stat lacks one); `plot_stabilization` layout options: `title_loc`, `reference_legend`, `mark_crossings` (dots the first sample reaching each reference level), `x_scale="log"`, `x_max`, `line_width`. `plot_stabilization_options` draws the alpha curves once per layout (`StabilizationPlotOption`: end labels, legend, marked points, log axis, first 150 events, references at 0.6/0.8, thin lines), each with a centred title and a legend for the reference lines. `plot_stabilization_grid` draws one small panel per stat (`columns`, default 5, tight layout; alpha solid, split-half dotted, red reference lines, one shared legend), readable for all 65 batter stats at once. `plot_prediction_grid` does the same for predictive power: one panel per stat (or per sample-size `bin`), correlation with its 95% interval shaded, optional `series` lines, a shared y-axis and legend. Both grids share one layout (`_grid_layout` / `_finish_grid`) and are only as wide as their panels when there are fewer than `columns`. Beyond 8 series, lines cycle dotted then dash-dot (`series_style`) so every stat stays distinct. `unregistered_pitch_columns` flags new Statcast columns. Events and games are ordered by start time (doubleheader `game_pk`s often run backwards). Validated 2026-10-01: the reliability, pairing and correlation maths match an independent implementation to machine precision, and the stat definitions match Baseball Savant's 2024 leaderboards within rounding for AVG/OBP/SLG/BABIP/K%/BB%/xwOBAcon, exit velocity and launch angle (bunts excluded), barrel%/hard-hit%, batted-ball types and the swing/zone/chase/whiff/contact rates (Savant's swing set). wOBA, wOBAcon and xwOBA use season weights (`WOBA_WEIGHTS`, recovered from Savant's 2016–2025 leaderboards; median gap to Savant's wOBA 0.0004–0.0006 since 2021, against 0.007–0.017 for Statcast's fixed per-pitch `woba_value`). Known by-definition differences: bat speed/swing length average all tracked swings; sweet-spot% half-counts the rounded 8° and 32°; first-pitch strike% is ~0.1 pt from Savant. CLI `--list`, `--stabilize`. |
 | `win_explainer.py` | Analysis only (read-only, never feeds the model, nothing stored). Why a team won: `load_pieces` splits every game's run margin into the 24 `PIECES` (strikeouts, walks, contact quality and results on contact for hitters and for pitching, each against the starter and the bullpen; sequencing; baserunning; the last at-bat rule; untracked runs) and `check_identity` enforces that they sum to the official margin. `winner_perspective`, `top_reasons(values, count)` and `format_game` explain one game; `importance` gives each piece's share of the margin. `history_features` builds lag-1 histories of the pieces (a screen, not a feature build), and `walk_forward_ridge`, `out_of_sample_r2`, `paired_gain`, `margin_share`, `margin_share_gain` and `surprise_shares` measure what a set of pre-game inputs anticipates. `python -m src.win_explainer --game GAME_PK [--top N]`, `--summary`. See "Win explainer". |
 
 ### Saving runs and fitted models
@@ -707,7 +709,7 @@ nothing in the warehouse confirms 2026 venues). A 2025 test with the same three 
 cost +0.13 squared error, so 2026 scores are not like-for-like.
 Closing totals exist only for 2024–2026 (the SBR totals for 2021–2023 are in `archive`).
 
-### Tests (`tests/`, 972 tests)
+### Tests (`tests/`, 1,025 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -741,12 +743,13 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_total_backtest.py` | Over/under outcomes and chances, unmatched and unpriced games dropped, settlement with pushes refunded, edge thresholds and the band, betting every over or under, out-of-sample predictions that never see their season, and the totals store (save/load round trip, altered files refused, a recorded run in three tables, bad predictions refused before any write, misaligned totals or labels refused). |
 | `test_win_explainer.py`, `win_simulation.py` | The win explainer on whole simulated games (strikeouts, walks, hits, double plays, steals, a starter and a bullpen, walk-offs, extra innings): every game adds up to its margin and a changed piece is refused; runs are the starting expectancy plus every piece; run expectancy and event values have the usual shape; sequencing and results cancel over a season; batters split between starter and bullpen; only a walk-off has a game-ending play; steals are baserunning; runs missing from the pitch data are untracked; pieces are measured against the league rate per batter; an away win swaps hitters with pitching; top reasons keep the total; lag-1 histories never see their own game and restart each season; walk-forward predictions never see later seasons; R², the day-block interval, margin shares and model-surprise shares. |
 | `test_bullpen_availability.py` | Appearances (team by half-inning, starter flag, the xwOBA rule on and off contact); who is on hand (the 14-day window and its setting, the game's own outing never counted, the starter excluded, starters-only pitchers excluded, leaving for and returning from another team, a reliever who never pitches again staying for the window, a game with no listed starter); rest states (bucket edges, yesterday and two days ago, the first game of a doubleheader); career quality and the previous-season prior; the rest effect (relative to the usual rate, capped at the rested state, later seasons never moving it, bit-identical); team columns and home-minus-away; a simulated two-season league built end to end and checked against a plain-Python reading of the rules; no look-ahead (removing or rewriting a game and everything after it changes no earlier row, while an earlier game does); the gates and planted faults; the experiment wiring (groups, suites, the join, the leak guard). |
+| `test_swing_timing.py` | Swing timing on hand-made pitches: every rate's numerator and denominator for one game worked out by hand (velocity-band boundaries at 93.0 and 96.0, a missing speed in no band, a foul tip as a whiff, the sweeper as a slider, an untyped pitch in no family, bunts and sacrifices out of the batted-ball and direction samples, the pull side flipped for a lefty, bat-tracking means, contact points and squared up); the windows (lag-1, season reset with the career continuing, a doubleheader in first-pitch order against its game pks, shrinkage toward the previous season's league rate and the first season's own, no bat tracking before its first measured game); the starter mix (previous starts only, the window, the debut, the previous season's league target, fastball bands, shares adding to 1); the lineup table (home hitters facing the away starter, slots kept by side, a missing hitter left missing, the minimum number of hitters); the gates on a clean build and on planted faults; the registry; the experiment wiring (suites, the join, the leak guard). Timing: contexts (class, location toward the batter, no context without a type, a location or a side), the window fit (quartiles of well-hit depths in the fit seasons only), well-timed swings (window edges included, whiffs counted, slow swings, bunts and unclassed pitches left out), the five levels and their edges, cut points from the previous season, the team share (previous games only, the batting side, the season reset, the previous season's league target, nothing before tracking), lineup level shares (seven hitters needed) and one-hot team flags. 21 of 22 mutations of the first build and 15 of 15 of the timing code are caught; the survivor is equivalent. |
 | `test_betting_roi_dashboard.py` | The best-line returns dashboard on hand-made games: American to decimal odds, prices aligned to the game order with missing ones as 0, the consensus needing three books; the best price and the first book on a tie; moneyline edges, the strict minimum edge, home winning equal edges, book, season and month filters, a tie void; totals picking the best line and side across books (checked against `line_probabilities` by hand), pushes counted as staked, non-regulation games void; the no-skill baseline on both markets; an empty book selection placing no bets; settlement flags voiding resumed and non-regulation games. |
 | `test_win_explainer_dashboard.py` | The win-explainer dashboard's functions on simulated games: every piece names its counterpart; games are stored column by column and the page's script can rebuild the winner's side from them; one input set is scored against every piece and both periods of the win screen; predictions outside 0–1 are pulled in; the importance, model-miss and reference tables. |
 | `test_model_store.py` | Saved models: a logistic and a boosted model score identically after a save and load (training medians fill gaps, then zeros); the index row matches the file's SHA-256 and size and the feature order; the holdout metrics match scikit-learn and the 0.534 decision threshold, and are stored and read back; a model without a holdout stores nulls; an older index table gains the new columns; a changed or missing file, a library-version change (unless allowed), an unknown id and a missing feature column are each refused; the listing is empty before the first save. |
 | `test_isolated_seasons.py` | Isolated seasons on in-memory DuckDB: each isolated table takes the main table's columns and types (a missing column is NULL, text is cast, an extra column is dropped); raw pitches keep the postseason and modeled-style pitches do not; the modeled tables are untouched; the `*_all` views hold every season; other seasons in the scratch file are not copied; a leaked season or a game in both spines is refused. |
 | `test_model_runs.py` | Saved runs: a recorded run writes its run, season and per-game prediction rows; predictions must have a `game_pk`, a probability in [0, 1] and no game listed twice; the training-matrix hash changes with any value, label or row order; a clean checkout is versioned by its commit, a dirty one by its content (untracked files included); outside git the version is `unknown`; `load_runs` is empty before the first run. |
-| `test_stat_stability.py` | Cronbach's alpha and split-half against the theoretical reliability of simulated talent + noise (≈ 0 for pure noise), first-n events and player thresholds, games ordered by start time (doubleheaders), season wOBA weights and the missing-season guard, stabilization points, top-percent aggregation, Fisher-z intervals, in-season windows never sharing a game with their horizon, consecutive-season pairing, sample bins, full-season minimums per unit and the season-to-season comparison, every registered stat binding to the schema, the unregistered-column guard, an end-to-end K% run on a tiny warehouse, and the plots (end labels vs legend, unit labels, red dashed reference lines, the minimal frame and white background, no red series colour, every plot option alpha-only, centred and minimal with a reference legend, crossing points, zoom and log axis, a refused chart for a method the curves lack, negative reliabilities kept visible, distinct styles for many series, the 5-column stabilization and prediction grids). |
+| `test_stat_stability.py` | Cronbach's alpha and split-half against the theoretical reliability of simulated talent + noise (≈ 0 for pure noise), first-n events and player thresholds, games ordered by start time (doubleheaders), season wOBA weights and the missing-season guard, stabilization points, top-percent aggregation, Fisher-z intervals, in-season windows never sharing a game with their horizon, consecutive-season pairing, sample bins, full-season minimums per unit and the season-to-season comparison, every registered stat binding to the schema, the unregistered-column guard, the timing shares (on time, early and late at the window's edges, whiffs included; swings without a location, a timing class, a fitted window or tracking left out; windows from the fit seasons only), an end-to-end K% run on a tiny warehouse, and the plots (end labels vs legend, unit labels, red dashed reference lines, the minimal frame and white background, no red series colour, every plot option alpha-only, centred and minimal with a reference legend, crossing points, zoom and log axis, a refused chart for a method the curves lack, negative reliabilities kept visible, distinct styles for many series, the 5-column stabilization and prediction grids). |
 
 ---
 
@@ -758,7 +761,7 @@ Row counts from the live warehouse (2026-10-09, after adding 2026).
 |---|---|
 | **bronze** | `statcast_pitches` (7,567,911) · `mlb_boxscore` (24,295) · `mlb_lineups` (437,310) · `chadwick_register` (526,894) · `retro_games` / `retro_game_info` / `retro_weather` (25,193) · `retro_batting` / `retro_fielding` / `retro_pitching` (50,386) · `retro_lineups` (453,474) · `retro_umpires` (151,158) · `retro_parks` (48) · `retro_events` (2,292,073) · `retro_event_starts` (489,262) · `retro_substitutions` (291,666) |
 | **silver** | `games` (24,295, spine) · `teams` (32: 31 franchise names, plus the Athletics' 2025 name "Athletics" under the same team id) · `team_game` (48,590) · `game_boxscore` (24,295) · `pitches` (7,184,424) · `game_crosswalk` (25,193) · `player_xwalk` (23,696) · `lineup_actual` (437,310) · `odds_book_lines` (82,653; SBR, legacy) · `odds_api_h2h_prices` (10,053,858) · `odds_api_spread_total_prices` (19,828,156) · `odds_api_event_games` (7,574) · `odds_api_close_h2h` / `_spreads` / `_totals` (about 49,000 each: one row per game and book) |
-| **gold** | `team_game_statcast` / `team_batting_statcast` / `sp_game_statcast` (48,590) · `sp_platoon` (95,843) · `batter_game_stats` (500,303) · `pitcher_game_stats` / `bullpen_game_stats` (48,590) · `pitcher_game_plus` / `pitcher_rolling_plus_metrics` (48,590) · `pitch_tunnel_game` / `pitch_tunnel_rolling` (48,412) · `swing_decision_game` / `swing_decision_rolling` (500,971) · `swing_decision_lineup` (48,590) · `odds_by_game` (15,743; SBR, legacy) · `odds_api_close_by_game` (7,392) · `team_strength` / `game_weather` / `umpire_game` (24,295) · `starter_edge_share` (48,590) · `pitcher_appearance` (208,708) · `reliever_rest_effect` (10) · `reliever_availability` (492,336) · `bullpen_availability` (48,590) |
+| **gold** | `team_game_statcast` / `team_batting_statcast` / `sp_game_statcast` (48,590) · `sp_platoon` (95,843) · `batter_game_stats` (500,303) · `pitcher_game_stats` / `bullpen_game_stats` (48,590) · `pitcher_game_plus` / `pitcher_rolling_plus_metrics` (48,590) · `pitch_tunnel_game` / `pitch_tunnel_rolling` (48,412) · `swing_decision_game` / `swing_decision_rolling` (500,971) · `swing_decision_lineup` (48,590) · `odds_by_game` (15,743; SBR, legacy) · `odds_api_close_by_game` (7,392) · `team_strength` / `game_weather` / `umpire_game` (24,295) · `starter_edge_share` (48,590) · `pitcher_appearance` (208,708) · `reliever_rest_effect` (10) · `reliever_availability` (492,336) · `bullpen_availability` (48,590) · `timing_windows` (9) · `batter_swing_game` (501,736) · `starter_pitch_mix` / `team_timing` (48,590) · `lineup_swing_matchup` (24,295) |
 | **platinum** | `game_features` (24,295 × 555: 554 pipeline columns, incl. 40 weather and 11 umpire columns, + `_built_at`) · `lineup_features` (24,295 × 65) · `game_odds` (24,295 × 25: the Odds API closing moneyline consensus for 7,288 games of 2024–2026; the 19 old columns with the opening-line ones empty, then the close time, first pitch, cutoff, lead, source and a suspect-first-pitch flag) · `game_spread_total` (24,295 × 39: the closing run line and total, same layout) · views `training_features` / `training_labels` / `training_set` (16,046) · `inference_set` (empty) · `training_set_lineup` / `inference_set_lineup` |
 | **isolated** | `statcast_pitches` · `mlb_boxscore` · `mlb_lineups` · `games` · `team_game` · `game_boxscore` · `pitches` (2020 only; outside the freshness report and the contracts) · views `games_all` · `team_game_all` · `game_boxscore_all` · `pitches_all` |
 | **meta** | `build_state` · `pipeline_run` · `ingest_log` · `dq_results` · `feature_columns` (444-column allowlist) · `model_experiments` (experiment tracking, one row per experiment and period) · `model_runs` · `model_run_seasons` · `model_run_predictions` (saved walk-forward runs, opt-in) · `model_artifacts` (saved fitted models, one row each; the V2 notebook saves its winner on every run) · `total_model_artifacts` / `total_model_runs` / `total_model_run_seasons` / `total_model_run_predictions` (the totals model's own, created on its first save; never mixed with the home-win tables) |
@@ -951,6 +954,8 @@ $PY -m src.model_experiments --suite v2 --record   # run and record an experimen
 $PY -m src.model_experiments --history   # every recorded experiment
 $PY -m src.bullpen_availability          # rebuild the four bullpen-availability tables (--report: rest effect and gates)
 $PY -m src.model_experiments --suite bullpen_v2   # bullpen availability in the V2 ensemble (bullpen_compact: Elo-anchored model)
+$PY -m src.swing_timing                  # rebuild the three swing-timing tables (--report: the gates)
+$PY -m src.model_experiments --suite swing_v2     # swing timing in the V2 ensemble (swing_compact: Elo-anchored model)
 $PY -m src.model_runs --history         # every saved walk-forward run
 $PY -m src.model_store --list           # every saved fitted model
 $PY -m src.total_store --list           # every saved totals model (--history: recorded totals runs)
@@ -961,7 +966,7 @@ $PY -m src.win_explainer --game 745804 --top 6   # why one game was won (--summa
 $PY -m dashboards.build_win_explainer_dashboard   # win-explainer dashboard (about 45 seconds)
 $PY -m dashboards.build_betting_roi_dashboard --report   # best-line returns by hour (about 40 seconds)
 $PY -m src.tunnel_gate                   # pitch-level tunneling gate (read-only)
-$PY -m pytest -q                         # 972 tests
+$PY -m pytest -q                         # 1,025 tests
 $PY -m mypy src tests                    # strict type check
 $PY -m ruff check src tests && $PY -m ruff format --check src tests   # notebooks included
 ```
@@ -1463,5 +1468,226 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
       values), `gold.pitcher_game_stats` (27 columns, 1.25M) and `gold.batter_swing_game` (78.5M).
     - **Still to do.** The fix changes the code fingerprint, so the batter, pitcher and bullpen
       tables, the four bullpen-availability tables and `platinum.lineup_features` read as stale;
-      rebuild them on one thread. `src/swing_timing.py` (the swing-timing work, not yet merged)
-      imports `window_sum_columns` and needs the same change before it is merged.
+      rebuild them on one thread. `src/swing_timing.py` (item 21) uses the same sums.
+21. **Swing-timing features were tested and not adopted (2026-10-16).** The question was whether
+    a hitter's handling of velocity and pitch types, his contact and its quality, and direct swing
+    measurements predict pre-game win probability. `src/swing_timing.py` builds them (module table
+    above); the tables were built and tested on a copy of the warehouse.
+    - **What Statcast measures.** No column says a swing was early, on time or late.
+      - *Directly measured on the swing (bat tracking).* Coverage is 0% of swings before 2023,
+        42% in 2023 (second half), 93% in 2024 and 97% in 2025–26. The fields are bat speed,
+        swing length, attack angle and direction, swing-path tilt, and the contact point
+        (`intercept_ball_minus_batter_pos_y_inches`: how far in front of the batter the ball is
+        met). `miss_distance` exists only in 2026 (23% of swings, stored as text) and is not used.
+      - *Measured pitch outcomes* (swings, whiffs, fouls, exit velocity), sliced by velocity
+        band, pitch family, count and zone. Coverage is 99–100% of pitches every season, and
+        exit velocity 97–99.7% of batted balls.
+      - *Timing proxy.* Spray direction (94–100% of batted balls) is validated against the
+        measured contact point on 2024–26 batted balls. The ball is met 34.5 in in front of the
+        batter when pulled, 28.8 to center and 23.4 to the opposite field, and spray angle
+        correlates 0.63 with the contact point ball by ball. Faster fastballs are met deeper:
+        25.6 in under 93 mph, 23.9 at 93–96, 22.3 at 96+. A single pulled ball is not proof of
+        being early: location and intent confound it.
+    - **Velocity and pitch labels over time.**
+      - No measurement break shows in 2016→2017: the same pitchers' four-seamers lost 0.26 mph,
+        as they lost 0.30 the next year.
+      - The 2020 switch to Hawk-Eye shows as +0.09 mph for the same pitchers from 2019 to 2021,
+        against an expected decline, and as +0.19 ft of extension.
+      - League velocity also rises: four-seamers or sinkers at 96+ were 13.6% of those pitches
+        in 2016 and 29.8% in 2026.
+      - Bands are fixed (the speed the batter faces), and each rate shrinks toward the previous
+        season's league rate, which follows the drift. Nothing is harmonised.
+      - The sweeper code grew from 0.2% to 8.3% of pitches as sliders shrank, so rates use
+        pitch families.
+    - **Features.** There are 38 batter rates, each a count over a stated denominator, with
+      denominators as follows:
+      - *Velocity bands:* swings per pitch, whiffs per swing and hard-hit per batted ball, for
+        each band.
+      - *Pitch families:* whiffs per swing and hard-hit per batted ball for each of six
+        families.
+      - *Direction (proxy):* pull and opposite-field shares of tracked non-bunt batted balls,
+        including the opposite-field share on 96+ fastballs and the pull share on breaking
+        balls.
+      - *Count and location:* two-strike whiffs per swing, zone contact per in-zone swing,
+        whiffs per swing at fastballs in the top third of the zone or above it, and chases at
+        96+ fastballs.
+      - *Bat tracking:* nine means and shares (see "What Statcast measures").
+
+      Contact per swing is 1 − whiff; in-play contact is not separate. Fouls per swing, in any
+      band and with two strikes, never reach alpha 0.5 within a season (at most 0.38–0.47), so
+      they were dropped.
+    - **Windows, shrinkage and leakage.** Windows are the batter table's (season, last 15 and
+      30 games, career, empirical Bayes), all lag-1 and ordered by first pitch.
+      - Shrinkage weights are each rate's alpha = 0.5 point, measured on 2016–2021 (bat
+        tracking on 2023–24). Velocity whiff stabilizes at 25–27 swings, hard-hit at 37–40
+        batted balls and zone contact at 34 swings. Bat tracking stabilizes within 2–15 swings,
+        because it is measured on the swing itself.
+      - The league target is the latest earlier season's. Only a rate's first season (2016;
+        2023 for bat tracking) uses its own, a within-season look-ahead at the league level only.
+      - **Starter mix:** the previous 10 starts only.
+      - **Lineup table:** batting-order-weighted means (NULL below 7 hitters), each hitter's
+        expected whiff rate against the opposing starter's mix, home minus away, and per-slot
+        columns for three metrics (54 columns).
+      - **Coverage:** about 100% of games every season, and bat tracking 0% before 2023, 44% in
+        2023 and 100% from 2024.
+    - **Verification.**
+      - An independent pandas recomputation from the definitions (not the SQL) matched 60
+        random batters (1,735,958 values), all 48,590 starter mixes and all 24,295 lineup rows
+        × 99 columns: zero value or NULL-pattern differences.
+      - Each checker caught every error planted in it.
+      - 21 of 22 mutations of the module are caught; the survivor is an equivalent change.
+      - There are 28 tests (38 with item 22's).
+    - **Results.** Pre-registered suites `swing_compact` (Elo-anchored model) and `swing_v2`
+      (V2 ensemble), standard protocol, June–September. Brier difference against the same
+      model without the columns, with the 95% calendar-day interval and the seasons improved,
+      on 2017–2021 (4 seasons) then 2022–2026 (5):
+
+      | Variant | Elo-anchored model | V2 ensemble |
+      |---|---|---|
+      | velocity (4 columns) | +0.00025 (1/4), +0.00017 (0/5) | −0.00005 (2/4), +0.00002 (2/5) |
+      | contact and direction (5) | +0.00013 (1/4), +0.00014 (1/5) | −0.00000 (3/4), −0.00006 (3/5) |
+      | starter matchup (2) | −0.00003 (3/4), +0.00006 (2/5) | +0.00001 (1/4), +0.00006 (2/5) |
+      | all three (11) | +0.00020 (2/4), **+0.00042** [+0.00013, +0.00072] (0/5) | +0.00008 (1/4), +0.00001 (3/5) |
+      | per-slot columns (54) | **+0.00323** [+0.00184, +0.00468] (0/4), **+0.00084** [+0.00030, +0.00136] (0/5) | +0.00036 (1/4), +0.00005 (2/5) |
+
+      - No variant meets the adoption rule in either model.
+      - The baselines reproduce the recorded ones: V2 0.24028 / 0.24246, Elo-anchored
+        0.23794 / 0.24159.
+      - Every V2 season moves by 0.0002 or less except for the per-slot columns, which are the
+        only clear harm, as with `player_v2`
+        (`docs/markdown/PLAYER_SLOT_FEATURES.md` §6.3).
+      - The intervals in bold exclude zero, and all exclude a gain.
+    - **Bat tracking**, which cannot enter the standard protocol (no data before 2023), was
+      tested in two stages on its own seasons:
+      - *Players.* Added to the existing batter rates, it improves the prediction of a batter's
+        next-30-game xwOBA by 1.5 points of R² (interval 0.6 to 2.9, fitted on 2024, scored on
+        2025–26). Velocity and pitch-family rates make the same prediction worse (−0.3 and −0.8
+        points). Pitch-family rates do predict future whiff rate (+0.5 points, interval 0.1 to
+        0.8).
+      - *Games.* The four lineup bat-tracking differences, added to the recorded V2 run or to
+        the Elo-anchored model's log-odds and refitted on earlier tracked seasons, make 2025–26
+        worse: +0.00036 [−0.00022, +0.00093] and +0.00025 [−0.00018, +0.00069], on 3,103 games,
+        worse in both seasons.
+      - Bat tracking measures hitters well, but at the game level it adds nothing the model
+        and the market do not already have.
+    - **Not built, and why:**
+      - An exit-velocity residual: there is no per-pitch expected exit velocity, and a band's
+        mean minus a constant adds nothing.
+      - Rates by every count: too thin per batter.
+      - Miss distance: 2026 only.
+      - A swing-timing label: nothing validates one.
+      - The 15-game windows of the thinnest rates are stored, but no suite reads them.
+      - Squared-up uses the published formula (1.23 × bat speed + 0.23 × pitch speed, 80%),
+        with release speed for pitch speed. Bat speed averages swings at 50+ mph instead of
+        Savant's competitive swings. Neither was checked against Savant's leaderboards.
+    - **Limits.**
+      - Zone-based rates inherit the 2026 zone change (item 19).
+      - The experiments reuse the 2022–2026 confirmation period that every earlier suite used.
+      - Rows were recorded from an uncommitted tree.
+    - **State.** The code is on branch `swing-timing-features`. The five tables (with item 22's)
+      were installed in the live warehouse on 2026-10-17 (single-threaded; backup
+      `data/warehouse_backup_pre_swing_timing_2026-10-17.duckdb`). The 24 experiment rows are on a
+      copy of the warehouse only. Nothing reads the tables, and nothing enters
+      `platinum.lineup_features` unless a variant is adopted.
+    - **Install check (2026-10-17).**
+      - Only the five tables and their `meta.build_state` and `meta.dq_results` rows were added.
+        Every other table's row count and checksum is unchanged, and `--check` is up to date.
+      - A vectorised pandas recomputation of all 78,513,465 values of `gold.batter_swing_game`
+        (every rate, window and shrunk value) matched within rounding. It caught every planted
+        error. The starter-mix, lineup, window, team-timing and flag checks also pass on live.
+      - The copy the experiments ran on had 124 wrong `oppo_pct_eb` values: one batter's 2019
+        season, off by up to 0.048, from a multi-threaded build with the same code: the DuckDB
+        window fault of item 20. 124 of 501,736 rows of a column no result depended on does not
+        change any conclusion. Every other difference from
+        the copy is a rounding tie (0.0001 or 0.01).
+22. **Swing-timing levels were tested and not adopted (2026-10-17).** The request was a flag for
+    whether a team is timing the ball great, good, average, below average or poor, and the share
+    of its players at each level (`src/swing_timing.py`, module table above).
+    - **Definition.** Statcast has no timing label, so one was built from bat tracking's contact
+      point and checked on 2024 batted balls:
+      - Contact quality peaks at a context-specific depth. Inside pitches are best met out in
+        front (xwOBA on contact 0.47 at 36–40 in), middle pitches at 28–36 in, and outside pitches
+        deeper (16–24 in). Fastballs are met deeper than breaking balls.
+      - Each of nine contexts (hard, breaking, off-speed × inside, middle, outside the batter's
+        way, 0.28 ft) gets the middle 50% of the contact depths of its well-hit balls (95+ mph at
+        8–32°) in 2023–2024. Hard pitches down the middle are 24.9–32.8 in; breaking balls inside
+        are 32.3–39.1 in.
+      - A tracked swing (bat speed 50+ mph, no bunt; whiffs included) is well timed when its
+        contact point is in its context's window.
+      - About 30% of tracked swings are well timed every season, 31% early and 38% late. That is
+        41% of balls in play, 16% of whiffs and 11% of blocked whiffs (85% of those are early:
+        swinging over breaking balls).
+    - **Levels.** A hitter's share (empirical Bayes, alpha = 0.5 at 98 swings) and a team's share
+      (its previous 15 games, shrunk by 98 league swings) are compared with the previous season's
+      values: below the 10th percentile poor, then below average, average (30th–70th), good, and
+      from the 90th great. 2023, the first season, uses its own. Against the previous season, the
+      shares of team-games at each level ran 6–11 / 11–26 / 33–41 / 19–26 / 7–15%.
+      - The game table has five 0/1 flags per team (`home_team_timing_great` …) and the share of
+        each lineup at each level (`home_lineup_timing_great_pct` …), with home minus away.
+      - Everything is NULL before tracking: 44% of 2023 games, then every game.
+    - **Is it a skill? It is a stable trait, not a result.**
+      - Hitters with 300+ tracked swings: the share is reliable (alpha 0.7 at 289 swings) and
+        repeats year to year (r = 0.71; the early and late shares 0.87).
+      - It goes with fewer whiffs (r = −0.26) but not with xwOBA (0.01) or hard-hit rate
+        (−0.12), and it does not predict next season's xwOBA (0.01). It reads more like where a
+        hitter prefers to meet the ball than whether he is beating the pitch.
+    - **Results.**
+      - *Descriptive, 2024–26.* Home teams won 51.5% at "poor", 52.4%, 53.2%, 54.4% at "good"
+        and 52.8% at "great", with no clean order by level difference either.
+      - *Players.* Adding the share to the existing batter rates does not improve the prediction
+        of a batter's next 30 games (xwOBA −0.001 points of R², interval −0.016 to +0.018; whiff
+        rate −0.005).
+      - *Games, 2025–26.* Added to the recorded V2 run's or the Elo-anchored model's log-odds,
+        refitted on earlier tracked seasons only:
+
+        | Added | V2 run | Elo-anchored |
+        |---|---|---|
+        | team flags (10) | +0.00082 [−0.00027, +0.00200] | +0.00076 [−0.00036, +0.00195] |
+        | lineup level shares (10) | **+0.00114** [+0.00011, +0.00217] | **+0.00124** [+0.00022, +0.00226] |
+        | both (20) | **+0.00206** [+0.00036, +0.00375] | **+0.00211** [+0.00044, +0.00383] |
+        | team share and great-share differences (2) | +0.00001 [−0.00042, +0.00051] | −0.00004 [−0.00046, +0.00044] |
+
+        Positive is worse, and bold intervals exclude zero. Discrete flags and shares cost
+        accuracy; the continuous version is neutral. Nothing is adopted.
+    - **Verification.**
+      - An independent pandas recomputation matched the 9 windows, 61,749 good-timing values of
+        60 random batters, all 24,296 team-games from 2022, and every lineup level share and team
+        flag. Each checker caught every error planted in it.
+      - 15 of 15 mutations of the timing code are caught; 38 tests in all.
+      - The tests found two real defects before any data was built: a pitch without a location
+        or without a batter side was given the middle location, and the flag gate summed missing
+        flags as missing instead of failing them. Both are fixed.
+    - **Limits.**
+      - The windows are fitted on 2023–2024 and frozen, so those two seasons are in-sample. Only
+        2025–2026 were evaluated.
+      - What Savant's contact point means on a whiff is not documented. Whiffs are included as
+        the user asked ("% of swings"); their mean depth is plausible (early on blocked breaking
+        balls).
+      - Being in the window is relative to all hitters, not to each hitter's own best depth, so
+        it mixes timing with approach.
+      - The team share uses every batter of the team, not just the starting lineup.
+    - **Sample size: 15, 30 and 45 games (2026-10-17).** The three shares are now in
+      `stat_stability` and on the stability dashboard. Hitters' first K games of 2024–2026 (the
+      seasons with full tracking), each with 50 more games to predict:
+
+      | First K games | Hitters | Tracked swings (median) | 10th–90th percentile | Reliability | r with next 50 games |
+      |---|---|---|---|---|---|
+      | 15 | 1,047 | 87 | 21.8–39.2% | 0.44–0.46 | 0.48 |
+      | 30 | 913 | 185 | 23.1–37.6% | 0.63 | 0.60 |
+      | 45 | 760 | 291 | 24.5–37.1% | 0.70–0.71 | 0.64 |
+
+      - The league share is 30.2%. Reliability is the odd/even-game split-half and the share of
+        the spread that is not binomial noise; the two agree. The spread between hitters' true
+        shares is about 4.3–4.5 points at every K, so a longer sample removes noise, not signal.
+      - Shrinking to the league with the 98-swing prior leaves r unchanged (0.60, 0.64).
+      - Teams, over their last K games, against their next 50: reliability 0.51, 0.65 and 0.72
+        and r 0.46, 0.54 and 0.60 for 15, 30 and 45 games (about 65 tracked swings a game). Teams
+        differ little: the middle 80% of 30-game team shares is 27.9–32.5%. The flags use 15
+        games, which is about half noise.
+      - The early and late shares are far steadier than the good-timing share: reliability 0.92
+        and 0.93 at 30 games, true spread about 12 and 14 points, and r 0.89 with the next 50
+        games. Where a hitter meets the ball is close to a fixed trait. Being in the league
+        window depends on how close that point sits to the league's well-hit depth, which
+        supports the approach-not-timing reading above.
+    - **State.** As item 21: branch `swing-timing-features`; the five tables are in the live
+      warehouse (2026-10-17).
