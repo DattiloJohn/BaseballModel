@@ -277,7 +277,7 @@ class RecalibratedMean:
         return self
 
     def predict(self, features: Features) -> Means:
-        """Corrected means, floored at :data:`MINIMUM_MEAN`."""
+        """Each game's expected total after the straight-line correction, floored at :data:`MINIMUM_MEAN`."""
         raw = np.asarray(self.model.predict(features), dtype=np.float64)
         return _floor_means(self.intercept + self.slope * raw)
 
@@ -295,7 +295,7 @@ class MeanEnsemble:
         return self
 
     def predict(self, features: Features) -> Means:
-        """The blended mean."""
+        """Each game's expected total: the members' means weighted by ``weights``, floored."""
         stacked = np.column_stack(
             [np.asarray(member.predict(features), dtype=np.float64) for member in self.members]
         )
@@ -316,7 +316,7 @@ class ShrunkMean:
         return self
 
     def predict(self, features: Features) -> Means:
-        """Shrunk means."""
+        """Each game's expected total pulled toward ``training_mean`` by ``weight``, floored."""
         raw = np.asarray(self.model.predict(features), dtype=np.float64)
         return _floor_means(self.weight * raw + (1 - self.weight) * self.training_mean)
 

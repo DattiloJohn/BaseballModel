@@ -9,7 +9,6 @@ also go to ``error_log.csv``.
 from __future__ import annotations
 
 import hashlib
-import time
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +19,7 @@ import requests
 from pydantic import BaseModel, ConfigDict
 
 from src.config import get_logger
+from src.http_client import RetryPolicy, with_retries
 from src.retrosheet.config import (
     GAMELOG_URL_TEMPLATE,
     PROCESSED_DIR,
@@ -66,6 +66,12 @@ class DownloadPolicy(BaseModel):
     backoff_seconds: float = 3.0
     """Sleep ``backoff_seconds x attempt`` between attempts."""
     timeout_seconds: int = 60
+
+    def retry_policy(self) -> RetryPolicy:
+        """These settings as the shared :class:`src.http_client.RetryPolicy` (linear waits)."""
+        return RetryPolicy(
+            attempts=self.max_attempts, first_wait_seconds=self.backoff_seconds, growth="linear"
+        )
 
 
 DEFAULT_POLICY: Final[DownloadPolicy] = DownloadPolicy()
@@ -150,6 +156,11 @@ def _fetch_archive(
     return extracted
 
 
+def _describe(error: Exception) -> str:
+    """An error as the download log records it: its type and its message."""
+    return f"{type(error).__name__}: {error}"
+
+
 def download_season(
     season: int,
     *,
@@ -174,23 +185,25 @@ def download_season(
         return result
 
     http = session or requests.Session()
-    last_error = ""
-    for attempt in range(1, policy.max_attempts + 1):
-        try:
-            logger.info(
-                "season %s: downloading %s (attempt %d/%d)",
-                season,
-                url,
-                attempt,
-                policy.max_attempts,
-            )
-            extracted = _fetch_archive(http, url, zip_path, policy.timeout_seconds)
-        except (requests.RequestException, OSError, zipfile.BadZipFile, ValueError) as error:
-            last_error = f"{type(error).__name__}: {error}"
-            logger.warning("season %s attempt %d failed: %s", season, attempt, last_error)
-            if attempt < policy.max_attempts:
-                time.sleep(policy.backoff_seconds * attempt)
-            continue
+    download_errors = (requests.RequestException, OSError, zipfile.BadZipFile, ValueError)
+
+    def fetch(attempt: int) -> tuple[Path, int]:
+        logger.info(
+            "season %s: downloading %s (attempt %d/%d)", season, url, attempt, policy.max_attempts
+        )
+        return _fetch_archive(http, url, zip_path, policy.timeout_seconds), attempt
+
+    def log_failure(attempt: int, error: Exception, _wait: float) -> None:
+        logger.warning("season %s attempt %d failed: %s", season, attempt, _describe(error))
+
+    try:
+        extracted, attempt = with_retries(
+            fetch, policy.retry_policy(), download_errors, on_retry=log_failure
+        )
+    except download_errors as error:
+        last_error = _describe(error)
+        logger.warning("season %s attempt %d failed: %s", season, policy.max_attempts, last_error)
+    else:
         result = DownloadResult(
             timestamp=_now(), season=season, url=url, status="downloaded",
             bytes=zip_path.stat().st_size, attempts=attempt, sha256=_sha256(zip_path),

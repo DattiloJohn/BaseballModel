@@ -56,7 +56,12 @@ from src.warehouse_meta import TableBuild, materialize_table
 
 logger = get_logger(__name__, timestamped=True)
 
-SOURCES: Final[tuple[str, ...]] = ("src/odds_api/load.py", "src/odds_api/pull.py")
+SOURCES: Final[tuple[str, ...]] = (
+    "src/odds_api/load.py",
+    "src/odds_api/pull.py",
+    "src/sql_helpers.py",
+    "src/mlb_api.py",
+)
 BATCH_INSTANTS: Final[int] = 500
 """Instants read per batch; each batch is written to the staging tables in one insert."""
 MONEYLINE: Final[tuple[str, ...]] = ("h2h",)
@@ -510,7 +515,10 @@ def default_input(markets: Sequence[str]) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Load a pull file into its bronze and silver Odds API tables.
+
+    ``--markets`` picks the moneyline (default) or the spreads-and-totals file.
+    """
     parser = argparse.ArgumentParser(description="Load the Odds API pull into the warehouse")
     parser.add_argument(
         "--markets",

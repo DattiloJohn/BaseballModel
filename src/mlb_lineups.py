@@ -426,7 +426,10 @@ def print_agreement(report: LineupAgreementReport) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Fetch the starting lineups of ``--seasons`` into ``bronze.mlb_lineups``.
+
+    ``--compare`` also prints their agreement with Retrosheet's lineups (no writes).
+    """
     parser = argparse.ArgumentParser(description="MLB Stats API starting lineups")
     parser.add_argument("--seasons", type=int, nargs="+", help="fetch these seasons' games")
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)

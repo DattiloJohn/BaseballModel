@@ -30,6 +30,7 @@ from pybaseball import statcast
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from src.config import get_logger, get_settings
+from src.http_client import RetryPolicy, with_retries
 
 logger = get_logger(__name__)
 
@@ -80,30 +81,40 @@ def fetch_statcast_window(
 ) -> pd.DataFrame:
     """Fetch one window from Baseball Savant, retrying with a linear backoff.
 
+    Waits ``backoff_seconds`` times the attempt number between tries, and not after the last.
+
     Raises:
         StatcastDownloadError: If every attempt fails.
     """
-    for attempt in range(1, request.max_retries + 1):
-        try:
-            pitches: pd.DataFrame = statcast(f"{first_day:%Y-%m-%d}", f"{last_day:%Y-%m-%d}")
-            return pitches
-        # pybaseball surfaces network failures as requests errors and malformed
-        # responses as parsing (ValueError) errors; both are worth retrying.
-        except (requests.RequestException, ValueError, OSError) as error:
-            wait_seconds = request.backoff_seconds * attempt
-            logger.warning(
-                "statcast fetch failed for %s -> %s (attempt %d/%d): %s. Retrying in %.0fs.",
-                first_day,
-                last_day,
-                attempt,
-                request.max_retries,
-                error,
-                wait_seconds,
-            )
-            time.sleep(wait_seconds)
-    raise StatcastDownloadError(
-        f"failed to fetch Statcast for {first_day} -> {last_day} after {request.max_retries} attempts"
+    policy = RetryPolicy(
+        attempts=request.max_retries, first_wait_seconds=request.backoff_seconds, growth="linear"
     )
+    # pybaseball surfaces network failures as requests errors and malformed responses as
+    # parsing (ValueError) errors; both are worth retrying.
+    fetch_errors = (requests.RequestException, ValueError, OSError)
+
+    def fetch(_attempt: int) -> pd.DataFrame:
+        pitches: pd.DataFrame = statcast(f"{first_day:%Y-%m-%d}", f"{last_day:%Y-%m-%d}")
+        return pitches
+
+    def log_failure(attempt: int, error: Exception, wait_seconds: float) -> None:
+        logger.warning(
+            "statcast fetch failed for %s -> %s (attempt %d/%d): %s. Retrying in %.0fs.",
+            first_day,
+            last_day,
+            attempt,
+            request.max_retries,
+            error,
+            wait_seconds,
+        )
+
+    try:
+        return with_retries(fetch, policy, fetch_errors, on_retry=log_failure)
+    except fetch_errors as error:
+        raise StatcastDownloadError(
+            f"failed to fetch Statcast for {first_day} -> {last_day} "
+            f"after {request.max_retries} attempts"
+        ) from error
 
 
 def download_statcast(
@@ -153,7 +164,11 @@ def _download_window(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Download Statcast pitches for the given years into landing CSVs.
+
+    A ``--chunk-days`` window at a time, skipping windows already on disk unless
+    ``--force``.
+    """
     parser = argparse.ArgumentParser(
         description="Download Statcast landing CSVs from Baseball Savant"
     )

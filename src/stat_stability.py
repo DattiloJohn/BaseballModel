@@ -1067,12 +1067,12 @@ def _event_matrix(
 
 def cronbach_alpha(items: NDArray[np.float64]) -> float:
     """Cronbach's alpha of a players × items matrix (no missing values)."""
-    k = items.shape[1]
+    item_count = items.shape[1]
     total_variance = float(items.sum(axis=1).var(ddof=1))
-    if k < 2 or total_variance == 0:
+    if item_count < 2 or total_variance == 0:
         return float("nan")
     item_variance = float(items.var(axis=0, ddof=1).sum())
-    return k / (k - 1) * (1 - item_variance / total_variance)
+    return item_count / (item_count - 1) * (1 - item_variance / total_variance)
 
 
 def split_half_reliability(items: NDArray[np.float64]) -> float:
@@ -1082,8 +1082,8 @@ def split_half_reliability(items: NDArray[np.float64]) -> float:
     odd, even = items[:, 0::2].mean(axis=1), items[:, 1::2].mean(axis=1)
     if odd.std() == 0 or even.std() == 0:
         return float("nan")
-    r = float(np.corrcoef(odd, even)[0, 1])
-    return 2 * r / (1 + r)
+    half_correlation = float(np.corrcoef(odd, even)[0, 1])
+    return 2 * half_correlation / (1 + half_correlation)
 
 
 def default_sample_sizes(unit: Unit, points: int = 60, entity: Entity = "pitcher") -> list[int]:
@@ -1224,14 +1224,19 @@ Z_95: Final[float] = NormalDist().inv_cdf(0.975)
 
 
 def correlation_with_interval(
-    x: NDArray[np.float64], y: NDArray[np.float64]
+    first: NDArray[np.float64], second: NDArray[np.float64]
 ) -> tuple[float, float, float]:
-    """Pearson r with a Fisher-z 95% interval (``NaN`` below four pairs)."""
-    if x.size < 4 or x.std() == 0 or y.std() == 0:
+    """Pearson r of two paired arrays with a Fisher-z 95% interval (``NaN`` below four pairs).
+
+    Returns:
+        ``(r, interval_low, interval_high)``.
+    """
+    if first.size < 4 or first.std() == 0 or second.std() == 0:
         return float("nan"), float("nan"), float("nan")
-    r = float(np.corrcoef(x, y)[0, 1])
-    z, half_width = math.atanh(max(min(r, 0.999999), -0.999999)), Z_95 / math.sqrt(x.size - 3)
-    return r, math.tanh(z - half_width), math.tanh(z + half_width)
+    correlation = float(np.corrcoef(first, second)[0, 1])
+    fisher_z = math.atanh(max(min(correlation, 0.999999), -0.999999))
+    half_width = Z_95 / math.sqrt(first.size - 3)
+    return correlation, math.tanh(fisher_z - half_width), math.tanh(fisher_z + half_width)
 
 
 def summarize(events: pd.DataFrame, aggregate: Aggregate, keys: Sequence[str]) -> pd.DataFrame:
@@ -1300,11 +1305,19 @@ def _correlate(
     in_bin = paired["x_events"] >= bin_.low
     if bin_.high is not None:
         in_bin &= paired["x_events"] <= bin_.high
-    rows = paired[in_bin & (paired["y_events"] >= min_horizon_events)]
-    r, low, high = correlation_with_interval(rows["x"].to_numpy(float), rows["y"].to_numpy(float))
-    if len(rows) < min_players:
-        r = low = high = float("nan")
-    return {"bin": bin_.label, "players": len(rows), "r": r, "ci_low": low, "ci_high": high}
+    qualifying = paired[in_bin & (paired["y_events"] >= min_horizon_events)]
+    correlation, low, high = correlation_with_interval(
+        qualifying["x"].to_numpy(float), qualifying["y"].to_numpy(float)
+    )
+    if len(qualifying) < min_players:
+        correlation = low = high = float("nan")
+    return {
+        "bin": bin_.label,
+        "players": len(qualifying),
+        "r": correlation,
+        "ci_low": low,
+        "ci_high": high,
+    }
 
 
 def predictive_power(
@@ -1518,16 +1531,16 @@ def _label_line_ends(
 ) -> None:
     """Write each label just right of its line's end, spread so no two overlap inside [low, high]."""
     gap = LABEL_GAP * (high - low)
-    ordered = sorted(ends, key=lambda item: item.y)
+    ordered = sorted(ends, key=lambda end: end.y)
     positions = [end.y for end in ordered]
     for index in range(1, len(positions)):  # push up past the label below
         positions[index] = max(positions[index], positions[index - 1] + gap)
     positions[-1:] = [min(positions[-1], high - gap / 2)] if positions else []
     for index in range(len(positions) - 2, -1, -1):  # then back down under the label above
         positions[index] = min(positions[index], positions[index + 1] - gap)
-    for end, y in zip(ordered, positions, strict=True):
+    for end, label_y in zip(ordered, positions, strict=True):
         axis.annotate(
-            end.label, (end.x, y), xytext=(6, 0), textcoords="offset points",
+            end.label, (end.x, label_y), xytext=(6, 0), textcoords="offset points",
             fontsize=9, va="center", color=end.color,
         )  # fmt: skip
 
@@ -1574,19 +1587,19 @@ def _mark_crossings(
         reached = curve.loc[curve[measure] >= level]
         if reached.empty:
             continue
-        n, value = float(reached["n"].iloc[0]), float(reached[measure].iloc[0])
-        if n in marked:  # already past both levels at this sample: one dot, one label
+        sample_size, value = float(reached["n"].iloc[0]), float(reached[measure].iloc[0])
+        if sample_size in marked:  # already past both levels at this sample: one dot, one label
             continue
-        marked.add(n)
-        axis.plot([n], [value], marker="o", markersize=6, color=color, markeredgecolor="white",
+        marked.add(sample_size)
+        axis.plot([sample_size], [value], marker="o", markersize=6, color=color, markeredgecolor="white",
                   linestyle="none", zorder=3, label="_nolegend_")  # fmt: skip
         position = (
-            (math.log(n) - math.log(low)) / (math.log(high) - math.log(low))
+            (math.log(sample_size) - math.log(low)) / (math.log(high) - math.log(low))
             if log
-            else (n - low) / (high - low)
+            else (sample_size - low) / (high - low)
         )
         left = position > CROSSING_LABEL_FLIP
-        axis.annotate(f"{n:g}", (n, value), xytext=(-5 if left else 5, 5 if above else -11),
+        axis.annotate(f"{sample_size:g}", (sample_size, value), xytext=(-5 if left else 5, 5 if above else -11),
                       textcoords="offset points", ha="right" if left else "left",
                       fontsize=8, color=color)  # fmt: skip
 
@@ -1924,8 +1937,14 @@ def plot_stabilization_grid(
         unit = curve["unit"].iloc[0] if "unit" in curve else None
         _style_panel(axis, str(name), UNIT_LABELS[unit] if unit else "Events")
     handles = [
-        Line2D([], [], color=MEASURE_STYLES[m][2], linestyle=MEASURE_STYLES[m][1], label=MEASURE_STYLES[m][0])
-        for m in methods
+        Line2D(
+            [],
+            [],
+            color=MEASURE_STYLES[method][2],
+            linestyle=MEASURE_STYLES[method][1],
+            label=MEASURE_STYLES[method][0],
+        )
+        for method in methods
     ] + [
         Line2D([], [], color=REFERENCE_LINE_COLOR, linestyle="--", label=f"α = {level:g}")
         for level in reference_levels
@@ -1989,7 +2008,7 @@ def plot_prediction_grid(
         if negative:
             axis.axhline(0, color=TEXT_COLOR, linewidth=0.8)
         targets: list[str] = (
-            [str(t) for t in rows["target"].unique()]
+            [str(target) for target in rows["target"].unique()]
             if panel == "stat" and "target" in rows
             else []
         )
@@ -2123,7 +2142,11 @@ def plot_prediction(
 # CLI
 # ---------------------------------------------------------------------------
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """List the registered stats or print stabilization points.
+
+    ``--list`` lists them; ``--stabilize`` prints where each named stat reaches the
+    ``--threshold`` reliability.
+    """
     parser = argparse.ArgumentParser(description="Stat stabilization and predictive power")
     parser.add_argument("--list", action="store_true", help="list the registered stats")
     parser.add_argument("--stabilize", nargs="+", metavar="STAT", help="print stabilization points")

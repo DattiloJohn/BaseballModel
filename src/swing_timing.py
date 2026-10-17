@@ -81,10 +81,17 @@ from src.batter_rates import (
     window_sum_columns,
 )
 from src.config import get_logger
-from src.functions import HARD_HIT_MPH, SLOT_PA_WEIGHTS, SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS
+from src.functions import HARD_HIT_MPH, SLOT_PA_WEIGHTS
 from src.player_slots import BATTING_SLOTS, SIDES, Side
-from src.sql_helpers import SqlText, sql_in_list, starting_pitchers_sql, table_exists
-from src.statcast_aggregates import _SPRAY_ANGLE
+from src.sql_helpers import (
+    SqlText,
+    fetch_count,
+    fetch_optional_float,
+    sql_in_list,
+    starting_pitchers_sql,
+    table_exists,
+)
+from src.statcast_sql import IN_ZONE, OUT_OF_ZONE, SPRAY_ANGLE, SWING, WHIFF
 from src.warehouse import connect
 from src.warehouse_meta import (
     TableBuild,
@@ -101,6 +108,9 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/batter_rates.py",
     "src/sql_helpers.py",
     "src/statcast_aggregates.py",
+    "src/functions.py",
+    "src/player_slots.py",
+    "src/statcast_sql.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.swing_timing"
 BATTER_TABLE: Final[str] = "gold.batter_swing_game"
@@ -264,11 +274,7 @@ SETTINGS: Final[SwingTimingSettings] = SwingTimingSettings()
 # ---------------------------------------------------------------------------
 # Pitch-level conditions
 # ---------------------------------------------------------------------------
-SWING: Final[SqlText] = f"description IN {sql_in_list(sorted(SWING_DESCRIPTIONS))}"
-WHIFF: Final[SqlText] = f"description IN {sql_in_list(sorted(WHIFF_DESCRIPTIONS))}"
 BUNT_SWING: Final[SqlText] = "description IN ('missed_bunt', 'bunt_foul_tip')"
-IN_ZONE: Final[SqlText] = "zone BETWEEN 1 AND 9"
-OUT_OF_ZONE: Final[SqlText] = "zone BETWEEN 11 AND 14"
 TWO_STRIKES: Final[SqlText] = "strikes = 2"
 NOT_BUNTED: Final[SqlText] = "COALESCE(bb_type, '') <> 'bunt'"
 BATTED_WITH_EV: Final[SqlText] = "woba_denom > 0 AND type = 'X' AND launch_speed IS NOT NULL"
@@ -277,7 +283,7 @@ TRACKED_DIRECTION: Final[SqlText] = (
     f"woba_denom > 0 AND type = 'X' AND hc_x IS NOT NULL AND hc_y IS NOT NULL AND {NOT_BUNTED}"
 )
 """A batted ball (not a bunt) with spray coordinates."""
-PULL_ANGLE: Final[SqlText] = f"(CASE WHEN stand = 'R' THEN -1 ELSE 1 END) * {_SPRAY_ANGLE}"
+PULL_ANGLE: Final[SqlText] = f"(CASE WHEN stand = 'R' THEN -1 ELSE 1 END) * {SPRAY_ANGLE}"
 """Spray angle in degrees toward the batter's pull side (negative: the opposite field)."""
 CONTACT_SWING: Final[SqlText] = f"{SWING} AND NOT ({WHIFF}) AND {NOT_BUNTED}"
 """A swing that made contact (a foul or a ball in play), bunts excluded."""
@@ -300,8 +306,8 @@ def timing_context_sql(settings: SwingTimingSettings) -> SqlText:
     toward = "(CASE WHEN stand = 'R' THEN -plate_x ELSE plate_x END)"
     side = settings.timing_side_ft
     classes = " ".join(
-        f"WHEN pitch_type IN {sql_in_list(c.codes)} THEN '{c.name}'"
-        for c in settings.timing_classes
+        f"WHEN pitch_type IN {sql_in_list(timing_class.codes)} THEN '{timing_class.name}'"
+        for timing_class in settings.timing_classes
     )
     location = (
         f"CASE WHEN plate_x IS NULL OR stand IS NULL OR stand NOT IN ('L', 'R') THEN NULL "
@@ -656,7 +662,7 @@ _WINDOWS: Final[SqlText] = """
 
 def batter_counts_sql(rates: Sequence[SwingRate] = SWING_RATES) -> SqlText:
     """Per-(batter, game) numerators and denominators, with the game's season and first pitch."""
-    counts = ",\n               ".join(item for rate in rates for item in rate.count_columns())
+    counts = ",\n               ".join(column for rate in rates for column in rate.count_columns())
     return f"""
         SELECT p.batter AS mlbam_id, p.game_pk, CAST(g.season AS INTEGER) AS season,
                g.game_date AS game_start,
@@ -676,12 +682,15 @@ def league_targets_sql(rates: Sequence[SwingRate] = SWING_RATES) -> SqlText:
     The ``counts`` CTE must be in scope.
     """
     sums = ", ".join(
-        f"sum({r.name}_num) AS {r.name}_num, sum({r.name}_den) AS {r.name}_den" for r in rates
+        f"sum({rate.name}_num) AS {rate.name}_num, sum({rate.name}_den) AS {rate.name}_den"
+        for rate in rates
     )
-    own = ", ".join(f"{r.name}_num / NULLIF({r.name}_den, 0) AS own_{r.name}" for r in rates)
+    own = ", ".join(
+        f"{rate.name}_num / NULLIF({rate.name}_den, 0) AS own_{rate.name}" for rate in rates
+    )
     targets = ", ".join(
-        f"COALESCE(last_value(own_{r.name} IGNORE NULLS) OVER earlier, own_{r.name}) AS lg_{r.name}"
-        for r in rates
+        f"COALESCE(last_value(own_{rate.name} IGNORE NULLS) OVER earlier, own_{rate.name}) AS lg_{rate.name}"
+        for rate in rates
     )
     return f"""
         SELECT season, {targets}
@@ -698,7 +707,7 @@ def batter_table_sql(rates: Sequence[SwingRate] = SWING_RATES) -> SqlText:
     """
     windowed = [rate.windowed(stabilization(rate)) for rate in rates]
     sums = ",\n                   ".join(
-        item for rate in windowed for item in window_sum_columns(rate)
+        column for rate in windowed for column in window_sum_columns(rate)
     )
     earlier = earlier_season_sums_sql(
         "counts", {column: count for rate in windowed for column, count in prior_sums(rate).items()}
@@ -708,11 +717,11 @@ def batter_table_sql(rates: Sequence[SwingRate] = SWING_RATES) -> SqlText:
     )
     shrunk = ",\n                   ".join(season_eb_sql(rate) for rate in windowed)
     first = ", ".join(
-        f"min(game_start) FILTER (WHERE {r.name}_den > 0) AS first_{r.name}" for r in rates
+        f"min(game_start) FILTER (WHERE {rate.name}_den > 0) AS first_{rate.name}" for rate in rates
     )
     gated = ",\n                   ".join(
-        f"CASE WHEN game_start > fm.first_{r.name} THEN eb_{r.name} END AS eb_{r.name}"
-        for r in rates
+        f"CASE WHEN game_start > fm.first_{rate.name} THEN eb_{rate.name} END AS eb_{rate.name}"
+        for rate in rates
     )
     outputs = ",\n               ".join(
         column for rate in windowed for column in rate_output_columns(rate)
@@ -774,45 +783,53 @@ def mix_table_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
     families, bands = settings.pitch_families, settings.velocity_bands
     any_family = " OR ".join(f"({family.predicate()})" for family in families)
     thrown = ",\n                   ".join(
-        [f"count(*) FILTER (WHERE {f.predicate()}) AS n_{f.name}" for f in families]
+        [f"count(*) FILTER (WHERE {family.predicate()}) AS n_{family.name}" for family in families]
         + [f"count(*) FILTER (WHERE {any_family}) AS n_family_total"]
         + [
-            f"count(*) FILTER (WHERE {settings.fastball()} AND {b.predicate()}) AS n_fb_{b.name}"
-            for b in bands
+            f"count(*) FILTER (WHERE {settings.fastball()} AND {band.predicate()}) AS n_fb_{band.name}"
+            for band in bands
         ]
         + [
             f"count(*) FILTER (WHERE {settings.fastball()} AND release_speed IS NOT NULL) AS n_fb_total"
         ]
     )
     count_names = (
-        [f"n_{f.name}" for f in families]
+        [f"n_{family.name}" for family in families]
         + ["n_family_total"]
-        + [f"n_fb_{b.name}" for b in bands]
+        + [f"n_fb_{band.name}" for band in bands]
         + ["n_fb_total"]
     )
     filled = ", ".join(f"COALESCE(t.{name}, 0) AS {name}" for name in count_names)
     league = ", ".join(
-        [f"sum(n_{f.name}) / NULLIF(sum(n_family_total), 0) AS own_{f.name}" for f in families]
-        + [f"sum(n_fb_{b.name}) / NULLIF(sum(n_fb_total), 0) AS own_fb_{b.name}" for b in bands]
+        [
+            f"sum(n_{family.name}) / NULLIF(sum(n_family_total), 0) AS own_{family.name}"
+            for family in families
+        ]
+        + [
+            f"sum(n_fb_{band.name}) / NULLIF(sum(n_fb_total), 0) AS own_fb_{band.name}"
+            for band in bands
+        ]
     )
-    shares = [f.name for f in families] + [f"fb_{b.name}" for b in bands]
+    shares = [family.name for family in families] + [f"fb_{band.name}" for band in bands]
     targets = ", ".join(
-        f"COALESCE(last_value(own_{s} IGNORE NULLS) OVER earlier, own_{s}) AS lg_{s}"
-        for s in shares
+        f"COALESCE(last_value(own_{share} IGNORE NULLS) OVER earlier, own_{share}) AS lg_{share}"
+        for share in shares
     )
     rolled = ",\n                   ".join(
         f"sum({name}) OVER w AS r_{name}" for name in count_names
     )
-    k = settings.starter_mix_prior_pitches
+    prior_pitches = settings.starter_mix_prior_pitches
     family_shares = ",\n               ".join(
-        f"round((COALESCE(r_n_{f.name}, 0) + {k} * lg_{f.name}) / (COALESCE(r_n_family_total, 0) + {k}), 4) "
-        f"AS {family_share_column(f)}"
-        for f in families
+        f"round((COALESCE(r_n_{family.name}, 0) + {prior_pitches} * lg_{family.name})"
+        f" / (COALESCE(r_n_family_total, 0) + {prior_pitches}), 4) "
+        f"AS {family_share_column(family)}"
+        for family in families
     )
     band_shares = ",\n               ".join(
-        f"round((COALESCE(r_n_fb_{b.name}, 0) + {k} * lg_fb_{b.name}) / (COALESCE(r_n_fb_total, 0) + {k}), 4) "
-        f"AS {band_share_column(b)}"
-        for b in bands
+        f"round((COALESCE(r_n_fb_{band.name}, 0) + {prior_pitches} * lg_fb_{band.name})"
+        f" / (COALESCE(r_n_fb_total, 0) + {prior_pitches}), 4) "
+        f"AS {band_share_column(band)}"
+        for band in bands
     )
     return f"""
         WITH starters AS ({starting_pitchers_sql()}),
@@ -984,14 +1001,16 @@ MATCHUP_VELOCITY: Final[str] = "matchup_whiff_velocity"
 def matchup_family_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
     """A hitter's expected whiff rate against the starter's pitch-family mix."""
     return " + ".join(
-        f"{family_share_column(f)} * whiff_pct_{f.name}_eb" for f in settings.pitch_families
+        f"{family_share_column(family)} * whiff_pct_{family.name}_eb"
+        for family in settings.pitch_families
     )
 
 
 def matchup_velocity_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
     """A hitter's expected whiff rate against the starter's fastball-band mix."""
     return " + ".join(
-        f"{band_share_column(b)} * whiff_pct_fb_{b.name}_eb" for b in settings.velocity_bands
+        f"{band_share_column(band)} * whiff_pct_fb_{band.name}_eb"
+        for band in settings.velocity_bands
     )
 
 
@@ -1036,8 +1055,8 @@ def hitter_columns() -> tuple[str, ...]:
     """Batter-table columns the lineup table reads."""
     matchups = {MATCHUP_FAMILY, MATCHUP_VELOCITY}
     needed = {metric for metric in (*LINEUP_METRICS, *SLOT_METRICS) if metric not in matchups}
-    needed |= {f"whiff_pct_{f.name}_eb" for f in SETTINGS.pitch_families}
-    needed |= {f"whiff_pct_fb_{b.name}_eb" for b in SETTINGS.velocity_bands}
+    needed |= {f"whiff_pct_{family.name}_eb" for family in SETTINGS.pitch_families}
+    needed |= {f"whiff_pct_fb_{band.name}_eb" for band in SETTINGS.velocity_bands}
     needed.add(TIMING_VALUE)
     return tuple(sorted(needed))
 
@@ -1046,32 +1065,33 @@ def lineup_table_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
     """One row per game: each side's lineup aggregates and matchups, their difference, slots."""
     hitter = ", ".join(f"b.{column}" for column in hitter_columns())
     shares = ", ".join(
-        [family_share_column(f) for f in settings.pitch_families]
-        + [band_share_column(b) for b in settings.velocity_bands]
+        [family_share_column(family) for family in settings.pitch_families]
+        + [band_share_column(band) for band in settings.velocity_bands]
     )
     weights = ", ".join(f"({slot}, {weight})" for slot, weight in sorted(SLOT_PA_WEIGHTS.items()))
     minimum = settings.min_lineup_hitters
     aggregates = ",\n                   ".join(
-        f"CASE WHEN count({m}) >= {minimum} THEN "
-        f"round(sum({m} * weight) / sum(weight) FILTER (WHERE {m} IS NOT NULL), 4) END AS {m}"
-        for m in LINEUP_METRICS
+        f"CASE WHEN count({metric}) >= {minimum} THEN "
+        f"round(sum({metric} * weight) / sum(weight) FILTER (WHERE {metric} IS NOT NULL), 4) END AS {metric}"
+        for metric in LINEUP_METRICS
     )
     sides = ",\n               ".join(
-        f"h.{m} AS {lineup_column('home', m)}, a.{m} AS {lineup_column('away', m)}, "
-        f"round(h.{m} - a.{m}, 4) AS {difference_column(m)}"
-        for m in LINEUP_METRICS
+        f"h.{metric} AS {lineup_column('home', metric)}, a.{metric} AS {lineup_column('away', metric)}, "
+        f"round(h.{metric} - a.{metric}, 4) AS {difference_column(metric)}"
+        for metric in LINEUP_METRICS
     )
     pivots = ",\n                   ".join(
-        f"max({m}) FILTER (WHERE is_home = {side == 'home'} AND slot = {slot}) AS {slot_column(side, slot, m)}"
+        f"max({metric}) FILTER (WHERE is_home = {side == 'home'} AND slot = {slot}) "
+        f"AS {slot_column(side, slot, metric)}"
         for side in SIDES
         for slot in BATTING_SLOTS
-        for m in SLOT_METRICS
+        for metric in SLOT_METRICS
     )
     slot_names = ", ".join(
-        f"s.{slot_column(side, slot, m)}"
+        f"s.{slot_column(side, slot, metric)}"
         for side in SIDES
         for slot in BATTING_SLOTS
-        for m in SLOT_METRICS
+        for metric in SLOT_METRICS
     )
     team_aliases: tuple[tuple[Side, str], ...] = (("home", "th"), ("away", "ta"))
     level_shares = ",\n                   ".join(
@@ -1328,16 +1348,6 @@ QUALITY_ZERO_CHECKS: Final[tuple[str, ...]] = (
 )
 
 
-def _count(connection: duckdb.DuckDBPyConnection, sql: SqlText) -> int:
-    row = connection.execute(sql).fetchone()
-    return int(row[0]) if row and row[0] is not None else 0
-
-
-def _value(connection: duckdb.DuckDBPyConnection, sql: SqlText) -> float | None:
-    row = connection.execute(sql).fetchone()
-    return float(row[0]) if row and row[0] is not None else None
-
-
 def _flag_fault(side: Side) -> SqlText:
     """A side with a team timing level whose flags are not exactly one 1.
 
@@ -1358,74 +1368,74 @@ def _share_fault(side: Side) -> SqlText:
 def quality_report(connection: duckdb.DuckDBPyConnection) -> SwingQualityReport:
     """Measure the gates on the built tables."""
     shares = [rate for rate in SWING_RATES if rate.statistic == "share"]
-    out_of_range = " OR ".join(f"{r.name}_eb NOT BETWEEN 0 AND 1" for r in shares)
+    out_of_range = " OR ".join(f"{rate.name}_eb NOT BETWEEN 0 AND 1" for rate in shares)
     early_tracking = " OR ".join(
-        f"(season < {r.first_season} AND {r.name}_eb IS NOT NULL)" for r in SWING_RATES
+        f"(season < {rate.first_season} AND {rate.name}_eb IS NOT NULL)" for rate in SWING_RATES
     )
-    season_cols = " OR ".join(f"{r.name}_std IS NOT NULL" for r in SWING_RATES)
-    career_cols = " OR ".join(f"{r.name}_career IS NOT NULL" for r in SWING_RATES)
-    family_sum = " + ".join(family_share_column(f) for f in SETTINGS.pitch_families)
-    band_sum = " + ".join(band_share_column(b) for b in SETTINGS.velocity_bands)
+    season_cols = " OR ".join(f"{rate.name}_std IS NOT NULL" for rate in SWING_RATES)
+    career_cols = " OR ".join(f"{rate.name}_career IS NOT NULL" for rate in SWING_RATES)
+    family_sum = " + ".join(family_share_column(family) for family in SETTINGS.pitch_families)
+    band_sum = " + ".join(band_share_column(band) for band in SETTINGS.velocity_bands)
     flag_checks = " OR ".join(_flag_fault(side) for side in SIDES)
     share_checks = " OR ".join(_share_fault(side) for side in SIDES)
     return SwingQualityReport(
-        batter_rows=_count(connection, f"SELECT count(*) FROM {BATTER_TABLE}"),
-        duplicate_batter_games=_count(
+        batter_rows=fetch_count(connection, f"SELECT count(*) FROM {BATTER_TABLE}"),
+        duplicate_batter_games=fetch_count(
             connection,
             f"SELECT count(*) - count(DISTINCT (mlbam_id, game_pk)) FROM {BATTER_TABLE}",
         ),
-        season_value_on_first_game=_count(
+        season_value_on_first_game=fetch_count(
             connection,
             f"""SELECT count(*) FROM (
                     SELECT *, row_number() OVER (PARTITION BY mlbam_id, season
                                                  ORDER BY game_start, game_pk) AS n
                     FROM {BATTER_TABLE}) WHERE n = 1 AND ({season_cols})""",
         ),
-        career_value_on_debut=_count(
+        career_value_on_debut=fetch_count(
             connection,
             f"""SELECT count(*) FROM (
                     SELECT *, row_number() OVER (PARTITION BY mlbam_id
                                                  ORDER BY game_start, game_pk) AS n
                     FROM {BATTER_TABLE}) WHERE n = 1 AND ({career_cols})""",
         ),
-        shares_out_of_range=_count(connection, f"SELECT count(*) FROM {BATTER_TABLE} WHERE {out_of_range}"),
-        tracking_before_measured=_count(
+        shares_out_of_range=fetch_count(connection, f"SELECT count(*) FROM {BATTER_TABLE} WHERE {out_of_range}"),
+        tracking_before_measured=fetch_count(
             connection, f"SELECT count(*) FROM {BATTER_TABLE} WHERE {early_tracking}"
         ),
-        duplicate_starts=_count(
+        duplicate_starts=fetch_count(
             connection, f"SELECT count(*) - count(DISTINCT (game_pk, is_home)) FROM {MIX_TABLE}"
         ),
-        mix_not_summing_to_one=_count(
+        mix_not_summing_to_one=fetch_count(
             connection,
             f"SELECT count(*) FROM {MIX_TABLE} WHERE abs({family_sum} - 1) > 0.001 OR abs({band_sum} - 1) > 0.001",
         ),
-        duplicate_games=_count(
+        duplicate_games=fetch_count(
             connection, f"SELECT count(*) - count(DISTINCT game_pk) FROM {LINEUP_TABLE}"
         ),
-        lineup_slot_conflicts=_count(
+        lineup_slot_conflicts=fetch_count(
             connection,
             """SELECT count(*) FROM (SELECT game_pk, is_home, batting_order FROM silver.lineup_actual
                                      GROUP BY ALL HAVING count(*) > 1)""",
         ),
-        timing_contexts=_count(connection, f"SELECT count(*) FROM {TIMING_WINDOW_TABLE}"),
-        inverted_timing_windows=_count(
+        timing_contexts=fetch_count(connection, f"SELECT count(*) FROM {TIMING_WINDOW_TABLE}"),
+        inverted_timing_windows=fetch_count(
             connection, f"SELECT count(*) FROM {TIMING_WINDOW_TABLE} WHERE depth_low >= depth_high"
         ),
-        duplicate_team_games=_count(
+        duplicate_team_games=fetch_count(
             connection, f"SELECT count(*) - count(DISTINCT (game_pk, is_home)) FROM {TEAM_TIMING_TABLE}"
         ),
-        team_levels_out_of_range=_count(
+        team_levels_out_of_range=fetch_count(
             connection, f"SELECT count(*) FROM {TEAM_TIMING_TABLE} WHERE team_timing_level NOT BETWEEN 1 AND 5"
         ),
-        team_timing_before_tracking=_count(
+        team_timing_before_tracking=fetch_count(
             connection,
             f"SELECT count(*) FROM {TEAM_TIMING_TABLE} WHERE season < 2023 AND team_timing_pct IS NOT NULL",
         ),
-        flags_not_one_hot=_count(connection, f"SELECT count(*) FROM {LINEUP_TABLE} WHERE {flag_checks}"),
-        level_shares_not_summing=_count(connection, f"SELECT count(*) FROM {LINEUP_TABLE} WHERE {share_checks}"),
-        mean_whiff_96p=_value(connection, f"SELECT avg(whiff_pct_fb_96p_eb) FROM {BATTER_TABLE}"),
-        mean_bat_speed=_value(connection, f"SELECT avg(bat_speed_eb) FROM {BATTER_TABLE}"),
-        mean_good_timing=_value(connection, f"SELECT avg({TIMING_VALUE}) FROM {BATTER_TABLE}"),
+        flags_not_one_hot=fetch_count(connection, f"SELECT count(*) FROM {LINEUP_TABLE} WHERE {flag_checks}"),
+        level_shares_not_summing=fetch_count(connection, f"SELECT count(*) FROM {LINEUP_TABLE} WHERE {share_checks}"),
+        mean_whiff_96p=fetch_optional_float(connection, f"SELECT avg(whiff_pct_fb_96p_eb) FROM {BATTER_TABLE}"),
+        mean_bat_speed=fetch_optional_float(connection, f"SELECT avg(bat_speed_eb) FROM {BATTER_TABLE}"),
+        mean_good_timing=fetch_optional_float(connection, f"SELECT avg({TIMING_VALUE}) FROM {BATTER_TABLE}"),
     )  # fmt: skip
 
 
@@ -1459,7 +1469,10 @@ def build() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Build the five swing-timing tables and enforce their gates.
+
+    ``--report`` only prints the gates (read-only).
+    """
     parser = argparse.ArgumentParser(description="Swing-timing and contact features")
     parser.add_argument("--report", action="store_true", help="print the gates (read-only)")
     arguments = parser.parse_args(argv)

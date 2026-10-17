@@ -84,6 +84,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/sql_helpers.py",
     "src/functions.py",
     "src/lightgbm_params.py",
+    "src/statcast_sql.py",
 )
 """Source files whose contents determine these tables. A change to any marks the tables stale."""
 BUILDER_COMMAND: Final[str] = "python -m src.player_features"
@@ -848,7 +849,10 @@ def _enforce(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Build the batter, pitcher and bullpen form tables.
+
+    ``--table`` builds one of them; ``--check`` prints their gates (read-only).
+    """
     parser = argparse.ArgumentParser(description="Build player and bullpen feature tables")
     parser.add_argument("--table", choices=["batter", "pitcher", "bullpen", "all"], default="all")
     parser.add_argument("--check", action="store_true", help="data-quality report, no writes")

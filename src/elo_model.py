@@ -278,7 +278,7 @@ def evaluation_report(predictions: pd.DataFrame, holdout_from: int = 2022) -> pd
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Score the Elo-anchored compact model walk-forward against Elo alone."""
     argparse.ArgumentParser(description="Evaluate the Elo-anchored compact model").parse_args(argv)
     with connect(read_only=True) as connection:
         frame = load_compact_frame(connection)

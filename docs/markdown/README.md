@@ -251,7 +251,9 @@ raise `DataQualityError` on failure.
 | `config.py` | `ProjectSettings` (paths derived from the repo root, never the working directory; `n_jobs`; DuckDB threads; warehouse override) read from `BASEBALL_N_JOBS`, `BASEBALL_DUCKDB_THREADS`, `BASEBALL_WAREHOUSE`; `get_logger`. |
 | `sql_helpers.py` | SQL text helpers shared by the builders: `sql_in_list`, `table_exists`, typed scalar fetches (`fetch_count`, `fetch_optional_float`), the lag-1 rolling generator (`RollingWindowSpec`, `rolling_table_sql`) and the box-score starting-pitcher CTE. |
 | `duckdb_queries.py` | Typed query answers `sql_helpers` lacks: `query_row` (the first row, or an error when there is none) and `qualified_table_exists` (`meta.model_runs` form). Kept apart only because an edit to `sql_helpers` marks 29 tables stale; it moves there with the next rebuild of those tables (§9 item 23). |
-| `http_client.py` | The response protocols the downloaders read (`JsonResponse`, `StatusResponse`) and their getters (`JsonGetter`, `StatusGetter`), so a test can pass a small fake for `requests.get`. |
+| `http_client.py` | Shared download plumbing: `RetryPolicy` (tries, first wait, exponential or linear growth, optional cap) and `with_retries` (no wait after the last try), which every downloader uses; and the response protocols the downloaders read (`JsonResponse`, `StatusResponse`) with their getters, so a test can pass a small fake for `requests.get`. |
+| `mlb_api.py` | Fixed facts about the MLB Stats API: the schedule URL and the states of a game played to an official result. |
+| `statcast_sql.py` | Pitch-level Statcast definitions as SQL conditions on `silver.pitches`: swing and whiff (from `functions`' description sets), in and out of the zone, the spray angle, the pull field and a tracked batted ball. Models that classify pitches their own way (Swing Decision+, Stuff+, the stat-stability registry) keep their own sets on purpose. |
 | `warehouse_meta.py` | Build provenance (`TableBuild`, `record_build`, `materialize_table`), freshness evaluation, ingest log and data-quality gates. |
 | `functions.py` | Pure sabermetric formulas (rates on PA / batters faced, WHIP, FIP…), innings-pitched notation, canonical swing/whiff description sets, batting-order PA weights, American-odds conversion and the lag-1 rolling-mean helper. No I/O. |
 | `teams.py` | Team identity maps across Statcast abbreviations, Retrosheet codes and MLB full names. |
@@ -711,7 +713,7 @@ nothing in the warehouse confirms 2026 venues). A 2025 test with the same three 
 cost +0.13 squared error, so 2026 scores are not like-for-like.
 Closing totals exist only for 2024–2026 (the SBR totals for 2021–2023 are in `archive`).
 
-### Tests (`tests/`, 1,041 tests)
+### Tests (`tests/`, 1,058 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -739,6 +741,9 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_team_strength.py` | Game Score v2, Marcel weights/regression, a season never informing its own prior, lag-1 blend, Elo zero-sum updates, home edge, reversion, pre-game values unaffected by the game's own result, starter adjustment sign. |
 | `test_weather.py` | Category boundaries (each lower edge belongs to the warmer / stronger category), dome override, unknown direction, unmatched games, quality gates, indicator and interaction arithmetic, the pipeline join, opt-in feature groups, and that a weather experiment never sees the groups it leaves out. |
 | `test_umpire.py` | Category thresholds, shrinkage recovering a known between-group variance, the league adjustment using only earlier dates and the previous season, career sums that exclude the row itself, recency-weighted scores against an explicit weighted sum, the score-fit slope, umpire scores (debut = 0, ranking, an out-of-sample game's own calls never moving its score, untracked games still rated), the shadow-region boundaries, feature arithmetic, the pipeline join, opt-in groups and the umpire suites. |
+| `test_build_sources.py` | Every builder's `SOURCES` names the project modules it imports, directly or through another (infrastructure aside), so a table cannot miss a change to a module it depends on; the one known gap (`umpire` and `sql_helpers`) must stay a gap until it is listed; and the checker finds a planted missing module. |
+| `test_http_client.py` | The retry policy's waits (exponential with a cap, linear) and its validation; `with_retries` returning after failures with the right waits, re-raising the last error without a wait after the last try, raising an error not worth retrying at once, and looking up `time.sleep` when it runs. |
+| `test_statcast_sql.py` | The shared Statcast conditions run in DuckDB: the spray angle (0° to center, ±45° to the corners), the pull field by the batter's side and its 15° edge, the zones, swing and whiff against the description sets, and the tracked-batted-ball test with a renamed launch-angle column. |
 | `test_page_builder.py` | The dashboards' shared plumbing: JSON cleaning (NaN, infinity and None to null, rounding, NumPy scalars to Python values, booleans kept), the three file names, the page as the template with the data embedded, `--reuse` reading the saved data without computing, and a fresh build saving it. |
 | `test_feature_power.py` | The predictive-power dashboard's pure functions on synthetic schedules and an in-memory DuckDB: each input's kind and team series; a difference flipped for the away team; each game counted once per side; teams below the minimum games dropped; a constant team-season value gives block and split-half reliability of 1, with Spearman–Brown; consecutive seasons paired and gaps not; next-games pairs; correlation against numpy with its interval; the Wilson interval; non-finite values cleaned; every input has a hover definition naming its side; the registries empty before any run is saved; a newer run of another model does not replace the run in use. |
 | `test_total_models.py` | The negative-binomial distribution (over/under/push add up, half and whole lines, the size recovered from simulated totals, scipy's log pmf), every metric against its formula, the wrappers, a small search (winner by selection error, holdout scores recomputed, the test set never moving a choice, saved searches found only for their data), walk-forward (later seasons never move an earlier prediction, the season table and its baseline), the compact model and the paired comparison; empty or missing inputs refused, a search saved under another registry not reused, the blend's weights fitted on the calibration slice. |
@@ -969,7 +974,7 @@ $PY -m src.win_explainer --game 745804 --top 6   # why one game was won (--summa
 $PY -m dashboards.build_win_explainer_dashboard   # win-explainer dashboard (about 45 seconds)
 $PY -m dashboards.build_betting_roi_dashboard --report   # best-line returns by hour (about 40 seconds)
 $PY -m src.tunnel_gate                   # pitch-level tunneling gate (read-only)
-$PY -m pytest -q                         # 1,041 tests
+$PY -m pytest -q                         # 1,058 tests
 $PY -m mypy                              # strict type check of src, tests and dashboards
 $PY -m ruff check src tests && $PY -m ruff format --check src tests   # notebooks included
 ```
@@ -1757,24 +1762,61 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
       - *The feature-power build opens the warehouse read-write* (through
         `get_feature_artifacts`), so it cannot run beside any other process. A dashboard
         should only read.
-    - **Phase 2: needs a planned rebuild** of the gold and platinum layers and the
-      LightGBM-graded tables. The aim is bit-identical tables.
-
-      | Item | Where | Impact / risk / effort | Priority |
-      |---|---|---|---|
-      | One module of Statcast predicates (zone, swing, whiff, bunt, batted ball, hard hit, spray angle) | the same definitions in `batter_rates`, `statcast_aggregates`, `stat_stability`, `swing_timing`, `functions`, `pitch_plus`, `swing_decision`; `batter_rates` and `swing_timing` import `statcast_aggregates`' private `_PULLED_TO_PULL_FIELD` and `_SPRAY_ANGLE` | 4 / 4 / 4 | 16 |
-      | One HTTP retry helper in `http_client` | five retry loops with different policies (2ⁿ, 2ⁿ capped at 60, linear 3 and 5 seconds) in `fetch_mlb_games`, `retrosheet.events`, `retrosheet.download`, `odds_api.pull`, `statcast_download` | 2 / 3 / 3 | 15 |
-      | Shared constants | fastball types (3 modules), training sample rows (3), rolling windows (2), the MLB schedule URL (3), the Eastern time zone literal (6), official game states (2) | 2 / 3 / 3 | 15 |
-      | One American-odds conversion | a scalar version in `functions`, a vectorised one in the betting dashboard, a SQL macro in `warehouse` | 2 / 2 / 3 | 12 |
-      | `query_row` and `qualified_table_exists` into `sql_helpers`; the `_count` and `_value` copies in `bullpen_availability` and `swing_timing` onto `fetch_count` and `fetch_optional_float` | `duckdb_queries`, two modules | 1 / 1 / 2 | 8 |
-      | Descriptive names in the warehouse modules | most one-letter or generic names: `swing_timing` 38, `stat_stability` 30, `odds_api.close` 25, `odds_api.match` 19, `team_strength` 15 | 2 / 1 / 3 | 9 |
-      | Docstrings that only restate the name | 86 of five words or fewer; most are "Command-line entry point." or a formula (`AVG = H / AB.`) | 1 / 1 / 2 | 8 |
-
-      Priority = (impact + risk) × (6 − effort).
+    - **Phase 2 (done 2026-10-17): the warehouse builders**, with one planned rebuild.
+      - *Statcast conditions.* `src/statcast_sql.py` holds the swing and whiff lists, the zone
+        tests, the spray angle (home plate's chart coordinates named) and the pull field, and a
+        tracked-batted-ball test that takes the launch-angle column's name. `batter_rates`,
+        `statcast_aggregates` and `swing_timing` use it, so no module imports another's
+        private names any more.
+      - *Downloads.* `http_client.RetryPolicy` and `with_retries` replace five retry loops
+        (`fetch_mlb_games`, `retrosheet.events`, `retrosheet.download`, `statcast_download`,
+        `odds_api.pull`), each keeping its own policy. The one change: no wait after the last
+        failed try, where Statcast and the Odds API used to sleep before giving up.
+        `src/mlb_api.py` holds the schedule URL (three copies) and the official game states (two).
+      - *Queries.* `bullpen_availability` and `swing_timing` use `sql_helpers.fetch_count` and
+        `fetch_optional_float` instead of private copies.
+      - *Source lists.* Several builders imported modules their `SOURCES` did not list
+        (`sql_helpers` in six, `functions` and `player_slots` in `swing_timing`,
+        `batter_rates` and `functions` in `bullpen_availability`). All are listed now, except
+        `sql_helpers` in `umpire`, which would retrain its expected-strike model.
+        `tests/test_build_sources.py` fails when a builder's imports and its list drift apart.
+      - *Names and docstrings.* One-letter loop and math names are gone from `swing_timing`,
+        `stat_stability`, `odds_api.close` and `odds_api.match`, `team_strength` among them.
+        `odds_api.match` builds the feed's and the schedule's team keys with one pair of
+        helpers instead of two copies. Every command-line `main` now says what it builds and
+        what its options do.
+      - *Left alone on purpose.*
+        - `functions.py`, `teams.py` and `odds_join.py`: the six SBR odds tables list them,
+          and their scraper inputs are gone (only the archive is left), so any edit would mark
+          tables stale that cannot be rebuilt. That blocks the single American-odds
+          conversion for now.
+        - `sql_helpers.py` and `warehouse.py`: an edit marks the silver layer stale, and its
+          crosswalk rebuild needs the Retrosheet files.
+        - Model settings that happen to match (fastball types in Stuff+, tunnels and Swing
+          Decision+, their training sample sizes, the rolling windows of Stuff+ and tunnels):
+          they belong to independent models, so sharing one constant would couple them.
+        - The plot functions' `x=` argument in `stat_stability`, which the StatStability
+          notebook uses.
+      - *A mistake on the way.* A script comparing the old and new SQL of `swing_timing` called
+        every function that takes no argument, including `build()`, so it rebuilt the five
+        swing tables in the live warehouse twice, multi-threaded, before the planned rebuild.
+        The planned single-thread rebuild replaced them, and the comparison below covers them.
+      - *Verification.* The 33 tables the changes marked stale were rebuilt on one thread from this
+        code, and every table was compared with its state before phase 2.
+        - 110 of the 114 tables are identical, the five swing-timing tables included.
+        - The other four moved only in floating-point summation order.
+          `gold.team_batting_statcast`, `sp_game_statcast` and `sp_platoon` differ in unrounded
+          sums by at most 8×10⁻¹⁶ of their value. `platinum.game_features` differs in 13 cells,
+          each a 4-decimal rounding tie that moved by 0.0001. The SQL that builds them is
+          unchanged: byte-identical for the two starter tables, whitespace only for the batting
+          one. So this is the build's summation order (§9 item 6, reproducibility limits),
+          not the refactor.
+        - Every swing-timing SQL builder produces byte-identical SQL after the renames.
+        - 1,058 tests pass, and mypy strict and ruff are clean.
     - **Later or proposed.**
       - *Fingerprints.* Hash what a module does, not its file and path: a renamed file or an
-        edited comment marks tables stale today, while a helper module a builder imports
-        (`http_client`, `duckdb_queries`) is not tracked at all.
+        edited comment marks tables stale today. Imports are now checked against the lists
+        (`tests/test_build_sources.py`), but the lists are still written by hand.
       - *Long SQL builders* (`pitch_features_sql` 210 lines, the player-feature builders 168
         and 176, `experiment_catalog` 187, `odds_api.match.match_events` 153) would read better
         split into named parts.

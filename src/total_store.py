@@ -436,7 +436,10 @@ def load_total_runs(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """List the saved totals models or the recorded totals runs.
+
+    ``--list`` lists the models, ``--history`` the runs.
+    """
     parser = argparse.ArgumentParser(description="Saved totals models and recorded totals runs")
     parser.add_argument("--list", action="store_true", help="print the saved totals models")
     parser.add_argument("--history", action="store_true", help="print the recorded totals runs")

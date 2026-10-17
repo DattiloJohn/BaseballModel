@@ -67,7 +67,13 @@ from pydantic import BaseModel, ConfigDict
 from src.config import get_logger
 from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.player_features import PRIORS, league_constants_cte
-from src.sql_helpers import SqlText, starting_pitchers_sql, table_exists
+from src.sql_helpers import (
+    SqlText,
+    fetch_count,
+    fetch_optional_float,
+    starting_pitchers_sql,
+    table_exists,
+)
 from src.warehouse import connect
 from src.warehouse_meta import (
     TableBuild,
@@ -84,6 +90,9 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/player_features.py",
     "src/sql_helpers.py",
     "src/lightgbm_params.py",
+    "src/batter_rates.py",
+    "src/functions.py",
+    "src/statcast_sql.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.bullpen_availability"
 APPEARANCE_TABLE: Final[str] = "gold.pitcher_appearance"
@@ -461,23 +470,13 @@ QUALITY_ZERO_CHECKS: Final[tuple[str, ...]] = (
 )
 
 
-def _count(connection: duckdb.DuckDBPyConnection, sql: SqlText) -> int:
-    row = connection.execute(sql).fetchone()
-    return int(row[0]) if row and row[0] is not None else 0
-
-
-def _value(connection: duckdb.DuckDBPyConnection, sql: SqlText) -> float | None:
-    row = connection.execute(sql).fetchone()
-    return None if row is None or row[0] is None else float(row[0])
-
-
 def quality_report(
     connection: duckdb.DuckDBPyConnection, settings: AvailabilitySettings = SETTINGS
 ) -> AvailabilityQualityReport:
     """Evaluate the gates on the built tables."""
 
     def duplicates(table: str, key: str) -> int:
-        return _count(connection, f"SELECT count(*) - count(DISTINCT ({key})) FROM {table}")
+        return fetch_count(connection, f"SELECT count(*) - count(DISTINCT ({key})) FROM {table}")
 
     on_hand = f"""
         SELECT avg((r.pitcher_id IS NOT NULL)::INTEGER)
@@ -489,36 +488,42 @@ def quality_report(
         duplicate_appearances=duplicates(APPEARANCE_TABLE, "game_pk, pitcher_id"),
         duplicate_relievers=duplicates(RELIEVER_TABLE, "game_pk, team_id, pitcher_id"),
         duplicate_team_games=duplicates(BULLPEN_TABLE, "game_pk, team_id"),
-        team_games_missing=_count(
+        team_games_missing=fetch_count(
             connection,
             f"SELECT count(*) FROM ({team_game_sql()}) t "
             f"LEFT JOIN {BULLPEN_TABLE} b USING (game_pk, team_id) WHERE b.game_pk IS NULL",
         ),
-        relievers_seen_in_their_own_game=_count(
+        relievers_seen_in_their_own_game=fetch_count(
             connection, f"SELECT count(*) FROM {RELIEVER_TABLE} WHERE last_game_start >= game_start"
         ),
-        starters_listed_as_relievers=_count(
+        starters_listed_as_relievers=fetch_count(
             connection,
             f"SELECT count(*) FROM {RELIEVER_TABLE} r JOIN ({team_game_sql()}) t "
             "USING (game_pk, team_id) WHERE r.pitcher_id = t.starter_id",
         ),
-        availability_out_of_range=_count(
+        availability_out_of_range=fetch_count(
             connection,
             f"SELECT count(*) FROM {RELIEVER_TABLE} WHERE NOT (availability BETWEEN 0 AND 1)",
         ),
-        rest_states=_count(connection, f"SELECT count(*) FROM {REST_EFFECT_TABLE}"),
-        rested_availability=_value(
+        rest_states=fetch_count(connection, f"SELECT count(*) FROM {REST_EFFECT_TABLE}"),
+        rested_availability=fetch_optional_float(
             connection,
             f"SELECT availability FROM {REST_EFFECT_TABLE} "
             "WHERE yesterday_bucket = 0 AND NOT pitched_two_days_ago",
         ),
-        worst_availability=_value(connection, f"SELECT min(availability) FROM {REST_EFFECT_TABLE}"),
-        relief_appearances_on_hand=_value(connection, on_hand),
-        mean_relievers=_value(
+        worst_availability=fetch_optional_float(
+            connection, f"SELECT min(availability) FROM {REST_EFFECT_TABLE}"
+        ),
+        relief_appearances_on_hand=fetch_optional_float(connection, on_hand),
+        mean_relievers=fetch_optional_float(
             connection, f"SELECT avg(relievers) FROM {BULLPEN_TABLE} WHERE relievers > 0"
         ),
-        mean_rested_share=_value(connection, f"SELECT avg(bp_rested_share) FROM {BULLPEN_TABLE}"),
-        mean_full_xwoba=_value(connection, f"SELECT avg(bp_full_xwoba) FROM {BULLPEN_TABLE}"),
+        mean_rested_share=fetch_optional_float(
+            connection, f"SELECT avg(bp_rested_share) FROM {BULLPEN_TABLE}"
+        ),
+        mean_full_xwoba=fetch_optional_float(
+            connection, f"SELECT avg(bp_full_xwoba) FROM {BULLPEN_TABLE}"
+        ),
     )
 
 
@@ -558,7 +563,10 @@ def build() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Build the four bullpen-availability tables and enforce their gates.
+
+    ``--report`` only prints the gates (read-only).
+    """
     parser = argparse.ArgumentParser(description="Pre-game bullpen availability")
     parser.add_argument("--report", action="store_true", help="print the rest effect and gates")
     arguments = parser.parse_args(argv)

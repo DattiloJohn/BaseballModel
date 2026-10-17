@@ -70,6 +70,7 @@ from src.config import get_logger, get_settings
 from src.duckdb_queries import qualified_table_exists, query_row
 from src.functions import american_to_decimal, american_to_probability
 from src.http_client import JsonGetter
+from src.mlb_api import SCHEDULE_URL
 from src.odds_api.match import (
     ALL_STAR_NAMES,
     PARK_TIME_ZONE,
@@ -79,7 +80,6 @@ from src.odds_api.match import (
     SCHEDULE_FIRST_YEAR,
     SCHEDULE_GAME_TYPES,
     SCHEDULE_LAST_YEAR,
-    SCHEDULE_URL,
 )
 from src.odds_join import (
     MATCH_UNMATCHED,
@@ -136,6 +136,8 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/odds_join.py",
     "src/functions.py",
     "src/teams.py",
+    "src/sql_helpers.py",
+    "src/mlb_api.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.odds_api.close --no-fetch"
 SBR_BUILDER: Final[str] = "python -m src.odds_join"
@@ -1545,10 +1547,10 @@ def run(
         fallback_rows={key: int(frame["fallback"].sum()) for key, frame in closes.items()},
         outlier_rows={key: int(frame["outlier"].sum()) for key, frame in closes.items()},
         suspect_first_pitch_games=sorted(
-            int(pk) for pk in by_game.loc[by_game["first_pitch_suspect"], "game_pk"]
+            int(game_pk) for game_pk in by_game.loc[by_game["first_pitch_suspect"], "game_pk"]
         ),
         non_primary_closes=sorted(
-            int(pk) for pk in used.loc[used["h2h_event_role"] != ROLE_PRIMARY, "game_pk"]
+            int(game_pk) for game_pk in used.loc[used["h2h_event_role"] != ROLE_PRIMARY, "game_pk"]
         ),
         mlb_games_with_close={name: fetch_count(connection, sql) for name, sql in mlb.items()},
         archived_now=archived,
@@ -1556,7 +1558,11 @@ def run(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Build the Odds API closing-line tables and the two platinum odds tables.
+
+    ``--no-fetch`` reuses the first-pitch times already stored instead of asking the MLB
+    Stats API again.
+    """
     parser = argparse.ArgumentParser(description="Build the Odds API closing-line tables")
     parser.add_argument(
         "--no-fetch", action="store_true", help="use the first-pitch times already in bronze"

@@ -28,8 +28,16 @@ import duckdb
 import pandas as pd
 
 from src.config import get_logger, get_settings
-from src.functions import BARREL_CODE, HARD_HIT_MPH, SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS
+from src.functions import BARREL_CODE, HARD_HIT_MPH
 from src.sql_helpers import SqlText, sql_in_list, table_exists
+from src.statcast_sql import (
+    IN_ZONE,
+    OUT_OF_ZONE,
+    PULLED_TO_PULL_FIELD,
+    SWING_IN_LIST,
+    WHIFF_IN_LIST,
+    tracked_batted_ball,
+)
 from src.teams import ATHLETICS_RENAME_SEASON, ATHLETICS_RENAMED, STATCAST_ABBR_TO_FULLNAME
 from src.warehouse_meta import TableBuild, read_build_state, record_build, table_freshness
 
@@ -46,6 +54,7 @@ AGGREGATE_SOURCES: Final[tuple[str, ...]] = (
     "src/functions.py",
     "src/sql_helpers.py",
     "src/teams.py",
+    "src/statcast_sql.py",
 )
 """Source files whose contents determine the lazily materialised gold aggregates."""
 
@@ -81,14 +90,8 @@ TEAM_GAME_SPLIT_COMPONENTS: Final[tuple[str, ...]] = (
     "batted_events_count",
 )
 
-# Spray angle in degrees: negative = left field, positive = right field. Inlined rather
-# than using the warehouse's spray_angle() macro because the pitches may be read through
-# an in-memory connection that does not have the macro.
-_SPRAY_ANGLE = "degrees(atan2(hc_x - 125.42, 198.27 - hc_y))"
-_PULLED_TO_PULL_FIELD = (
-    f"((stand = 'R' AND {_SPRAY_ANGLE} < -15) OR (stand = 'L' AND {_SPRAY_ANGLE} >  15))"
-)
-_TRACKED_BATTED_BALL = "type = 'X' AND hc_x IS NOT NULL AND hc_y IS NOT NULL AND la IS NOT NULL"
+_TRACKED_BATTED_BALL: Final[str] = tracked_batted_ball("la")
+"""A tracked batted ball, with the launch angle under this module's name for it (``la``)."""
 
 
 class StatcastUnavailableError(RuntimeError):
@@ -100,14 +103,6 @@ class PitchesSource(NamedTuple):
 
     connection: duckdb.DuckDBPyConnection
     relation: str
-
-
-def _swing_list() -> SqlText:
-    return sql_in_list(sorted(SWING_DESCRIPTIONS))
-
-
-def _whiff_list() -> SqlText:
-    return sql_in_list(sorted(WHIFF_DESCRIPTIONS))
 
 
 # ---------------------------------------------------------------------------
@@ -176,7 +171,7 @@ def _offense_split_expressions(suffix: str, hand: str) -> list[str]:
         f"COALESCE(SUM(CASE WHEN is_bip THEN eba END) FILTER (WHERE {in_hand}), 0) AS bat_xba_sum_{suffix}",
         f"COUNT(*) FILTER (WHERE is_bip AND {in_hand}) AS bat_bip_{suffix}",
         f"COUNT(*) FILTER (WHERE {_TRACKED_BATTED_BALL} AND {in_hand}) AS bat_bbe_n_{suffix}",
-        f"COUNT(*) FILTER (WHERE {_TRACKED_BATTED_BALL} AND la >= 10 AND {_PULLED_TO_PULL_FIELD} "
+        f"COUNT(*) FILTER (WHERE {_TRACKED_BATTED_BALL} AND la >= 10 AND {PULLED_TO_PULL_FIELD} "
         f"AND {in_hand}) AS bat_pull_air_n_{suffix}",
     ]
 
@@ -185,15 +180,15 @@ def _discipline_expressions(prefix: str, extra_filter: str = "", suffix: str = "
     """Pitch, zone, swing and whiff counts; ``prefix`` is ``bat`` or ``pit``."""
     condition = f" AND {extra_filter}" if extra_filter else ""
     plain = f" FILTER (WHERE {extra_filter})" if extra_filter else ""
-    swings, whiffs = _swing_list(), _whiff_list()
+    swings, whiffs = SWING_IN_LIST, WHIFF_IN_LIST
     name = f"_{suffix}" if suffix else ""
     return [
         f"COUNT(*){plain} AS {prefix}_pitches{name}",
-        f"COUNT(*) FILTER (WHERE zone BETWEEN 1 AND 9{condition}) AS {prefix}_pitches_in_zone{name}",
-        f"COUNT(*) FILTER (WHERE zone BETWEEN 11 AND 14{condition}) AS {prefix}_pitches_out_zone{name}",
-        f"COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 1 AND 9{condition}) "
+        f"COUNT(*) FILTER (WHERE {IN_ZONE}{condition}) AS {prefix}_pitches_in_zone{name}",
+        f"COUNT(*) FILTER (WHERE {OUT_OF_ZONE}{condition}) AS {prefix}_pitches_out_zone{name}",
+        f"COUNT(*) FILTER (WHERE description IN {swings} AND {IN_ZONE}{condition}) "
         f"AS {prefix}_z_swings{name}",
-        f"COUNT(*) FILTER (WHERE description IN {swings} AND zone BETWEEN 11 AND 14{condition}) "
+        f"COUNT(*) FILTER (WHERE description IN {swings} AND {OUT_OF_ZONE}{condition}) "
         f"AS {prefix}_o_swings{name}",
         f"COUNT(*) FILTER (WHERE description IN {swings}{condition}) AS {prefix}_swings{name}",
         f"COUNT(*) FILTER (WHERE description IN {whiffs}{condition}) AS {prefix}_whiffs{name}",
@@ -259,7 +254,7 @@ def team_batting_statcast_sql(pitches_relation: str) -> SqlText:
                -- Pull-air%: balls in the air (LA >= 10) hit to the pull field / all batted balls
                COUNT(*) FILTER (WHERE {_TRACKED_BATTED_BALL})      AS bat_bbe_n,
                COUNT(*) FILTER (WHERE {_TRACKED_BATTED_BALL} AND la >= 10
-                                AND {_PULLED_TO_PULL_FIELD})       AS bat_pull_air_n,
+                                AND {PULLED_TO_PULL_FIELD})       AS bat_pull_air_n,
                {separator.join(offense_splits)}
         FROM base WHERE woba_denom > 0 GROUP BY 1, 2
     ),
@@ -317,7 +312,7 @@ _TRACKED_SUM_COLUMNS: Final[tuple[str, ...]] = (
 
 def _team_game_split_expressions(suffix: str, hand: str) -> list[str]:
     in_hand = f"p_throws='{hand}'"
-    whiffs = _whiff_list()
+    whiffs = WHIFF_IN_LIST
     return [
         f"COUNT(pitch_number) FILTER (WHERE {in_hand}) AS pitch_count_{suffix}",
         f"COUNT(*) FILTER (WHERE (description IN {whiffs} OR description='called_strike') AND {in_hand}) "
@@ -347,7 +342,7 @@ def team_game_statcast_sql(pitches_relation: str) -> SqlText:
     team_values = ", ".join(
         f"('{abbreviation}', '{name}')" for abbreviation, name in STATCAST_ABBR_TO_FULLNAME.items()
     )
-    swings, whiffs = _swing_list(), _whiff_list()
+    swings, whiffs = SWING_IN_LIST, WHIFF_IN_LIST
     tracked_sums = ",\n           ".join(
         f"COALESCE(ROUND(SUM({column}) FILTER (WHERE is_batted), 3), 0) AS {column}_sum,\n"
         f"           COUNT({column}) FILTER (WHERE is_batted) AS {column}_nonnull_count"
@@ -413,7 +408,7 @@ def starter_statcast_sql(pitches_relation: str, starter_ids_relation: str) -> Sq
     Only pitches thrown by the game's two starters are kept; ``*_sum`` / ``*_n`` pairs
     let the rolling step form Σvalue/Σcount means.
     """
-    swings, whiffs = _swing_list(), _whiff_list()
+    swings, whiffs = SWING_IN_LIST, WHIFF_IN_LIST
     fastballs = sql_in_list(FASTBALL_TYPES_FOR_STARTER_STUFF)
     return f"""
     WITH sp AS (

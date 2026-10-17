@@ -41,23 +41,27 @@ import requests
 
 from src.config import get_logger
 from src.http_client import JsonGetter
+from src.mlb_api import OFFICIAL_GAME_STATES, SCHEDULE_URL
 from src.teams import fullname_to_retro
 from src.warehouse import connect
 from src.warehouse_meta import TableBuild, materialize_table
 
 logger = get_logger(__name__, timestamped=True)
 
-SCHEDULE_URL: Final[str] = "https://statsapi.mlb.com/api/v1/schedule"
 SCHEDULE_FIRST_YEAR: Final[int] = 2024
 SCHEDULE_LAST_YEAR: Final[int] = 2026
 SCHEDULE_GAME_TYPES: Final[frozenset[str]] = frozenset({"R", "F", "D", "L", "W", "A"})
 """Regular season, postseason and the All-Star game. Spring training (S) is left out."""
 REQUEST_TIMEOUT_SECONDS: Final[int] = 60
 PARK_TIME_ZONE: Final[str] = "America/New_York"
-PLAYED_STATUSES: Final[frozenset[str]] = frozenset({"Final", "Completed Early"})
+PLAYED_STATUSES: Final[frozenset[str]] = OFFICIAL_GAME_STATES
 """Game statuses that mean the game was played. A shortened game is still played."""
 
-SOURCES: Final[tuple[str, ...]] = ("src/odds_api/match.py", "src/teams.py")
+SOURCES: Final[tuple[str, ...]] = (
+    "src/odds_api/match.py",
+    "src/teams.py",
+    "src/mlb_api.py",
+)
 BUILDER_COMMAND: Final[str] = "python -m src.odds_api.match"
 SCHEDULE_BUILD: Final[TableBuild] = TableBuild(
     table="bronze.mlb_schedule_games", layer="bronze", sources=SOURCES, builder=BUILDER_COMMAND
@@ -158,7 +162,18 @@ def _team_pair(home_key: str, away_key: str) -> str:
     return "|".join(sorted([home_key, away_key]))
 
 
+def _team_keys(names: pd.Series[str], codes: pd.Series[Any]) -> list[str]:
+    """Each team's key: its franchise code, or its name when it has none (:func:`_team_key`)."""
+    return [_team_key(name, code) for name, code in zip(names, codes, strict=True)]
+
+
+def _team_pairs(home_keys: Sequence[str], away_keys: Sequence[str]) -> list[str]:
+    """Each game's two team keys as an unordered pair (:func:`_team_pair`)."""
+    return [_team_pair(home, away) for home, away in zip(home_keys, away_keys, strict=True)]
+
+
 def _is_league_name(name: str) -> bool:
+    """Whether the feed names an All-Star team by its league rather than as All-Stars."""
     return name in {"National League", "American League"}
 
 
@@ -180,38 +195,18 @@ def match_events(events: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     events["start_et"] = events["commence_ts"].dt.tz_convert(PARK_TIME_ZONE).dt.tz_localize(None)
     events["local_date"] = events["start_et"].dt.date
     events["home_code"] = _codes(events["home_team"])
-    events["home_key"] = [
-        _team_key(h, c) for h, c in zip(events["home_team"], events["home_code"], strict=True)
-    ]
+    events["home_key"] = _team_keys(events["home_team"], events["home_code"])
     events["away_code"] = _codes(events["away_team"])
-    events["team_pair"] = [
-        _team_pair(_team_key(h, hc), _team_key(a, ac))
-        for h, a, hc, ac in zip(
-            events["home_team"],
-            events["away_team"],
-            events["home_code"],
-            events["away_code"],
-            strict=True,
-        )
-    ]
+    event_away_keys = _team_keys(events["away_team"], events["away_code"])
+    events["team_pair"] = _team_pairs(events["home_key"].tolist(), event_away_keys)
 
     games = games.copy()
     games["local_date"] = pd.to_datetime(games["local_date"]).dt.date
     games["game_home_code"] = _codes(games["home_team"])
-    games["game_home_key"] = [
-        _team_key(h, c) for h, c in zip(games["home_team"], games["game_home_code"], strict=True)
-    ]
+    games["game_home_key"] = _team_keys(games["home_team"], games["game_home_code"])
     games["game_away_code"] = _codes(games["away_team"])
-    games["team_pair"] = [
-        _team_pair(_team_key(h, hc), _team_key(a, ac))
-        for h, a, hc, ac in zip(
-            games["home_team"],
-            games["away_team"],
-            games["game_home_code"],
-            games["game_away_code"],
-            strict=True,
-        )
-    ]
+    game_away_keys = _team_keys(games["away_team"], games["game_away_code"])
+    games["team_pair"] = _team_pairs(games["game_home_key"].tolist(), game_away_keys)
     # a game_pk can be listed twice (a postponed game and its makeup), so the scheduled instance
     # (game_pk and date) is the unit of matching; game_pk is only the output
     games["instance"] = games["game_pk"].astype(str) + "@" + games["local_date"].astype(str)
@@ -382,7 +377,10 @@ def summary(matched: pd.DataFrame) -> dict[str, object]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Command-line entry point."""
+    """Match each Odds API event to its MLB ``game_pk``.
+
+    ``--no-fetch`` reuses the MLB schedule already stored.
+    """
     parser = argparse.ArgumentParser(description="Match Odds API events to MLB game_pk")
     parser.add_argument(
         "--no-fetch", action="store_true", help="use the schedule already in bronze"
