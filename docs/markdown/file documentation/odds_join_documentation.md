@@ -40,7 +40,7 @@ Writes these tables:
     gold.odds_total_by_game       one row per game, consensus total
 
 It no longer writes ``platinum.game_odds`` or ``platinum.game_spread_total``. Those two tables
-now hold the Odds API closing lines and belong to ``src.odds_api_close``; the SBR versions, with
+now hold the Odds API closing lines and belong to ``src.odds_api.close``; the SBR versions, with
 the opening lines, are frozen in ``archive.platinum_game_odds`` and
 ``archive.platinum_game_spread_total``. The join to the MLB games is still computed here, for
 the match counts in the build log, but its result is not stored.
@@ -267,7 +267,7 @@ ODDS_TABLE_BUILDS: Final[dict[str, TableBuild]] = {'book_lines': TableBuild(tabl
 ```
 
 The six tables this module writes. The platinum odds tables are not among them: they belong
-to ``src.odds_api_close``, so nothing here can overwrite the Odds API closing lines.
+to ``src.odds_api.close``, so nothing here can overwrite the Odds API closing lines.
 
 ## Classes
 

@@ -47,8 +47,8 @@ old columns and types, with every opening-line column empty: this source has no 
 Before the first replacement the eight SBR odds tables are copied unchanged into the ``archive``
 schema (see :func:`archive_sbr_odds`).
 
-    python -m src.odds_api_close              fetch first-pitch times, then build
-    python -m src.odds_api_close --no-fetch   build from the first-pitch times already in bronze
+    python -m src.odds_api.close              fetch first-pitch times, then build
+    python -m src.odds_api.close --no-fetch   build from the first-pitch times already in bronze
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ import requests
 
 from src.config import get_logger, get_settings
 from src.functions import american_to_decimal, american_to_probability
-from src.odds_api_match import (
+from src.odds_api.match import (
     ALL_STAR_NAMES,
     PARK_TIME_ZONE,
     PLAYED_STATUSES,
@@ -128,13 +128,13 @@ MATCH_SCHEDULE: Final[str] = "schedule"
 CLOSE_SOURCE: Final[str] = "odds_api"
 
 SOURCES: Final[tuple[str, ...]] = (
-    "src/odds_api_close.py",
-    "src/odds_api_match.py",
+    "src/odds_api/close.py",
+    "src/odds_api/match.py",
     "src/odds_join.py",
     "src/functions.py",
     "src/teams.py",
 )
-BUILDER_COMMAND: Final[str] = "python -m src.odds_api_close --no-fetch"
+BUILDER_COMMAND: Final[str] = "python -m src.odds_api.close --no-fetch"
 SBR_BUILDER: Final[str] = "python -m src.odds_join"
 
 FIRST_PITCH_TABLE: Final[str] = "bronze.mlb_first_pitch"
@@ -214,7 +214,7 @@ TOTALS: Final[Market] = Market(
 MARKETS: Final[tuple[Market, ...]] = (MONEYLINE, SPREADS, TOTALS)
 
 FIRST_PITCH_BUILD: Final[TableBuild] = TableBuild(
-    table=FIRST_PITCH_TABLE, layer="bronze", sources=SOURCES, builder="python -m src.odds_api_close"
+    table=FIRST_PITCH_TABLE, layer="bronze", sources=SOURCES, builder="python -m src.odds_api.close"
 )
 GOLD_BUILD: Final[TableBuild] = TableBuild(
     table=GOLD_TABLE,
@@ -256,7 +256,7 @@ def close_build(market: Market) -> TableBuild:
 def parse_first_pitch(payload: dict[str, Any]) -> list[dict[str, object]]:
     """The scheduled instances in one hydrated schedule response, with their first pitch.
 
-    The park-local date is derived as ``src.odds_api_match.parse_schedule`` derives it, so an
+    The park-local date is derived as ``src.odds_api.match.parse_schedule`` derives it, so an
     instance here is the same instance the matcher used.
     """
     rows: list[dict[str, object]] = []

@@ -1,4 +1,4 @@
-"""Tests for src/odds_api_match.py: event-to-game matching against the MLB schedule.
+"""Tests for src/odds_api/match.py: event-to-game matching against the MLB schedule.
 
 Small synthetic events and schedule rows, a parsed schedule payload, a fake HTTP getter and one
 in-memory DuckDB run. No network, no warehouse.
@@ -11,7 +11,7 @@ import unittest
 import duckdb
 import pandas as pd
 
-from src import odds_api_match as oam
+from src.odds_api import match as oam
 from tests.support import query_int
 
 YANKEES = "New York Yankees"

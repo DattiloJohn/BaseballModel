@@ -49,7 +49,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src import bullpen_availability, feature_sets
 from src.lineup_pipeline import BULLPEN_STAT_COLUMNS
-from src.odds_api_close import FIRST_PITCH_BUILD, FIRST_PITCH_TABLE, PLAYED_SQL
+from src.odds_api.close import FIRST_PITCH_BUILD, FIRST_PITCH_TABLE, PLAYED_SQL
 from src.sql_helpers import SqlText, table_exists
 from src.warehouse import EARLY_SEASON_MONTHS
 

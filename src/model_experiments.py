@@ -1111,7 +1111,7 @@ def compact_data(
     if include_market and not frame[elo_model.HAS_OPEN].any():
         raise ValueError(
             "no game has an opening line, so the market experiments cannot run: "
-            "platinum.game_odds now holds closing lines only (src.odds_api_close); "
+            "platinum.game_odds now holds closing lines only (src.odds_api.close); "
             "the SBR opening lines are in archive.platinum_game_odds"
         )
     market = [elo_model.OPEN_LOGIT, elo_model.HAS_OPEN] if include_market else []

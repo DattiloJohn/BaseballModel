@@ -1,4 +1,4 @@
-# `src.odds_api_close`
+# `src.odds_api.close`
 
 ## Purpose
 
@@ -51,8 +51,8 @@ old columns and types, with every opening-line column empty: this source has no 
 Before the first replacement the eight SBR odds tables are copied unchanged into the ``archive``
 schema (see :func:`archive_sbr_odds`).
 
-    python -m src.odds_api_close              fetch first-pitch times, then build
-    python -m src.odds_api_close --no-fetch   build from the first-pitch times already in bronze
+    python -m src.odds_api.close              fetch first-pitch times, then build
+    python -m src.odds_api.close --no-fetch   build from the first-pitch times already in bronze
 
 ## Constants
 
@@ -141,13 +141,13 @@ CLOSE_SOURCE: Final[str] = 'odds_api'
 ### `SOURCES`
 
 ```python
-SOURCES: Final[tuple[str, ...]] = ('src/odds_api_close.py', 'src/odds_api_match.py', 'src/odds_join.py', 'src/functions.py', 'src/teams.py')
+SOURCES: Final[tuple[str, ...]] = ('src/odds_api/close.py', 'src/odds_api/match.py', 'src/odds_join.py', 'src/functions.py', 'src/teams.py')
 ```
 
 ### `BUILDER_COMMAND`
 
 ```python
-BUILDER_COMMAND: Final[str] = 'python -m src.odds_api_close --no-fetch'
+BUILDER_COMMAND: Final[str] = 'python -m src.odds_api.close --no-fetch'
 ```
 
 ### `SBR_BUILDER`
@@ -241,7 +241,7 @@ MARKETS: Final[tuple[Market, ...]] = (MONEYLINE, SPREADS, TOTALS)
 ### `FIRST_PITCH_BUILD`
 
 ```python
-FIRST_PITCH_BUILD: Final[TableBuild] = TableBuild(table=FIRST_PITCH_TABLE, layer='bronze', sources=SOURCES, builder='python -m src.odds_api_close')
+FIRST_PITCH_BUILD: Final[TableBuild] = TableBuild(table=FIRST_PITCH_TABLE, layer='bronze', sources=SOURCES, builder='python -m src.odds_api.close')
 ```
 
 ### `GOLD_BUILD`
@@ -488,7 +488,7 @@ def parse_first_pitch(payload: dict[str, Any]) -> list[dict[str, object]]
 
 The scheduled instances in one hydrated schedule response, with their first pitch.
 
-The park-local date is derived as ``src.odds_api_match.parse_schedule`` derives it, so an
+The park-local date is derived as ``src.odds_api.match.parse_schedule`` derives it, so an
 instance here is the same instance the matcher used.
 
 ### `fetch_first_pitch`

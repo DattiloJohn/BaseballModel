@@ -7,7 +7,7 @@ Season out-of-sample predictions and a value-bet backtest against the closing li
 The protocol matches the matching fold of :func:`src.run_models.walk_forward_validation`:
 train on every earlier season, calibrate on the tail of that data, predict every game of
 the test season. Bets are then placed against the multi-book consensus closing line
-(``platinum.game_odds``, written by ``src.odds_api_close``): for each game, the side whose
+(``platinum.game_odds``, written by ``src.odds_api.close``): for each game, the side whose
 model probability beats the book's vig-included implied probability by more than
 ``min_edge``, a flat stake, settled at the consensus decimal odds.
 
@@ -73,7 +73,7 @@ Returns:
 def load_game_odds(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
 ```
 
-``platinum.game_odds`` as written by ``src.odds_api_close``.
+``platinum.game_odds`` as written by ``src.odds_api.close``.
 
 ### `bettable_games`
 

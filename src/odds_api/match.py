@@ -24,8 +24,8 @@ York) date first. If an event has no game on that date, it may match an unclaime
 same teams one day either side; that match is labelled match_tier = 'adjacent_day', because the
 event's commence_time is then unreliable.
 
-    python -m src.odds_api_match              fetch the schedule, then match
-    python -m src.odds_api_match --no-fetch   match against the schedule already in bronze
+    python -m src.odds_api.match              fetch the schedule, then match
+    python -m src.odds_api.match --no-fetch   match against the schedule already in bronze
 """
 
 from __future__ import annotations
@@ -56,8 +56,8 @@ PARK_TIME_ZONE: Final[str] = "America/New_York"
 PLAYED_STATUSES: Final[frozenset[str]] = frozenset({"Final", "Completed Early"})
 """Game statuses that mean the game was played. A shortened game is still played."""
 
-SOURCES: Final[tuple[str, ...]] = ("src/odds_api_match.py", "src/teams.py")
-BUILDER_COMMAND: Final[str] = "python -m src.odds_api_match"
+SOURCES: Final[tuple[str, ...]] = ("src/odds_api/match.py", "src/teams.py")
+BUILDER_COMMAND: Final[str] = "python -m src.odds_api.match"
 SCHEDULE_BUILD: Final[TableBuild] = TableBuild(
     table="bronze.mlb_schedule_games", layer="bronze", sources=SOURCES, builder=BUILDER_COMMAND
 )

@@ -1,4 +1,4 @@
-"""Tests for src/odds_api_close.py: the cutoff, the closing rule, the consensus and the archive.
+"""Tests for src/odds_api/close.py: the cutoff, the closing rule, the consensus and the archive.
 
 Every table is built in an in-memory DuckDB from a few hand-written rows; no network, no warehouse.
 """
@@ -14,7 +14,7 @@ from unittest import mock
 import duckdb
 import pandas as pd
 
-from src import odds_api_close as oac
+from src.odds_api import close as oac
 from src.warehouse_meta import DataQualityError, TableBuild, materialize_table
 from tests.support import query_int
 

@@ -1,4 +1,4 @@
-# `src.odds_api_match`
+# `src.odds_api.match`
 
 ## Purpose
 
@@ -28,8 +28,8 @@ York) date first. If an event has no game on that date, it may match an unclaime
 same teams one day either side; that match is labelled match_tier = 'adjacent_day', because the
 event's commence_time is then unreliable.
 
-    python -m src.odds_api_match              fetch the schedule, then match
-    python -m src.odds_api_match --no-fetch   match against the schedule already in bronze
+    python -m src.odds_api.match              fetch the schedule, then match
+    python -m src.odds_api.match --no-fetch   match against the schedule already in bronze
 
 ## Constants
 
@@ -88,13 +88,13 @@ Game statuses that mean the game was played. A shortened game is still played.
 ### `SOURCES`
 
 ```python
-SOURCES: Final[tuple[str, ...]] = ('src/odds_api_match.py', 'src/teams.py')
+SOURCES: Final[tuple[str, ...]] = ('src/odds_api/match.py', 'src/teams.py')
 ```
 
 ### `BUILDER_COMMAND`
 
 ```python
-BUILDER_COMMAND: Final[str] = 'python -m src.odds_api_match'
+BUILDER_COMMAND: Final[str] = 'python -m src.odds_api.match'
 ```
 
 ### `SCHEDULE_BUILD`
