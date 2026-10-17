@@ -1466,9 +1466,14 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
       four bullpen-availability tables) were bit-identical to single-threaded rebuilds.
       Independent pandas recomputations match `gold.batter_game_stats` (83 columns, 41.0M
       values), `gold.pitcher_game_stats` (27 columns, 1.25M) and `gold.batter_swing_game` (78.5M).
-    - **Still to do.** The fix changes the code fingerprint, so the batter, pitcher and bullpen
-      tables, the four bullpen-availability tables and `platinum.lineup_features` read as stale;
-      rebuild them on one thread. `src/swing_timing.py` (item 21) uses the same sums.
+    - **Rebuilt (2026-10-17).** The fix changed the code fingerprint, so 13 tables read as stale:
+      the batter, pitcher and bullpen tables, the four bullpen-availability tables, the five
+      swing-timing tables (item 21 uses the same sums) and `platinum.lineup_features`. All were
+      rebuilt on one thread from main (backup
+      `data/warehouse_backup_pre_prior_rebuild_2026-10-17.duckdb`). Only the predicted rounding
+      ties changed: 5 cells of `gold.batter_game_stats` (`woba_eb` ×2, `woba_vs_L_eb`, `xba_eb`
+      by 0.0001, `exit_velocity_eb` by 0.01) and the 4 `platinum.lineup_features` cells built
+      from them. The other 11 tables kept identical contents, and no other table changed.
 21. **Swing-timing features were tested and not adopted (2026-10-16).** The question was whether
     a hitter's handling of velocity and pitch types, his contact and its quality, and direct swing
     measurements predict pre-game win probability. `src/swing_timing.py` builds them (module table
@@ -1583,11 +1588,13 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
     - **Limits.**
       - Zone-based rates inherit the 2026 zone change (item 19).
       - The experiments reuse the 2022–2026 confirmation period that every earlier suite used.
-      - Rows were recorded from an uncommitted tree.
-    - **State.** The code is on branch `swing-timing-features`. The five tables (with item 22's)
-      were installed in the live warehouse on 2026-10-17 (single-threaded; backup
-      `data/warehouse_backup_pre_swing_timing_2026-10-17.duckdb`). The 24 experiment rows are on a
-      copy of the warehouse only. Nothing reads the tables, and nothing enters
+      - The first rows were recorded from an uncommitted tree on a warehouse copy. They were
+        re-recorded from main (`695b612`) in the live `meta.model_experiments` on 2026-10-17 and
+        match within 6e-8 Brier, with every verdict unchanged.
+    - **State.** Merged to main (#6). The five tables (with item 22's) were installed in the live
+      warehouse on 2026-10-17 (single-threaded; backup
+      `data/warehouse_backup_pre_swing_timing_2026-10-17.duckdb`), and the 24 experiment rows are
+      in the live `meta.model_experiments` (suites `swing_compact` and `swing_v2`, `695b612`). Nothing reads the tables, and nothing enters
       `platinum.lineup_features` unless a variant is adopted.
     - **Install check (2026-10-17).**
       - Only the five tables and their `meta.build_state` and `meta.dq_results` rows were added.
@@ -1689,5 +1696,5 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
         games. Where a hitter meets the ball is close to a fixed trait. Being in the league
         window depends on how close that point sits to the league's well-hit depth, which
         supports the approach-not-timing reading above.
-    - **State.** As item 21: branch `swing-timing-features`; the five tables are in the live
-      warehouse (2026-10-17).
+    - **State.** As item 21: merged to main (#6); the five tables are in the live warehouse
+      (2026-10-17).
