@@ -1427,3 +1427,41 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
     5. **Retest after the rebuild.** Rerun the V2 walk-forward and the Elo-anchored model. The
        helper's own tests are in `tests/test_pitch_trajectory.py`, and the warehouse-level check
        is the diff in step 1.
+20. **Multi-threaded DuckDB builds corrupted the earlier-season window sums (found and fixed
+    2026-10-17).** A copy of the warehouse built with `BASEBALL_DUCKDB_THREADS=4` had 124 wrong
+    `oppo_pct_eb` cells in `gold.batter_swing_game` (batter 608324, 2019, off by 0.017 to 0.048).
+    Rebuilt from the same inputs on DuckDB 1.5.4 at 4 threads, the table was wrong in 6 of 91
+    builds; the single-threaded live build is correct. Every failure had the same shape: one to
+    ten `_eb` columns of one batter-season were wrong from some game to the end of that season (up
+    to 0.075 on a share, 1.84 mph on bat speed), while `_std`, `_r15`, `_r30` and `_career` were
+    right. The wrong values came from the earlier-season sums (`w_prior`, `RANGE BETWEEN UNBOUNDED
+    PRECEDING AND 1 PRECEDING`), which DuckDB evaluated in one window operator with the career
+    window because their sort orders share a prefix. The same batter-season could fail again in a
+    later build (621493 in 2025, twice); which columns failed varied. No single wrong frame
+    reproduces the values, so the fault is inside DuckDB's parallel window evaluation. No matching
+    DuckDB issue, and no fix in 1.5.5–1.5.6, was found.
+    - **The fix.** The earlier-season sums no longer use a RANGE window.
+      `batter_rates.earlier_season_sums_sql` sums each count per (player, season), rolls the
+      season totals with a ROWS frame ending one season back, and joins them to the game rows;
+      `prior_sums` and `rate_prior_sums` name the sums, and `window_sum_columns` no longer emits
+      them. The frame and the NULL handling are unchanged. Checked read-only against live:
+      `gold.pitcher_game_stats` is identical on one thread; on `gold.batter_game_stats`, 5 half-unit
+      ties in `_eb` columns round the other way (the unrounded values move by about 1e-16). Thirty
+      four-thread builds of each table had no cell off by more than one rounding unit, while the
+      old SQL failed 4 of 30 four-thread builds of the batter table. The builds are about 15%
+      faster.
+    - Before the fix, three rewrites of `w_prior` were tested on the swing table at 4 threads: the
+      same GROUP BY approach (0 of 60 builds wrong), a `GROUPS` frame in the same sort (0 of 50)
+      and a separate sort (0 of 40), against 6 of 91 for the RANGE window (pooled one-sided Fisher
+      p = 0.003). Production at 8 threads (0 of 15) and 2 threads (0 of 10) did not fail, which is
+      too few builds to rule those settings out.
+    - **Live was not affected** (checked 2026-10-17, read-only, before the fix).
+      `gold.batter_game_stats`, `gold.pitcher_game_stats`, `gold.bullpen_game_stats` and the eight
+      ROWS-window tables (swing decision rolling and lineup, rolling Stuff+, tunnel rolling, the
+      four bullpen-availability tables) were bit-identical to single-threaded rebuilds.
+      Independent pandas recomputations match `gold.batter_game_stats` (83 columns, 41.0M
+      values), `gold.pitcher_game_stats` (27 columns, 1.25M) and `gold.batter_swing_game` (78.5M).
+    - **Still to do.** The fix changes the code fingerprint, so the batter, pitcher and bullpen
+      tables, the four bullpen-availability tables and `platinum.lineup_features` read as stale;
+      rebuild them on one thread. `src/swing_timing.py` (the swing-timing work, not yet merged)
+      imports `window_sum_columns` and needs the same change before it is merged.
