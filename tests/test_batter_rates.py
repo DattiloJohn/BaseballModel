@@ -155,6 +155,110 @@ class TestBatterRateDefinitions(unittest.TestCase):
         self.assertEqual(count[0], len(br.LEAGUE_BATTER_RATES))
 
 
+def _earlier_season_sum(games: pd.DataFrame, player: int, season: int) -> float | None:
+    """The sum of ``x`` over ``player``'s games of seasons before ``season``; None without a value."""
+    earlier = games.loc[(games["mlbam_id"] == player) & (games["season"] < season), "x"]
+    return float(earlier.sum()) if earlier.notna().any() else None
+
+
+class TestEarlierSeasonSums(unittest.TestCase):
+    """``earlier_season_sums_sql``: each count over the player's earlier seasons, one row a season."""
+
+    def setUp(self) -> None:
+        # Player 1 plays 2019, 2021 (no 2020) and 2022; y is NULL in every 2019 game. Player 2
+        # plays 2021 only.
+        games = pd.DataFrame(
+            {
+                "mlbam_id": [1, 1, 1, 1, 1, 2, 2],
+                "season": [2019, 2019, 2021, 2022, 2022, 2021, 2021],
+                "x": [1.5, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0],
+                "y": [None, None, 3, 5, 7, 11, 13],
+            }
+        )
+        games["y"] = games["y"].astype("Int64")
+        self.connection = duckdb.connect()
+        create_table(self.connection, "games", games)
+        sums = {"p_x": "x", "p_y": "y", "p_y_again": "y"}
+        rows = self.connection.execute(
+            f"SELECT mlbam_id, season, p_x, p_y, p_y_again "
+            f"FROM ({br.earlier_season_sums_sql('games', sums)}) ORDER BY mlbam_id, season"
+        ).fetchall()
+        self.by_key = {(row[0], row[1]): row[2:] for row in rows}
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def test_one_row_per_player_season(self) -> None:
+        self.assertEqual(sorted(self.by_key), [(1, 2019), (1, 2021), (1, 2022), (2, 2021)])
+
+    def test_first_season_has_no_earlier_sums(self) -> None:
+        self.assertEqual(self.by_key[(1, 2019)], (None, None, None))
+        self.assertEqual(self.by_key[(2, 2021)], (None, None, None))
+
+    def test_a_later_season_sums_every_earlier_season_across_the_gap(self) -> None:
+        self.assertAlmostEqual(self.by_key[(1, 2021)][0], 3.5)
+        self.assertAlmostEqual(self.by_key[(1, 2022)][0], 7.5)
+
+    def test_a_count_null_in_every_earlier_game_stays_null(self) -> None:
+        self.assertIsNone(self.by_key[(1, 2021)][1])
+        self.assertEqual(self.by_key[(1, 2022)][1], 3)
+
+    def test_one_count_can_feed_two_columns(self) -> None:
+        for key, (_, y, y_again) in self.by_key.items():
+            self.assertEqual(y, y_again, key)
+
+    def test_matches_a_recomputation_and_the_range_frame_it_replaces(self) -> None:
+        rng = np.random.default_rng(17)
+        n = 400
+        games = pd.DataFrame(
+            {
+                "mlbam_id": rng.integers(1, 9, n),
+                "season": rng.choice([2016, 2017, 2019, 2021, 2022, 2024], n),
+                "game_pk": np.arange(n),
+                "x": np.where(rng.random(n) < 0.2, np.nan, rng.normal(0.3, 0.2, n)),
+            }
+        )
+        create_table(self.connection, "random_games", games)
+        rebuilt = self.connection.execute(
+            f"SELECT mlbam_id, season, p_x "
+            f"FROM ({br.earlier_season_sums_sql('random_games', {'p_x': 'x'})})"
+        ).fetchall()
+        self.assertEqual(len(rebuilt), len(games[["mlbam_id", "season"]].drop_duplicates()))
+        # the frame it replaces, on one thread (where DuckDB 1.5.4 sums it correctly)
+        self.connection.execute("SET threads = 1")
+        range_rows = self.connection.execute(
+            "SELECT DISTINCT mlbam_id, season, sum(x) OVER (PARTITION BY mlbam_id ORDER BY season "
+            "RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM random_games"
+        ).fetchall()
+        by_range = {(player, season): p_x for player, season, p_x in range_rows}
+        for player, season, p_x in rebuilt:
+            key = (player, season)
+            expected = _earlier_season_sum(games, player, season)
+            if expected is None:
+                self.assertIsNone(p_x, key)
+                self.assertIsNone(by_range[key], key)
+            else:
+                self.assertAlmostEqual(p_x, expected, places=9, msg=str(key))
+                self.assertAlmostEqual(p_x, by_range[key], places=9, msg=str(key))
+
+
+class TestPriorSumColumns(unittest.TestCase):
+    def test_game_windows_hold_no_earlier_season_sum(self) -> None:
+        for rate in br.BATTER_RATES:
+            for item in br.window_sum_columns(rate):
+                self.assertNotIn("w_prior", item)
+                self.assertNotIn(" AS p_", item)
+
+    def test_every_prior_sum_the_shrinkage_reads_is_produced(self) -> None:
+        produced = br.rate_prior_sums()
+        for rate in br.BATTER_RATES:
+            prior = br.career_prior_sql(rate, "lg")
+            for column, count in br.prior_sums(rate).items():
+                self.assertIn(column, prior)
+                self.assertEqual(produced[column], count)
+        self.assertEqual(len(produced), 2 * len(br.BATTER_RATES))
+
+
 class TestBatterRateColumns(unittest.TestCase):
     def setUp(self) -> None:
         self.connection = duckdb.connect()
