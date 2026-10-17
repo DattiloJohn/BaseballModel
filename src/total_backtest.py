@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.backtest import BacktestResultRow
+from src.backtest import BacktestResultRow, threshold_table
 from src.feature_sets import GAME_ID_COLUMN, SEASON_COLUMN
 from src.odds_join import MATCH_UNMATCHED
 from src.run_models import CALIBRATION_FRACTION
@@ -168,9 +168,7 @@ def total_value_bet_table(
     games: pd.DataFrame, settings: TotalBacktestSettings, use_band: bool = True
 ) -> pd.DataFrame:
     """:func:`total_value_bets` at every threshold in ``settings.min_edges``."""
-    band = (settings.band_low, settings.band_high) if use_band else None
-    rows = [total_value_bets(games, edge, settings.stake, band) for edge in settings.min_edges]
-    return pd.DataFrame([row.model_dump() for row in rows])
+    return threshold_table(games, settings, total_value_bets, use_band)
 
 
 def bet_every_side_roi_pct(games: pd.DataFrame, side: Side, stake: float) -> float:

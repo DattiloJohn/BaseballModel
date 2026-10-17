@@ -18,7 +18,7 @@ from scipy import stats
 
 from src import total_models as tm
 from src.model_store import ModelLoadError
-from src.run_models import ModelSpec, optimize_ensemble_weights, split_for_selection
+from src.run_models import ENSEMBLE_NAME, ModelSpec, optimize_ensemble_weights, split_for_selection
 
 
 def negative_binomial(
@@ -197,7 +197,7 @@ class TestSearch(unittest.TestCase):
     def test_every_model_and_the_ensemble_are_scored_on_the_holdout(self) -> None:
         self.assertEqual(
             set(self.result.test_metrics),
-            {"Ridge", "Poisson GLM", "XGBoost", "LightGBM", tm.ENSEMBLE_NAME},
+            {"Ridge", "Poisson GLM", "XGBoost", "LightGBM", ENSEMBLE_NAME},
         )
         for name, model in self.result.deployed_models.items():
             recomputed = tm.total_metrics(self.y_test, model.predict(self.x_test), model.size)
@@ -352,7 +352,7 @@ class TestReviewFixes(unittest.TestCase):
             )  # fmt: skip
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen[0].equals(splits.x_cal.index))
-        ensemble = result.models[tm.ENSEMBLE_NAME]
+        ensemble = result.models[ENSEMBLE_NAME]
         assert isinstance(ensemble, tm.MeanEnsemble)
         expected = optimize_ensemble_weights(
             [

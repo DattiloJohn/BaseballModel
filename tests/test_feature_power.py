@@ -14,6 +14,8 @@ import numpy as np
 import pandas as pd
 
 from dashboards import build_feature_power_dashboard as fp
+from src import model_store
+from src.model_runs import ADOPTED_V2_RUN_ID
 
 
 def _schedule(
@@ -172,10 +174,10 @@ class TestHelpers(unittest.TestCase):
     def test_wilson_interval_with_no_games_is_empty(self) -> None:
         self.assertEqual(fp.wilson(0, 0), (None, None))
 
-    def test_clean_drops_non_finite_values(self) -> None:
-        self.assertIsNone(fp.clean(float("nan")))
-        self.assertIsNone(fp.clean(float("inf")))
-        self.assertEqual(fp.clean(np.float64(0.1234567891)), 0.123457)
+    def test_rounded_drops_non_finite_values(self) -> None:
+        self.assertIsNone(fp.rounded(float("nan")))
+        self.assertIsNone(fp.rounded(float("inf")))
+        self.assertEqual(fp.rounded(np.float64(0.1234567891)), 0.123457)
 
 
 class TestEmptyWarehouse(unittest.TestCase):
@@ -192,7 +194,7 @@ class TestEmptyWarehouse(unittest.TestCase):
 
 
 class TestModelInUse(unittest.TestCase):
-    def test_a_newer_run_of_another_model_does_not_replace_the_run_in_use(self) -> None:
+    def test_the_run_in_use_is_the_pinned_run_whatever_else_is_newer(self) -> None:
         connection = duckdb.connect(":memory:")
         try:
             connection.execute("CREATE SCHEMA meta")
@@ -201,13 +203,35 @@ class TestModelInUse(unittest.TestCase):
             )
             connection.execute(
                 "INSERT INTO meta.model_runs VALUES "
-                "('old', '2026-01-01', ?), ('in_use', '2026-01-02', ?), "
-                "('candidate', '2026-01-03', 'a candidate that was not adopted')",
-                [fp.PRODUCTION_RUN, fp.PRODUCTION_RUN],
+                "(?, '2026-01-02', 'v2 walk-forward'), ('newer', '2026-01-03', 'v2 walk-forward'), "
+                "('candidate', '2026-01-04', 'a candidate that was not adopted')",
+                [ADOPTED_V2_RUN_ID],
             )
-            self.assertEqual(fp.production_run(connection), ("in_use", fp.PRODUCTION_RUN))
+            self.assertEqual(fp.production_run(connection), (ADOPTED_V2_RUN_ID, "v2 walk-forward"))
         finally:
             connection.close()
+
+    def test_the_model_in_use_is_the_pinned_artifact_not_the_newest_of_its_name(self) -> None:
+        # later notebook runs saved models under the same name with extra experiment inputs
+        name = "v2 XGBoost (model search winner)"
+        artifacts = pd.DataFrame(
+            {
+                "artifact_id": [model_store.ADOPTED_V2_ARTIFACT_ID, "newer_with_bullpen"],
+                "name": [name, name],
+                "saved_at": pd.to_datetime(["2026-10-12", "2026-10-13"]),
+            }
+        )
+        with mock.patch.object(model_store, "load_artifacts", return_value=artifacts):
+            in_use = fp.production_model(duckdb.connect(":memory:"))
+        assert in_use is not None
+        self.assertEqual(in_use["artifact_id"], model_store.ADOPTED_V2_ARTIFACT_ID)
+
+    def test_no_model_is_in_use_when_the_pinned_artifact_is_not_saved(self) -> None:
+        artifacts = pd.DataFrame(
+            {"artifact_id": ["other"], "name": ["v2 XGBoost (model search winner)"]}
+        )
+        with mock.patch.object(model_store, "load_artifacts", return_value=artifacts):
+            self.assertIsNone(fp.production_model(duckdb.connect(":memory:")))
 
 
 if __name__ == "__main__":

@@ -63,6 +63,10 @@ from src.warehouse import connect
 
 MODELS_DIR: Final[Path] = PROJECT_ROOT / "data" / "models"
 ARTIFACTS_TABLE: Final[str] = "meta.model_artifacts"
+ADOPTED_V2_ARTIFACT_ID: Final[str] = "8841260c89ad4ed2a6e427244a2b23c5"
+"""The saved copy of the adopted V2 model (XGBoost search winner, 139 inputs, holdout Brier
+0.24458). Pinned by id: later notebook runs saved models under the same name with extra
+experiment inputs (the bullpen columns), so "the newest model with this name" is not it."""
 SEARCHES_DIR: Final[Path] = MODELS_DIR / "searches"
 """Saved model searches, one file per training matrix: ``search_<input hash>.joblib``."""
 _TABLE_DDL: Final[str] = f"""

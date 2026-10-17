@@ -10,7 +10,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 import joblib
@@ -241,9 +241,10 @@ class TestSavedSearch(unittest.TestCase):
         loaded = ms.load_search(self.features, self.labels, self.directory)
         self.assertEqual(loaded.best_model_name, "Logistic")
         self.assertEqual(loaded.test_brier, {"Logistic": 0.21})
+        loaded_model = cast(run_models.ProbabilityModel, loaded.models["Logistic"])
+        original_model = cast(run_models.ProbabilityModel, self.result.models["Logistic"])
         np.testing.assert_allclose(
-            loaded.models["Logistic"].predict_proba(self.features),
-            self.result.models["Logistic"].predict_proba(self.features),
+            loaded_model.predict_proba(self.features), original_model.predict_proba(self.features)
         )
 
     def test_nothing_saved_for_this_data_is_an_error(self) -> None:

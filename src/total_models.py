@@ -59,7 +59,6 @@ from sklearn.model_selection import (
     TimeSeriesSplit,
     train_test_split,
 )
-from sklearn.model_selection import ParameterGrid as GridCandidates
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -73,13 +72,18 @@ from src.model_store import SEARCHES_DIR, ModelLoadError
 from src.run_models import (
     CALIBRATION_FRACTION,
     CV_SPLITS,
+    ENSEMBLE_MEMBERS,
+    ENSEMBLE_NAME,
     N_JOBS,
     SEED,
+    SHRINKAGE_IDENTITY_THRESHOLD,
     Features,
     ModelSpec,
     fill_with_training_medians,
+    make_search,
     optimize_ensemble_weights,
     optimize_shrinkage,
+    search_fit_count,
     split_for_selection,
 )
 
@@ -106,9 +110,6 @@ and the negative binomial need a positive mean. No real game is expected to tota
 SIZE_BOUNDS: Final[tuple[float, float]] = (0.5, 1000.0)
 """Range searched for the negative-binomial size; 1000 is practically a Poisson."""
 RECALIBRATION_METHODS: Final[tuple[str, ...]] = ("identity", "linear")
-SHRINKAGE_IDENTITY_THRESHOLD: Final[float] = 0.999
-ENSEMBLE_NAME: Final[str] = "Ensemble (XGB+LGBM+Cat)"
-ENSEMBLE_MEMBERS: Final[tuple[str, ...]] = ("XGBoost", "LightGBM", "CatBoost")
 TOTAL_SEARCH_PREFIX: Final[str] = "total_search_"
 """File-name prefix of saved totals searches, so they never mix with the home-win searches."""
 
@@ -560,23 +561,6 @@ class TotalSearchResult(BaseModel):
     training_seconds: float
 
 
-def make_total_search(spec: ModelSpec, cv: TimeSeriesSplit) -> GridSearchCV | RandomizedSearchCV:
-    """Full grid search for small spaces, randomised search otherwise, scored by squared error."""
-    if spec.search_iterations is None:
-        return GridSearchCV(
-            spec.estimator, spec.parameter_space, scoring=SCORING, cv=cv, n_jobs=N_JOBS
-        )
-    return RandomizedSearchCV(
-        spec.estimator,
-        spec.parameter_space,
-        n_iter=spec.search_iterations,
-        scoring=SCORING,
-        cv=cv,
-        n_jobs=N_JOBS,
-        random_state=SEED,
-    )
-
-
 def search_total_models(
     registry: Mapping[str, ModelSpec],
     x_fit: Features,
@@ -588,9 +572,8 @@ def search_total_models(
     searches: dict[str, GridSearchCV | RandomizedSearchCV] = {}
     progress = tqdm(registry.items(), total=len(registry), unit="model", disable=not show_progress)
     for name, spec in progress:
-        candidates = spec.search_iterations or len(GridCandidates(spec.parameter_space))
-        progress.set_postfix_str(f"searching {name} ({candidates * cv.get_n_splits()} fits)")
-        search = make_total_search(spec, cv)
+        progress.set_postfix_str(f"searching {name} ({search_fit_count(spec, cv)} fits)")
+        search = make_search(spec, cv, scoring=SCORING)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=ConvergenceWarning)
             search.fit(x_fit, y_fit)

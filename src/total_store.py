@@ -47,12 +47,20 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from src.config import PROJECT_ROOT
-from src.model_runs import code_state, environment, input_hash, insert_frame, to_json
+from src.duckdb_queries import qualified_table_exists
+from src.model_runs import (
+    code_state,
+    create_meta_tables,
+    data_versions,
+    environment,
+    input_hash,
+    insert_frame,
+    to_json,
+)
 from src.model_store import MODELS_DIR, ModelLoadError
 from src.run_models import SEED
 from src.total_models import TotalMetrics, TotalRunsModel, total_metrics, total_season_table
 from src.warehouse import connect
-from src.warehouse_meta import read_build_state
 
 TOTAL_MODELS_DIR: Final[Path] = MODELS_DIR / "totals"
 ARTIFACTS_TABLE: Final[str] = "meta.total_model_artifacts"
@@ -177,38 +185,14 @@ class TotalModelRun(BaseModel):
 
 def ensure_total_tables(connection: duckdb.DuckDBPyConnection) -> None:
     """Create the four totals tables in the ``meta`` schema if they are absent."""
-    connection.execute("CREATE SCHEMA IF NOT EXISTS meta")
-    for ddl in _TABLE_DDL:
-        connection.execute(ddl)
+    create_meta_tables(connection, _TABLE_DDL)
 
 
 def total_data_versions(
     connection: duckdb.DuckDBPyConnection,
 ) -> dict[str, dict[str, object] | None]:
-    """Rows, build time and code fingerprint of each :data:`DATA_TABLES` build (None if absent)."""
-    state = read_build_state(connection)
-    versions: dict[str, dict[str, object] | None] = {}
-    for table in DATA_TABLES:
-        row = state.get(table)
-        versions[table] = (
-            None
-            if row is None
-            else {
-                "rows": row.rows,
-                "built_at": row.built_at.isoformat(),
-                "code_fingerprint": row.code_fingerprint,
-            }
-        )
-    return versions
-
-
-def _table_exists(connection: duckdb.DuckDBPyConnection, qualified: str) -> bool:
-    schema, table = qualified.split(".")
-    row = connection.execute(
-        "SELECT count(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?",
-        [schema, table],
-    ).fetchone()
-    return bool(row and row[0])
+    """The build of each totals input table (:data:`DATA_TABLES`), as :func:`data_versions` gives it."""
+    return data_versions(connection, DATA_TABLES)
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +277,7 @@ def load_total_model(
         ModelLoadError: If the id is unknown, the file is missing or altered, or it was built
             with other library versions (unless ``allow_version_mismatch``).
     """
-    if not _table_exists(connection, ARTIFACTS_TABLE):
+    if not qualified_table_exists(connection, ARTIFACTS_TABLE):
         raise ModelLoadError(f"no saved totals model with id {artifact_id}")
     result = connection.execute(
         f"SELECT * FROM {ARTIFACTS_TABLE} WHERE artifact_id = ?", [artifact_id]
@@ -334,7 +318,7 @@ def expected_totals(fitted: FittedTotalModel, features: pd.DataFrame) -> NDArray
 
 def load_total_artifacts(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Every saved totals model, newest first (empty if none is saved yet)."""
-    if not _table_exists(connection, ARTIFACTS_TABLE):
+    if not qualified_table_exists(connection, ARTIFACTS_TABLE):
         return pd.DataFrame()
     return connection.execute(f"SELECT * FROM {ARTIFACTS_TABLE} ORDER BY saved_at DESC").df()
 
@@ -446,7 +430,7 @@ def record_total_run(
 
 def load_total_runs(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Every recorded totals run, newest first (empty if none is recorded yet)."""
-    if not _table_exists(connection, RUNS_TABLE):
+    if not qualified_table_exists(connection, RUNS_TABLE):
         return pd.DataFrame()
     return connection.execute(f"SELECT * FROM {RUNS_TABLE} ORDER BY run_at DESC").df()
 

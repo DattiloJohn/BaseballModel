@@ -48,7 +48,9 @@ import duckdb
 import pandas as pd
 
 from src.config import get_logger, get_settings
+from src.duckdb_queries import query_row
 from src.odds_api.pull import default_output_name, parse_markets
+from src.sql_helpers import fetch_count
 from src.warehouse import connect
 from src.warehouse_meta import TableBuild, materialize_table
 
@@ -441,11 +443,11 @@ def _check_staging(connection: duckdb.DuckDBPyConnection) -> dict[str, int]:
                 EXCEPT SELECT requested_ts FROM _stage_bronze
             )""",
     }
-    failures = {name: connection.execute(sql).fetchone()[0] for name, sql in checks.items()}
+    failures = {name: fetch_count(connection, sql) for name, sql in checks.items()}
     failures = {name: count for name, count in failures.items() if count}
     if failures:
         raise RuntimeError(f"staging checks failed: {failures}")
-    return {name: connection.execute(sql).fetchone()[0] for name, sql in WARNING_CHECKS.items()}
+    return {name: fetch_count(connection, sql) for name, sql in WARNING_CHECKS.items()}
 
 
 def load_file(
@@ -485,11 +487,12 @@ def load_file(
     materialize_table(connection, builds.events, "SELECT * FROM _stage_events")
     for stage in ("_stage_bronze", "_stage_silver", "_stage_events"):
         connection.execute(f"DROP TABLE {stage}")
-    listings = connection.execute(f"SELECT count(*) FROM {targets.events}").fetchone()[0]
-    distinct_events, books, prices = connection.execute(
+    listings = fetch_count(connection, f"SELECT count(*) FROM {targets.events}")
+    distinct_events, books, prices = query_row(
+        connection,
         f"""SELECT count(DISTINCT event_id), count(DISTINCT bookmaker_key), count(*)
-            FROM {targets.prices}"""
-    ).fetchone()
+            FROM {targets.prices}""",
+    )
     return LoadSummary(
         instants=len(instants),
         event_listings=listings,

@@ -1,0 +1,41 @@
+"""Typed answers from DuckDB queries that ``src.sql_helpers`` does not cover yet.
+
+``connection.execute(sql).fetchone()`` is typed as ``tuple | None``, so indexing it directly
+hides the empty case from the type checker. Counts and single numbers have helpers in
+:mod:`src.sql_helpers` (``fetch_count``, ``fetch_optional_float``, ``table_exists``); this module
+adds a whole row and a table check by qualified name. It is separate only because every edit to
+``sql_helpers`` marks 29 warehouse tables stale (the code fingerprint); the two functions move
+there with the next rebuild of those tables.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+import duckdb
+
+from src.sql_helpers import table_exists
+
+QueryParameters = Sequence[object] | None
+"""Values for the query's ``?`` placeholders, in order."""
+
+
+def query_row(
+    connection: duckdb.DuckDBPyConnection, sql: str, parameters: QueryParameters = None
+) -> tuple[Any, ...]:
+    """The first row ``sql`` returns.
+
+    Raises:
+        LookupError: If the query returns no row (an aggregate query always returns one).
+    """
+    row = connection.execute(sql, parameters).fetchone()
+    if row is None:
+        raise LookupError(f"query returned no row: {sql}")
+    return row
+
+
+def qualified_table_exists(connection: duckdb.DuckDBPyConnection, qualified_name: str) -> bool:
+    """Whether the table or view named ``schema.table`` (e.g. ``meta.model_runs``) exists."""
+    schema, table = qualified_name.split(".")
+    return table_exists(connection, schema, table)

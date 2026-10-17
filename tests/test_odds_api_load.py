@@ -9,14 +9,19 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 import duckdb
 
+from src.duckdb_queries import query_row
 from src.odds_api import load as oal
 from tests.support import query_int
 
+JsonObject = dict[str, Any]
+"""A decoded JSON object, as the Odds API returns it."""
 
-def _event(event_id: str, home: str, away: str, books: list[tuple[str, int, int]]) -> dict:
+
+def _event(event_id: str, home: str, away: str, books: list[tuple[str, int, int]]) -> JsonObject:
     return {
         "id": event_id,
         "sport_key": "baseball_mlb",
@@ -45,7 +50,7 @@ def _event(event_id: str, home: str, away: str, books: list[tuple[str, int, int]
     }
 
 
-def _record(requested: str, remaining: str | None, events: list[dict]) -> dict:
+def _record(requested: str, remaining: str | None, events: list[dict[str, object]]) -> JsonObject:
     return {
         "requested": requested,
         "remaining": remaining,
@@ -155,11 +160,12 @@ class TestLoadFile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             oal.load_file(_pull_file(Path(tmp)), connection)
         # render in UTC: DuckDB shows TIMESTAMPTZ in the machine's local zone by default
-        commence = connection.execute(
+        commence = query_row(
+            connection,
             """SELECT strftime(commence_ts AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M:%S'),
                       market_last_update
-               FROM silver.odds_api_h2h_prices LIMIT 1"""
-        ).fetchone()
+               FROM silver.odds_api_h2h_prices LIMIT 1""",
+        )
         self.assertEqual(commence[0], "2025-04-02 23:05:00")
         self.assertIsNotNone(commence[1])
         connection.close()
@@ -231,7 +237,7 @@ class TestEventListings(unittest.TestCase):
         connection.close()
 
 
-def _market(key: str, outcomes: list[dict]) -> dict:
+def _market(key: str, outcomes: list[JsonObject]) -> JsonObject:
     return {"key": key, "last_update": "2025-04-02T03:58:00Z", "outcomes": outcomes}
 
 
@@ -240,7 +246,7 @@ def _spreads_and_totals_event(
     home_point: float = -1.5,
     away_point: float = 1.5,
     under_point: float = 8.5,
-) -> dict:
+) -> JsonObject:
     return {
         "id": event_id,
         "sport_key": "baseball_mlb",

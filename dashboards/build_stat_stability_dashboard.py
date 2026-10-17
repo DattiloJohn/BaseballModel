@@ -11,105 +11,125 @@ predictive power are computed.
 
 from __future__ import annotations
 
-import argparse
 import datetime
-import json
 import warnings
-from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import duckdb
-import numpy as np
 import pandas as pd
 
-from src import stat_stability as ss
+from dashboards.page_builder import (
+    DashboardData,
+    dashboard_files,
+    json_records,
+    json_safe,
+    read_saved_data,
+    reuse_argument_parser,
+    save_data,
+    write_page,
+)
+from src import stat_stability
 from src.warehouse import connect
 
-HERE = Path(__file__).parent
-TEMPLATE = HERE / "stat_stability_template.html"
-OUTPUT = HERE / "stat_stability_dashboard.html"
-DATA_FILE = HERE / "stat_stability_data.json"
+FILES = dashboard_files("stat_stability")
+DECIMALS = 4
+"""Decimals every correlation and reliability on the page is rounded to."""
+CORRELATION_FIELDS: tuple[str, ...] = ("r", "ci_low", "ci_high", "players")
+"""A correlation as the page stores it: r, its 95% interval and the players behind it."""
 
 
 class NextGames(NamedTuple):
     """The next-games view of one entity: the games predicted and the windows that predict them."""
 
     horizon: int
+    """Games predicted: the player's next ``horizon`` games after the window."""
     windows: tuple[int, ...]
+    """Window lengths: the player's first K games of the season, for each K."""
 
 
-NEXT_GAMES: dict[ss.Entity, NextGames] = {
+NEXT_GAMES: dict[stat_stability.Entity, NextGames] = {
     "batter": NextGames(horizon=50, windows=(5, 10, 20, 40, 60, 81)),
     # a pitcher's games are his appearances, so the windows are shorter
     "pitcher": NextGames(horizon=10, windows=(3, 5, 10, 15, 20)),
 }
 SEASON_TARGET = "xwoba"
+"""The second next-season target, beside each stat itself."""
 SEASON_TARGET_MIN_PA = 300
+"""Plate appearances the next season needs for its xwOBA to count."""
 
 
-def clean(value: object) -> object:
-    """JSON-safe scalar: NaN -> None, floats rounded to 4 decimals."""
-    if value is None or (isinstance(value, float) and not np.isfinite(value)):
-        return None
-    if isinstance(value, np.floating | float):
-        return round(float(value), 4)
-    if isinstance(value, np.integer):
-        return int(value)
-    return value
+def rounded(value: object) -> Any:
+    """``value`` made JSON-safe and rounded to the page's :data:`DECIMALS`."""
+    return json_safe(value, DECIMALS)
 
 
-def records(frame: pd.DataFrame, columns: list[str]) -> list[dict[str, object]]:
-    """The frame's rows as JSON-safe dictionaries of ``columns``."""
-    return [{key: clean(row[key]) for key in columns} for row in frame.to_dict("records")]
+def stat_names(entity: stat_stability.Entity) -> list[str]:
+    """Every registered stat defined for ``entity``, in registry order."""
+    names: list[str] = stat_stability.available_stats(entity)["name"].tolist()
+    return names
 
 
-def reliability(entity: ss.Entity) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Each stat's reliability curves, and the sample sizes where they reach 0.5 and 0.7."""
-    names = ss.available_stats(entity)["name"].tolist()
-    curves = ss.stabilization(names, entity, method="both")
-    by_stat = {
+def reliability(entity: stat_stability.Entity) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Each stat's reliability curves, and the sample sizes where they reach 0.5 and 0.7.
+
+    Returns:
+        The curves by stat (sample sizes, Cronbach's alpha, split-half reliability and the
+        players at each size), and by stat the sample size where each method first reaches
+        each level (keys such as ``alpha_0.5``).
+    """
+    curves = stat_stability.stabilization(stat_names(entity), entity, method="both")
+    curves_by_stat = {
         str(stat): {
-            "n": group["n"].astype(int).tolist(),
-            "alpha": [clean(v) for v in group["alpha"]],
-            "split_half": [clean(v) for v in group["split_half"]],
-            "players": group["players"].astype(int).tolist(),
+            "n": stat_curve["n"].astype(int).tolist(),
+            "alpha": [rounded(alpha) for alpha in stat_curve["alpha"]],
+            "split_half": [rounded(split_half) for split_half in stat_curve["split_half"]],
+            "players": stat_curve["players"].astype(int).tolist(),
         }
-        for stat, group in curves.groupby("stat", sort=False)
+        for stat, stat_curve in curves.groupby("stat", sort=False)
     }
-    points: dict[str, dict[str, object]] = {}
+    crossing_points: dict[str, dict[str, object]] = {}
     methods: tuple[Literal["alpha", "split_half"], ...] = ("alpha", "split_half")
     for method in methods:
         for level in (0.5, 0.7):
-            for stat, value in ss.stabilization_point(curves, level, method=method).items():
-                points.setdefault(str(stat), {})[f"{method}_{level}"] = clean(value)
-    return by_stat, points
+            crossings = stat_stability.stabilization_point(curves, level, method=method)
+            for stat, sample_size in crossings.items():
+                crossing_points.setdefault(str(stat), {})[f"{method}_{level}"] = rounded(
+                    sample_size
+                )
+    return curves_by_stat, crossing_points
 
 
-def next_games(entity: ss.Entity, connection: duckdb.DuckDBPyConnection) -> dict[str, Any]:
-    """Each stat over the first K games against itself over the next N."""
+def next_games(
+    entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
+) -> dict[str, Any]:
+    """Each stat over a player's first K games against the same stat over his next N games."""
     settings = NEXT_GAMES[entity]
-    names = ss.available_stats(entity)["name"].tolist()
-    frame = ss.predictive_power(
-        names, entity, horizon=settings.horizon, window_games=settings.windows,
+    predictions = stat_stability.predictive_power(
+        stat_names(entity), entity, horizon=settings.horizon, window_games=settings.windows,
         connection=connection,
     )  # fmt: skip
-    columns = ["window", "r", "ci_low", "ci_high", "players"]
+    fields = ["window", *CORRELATION_FIELDS]
     return {
-        str(stat): records(group.dropna(subset=["r"]), columns)
-        for stat, group in frame.groupby("stat", sort=False)
+        str(stat): json_records(stat_rows.dropna(subset=["r"]), fields, DECIMALS)
+        for stat, stat_rows in predictions.groupby("stat", sort=False)
     }
 
 
-def next_season(entity: ss.Entity, connection: duckdb.DuckDBPyConnection) -> dict[str, Any]:
-    """Each stat over a full season against next season's same stat and next season's xwOBA."""
-    names = ss.available_stats(entity)["name"].tolist()
-    columns = ["r", "ci_low", "ci_high", "players"]
+def next_season(
+    entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
+) -> dict[str, Any]:
+    """Each stat over a full season against next season's same stat and next season's xwOBA.
+
+    Every stat records its full-season minimum (``minimum``, in its own unit); ``same`` and
+    ``xwoba`` hold the correlation when enough players qualify.
+    """
+    names = stat_names(entity)
     results: dict[str, dict[str, object]] = {
-        name: {"minimum": ss.season_minimum_events(name, entity)} for name in names
+        name: {"minimum": stat_stability.season_minimum_events(name, entity)} for name in names
     }
-    frames = {
-        "same": ss.season_to_season(names, entity, connection=connection),
-        "xwoba": ss.season_to_season(
+    correlations_by_target = {
+        "same": stat_stability.season_to_season(names, entity, connection=connection),
+        "xwoba": stat_stability.season_to_season(
             names,
             entity,
             target=SEASON_TARGET,
@@ -117,74 +137,91 @@ def next_season(entity: ss.Entity, connection: duckdb.DuckDBPyConnection) -> dic
             connection=connection,
         ),
     }
-    for key, frame in frames.items():
-        for row in records(frame.dropna(subset=["r"]), ["stat", *columns]):
-            results[str(row["stat"])][key] = {column: row[column] for column in columns}
+    for target_key, correlations in correlations_by_target.items():
+        qualified = correlations.dropna(subset=["r"])
+        for record in json_records(qualified, ["stat", *CORRELATION_FIELDS], DECIMALS):
+            results[str(record["stat"])][target_key] = {
+                field: record[field] for field in CORRELATION_FIELDS
+            }
     return results
 
 
-def season_pairs(entity: ss.Entity, connection: duckdb.DuckDBPyConnection) -> dict[str, Any]:
+def full_season_values(
+    name: str, entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
+) -> pd.DataFrame:
+    """Each player-season's value of ``name``, for seasons with its full-season minimum."""
+    keys = ["player_id", "season"]
+    events = stat_stability.load_events(name, entity, connection=connection)
+    per_season = stat_stability.summarize(events, "mean", keys)
+    minimum = stat_stability.season_minimum_events(name, entity)
+    full_seasons: pd.DataFrame = per_season[per_season["events"] >= minimum]
+    return full_seasons[["value"]]
+
+
+def season_pairs(
+    entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
+) -> dict[str, Any]:
     """Every stat over a full season against every stat the next season.
 
-    The same pairing as ``ss.season_to_season``, for all targets at once: a predictor needs
-    its full-season minimum in season s, the target its own minimum in season s + 1, and a
-    correlation is reported for ``ss.MIN_PLAYERS`` pairs or more. ``r[i][j]`` is predictor
-    ``stats[i]`` against target ``stats[j]``.
+    The same pairing as ``stat_stability.season_to_season``, for all targets at once: a
+    predictor needs its full-season minimum in season s, the target its own minimum in season
+    s + 1, and a correlation is reported for ``stat_stability.MIN_PLAYERS`` pairs or more.
+    ``r[i][j]`` is predictor ``stats[i]`` against target ``stats[j]``.
     """
-    names = ss.available_stats(entity)["name"].tolist()
-    keys = ["player_id", "season"]
-    now: dict[str, pd.DataFrame] = {}
-    following: dict[str, pd.DataFrame] = {}
+    names = stat_names(entity)
+    this_season: dict[str, pd.DataFrame] = {}
+    next_season_values: dict[str, pd.DataFrame] = {}
     for name in names:
-        summary = ss.summarize(ss.load_events(name, entity, connection=connection), "mean", keys)
-        full: pd.DataFrame = summary[summary["events"] >= ss.season_minimum_events(name, entity)]
-        now[name] = full[["value"]].rename(columns={"value": "x"})
-        later = full[["value"]].rename(columns={"value": "y"}).reset_index()
-        later["season"] -= 1
-        following[name] = later.set_index(keys)
-    matrix: dict[str, list[list[object]]] = {
-        key: [] for key in ("r", "ci_low", "ci_high", "players")
-    }
+        values = full_season_values(name, entity, connection)
+        this_season[name] = values.rename(columns={"value": "x"})
+        shifted = values.rename(columns={"value": "y"}).reset_index()
+        shifted["season"] -= 1  # season s + 1 lines up with season s
+        next_season_values[name] = shifted.set_index(["player_id", "season"])
+    matrix: dict[str, list[list[object]]] = {field: [] for field in CORRELATION_FIELDS}
     for predictor in names:
-        row: dict[str, list[object]] = {key: [] for key in matrix}
+        matrix_row: dict[str, list[object]] = {field: [] for field in CORRELATION_FIELDS}
         for target in names:
-            pairs = now[predictor].join(following[target], how="inner")
-            r, low, high = ss.correlation_with_interval(
+            pairs = this_season[predictor].join(next_season_values[target], how="inner")
+            correlation, interval_low, interval_high = stat_stability.correlation_with_interval(
                 pairs["x"].to_numpy(float), pairs["y"].to_numpy(float)
             )
-            enough = len(pairs) >= ss.MIN_PLAYERS
-            row["r"].append(clean(r) if enough else None)
-            row["ci_low"].append(clean(low) if enough else None)
-            row["ci_high"].append(clean(high) if enough else None)
-            row["players"].append(len(pairs))
-        for key in matrix:
-            matrix[key].append(row[key])
+            enough_players = len(pairs) >= stat_stability.MIN_PLAYERS
+            matrix_row["r"].append(rounded(correlation) if enough_players else None)
+            matrix_row["ci_low"].append(rounded(interval_low) if enough_players else None)
+            matrix_row["ci_high"].append(rounded(interval_high) if enough_players else None)
+            matrix_row["players"].append(len(pairs))
+        for field in CORRELATION_FIELDS:
+            matrix[field].append(matrix_row[field])
     return {"stats": names, **matrix}
 
 
-def check_pairs_against_library(data: dict[str, Any]) -> None:
-    """The pair matrix must reproduce ``ss.season_to_season`` (same stat and xwOBA targets)."""
+def check_pairs_against_library(data: DashboardData) -> None:
+    """Fail unless the pair matrix reproduces ``season_to_season`` (same stat and xwOBA targets).
+
+    Raises:
+        AssertionError: If any same-stat or xwOBA cell differs from the library's result.
+    """
     for entity, pairs in data["season_pairs"].items():
-        index = {name: position for position, name in enumerate(pairs["stats"])}
+        position_of = {name: position for position, name in enumerate(pairs["stats"])}
         for stat, result in data["next_season"][entity].items():
-            for key, target in (("same", stat), ("xwoba", SEASON_TARGET)):
-                i, j = index[stat], index[target]
-                cell = {k: pairs[k][i][j] for k in ("r", "ci_low", "ci_high", "players")}
-                expected = result.get(key)
+            for target_key, target in (("same", stat), ("xwoba", SEASON_TARGET)):
+                row, column = position_of[stat], position_of[target]
+                cell = {field: pairs[field][row][column] for field in CORRELATION_FIELDS}
+                expected = result.get(target_key)
                 if expected is None:
-                    assert cell["r"] is None, (entity, stat, key, cell)
+                    assert cell["r"] is None, (entity, stat, target_key, cell)
                 else:
-                    assert cell == expected, (entity, stat, key, cell, expected)
+                    assert cell == expected, (entity, stat, target_key, cell, expected)
     print("season pairs reproduce the library's same-stat and xwOBA results")
 
 
-def compute() -> dict[str, Any]:
+def compute() -> DashboardData:
     """Compute every number the page shows, from the warehouse."""
-    registry = ss.available_stats()
-    data: dict[str, Any] = {
+    registry = stat_stability.available_stats()
+    data: DashboardData = {
         "stats": {
-            row["name"]: {"label": row["label"], "unit": row["unit"]}
-            for row in registry.to_dict("records")
+            entry["name"]: {"label": entry["label"], "unit": entry["unit"]}
+            for entry in registry.to_dict("records")
         },
         "curves": {},
         "points": {},
@@ -200,12 +237,12 @@ def compute() -> dict[str, Any]:
     }
     with connect(read_only=True) as connection:
         data["seasons"] = [
-            int(row[0])
-            for row in connection.execute(
+            int(season)
+            for (season,) in connection.execute(
                 "SELECT DISTINCT season FROM silver.games ORDER BY 1"
             ).fetchall()
         ]
-        for entity in ss.BOTH:
+        for entity in stat_stability.BOTH:
             data["curves"][entity], data["points"][entity] = reliability(entity)
             print(entity, "reliability done", flush=True)
             data["next_games"][entity] = next_games(entity, connection)
@@ -217,36 +254,35 @@ def compute() -> dict[str, Any]:
     return data
 
 
-def build(data: dict[str, Any]) -> None:
-    """Add each stat's definition and write the page from the template."""
+def with_definitions(data: DashboardData) -> DashboardData:
+    """``data`` with each stat's plain-English definition added, for the page's hover text."""
     for name, stat in data["stats"].items():
-        stat["definition"] = ss.STAT_DEFINITIONS[name]
-    page = TEMPLATE.read_text().replace("__DATA__", json.dumps(data, separators=(",", ":")))
-    OUTPUT.write_text(page)
-    print(f"wrote {OUTPUT} ({len(page) // 1024} KB)")
+        stat["definition"] = stat_stability.STAT_DEFINITIONS[name]
+    return data
 
 
 def main() -> None:
-    """Command-line entry point."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reuse", action="store_true", help="rebuild the page from the saved data")
+    """Command-line entry point: compute (or reuse) the data, check it and write the page."""
+    parser = reuse_argument_parser(__doc__)
     parser.add_argument(
         "--add-season-pairs", action="store_true", help="recompute only the season-pair matrix"
     )
     arguments = parser.parse_args()
     warnings.filterwarnings("ignore")
     if arguments.add_season_pairs:
-        data = json.loads(DATA_FILE.read_text())
+        data = read_saved_data(FILES)
         with connect(read_only=True) as connection:
-            data["season_pairs"] = {entity: season_pairs(entity, connection) for entity in ss.BOTH}
-        DATA_FILE.write_text(json.dumps(data, separators=(",", ":")))
+            data["season_pairs"] = {
+                entity: season_pairs(entity, connection) for entity in stat_stability.BOTH
+            }
+        save_data(FILES, data)
     elif arguments.reuse:
-        data = json.loads(DATA_FILE.read_text())
+        data = read_saved_data(FILES)
     else:
         data = compute()
-        DATA_FILE.write_text(json.dumps(data, separators=(",", ":")))
+        save_data(FILES, data)
     check_pairs_against_library(data)
-    build(data)
+    write_page(FILES, with_definitions(data))
 
 
 if __name__ == "__main__":

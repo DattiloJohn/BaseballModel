@@ -9,13 +9,15 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any, cast
 from unittest import mock
 
 import duckdb
 import pandas as pd
 
+from src.duckdb_queries import query_row
 from src.odds_api import close as oac
-from src.warehouse_meta import DataQualityError, TableBuild, materialize_table
+from src.warehouse_meta import DataQualityError, Layer, TableBuild, materialize_table
 from tests.support import query_int
 
 HOME, AWAY = "San Diego Padres", "Cleveland Guardians"
@@ -250,7 +252,7 @@ class TestFirstPitch(unittest.TestCase):
 
     def test_a_game_without_a_first_pitch_is_kept_with_none(self) -> None:
         row = oac.parse_first_pitch(schedule_payload(None))[0]
-        self.assertTrue(pd.isna(row["first_pitch_ts"]))
+        self.assertIs(row["first_pitch_ts"], pd.NaT)
 
     def test_spring_training_is_left_out(self) -> None:
         self.assertEqual(oac.parse_first_pitch(schedule_payload(FIRST_PITCH, game_type="S")), [])
@@ -271,8 +273,10 @@ class TestFirstPitch(unittest.TestCase):
 
 
 class TestCutoff(unittest.TestCase):
-    def _cutoff(self, schedule: list[dict[str, object]]) -> pd.Series:
-        return oac.game_cutoffs(Warehouse(schedule).connection).set_index("game_pk").loc[1]
+    def _cutoff(self, schedule: list[dict[str, object]]) -> pd.Series[Any]:
+        cutoff = oac.game_cutoffs(Warehouse(schedule).connection).set_index("game_pk").loc[1]
+        assert isinstance(cutoff, pd.Series)
+        return cutoff
 
     def test_the_cutoff_is_the_first_pitch(self) -> None:
         cutoff = self._cutoff([{}])
@@ -295,7 +299,7 @@ class TestCutoff(unittest.TestCase):
         self.assertEqual(cutoff["cutoff_ts"], utc(SCHEDULED))
 
     def test_a_suspended_game_keeps_its_original_first_pitch(self) -> None:
-        resumed = {
+        resumed: dict[str, object] = {
             "local_date": "2025-06-02",
             "scheduled_ts": "2025-06-02T17:05:00Z",
             "first_pitch_ts": FIRST_PITCH,
@@ -306,7 +310,7 @@ class TestCutoff(unittest.TestCase):
         self.assertFalse(cutoff["first_pitch_suspect"])
 
     def test_a_postponed_listing_does_not_set_the_cutoff(self) -> None:
-        postponed = {
+        postponed: dict[str, object] = {
             "local_date": "2025-05-31",
             "scheduled_ts": "2025-05-31T17:05:00Z",
             "status": "Postponed",
@@ -326,7 +330,7 @@ class TestMoneylineClose(unittest.TestCase):
         self.assertEqual((close["home_price"], close["away_price"]), (-160, 140))
         self.assertTrue(close["usable"])
         self.assertTrue(close["after_scheduled"])
-        self.assertAlmostEqual(close["lead_minutes"], 142 / 60)
+        self.assertAlmostEqual(float(close["lead_minutes"]), 142 / 60)
 
     def test_a_snapshot_exactly_at_first_pitch_is_not_before_it(self) -> None:
         warehouse = Warehouse()
@@ -565,7 +569,10 @@ def add_sbr_tables(connection: duckdb.DuckDBPyConnection) -> None:
             "game_spread_total": "SELECT * FROM _sbr_game_spread_total",
         }.get(name, "SELECT 1 AS game_id, 'sbr' AS source")
         build = TableBuild(
-            table=source, layer=layer, sources=("src/odds_join.py",), builder=oac.SBR_BUILDER
+            table=source,
+            layer=cast(Layer, layer),
+            sources=("src/odds_join.py",),
+            builder=oac.SBR_BUILDER,
         )
         materialize_table(connection, build, select)
 
@@ -685,7 +692,7 @@ class TestBoundaries(unittest.TestCase):
         warehouse = Warehouse()
         warehouse.moneyline("2025-06-01T16:38:00Z", "draftkings", -150, 130)
         close = warehouse.closes(oac.MONEYLINE).loc["draftkings"]
-        self.assertAlmostEqual(close["lead_minutes"], 30.0)
+        self.assertAlmostEqual(float(close["lead_minutes"]), 30.0)
         self.assertTrue(close["usable"])
 
     def test_a_snapshot_a_second_past_thirty_minutes_early_is_not_a_close(self) -> None:
@@ -697,7 +704,7 @@ class TestBoundaries(unittest.TestCase):
         warehouse = Warehouse()
         warehouse.moneyline(BEFORE, "draftkings", -150, -150)
         close = warehouse.closes(oac.MONEYLINE).loc["draftkings"]
-        self.assertAlmostEqual(close["overround"], 1.2)
+        self.assertAlmostEqual(float(close["overround"]), 1.2)
         self.assertTrue(close["invalid"])
 
     def test_two_lines_equally_far_from_even_go_to_the_lower_line(self) -> None:
@@ -782,6 +789,8 @@ def built_warehouse() -> Warehouse:
 
 class TestGates(unittest.TestCase):
     """Each gate must fail on the fault it is for, including when the value is simply missing."""
+
+    connection: duckdb.DuckDBPyConnection
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1416,6 +1425,7 @@ class TestPlatinumValues(unittest.TestCase):
     MONEYLINES = (("a", -150, 130), ("b", -140, 122), ("c", -170, 145))
     RUN_LINES = (("a", 140, -165), ("b", 150, -175), ("c", 135, -160))
     TOTALS = (("a", -112, -108), ("b", -105, -115), ("c", -120, 100))
+    connection: duckdb.DuckDBPyConnection
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1435,14 +1445,15 @@ class TestPlatinumValues(unittest.TestCase):
         return sorted(values)[1]
 
     def test_the_moneyline_columns(self) -> None:
-        row = self.connection.execute(
+        row = query_row(
+            self.connection,
             """SELECT n_books, close_home_prob, close_home_prob_novig, close_home_dec, close_away_dec,
                       close_lead_minutes, close_ts = TIMESTAMPTZ '2025-06-01 16:55:38+00',
                       first_pitch_utc = TIMESTAMPTZ '2025-06-01 17:08:00+00',
                       close_cutoff_utc = first_pitch_utc, start_utc = TIMESTAMPTZ '2025-06-01 17:05:00+00',
                       game_type, first_pitch_suspect
-               FROM platinum.game_odds WHERE gamePk = 1"""
-        ).fetchone()
+               FROM platinum.game_odds WHERE gamePk = 1""",
+        )
         pairs = [(home, away) for _, home, away in self.MONEYLINES]
         self.assertEqual(row[0], 3.0)
         self.assertAlmostEqual(row[1], self._middle([implied(h) for h, _ in pairs]))
@@ -1456,14 +1467,15 @@ class TestPlatinumValues(unittest.TestCase):
         self.assertEqual(row[6:], (True, True, True, True, "R", False))
 
     def test_the_run_line_and_total_columns(self) -> None:
-        row = self.connection.execute(
+        row = query_row(
+            self.connection,
             """SELECT spread_n_books, spread_close_home_spread, spread_n_books_at_line,
                       spread_close_home_cover_prob_novig, spread_close_home_dec, spread_close_away_dec,
                       total_n_books, total_close_total, total_n_books_at_line,
                       total_close_over_prob_novig, total_close_over_dec, total_close_under_dec,
                       spread_line_tied, total_line_tied, spread_close_lead_minutes, total_close_lead_minutes
-               FROM platinum.game_spread_total WHERE gamePk = 1"""
-        ).fetchone()
+               FROM platinum.game_spread_total WHERE gamePk = 1""",
+        )
         runs = [(home, away) for _, home, away in self.RUN_LINES]
         totals = [(over, under) for _, over, under in self.TOTALS]
         self.assertEqual(row[:3], (3.0, -1.5, 3.0))
@@ -1505,7 +1517,7 @@ class TestRemainingRuleCases(unittest.TestCase):
     def test_the_cutoff_is_the_earliest_first_pitch_and_the_first_listing_names_the_teams(
         self,
     ) -> None:
-        resumed = {
+        resumed: dict[str, object] = {
             "local_date": "2025-06-02",
             "scheduled_ts": "2025-06-02T17:05:00Z",
             "first_pitch_ts": "2025-06-02T17:09:00Z",
@@ -1581,7 +1593,8 @@ class TestRemainingRuleCases(unittest.TestCase):
         warehouse.moneyline(BEFORE, "a", -105, -105)
         warehouse.moneyline(BEFORE, "b", -127, 127)
         closes = warehouse.closes(oac.MONEYLINE)
-        gap = abs(closes.loc["a", "home_prob_novig"] - closes.loc["b", "home_prob_novig"])
+        novig = closes["home_prob_novig"].astype(float)
+        gap = abs(novig["a"] - novig["b"])
         self.assertTrue(0.05 < gap < 0.10)
         self.assertTrue(closes["outlier"].all())
 
@@ -1593,16 +1606,18 @@ class TestRemainingRuleCases(unittest.TestCase):
             warehouse.total(minutes_before(25), book, 8.5, -110, -110)
         add_sbr_tables(warehouse.connection)
         oac.run(warehouse.connection)
-        odds = warehouse.connection.execute(
+        odds = query_row(
+            warehouse.connection,
             """SELECT close_lead_minutes, start_utc = TIMESTAMPTZ '2025-06-01 17:07:00+00'
-               FROM platinum.game_odds WHERE gamePk = 1"""
-        ).fetchone()
+               FROM platinum.game_odds WHERE gamePk = 1""",
+        )
         self.assertAlmostEqual(odds[0], 742 / 60)
         self.assertTrue(odds[1])
-        lines = warehouse.connection.execute(
+        lines = query_row(
+            warehouse.connection,
             """SELECT spread_close_lead_minutes, total_close_lead_minutes
-               FROM platinum.game_spread_total WHERE gamePk = 1"""
-        ).fetchone()
+               FROM platinum.game_spread_total WHERE gamePk = 1""",
+        )
         self.assertEqual([round(value, 6) for value in lines], [20.0, 25.0])
 
     def test_a_failed_per_book_gate_stops_the_build(self) -> None:

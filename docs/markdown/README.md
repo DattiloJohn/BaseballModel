@@ -235,7 +235,7 @@ raise `DataQualityError` on failure.
 | `src/notebooks/TuneWindows.ipynb` | Window-length sweep (`src.tune_windows`) with plots. |
 | `src/notebooks/PitchTunnelViz.ipynb` | Six interactive Plotly views validating the tunneling metric; exports `docs/html/pitch_tunnel_viz.html`. |
 | `src/notebooks/StatStability.ipynb` | Stat stabilization and predictive power (`src.stat_stability`): FanGraphs-style reliability curves (Cronbach's alpha and split-half), first-K-games → next-N-games and season → next-season correlations for the same players and stats as the reliability section (`PREDICT_ENTITY`, `PREDICT_STATS`). Thin: parameters and charts only. |
-| `dashboards/` | `build_stat_stability_dashboard.py` computes every stat's reliability curves and predictive power through `src.stat_stability` and writes `stat_stability_dashboard.html` from `stat_stability_template.html`: one self-contained interactive page (pick players, unit and up to seven stats; the next-games and next-season cards and the all-stats predictive-power table follow the selection, and the next-season card predicts any stat chosen from a dropdown, from a season-pair matrix the build checks against `season_to_season`). `python -m dashboards.build_stat_stability_dashboard` (about 20 minutes; `--reuse` rebuilds the page from the saved `stat_stability_data.json`). |
+| `dashboards/` | Every builder shares `page_builder.py`: its three files (`dashboard_files(name)`: template, page, saved data), JSON cleaning (`json_safe`, `json_records`), the page write (the template's `__DATA__` replaced by the data) and the `--reuse` command line (`run_builder`). `build_stat_stability_dashboard.py` computes every stat's reliability curves and predictive power through `src.stat_stability` and writes `stat_stability_dashboard.html` from `stat_stability_template.html`: one self-contained interactive page (pick players, unit and up to seven stats; the next-games and next-season cards and the all-stats predictive-power table follow the selection, and the next-season card predicts any stat chosen from a dropdown, from a season-pair matrix the build checks against `season_to_season`). `python -m dashboards.build_stat_stability_dashboard` (about 20 minutes; `--reuse` rebuilds the page from the saved `stat_stability_data.json`). |
 | `dashboards/build_feature_power_dashboard.py` | Predictive power of the win model's V2 inputs, as a separate dashboard (`feature_power_dashboard.html`, data in `feature_power_data.json`, page from `feature_power_template.html`). Computes, from the warehouse and the saved model: each input's game-level correlation with the home-win label (with season-by-season values and AUC); team-view reliability (block reliability, split-half with Spearman–Brown, season-to-season) and prediction (first K games to the next 40, season to next season) for 112 team-perspective series; drift and missing share by season; redundant input pairs; the recorded walk-forward calibration and per-season Brier; the saved model's permutation importance on its holdout; the model card; and the experiment and run registries. Definitions and caveats are in the section "Model-input predictive power dashboard" below. `python -m dashboards.build_feature_power_dashboard [--reuse]`. |
 | `dashboards/build_win_explainer_dashboard.py` | The win explainer as a dashboard (`win_explainer_dashboard.html`, data in `win_explainer_data.json`, page from `win_explainer_template.html`): a game picker that shows any game's largest pieces from the winner's side, the share of the margin each piece carries, the improvement finder against both input sets (the V2 baseline and V2 plus the player groups), and the pieces behind the recorded run's misses. Definitions, results and limits are in the section "Win explainer" below. `python -m dashboards.build_win_explainer_dashboard [--reuse]` (about 45 seconds). |
 | `dashboards/build_betting_roi_dashboard.py` | What each model's bets would have returned at the best sportsbook price, by hour before first pitch (`betting_roi_dashboard.html`, data in `betting_roi_data.json`, page from `betting_roi_template.html`; added 2026-10-16). It stores every book's Odds API moneyline and total at 6, 5, 4, 3, 2 and 1 hours before first pitch and at the close (`odds_api.close.market_closes` on cutoffs moved earlier by the hour, so the same validity and outlier rules as the close), the out-of-sample predictions of V2 (recorded run `cdbae570`), the Elo-anchored model, Elo, the totals model and the compact totals model (`total_backtest.out_of_sample_totals`), and two references: the market consensus at that hour and a no-skill baseline that bets both sides of every game at the best price. The page picks bets with the backtests' edge rule (model chance minus 1 ÷ decimal price, side with the larger edge, above the minimum edge) for the books, seasons, months, side, chance band and edge range the viewer chooses, and shows the return with a day-bootstrap interval, closing-line value, the model's own expected return, units over time and every bet. Totals are void on games that were not regulation games or were suspended and finished another day (`bronze.mlb_first_pitch`). The builder repeats the betting rule in Python (`moneyline_bets`, `total_bets`, `no_skill_*`); `--report` prints the defaults, and the page agreed with it bet for bet on 152 setting combinations. Results are in §9 gap 17. `python -m dashboards.build_betting_roi_dashboard [--reuse] [--report]` (about 40 seconds). Published as a private artifact: https://claude.ai/artifact/1D5YvDFPuyupoFBUURukGq (it embeds per-book Odds API prices, which their terms allow storing but not redistributing). |
@@ -249,7 +249,9 @@ raise `DataQualityError` on failure.
 | Module | Purpose |
 |---|---|
 | `config.py` | `ProjectSettings` (paths derived from the repo root, never the working directory; `n_jobs`; DuckDB threads; warehouse override) read from `BASEBALL_N_JOBS`, `BASEBALL_DUCKDB_THREADS`, `BASEBALL_WAREHOUSE`; `get_logger`. |
-| `sql_helpers.py` | SQL text helpers shared by the builders: `sql_in_list`, `table_exists`, typed scalar fetches, the lag-1 rolling generator (`RollingWindowSpec`, `rolling_table_sql`) and the box-score starting-pitcher CTE. |
+| `sql_helpers.py` | SQL text helpers shared by the builders: `sql_in_list`, `table_exists`, typed scalar fetches (`fetch_count`, `fetch_optional_float`), the lag-1 rolling generator (`RollingWindowSpec`, `rolling_table_sql`) and the box-score starting-pitcher CTE. |
+| `duckdb_queries.py` | Typed query answers `sql_helpers` lacks: `query_row` (the first row, or an error when there is none) and `qualified_table_exists` (`meta.model_runs` form). Kept apart only because an edit to `sql_helpers` marks 29 tables stale; it moves there with the next rebuild of those tables (§9 item 23). |
+| `http_client.py` | The response protocols the downloaders read (`JsonResponse`, `StatusResponse`) and their getters (`JsonGetter`, `StatusGetter`), so a test can pass a small fake for `requests.get`. |
 | `warehouse_meta.py` | Build provenance (`TableBuild`, `record_build`, `materialize_table`), freshness evaluation, ingest log and data-quality gates. |
 | `functions.py` | Pure sabermetric formulas (rates on PA / batters faced, WHIP, FIP…), innings-pitched notation, canonical swing/whiff description sets, batting-order PA weights, American-odds conversion and the lag-1 rolling-mean helper. No I/O. |
 | `teams.py` | Team identity maps across Statcast abbreviations, Retrosheet codes and MLB full names. |
@@ -709,7 +711,7 @@ nothing in the warehouse confirms 2026 venues). A 2025 test with the same three 
 cost +0.13 squared error, so 2026 scores are not like-for-like.
 Closing totals exist only for 2024–2026 (the SBR totals for 2021–2023 are in `archive`).
 
-### Tests (`tests/`, 1,025 tests)
+### Tests (`tests/`, 1,041 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -737,6 +739,7 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_team_strength.py` | Game Score v2, Marcel weights/regression, a season never informing its own prior, lag-1 blend, Elo zero-sum updates, home edge, reversion, pre-game values unaffected by the game's own result, starter adjustment sign. |
 | `test_weather.py` | Category boundaries (each lower edge belongs to the warmer / stronger category), dome override, unknown direction, unmatched games, quality gates, indicator and interaction arithmetic, the pipeline join, opt-in feature groups, and that a weather experiment never sees the groups it leaves out. |
 | `test_umpire.py` | Category thresholds, shrinkage recovering a known between-group variance, the league adjustment using only earlier dates and the previous season, career sums that exclude the row itself, recency-weighted scores against an explicit weighted sum, the score-fit slope, umpire scores (debut = 0, ranking, an out-of-sample game's own calls never moving its score, untracked games still rated), the shadow-region boundaries, feature arithmetic, the pipeline join, opt-in groups and the umpire suites. |
+| `test_page_builder.py` | The dashboards' shared plumbing: JSON cleaning (NaN, infinity and None to null, rounding, NumPy scalars to Python values, booleans kept), the three file names, the page as the template with the data embedded, `--reuse` reading the saved data without computing, and a fresh build saving it. |
 | `test_feature_power.py` | The predictive-power dashboard's pure functions on synthetic schedules and an in-memory DuckDB: each input's kind and team series; a difference flipped for the away team; each game counted once per side; teams below the minimum games dropped; a constant team-season value gives block and split-half reliability of 1, with Spearman–Brown; consecutive seasons paired and gaps not; next-games pairs; correlation against numpy with its interval; the Wilson interval; non-finite values cleaned; every input has a hover definition naming its side; the registries empty before any run is saved; a newer run of another model does not replace the run in use. |
 | `test_total_models.py` | The negative-binomial distribution (over/under/push add up, half and whole lines, the size recovered from simulated totals, scipy's log pmf), every metric against its formula, the wrappers, a small search (winner by selection error, holdout scores recomputed, the test set never moving a choice, saved searches found only for their data), walk-forward (later seasons never move an earlier prediction, the season table and its baseline), the compact model and the paired comparison; empty or missing inputs refused, a search saved under another registry not reused, the blend's weights fitted on the calibration slice. |
 | `test_total_features.py` | The league level (earlier dates only, a day with only a shortened game, the previous season as prior), parks (the 2026 fallback to last season's usual park, effects from earlier games only, the season window), team run rates (earlier regulation games only, doubleheaders), the frame (regulation summer games, unknown weather left missing), level columns and groups, and the guard refusing results and market columns even when exempted; the regulation rule (2021 doubleheaders and suspended games out), a game resumed on another day caught from `bronze.mlb_first_pitch` without a Retrosheet row (a game postponed and then played in one day is not), loading refusing a warehouse without that table, park overrides, 2026 roofs from the park's last season, a game's own score never moving its own park effect (bit for bit), seasons without weather. |
@@ -861,8 +864,8 @@ Every documented table's existence, binding, grain and game keys are checked by
 
 ## 6. Conventions
 
-- **Typing.** Every function and method in `src/` and `tests/` is annotated; `mypy src tests`
-  runs in strict mode with the Pydantic plugin and reports 0 errors. `Any` appears only where
+- **Typing.** Every function and method in `src/`, `tests/` and `dashboards/` is annotated; `mypy`
+  (its files are set in `pyproject.toml`) runs in strict mode with the Pydantic plugin and reports 0 errors. `Any` appears only where
   arbitrary keyword arguments pass through to LightGBM or scikit-learn
   (`probability_objectives.py`, `model_experiments.py`, one test double); untyped
   third-party estimators are otherwise reached through `Protocol`s (`ProbabilityModel`), and
@@ -966,8 +969,8 @@ $PY -m src.win_explainer --game 745804 --top 6   # why one game was won (--summa
 $PY -m dashboards.build_win_explainer_dashboard   # win-explainer dashboard (about 45 seconds)
 $PY -m dashboards.build_betting_roi_dashboard --report   # best-line returns by hour (about 40 seconds)
 $PY -m src.tunnel_gate                   # pitch-level tunneling gate (read-only)
-$PY -m pytest -q                         # 1,025 tests
-$PY -m mypy src tests                    # strict type check
+$PY -m pytest -q                         # 1,041 tests
+$PY -m mypy                              # strict type check of src, tests and dashboards
 $PY -m ruff check src tests && $PY -m ruff format --check src tests   # notebooks included
 ```
 
@@ -1698,3 +1701,84 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
         supports the approach-not-timing reading above.
     - **State.** As item 21: merged to main (#6); the five tables are in the live warehouse
       (2026-10-17).
+23. **Code audit (2026-10-17).** A review of `src/`, `dashboards/` and `tests/` (about 36,000
+    and 17,500 lines) for duplicated code, unclear names and docstrings, typing and test gaps.
+    It used mypy strict, ruff and scans of the syntax trees: identical function bodies (also with
+    renamed variables), copied six-line blocks, constants defined in more than one module,
+    one- and two-letter or generic names, short docstrings, imports of another module's private
+    names and functions nothing calls.
+    - **The constraint that sets the order.** A table's freshness fingerprint hashes the path and
+      text of every module that builds it, so refactoring a warehouse module marks its tables
+      stale. Some of them retrain LightGBM graders (Stuff+, tunnels, swing decisions). Work on
+      modules that build no table, or whose tables rebuild cheaply, was done first (phase 1);
+      the rest waits for one planned rebuild (phase 2).
+    - **Phase 1, done.**
+      - *Dashboards.* `dashboards/page_builder.py` replaces four copies of the page write, the
+        `--reuse` command line and two different JSON cleaners. One builder imported helpers
+        from another. Every builder now uses full module names (no `me`, `we`, `tb`, `tm`)
+        and descriptive variables (77, 62, 26 and 14 one-letter or generic names before).
+        `TotalQuote` and `_most_quoted_line` replace three copies of the totals-quote scan.
+      - *A real defect.* The feature-power dashboard took "the newest saved model named `v2
+        XGBoost (model search winner)`". Two later notebook runs saved models under that name
+        with the bullpen columns, so the build crashed. The adopted run and model are now
+        pinned by id (`model_runs.ADOPTED_V2_RUN_ID`, `model_store.ADOPTED_V2_ARTIFACT_ID`).
+        The betting-returns and win-explainer dashboards use the same run id constant.
+      - *Model layer.* `run_models.make_search` takes the scorer, so `total_models` reuses it
+        and its fit count instead of a copy. The ensemble name and members and the shrinkage
+        threshold are defined once. `model_runs.data_versions` takes the table list and
+        `create_meta_tables` the DDL, so `total_store` reuses both. `backtest.threshold_table`
+        serves both markets' edge tables.
+      - *Odds API.* The three copies of the getter type became `src/http_client.py`. The
+        private `_count` and `_table_exists` gave way to `sql_helpers.fetch_count` and
+        `duckdb_queries.qualified_table_exists`.
+      - *Typing.* mypy strict reported 234 errors in 11 files, although this README said 0. A
+        further 16 sat in `dashboards/`, which mypy did not check. Both are now 0, and
+        `dashboards/` is in mypy's files.
+    - **Verification.**
+      - Every dashboard's data was computed from main and from the refactored code and
+        compared. Betting returns, win explainer and stat stability are byte-identical.
+        Feature power differs in exactly two values: `runs[].dirty` went from `1` to `true`,
+        because booleans are now kept as booleans, and the page reads both the same. For the
+        comparison only, both runs used the pinned model and a loose Brier check (see the open
+        decisions).
+      - The 11 Odds API tables were rebuilt offline from the refactored code on one thread.
+        Every table's row count and checksum is unchanged.
+      - 1,041 tests pass, and mypy strict and ruff are clean.
+    - **Open decisions.**
+      - *The feature-power holdout check.* The pinned model's holdout Brier is now 0.244582,
+        against the recorded 0.244578. The model is unchanged; its holdout inputs moved with the
+        2026 plate fix and later rebuilds. The build stops on any gap over 1e-9. The choices
+        are to loosen the check to about 1e-4, re-save the model on today's data, or report the
+        recorded figure.
+      - *Two bronze build records name removed commands.* `bronze.mlb_schedule_games` and
+        `bronze.mlb_first_pitch` still list `python -m src.odds_api_match` and
+        `src.odds_api_close`. Bronze is exempt from code staleness, so they read as current.
+        Refreshing them means fetching the MLB schedule again, which is free.
+      - *The feature-power build opens the warehouse read-write* (through
+        `get_feature_artifacts`), so it cannot run beside any other process. A dashboard
+        should only read.
+    - **Phase 2: needs a planned rebuild** of the gold and platinum layers and the
+      LightGBM-graded tables. The aim is bit-identical tables.
+
+      | Item | Where | Impact / risk / effort | Priority |
+      |---|---|---|---|
+      | One module of Statcast predicates (zone, swing, whiff, bunt, batted ball, hard hit, spray angle) | the same definitions in `batter_rates`, `statcast_aggregates`, `stat_stability`, `swing_timing`, `functions`, `pitch_plus`, `swing_decision`; `batter_rates` and `swing_timing` import `statcast_aggregates`' private `_PULLED_TO_PULL_FIELD` and `_SPRAY_ANGLE` | 4 / 4 / 4 | 16 |
+      | One HTTP retry helper in `http_client` | five retry loops with different policies (2ⁿ, 2ⁿ capped at 60, linear 3 and 5 seconds) in `fetch_mlb_games`, `retrosheet.events`, `retrosheet.download`, `odds_api.pull`, `statcast_download` | 2 / 3 / 3 | 15 |
+      | Shared constants | fastball types (3 modules), training sample rows (3), rolling windows (2), the MLB schedule URL (3), the Eastern time zone literal (6), official game states (2) | 2 / 3 / 3 | 15 |
+      | One American-odds conversion | a scalar version in `functions`, a vectorised one in the betting dashboard, a SQL macro in `warehouse` | 2 / 2 / 3 | 12 |
+      | `query_row` and `qualified_table_exists` into `sql_helpers`; the `_count` and `_value` copies in `bullpen_availability` and `swing_timing` onto `fetch_count` and `fetch_optional_float` | `duckdb_queries`, two modules | 1 / 1 / 2 | 8 |
+      | Descriptive names in the warehouse modules | most one-letter or generic names: `swing_timing` 38, `stat_stability` 30, `odds_api.close` 25, `odds_api.match` 19, `team_strength` 15 | 2 / 1 / 3 | 9 |
+      | Docstrings that only restate the name | 86 of five words or fewer; most are "Command-line entry point." or a formula (`AVG = H / AB.`) | 1 / 1 / 2 | 8 |
+
+      Priority = (impact + risk) × (6 − effort).
+    - **Later or proposed.**
+      - *Fingerprints.* Hash what a module does, not its file and path: a renamed file or an
+        edited comment marks tables stale today, while a helper module a builder imports
+        (`http_client`, `duckdb_queries`) is not tracked at all.
+      - *Long SQL builders* (`pitch_features_sql` 210 lines, the player-feature builders 168
+        and 176, `experiment_catalog` 187, `odds_api.match.match_events` 153) would read better
+        split into named parts.
+      - *Tests.* There are no tests for `total_store` and no coverage tool.
+      - *Format.* `BaseballModelV2.ipynb` stores each cell one character per list entry, which
+        makes its diffs unreadable, and fails `ruff format --check`. `ruff format` rewrites the
+        whole file (key order and source lines), so it was left for you to run.
