@@ -402,6 +402,101 @@ class TestBatterPriorUsesEarlierSeasons(unittest.TestCase):
         self.assertGreater(abs(counted_twice - expected), 0.001)
 
 
+class TestPitcherPriorUsesEarlierSeasons(unittest.TestCase):
+    """The xwOBA-allowed prior is the starter's earlier seasons; this season enters the season term.
+
+    Starter 100 has Statcast plate appearances in each start: games 1 and 2 in 2023 (xwOBA
+    0.5 + 0.3, then 0.9), games 3 and 4 in 2024 (0.1 each). Starter 200 has none, so every
+    prior sum of his is NULL and his prior is the league rate.
+    """
+
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
+        box_scores = _starter_box_scores()
+        box_scores = pd.concat(
+            [box_scores, box_scores.tail(1).assign(game_pk=4)], ignore_index=True
+        )
+        games = pd.DataFrame(
+            {
+                "game_pk": [1, 2, 3, 4],
+                "local_date": ["2023-04-01", "2023-04-07", "2024-04-01", "2024-04-07"],
+                "season": [2023, 2023, 2024, 2024],
+            }
+        )
+        games["game_date"] = pd.to_datetime(games["local_date"]) + pd.Timedelta(hours=19)
+        expected_woba = {1: [0.5, 0.3], 2: [0.9], 3: [0.1], 4: [0.1]}
+        pitches = pd.DataFrame(
+            [
+                {
+                    "pitcher": 100,
+                    "game_pk": game_pk,
+                    "description": "hit_into_play",
+                    "bb_type": "ground_ball",
+                    "type": "X",
+                    "launch_speed": 90.0,
+                    "launch_speed_angle": 3,
+                    "woba_denom": 1,
+                    "woba_value": 0.0,
+                    "estimated_woba_using_speedangle": value,
+                    "stand": "R",
+                    "pitcher_days_since_prev_game": 5,
+                }
+                for game_pk, values in expected_woba.items()
+                for value in values
+            ]
+        )
+        stuff = pd.DataFrame(
+            {
+                "pitcher_id": [100] * 4 + [200] * 4,
+                "game_pk": [1, 2, 3, 4] * 2,
+                "rolling_stuff_plus_career": [None] * 8,
+            }
+        )
+        create_table(self.connection, "silver.game_boxscore", box_scores)
+        create_table(self.connection, "silver.games", games)
+        create_table(self.connection, "silver.pitches", pitches)
+        create_table(self.connection, "gold.pitcher_rolling_plus_metrics", stuff)
+        pf.build_pitcher_game_stats(self.connection)
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def _eb(self, pitcher: int, game_pk: int) -> float:
+        return query_float(
+            self.connection,
+            "SELECT xwoba_allowed_eb FROM gold.pitcher_game_stats "
+            f"WHERE mlbam_id={pitcher} AND game_pk={game_pk}",
+        )
+
+    def test_the_first_season_shrinks_toward_the_league(self) -> None:
+        league = pf.LEAGUE_SEASON_CONSTANTS[2023].league_woba
+        weight = pf.PRIORS.xwoba_stabilization_pa
+        self.assertAlmostEqual(self._eb(100, 2), (0.8 + league * weight) / (2 + weight), places=4)
+
+    def test_the_prior_holds_2023_and_the_season_term_holds_2024(self) -> None:
+        league = pf.LEAGUE_SEASON_CONSTANTS[2024].league_woba
+        career_weight = pf.PRIORS.career_stabilization_pa
+        season_weight = pf.PRIORS.xwoba_stabilization_pa
+        prior = (1.7 + league * career_weight) / (3 + career_weight)
+        self.assertAlmostEqual(self._eb(100, 3), prior, places=4)
+        self.assertAlmostEqual(
+            self._eb(100, 4), (0.1 + prior * season_weight) / (1 + season_weight), places=4
+        )
+
+    def test_a_starter_without_statcast_keeps_the_league_prior(self) -> None:
+        league = pf.LEAGUE_SEASON_CONSTANTS[2024].league_woba
+        self.assertAlmostEqual(self._eb(200, 4), league, places=4)
+
+
+class TestNoRangeFrames(unittest.TestCase):
+    """DuckDB 1.5.4 at times summed a RANGE frame wrongly on several threads (2026-10-17)."""
+
+    def test_the_player_tables_use_no_range_frame(self) -> None:
+        for sql in (pf.batter_game_stats_sql(), pf.pitcher_game_stats_sql()):
+            self.assertNotIn("RANGE BETWEEN", " ".join(sql.upper().split()))
+
+
 class TestPitcherWindowsFollowFirstPitch(_PitcherStatsFixture):
     """Game 3 is played first and game 1 last, so ``game_pk`` runs against the order played."""
 

@@ -29,7 +29,7 @@ pitches, 17 swings or 34 pitches. The league rates are per season, the conventio
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict, field_validator
@@ -276,16 +276,58 @@ def batter_pitch_counts_sql() -> SqlText:
 def window_sum_columns(rate: BatterRate) -> list[str]:
     """The windowed sums of ``rate``'s numerator and denominator, as SQL select items.
 
-    The window names are the batter table's (``w_season``, ``w_r15``, ``w_r30``,
-    ``w_career``, ``w_prior``). Each sum is named ``<prefix>_<rate>_num`` or ``_den``, with
-    prefix ``s`` (season), ``r15``, ``r30``, ``c`` (career) or ``p`` (earlier seasons, the prior).
+    The window names are the batter table's (``w_season``, ``w_r15``, ``w_r30``, ``w_career``).
+    Each sum is named ``<prefix>_<rate>_num`` or ``_den``, with prefix ``s`` (season), ``r15``,
+    ``r30`` or ``c`` (career). The earlier-season sums (prefix ``p``) are not game windows: see
+    :func:`prior_sums`.
     """
-    prefixes = {"w_season": "s", "w_r15": "r15", "w_r30": "r30", "w_career": "c", "w_prior": "p"}
+    prefixes = {"w_season": "s", "w_r15": "r15", "w_r30": "r30", "w_career": "c"}
     items = []
     for window, prefix in prefixes.items():
         items.append(f"sum({rate.numerator}) OVER {window} AS {prefix}_{rate.name}_num")
         items.append(f"sum({rate.denominator}) OVER {window} AS {prefix}_{rate.name}_den")
     return items
+
+
+def prior_sums(rate: BatterRate) -> dict[str, str]:
+    """``rate``'s earlier-season sums for :func:`earlier_season_sums_sql`: column -> count summed.
+
+    The columns are ``p_<rate>_num`` and ``p_<rate>_den``, which :func:`career_prior_sql` reads.
+    """
+    return {f"p_{rate.name}_num": rate.numerator, f"p_{rate.name}_den": rate.denominator}
+
+
+def earlier_season_sums_sql(source: str, sums: Mapping[str, str]) -> SqlText:
+    """Each count of ``source`` summed over the player's EARLIER seasons, per (player, season).
+
+    ``source`` holds one row per (player, game) with ``mlbam_id``, ``season`` and the per-game
+    counts; ``sums`` maps each output column to the count it sums. A season with no earlier season
+    reads NULL, as does a count that is NULL in every earlier game, so callers COALESCE to 0.
+
+    The counts are summed per season first, then rolled over the season rows with a ROWS frame
+    ending one season back. That is the frame a RANGE window ``ORDER BY season RANGE BETWEEN
+    UNBOUNDED PRECEDING AND 1 PRECEDING`` over the game rows gives, but DuckDB 1.5.4 computed that
+    RANGE frame wrongly at times when it shared a sort with the career ROWS window and ran on
+    several threads (found 2026-10-17), so it is not used.
+    """
+    season_totals = ",\n                       ".join(
+        f"sum({count}) AS {count}" for count in dict.fromkeys(sums.values())
+    )
+    rolled = ",\n                   ".join(
+        f"sum({count}) OVER w_earlier AS {column}" for column, count in sums.items()
+    )
+    return f"""
+            SELECT mlbam_id, season,
+                   {rolled}
+            FROM (
+                SELECT mlbam_id, season,
+                       {season_totals}
+                FROM {source}
+                GROUP BY mlbam_id, season
+            )
+            WINDOW w_earlier AS (PARTITION BY mlbam_id ORDER BY season
+                                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+    """
 
 
 def rate_output_columns(rate: BatterRate) -> list[str]:
@@ -545,6 +587,11 @@ def rate_window_sums_sql() -> SqlText:
     return ",\n                   ".join(
         item for rate in BATTER_RATES for item in window_sum_columns(rate)
     )
+
+
+def rate_prior_sums() -> dict[str, str]:
+    """Earlier-season sums for every batter rate, for :func:`earlier_season_sums_sql`."""
+    return {column: count for rate in BATTER_RATES for column, count in prior_sums(rate).items()}
 
 
 def rate_priors_sql() -> SqlText:
