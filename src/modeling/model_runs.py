@@ -133,7 +133,8 @@ def code_state(root: Path = PROJECT_ROOT) -> CodeState:
         untracked = _git(root, "ls-files", "--others", "--exclude-standard").decode().splitlines()
         for name in untracked:
             digest.update(name.encode())
-            digest.update((root / name).read_bytes())
+            if (root / name).is_file():  # a link to a directory is listed as one entry
+                digest.update((root / name).read_bytes())
     except (OSError, subprocess.CalledProcessError):
         return CodeState("unknown", dirty=True)
     return CodeState(f"{commit}+{digest.hexdigest()[:12]}", dirty=True)
