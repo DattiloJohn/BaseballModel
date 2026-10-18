@@ -1,0 +1,1057 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Baseball Analysis</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a control rail on the left (stacks on top on phones), the chart stage on the right. Same tokens as the other warehouse dashboards. */
+:root {
+  --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #898781;
+  --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6; --accent-rgb: 42, 120, 214;
+  --pos-rgb: 42, 120, 214; --neg-rgb: 200, 50, 47; --ref: #c8322f;
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
+  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
+    --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
+    --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767;
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9; --s8: #e66767;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
+  --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
+  --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767;
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9; --s8: #e66767;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 24px 64px;
+}
+.masthead, main { max-width: 1320px; margin-inline: auto; }
+h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; text-wrap: balance; }
+h1 { font-size: 26px; letter-spacing: -0.01em; }
+h2 { font-size: 18px; }
+h3 { font-size: 14px; margin-bottom: 6px; }
+p { margin: 0 0 10px; max-width: 72ch; color: var(--ink-2); }
+code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
+.eyebrow { font: 500 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.masthead { border-bottom: 1px solid var(--rule); padding-bottom: 14px; margin-bottom: 18px; display: grid; gap: 6px; }
+.masthead p { margin: 0; }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.facts b { color: var(--ink); font-weight: 600; }
+details.left-out { font-size: 13px; color: var(--ink-2); }
+details.left-out summary { cursor: pointer; color: var(--accent); }
+details.left-out ul { margin: 6px 0 0; padding-left: 18px; }
+
+.layout { display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); gap: 18px; align-items: start; }
+@media (max-width: 880px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+.rail { display: grid; gap: 14px; position: sticky; top: calc(12px + env(safe-area-inset-top, 0px)); max-height: calc(100vh - 24px); overflow-y: auto; padding-right: 2px; }
+@media (max-width: 880px) { .rail { position: static; max-height: none; overflow: visible; } }
+.stage { display: grid; gap: 14px; min-width: 0; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 14px 16px; min-width: 0; }
+.group { display: grid; gap: 8px; }
+.group > .eyebrow { margin-bottom: -2px; }
+.field { display: grid; gap: 3px; font-size: 12.5px; color: var(--ink-2); }
+.field.inline { grid-template-columns: auto 1fr; align-items: center; gap: 8px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+input[type="search"], input[type="text"], input[type="number"], input[type="date"], select {
+  font: 13px var(--body); color: var(--ink); background: var(--surface);
+  border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; min-width: 0; width: 100%;
+}
+select[multiple] { padding: 4px; }
+input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
+.table-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.segments { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 4px; }
+.segments button {
+  font: 500 12.5px var(--body); color: var(--ink-2); background: var(--wash); border: 1px solid var(--rule);
+  border-radius: 6px; padding: 6px 4px; cursor: pointer;
+}
+.segments button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.segments button:hover:not([aria-pressed="true"]) { border-color: var(--muted); color: var(--ink); }
+button.link { all: unset; cursor: pointer; color: var(--accent); font-size: 12.5px; }
+button.link:focus-visible { outline: 2px solid var(--accent); }
+button.ghost {
+  font: 500 12px var(--body); color: var(--ink-2); background: transparent; border: 1px solid var(--rule);
+  border-radius: 6px; padding: 4px 8px; cursor: pointer;
+}
+.filter { display: grid; gap: 6px; padding: 8px; border: 1px dashed var(--rule); border-radius: 6px; }
+.filter .row > * { flex: 1 1 90px; }
+.filter .remove { flex: 0 0 auto; }
+
+.chart-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; margin-bottom: 10px; }
+.chart-note { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chart-box { position: relative; height: 460px; }
+@media (max-width: 600px) { .chart-box { height: 340px; } }
+.status { font-size: 13px; color: var(--ink-2); padding: 10px 0 0; }
+.status.error { color: var(--ref); }
+.status[hidden] { display: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-2); margin-top: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+.table-wrap { overflow: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); max-height: 560px; }
+table.data { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+table.data th, table.data td { padding: 5px 8px; border-bottom: 1px solid var(--grid); text-align: left; white-space: nowrap; }
+table.data th { position: sticky; top: 0; background: var(--wash); font-weight: 600; font-size: 12px; color: var(--ink-2); z-index: 1; }
+table.data td.num, table.data th.num { text-align: right; }
+table.heat td.cell { text-align: center; color: var(--ink); min-width: 52px; }
+table.heat th.rowh { position: sticky; left: 0; background: var(--wash); z-index: 2; }
+.scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+.scale .bar { height: 8px; width: 160px; border-radius: 4px; border: 1px solid var(--rule); }
+pre.sql { margin: 8px 0 0; padding: 10px 12px; background: var(--wash); border-radius: 6px; overflow-x: auto; white-space: pre; color: var(--ink); }
+details.card > summary { cursor: pointer; font: 600 14px var(--display); }
+.muted { color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<header class="masthead">
+  <div class="eyebrow">Warehouse snapshot · DuckDB → Parquet</div>
+  <h1>Baseball Analysis</h1>
+  <p>Pick any table from the warehouse, a chart and its columns. Filters, grouping and summaries run in your browser on a snapshot of the bronze, silver, gold and platinum tables.</p>
+  <div class="facts" id="facts"></div>
+  <details class="left-out" id="left-out"></details>
+</header>
+
+<main class="layout">
+  <aside class="rail" aria-label="Chart settings">
+    <div class="card group">
+      <div class="eyebrow">Table</div>
+      <input type="search" id="table-search" placeholder="Search tables" aria-label="Search tables">
+      <select id="table" aria-label="Table"></select>
+      <div class="table-meta" id="table-meta"></div>
+    </div>
+    <div class="card group">
+      <div class="eyebrow">Chart</div>
+      <div class="segments" id="chart-types" role="group" aria-label="Chart type"></div>
+      <div class="group" id="fields"></div>
+    </div>
+    <div class="card group">
+      <div class="row" style="justify-content: space-between;">
+        <div class="eyebrow">Filters</div>
+        <button type="button" class="link" id="add-filter">Add filter</button>
+      </div>
+      <div class="group" id="filters"></div>
+      <div class="table-meta" id="filter-note">No filters: every row is used.</div>
+    </div>
+  </aside>
+
+  <section class="stage">
+    <div class="card">
+      <div class="chart-head">
+        <h2 id="chart-title">Loading</h2>
+        <span class="chart-note" id="chart-note"></span>
+      </div>
+      <div class="chart-box" id="chart-box"><canvas id="chart" role="img" aria-label="Chart"></canvas></div>
+      <div id="heatmap" hidden></div>
+      <div id="table-view" hidden></div>
+      <div class="legend" id="legend" hidden></div>
+      <div class="status" id="status" hidden></div>
+    </div>
+    <div class="card">
+      <h3>Summary of the columns in use</h3>
+      <div class="table-wrap" style="max-height: none;"><table class="data" id="summary"></table></div>
+    </div>
+    <details class="card" id="sql-card">
+      <summary>The same query against the warehouse</summary>
+      <p style="margin-top: 8px;">Run it with <code>connect(read_only=True)</code> to reproduce the chart's numbers from <code>data/warehouse.duckdb</code>.</p>
+      <div class="row"><button type="button" class="ghost" id="copy-sql">Copy SQL</button><span class="table-meta" id="copy-note"></span></div>
+      <pre class="sql" id="sql"></pre>
+    </details>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/fzstd@0.1.1/umd/index.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script type="module">
+import { parquetRead } from "https://cdn.jsdelivr.net/npm/hyparquet@1.31.2/+esm";
+
+const DATA = __DATA__;
+const COMPRESSORS = { ZSTD: input => fzstd.decompress(input) };
+const STORAGE_KEY = "baseball-analysis-view-v1";
+const MAX_GROUPS = 8;          // series colors; the rest fold into "Other"
+const MAX_CATEGORIES = 40;     // bars and boxes shown, most frequent first
+const TABLE_ROWS = 500;
+
+const TABLES = new Map(DATA.tables.map(t => [t.table, t]));
+const $ = id => document.getElementById(id);
+
+// ---------------------------------------------------------------- masthead
+(function masthead() {
+  const rows = DATA.tables.reduce((s, t) => s + t.rows, 0);
+  $("facts").innerHTML =
+    `<span id="built">Last refreshed ${DATA.refreshed}</span>` +
+    `<span><b>${DATA.tables.length}</b> tables</span>` +
+    `<span><b>${(rows / 1e6).toFixed(1)}M</b> rows</span>` +
+    `<span><b>${Math.round(DATA.total_bytes / 1e6)} MB</b> of Parquet</span>`;
+  const out = DATA.left_out;
+  $("left-out").innerHTML = `<summary>${out.length} tables are not in the snapshot</summary><ul>` +
+    out.map(t => `<li><code>${esc(t.table)}</code> · ${t.rows.toLocaleString()} rows. ${esc(t.reason)}</li>`).join("") + "</ul>";
+})();
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// ---------------------------------------------------------------- data loading
+const fileCache = new Map();
+const columnCache = new Map();
+
+function fileBuffer(name) {
+  if (!fileCache.has(name)) {
+    fileCache.set(name, fetch(`${DATA.folder}/${encodeURIComponent(name)}`).then(r => {
+      if (!r.ok) throw new Error(`Could not load ${name} (HTTP ${r.status}).`);
+      return r.arrayBuffer();
+    }).catch(e => { fileCache.delete(name); throw e; }));
+  }
+  return fileCache.get(name);
+}
+
+function normalise(v, role) {
+  if (v === null || v === undefined) return null;
+  if (typeof v === "bigint") return Number(v);
+  if (v instanceof Date) return role === "date" ? v.getTime() : v.toISOString();
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "object") return JSON.stringify(v, (_, x) => typeof x === "bigint" ? Number(x) : x);
+  return v;
+}
+
+async function loadColumns(meta, names) {
+  const key = n => `${meta.table}|${n}`;
+  const missing = names.filter(n => !columnCache.has(key(n)));
+  if (missing.length) {
+    const roles = Object.fromEntries(meta.columns.map(c => [c.name, c.role]));
+    const out = Object.fromEntries(missing.map(n => [n, []]));
+    for (const file of meta.files) {
+      const buffer = await fileBuffer(file);
+      await new Promise((resolve, reject) => {
+        parquetRead({
+          file: buffer, columns: missing, compressors: COMPRESSORS, rowFormat: "object",
+          onComplete: rows => {
+            for (const n of missing) {
+              const col = out[n], role = roles[n];
+              for (const r of rows) col.push(normalise(r[n], role));
+            }
+            resolve();
+          },
+        }).catch(reject);
+      });
+    }
+    for (const n of missing) columnCache.set(key(n), out[n]);
+  }
+  return Object.fromEntries(names.map(n => [n, columnCache.get(key(n))]));
+}
+
+// ---------------------------------------------------------------- statistics
+const finite = v => typeof v === "number" && Number.isFinite(v);
+function quantileSorted(s, p) {
+  if (!s.length) return null;
+  const i = (s.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i);
+  return s[lo] + (s[hi] - s[lo]) * (i - lo);
+}
+function sortedNumbers(values) { return values.filter(finite).sort((a, b) => a - b); }
+function mean(v) { let s = 0, n = 0; for (const x of v) if (finite(x)) { s += x; n++; } return n ? s / n : null; }
+function sd(v) {
+  const m = mean(v); if (m === null) return null;
+  let s = 0, n = 0; for (const x of v) if (finite(x)) { s += (x - m) ** 2; n++; }
+  return n > 1 ? Math.sqrt(s / (n - 1)) : null;
+}
+const AGGREGATIONS = {
+  count: { label: "Count of rows", sql: () => "count(*)", fn: v => v.length },
+  mean: { label: "Mean", sql: y => `avg(${y})`, fn: mean },
+  median: { label: "Median", sql: y => `median(${y})`, fn: v => quantileSorted(sortedNumbers(v), 0.5) },
+  sum: { label: "Sum", sql: y => `sum(${y})`, fn: v => { let s = 0, n = 0; for (const x of v) if (finite(x)) { s += x; n++; } return n ? s : null; } },
+  min: { label: "Minimum", sql: y => `min(${y})`, fn: v => { const s = sortedNumbers(v); return s.length ? s[0] : null; } },
+  max: { label: "Maximum", sql: y => `max(${y})`, fn: v => { const s = sortedNumbers(v); return s.length ? s[s.length - 1] : null; } },
+  sd: { label: "Standard deviation", sql: y => `stddev_samp(${y})`, fn: sd },
+};
+function pearson(xs, ys) {
+  let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i], y = ys[i];
+    if (!finite(x) || !finite(y)) continue;
+    n++; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y;
+  }
+  if (n < 3) return { n, r: null };
+  const cov = sxy - sx * sy / n, vx = sxx - sx * sx / n, vy = syy - sy * sy / n;
+  if (vx <= 0 || vy <= 0) return { n, r: null };
+  const slope = cov / vx;
+  return { n, r: cov / Math.sqrt(vx * vy), slope, intercept: (sy - slope * sx) / n };
+}
+
+// ---------------------------------------------------------------- formatting
+function fmt(v) {
+  if (v === null || v === undefined || (typeof v === "number" && !Number.isFinite(v))) return "–";
+  if (typeof v !== "number") return String(v);
+  const a = Math.abs(v);
+  if (a >= 1e5) return v.toLocaleString(undefined, { maximumFractionDigits: 0 });
+  if (a >= 100) return v.toLocaleString(undefined, { maximumFractionDigits: 1, useGrouping: a >= 10000 });   // 2021, not 2,021
+  if (a >= 1) return v.toLocaleString(undefined, { maximumFractionDigits: 3 });
+  return v.toLocaleString(undefined, { maximumSignificantDigits: 4 });
+}
+function fmtDate(ms, bucket) {
+  const d = new Date(ms);
+  const iso = d.toISOString();
+  if (bucket === "year") return iso.slice(0, 4);
+  if (bucket === "month") return iso.slice(0, 7);
+  return iso.slice(0, 10);
+}
+function fmtValue(v, role) { return role === "date" && finite(v) ? fmtDate(v) : fmt(v); }
+
+// ---------------------------------------------------------------- chart definitions
+// Each field: id, label, kind ("column" | "columns" | "number" | "select" | "check"), roles it accepts.
+const ID_PATTERN = /(^|_)(id|pk|key)(_|$)|ID$|Id$|gamePk|_uuid$|^key_/;
+const TIME_PATTERN = /season|year|month|^day|date|_ts$/i;   // poor defaults for a measured value
+const CHARTS = {
+  histogram: {
+    label: "Histogram",
+    fields: [
+      { id: "x", label: "Column", kind: "column", roles: ["numeric", "date"] },
+      { id: "group", label: "Split by", kind: "column", roles: ["category", "numeric"], optional: true },
+      { id: "bins", label: "Bins", kind: "number", min: 5, max: 200, default: 40 },
+      { id: "trim", label: "Clip to the 1st–99th percentile", kind: "check", default: false },
+    ],
+  },
+  scatter: {
+    label: "Scatter",
+    fields: [
+      { id: "x", label: "X", kind: "column", roles: ["numeric", "date"] },
+      { id: "y", label: "Y", kind: "column", roles: ["numeric"] },
+      { id: "group", label: "Color by", kind: "column", roles: ["category", "numeric"], optional: true },
+      { id: "points", label: "Points drawn (sample)", kind: "number", min: 200, max: 20000, default: 4000 },
+      { id: "fit", label: "Fitted line and r", kind: "check", default: true },
+    ],
+  },
+  line: {
+    label: "Trend",
+    fields: [
+      { id: "x", label: "X (time or number)", kind: "column", roles: ["date", "numeric"] },
+      { id: "bucket", label: "Step", kind: "select", options: [["auto", "Each value (numbers) / day"], ["week", "Week"], ["month", "Month"], ["year", "Year"], ["bins", "40 equal bins"]], default: "auto" },
+      { id: "agg", label: "Measure", kind: "select", options: Object.entries(AGGREGATIONS).map(([k, a]) => [k, a.label]), default: "mean" },
+      { id: "y", label: "Of column", kind: "column", roles: ["numeric"], optional: true },
+      { id: "group", label: "Split by", kind: "column", roles: ["category", "numeric"], optional: true },
+    ],
+  },
+  bar: {
+    label: "Bars",
+    fields: [
+      { id: "x", label: "Category", kind: "column", roles: ["category", "numeric", "date"] },
+      { id: "agg", label: "Measure", kind: "select", options: Object.entries(AGGREGATIONS).map(([k, a]) => [k, a.label]), default: "count" },
+      { id: "y", label: "Of column", kind: "column", roles: ["numeric"], optional: true },
+      { id: "group", label: "Split by", kind: "column", roles: ["category", "numeric"], optional: true },
+      { id: "sort", label: "Order", kind: "select", options: [["label", "By category"], ["value", "By value, largest first"]], default: "label" },
+    ],
+  },
+  box: {
+    label: "Box plot",
+    fields: [
+      { id: "y", label: "Values", kind: "column", roles: ["numeric"] },
+      { id: "x", label: "By category", kind: "column", roles: ["category", "numeric"], optional: true },
+    ],
+  },
+  corr: {
+    label: "Correlation",
+    fields: [{ id: "cols", label: "Numeric columns (2–16)", kind: "columns", roles: ["numeric"], max: 16 }],
+  },
+  table: {
+    label: "Rows",
+    fields: [{ id: "cols", label: "Columns", kind: "columns", roles: ["numeric", "category", "date"], max: 40 }],
+  },
+};
+
+// ---------------------------------------------------------------- state
+const DEFAULT_STATE = {
+  table: "bronze.retro_games", chart: "line",
+  fields: { x: "season", y: "duration_minutes", agg: "mean", bucket: "auto", bins: 40, points: 4000, fit: true, trim: false, sort: "label", group: "" },
+  filters: [],
+};
+function loadState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");
+    if (saved && TABLES.has(saved.table) && CHARTS[saved.chart]) return saved;
+  } catch (e) { /* storage unavailable */ }
+  return structuredClone(DEFAULT_STATE);
+}
+function saveState() { try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) { /* ignore */ } }
+let state = loadState();
+if (!TABLES.has(state.table)) state.table = DATA.tables[0].table;
+
+const meta = () => TABLES.get(state.table);
+const columnInfo = name => meta().columns.find(c => c.name === name);
+const columnsWithRole = roles => meta().columns.filter(c => roles.includes(c.role));
+
+function pickDefault(field, taken) {
+  const pool = columnsWithRole(field.roles);
+  const measure = field.id === "y" || field.kind === "measure";
+  const preferred = pool.filter(c => !ID_PATTERN.test(c.name) && !taken.includes(c.name) && !(measure && TIME_PATTERN.test(c.name)));
+  return (preferred[0] || pool[0] || {}).name || "";
+}
+function ensureFields() {
+  const chart = CHARTS[state.chart];
+  const taken = [];
+  for (const f of chart.fields) {
+    const cur = state.fields[f.id];
+    if (f.kind === "column") {
+      const info = cur ? columnInfo(cur) : null;
+      if (!info || !f.roles.includes(info.role)) state.fields[f.id] = f.optional ? "" : pickDefault(f, taken);
+      if (state.fields[f.id]) taken.push(state.fields[f.id]);
+    } else if (f.kind === "columns") {
+      const key = `${f.id}_${state.chart}`;
+      let list = (state.fields[key] || []).filter(n => { const i = columnInfo(n); return i && f.roles.includes(i.role); });
+      if (list.length < 2) list = columnsWithRole(f.roles).filter(c => !ID_PATTERN.test(c.name)).slice(0, state.chart === "corr" ? 8 : 10).map(c => c.name);
+      state.fields[key] = list.slice(0, f.max);
+    } else if (cur === undefined || cur === "") {
+      state.fields[f.id] = f.default;
+    }
+  }
+  if (state.chart === "line" && state.fields.agg !== "count" && !state.fields.y) state.fields.y = pickDefault({ id: "y", roles: ["numeric"] }, taken);
+  if (state.chart === "bar" && state.fields.agg !== "count" && !state.fields.y) state.fields.y = pickDefault({ id: "y", roles: ["numeric"] }, taken);
+  state.filters = state.filters.filter(f => columnInfo(f.column));
+}
+
+// ---------------------------------------------------------------- controls
+function renderTableSelect() {
+  const q = $("table-search").value.trim().toLowerCase();
+  const sel = $("table");
+  const bySchema = {};
+  for (const t of DATA.tables) {
+    if (q && !t.table.toLowerCase().includes(q) && !t.columns.some(c => c.name.toLowerCase().includes(q))) continue;
+    (bySchema[t.schema] ||= []).push(t);
+  }
+  sel.innerHTML = Object.entries(bySchema).map(([schema, ts]) =>
+    `<optgroup label="${schema}">` + ts.map(t =>
+      `<option value="${esc(t.table)}">${esc(t.table.split(".")[1])} · ${t.rows.toLocaleString()}</option>`).join("") + "</optgroup>").join("");
+  if ([...sel.options].some(o => o.value === state.table)) sel.value = state.table;
+  else if (!q) sel.value = state.table;
+}
+
+function renderTableMeta() {
+  const m = meta();
+  const roles = m.columns.reduce((a, c) => (a[c.role] = (a[c.role] || 0) + 1, a), {});
+  $("table-meta").textContent = `${m.rows.toLocaleString()} rows · ${m.columns.length} columns (${roles.numeric || 0} numeric, ${roles.category || 0} text, ${roles.date || 0} date) · ${(m.bytes / 1e6).toFixed(1)} MB` +
+    (m.dropped.length ? ` · not exported: ${m.dropped.join(", ")}` : "");
+}
+
+function columnOptions(roles, selected, optional) {
+  const opts = columnsWithRole(roles).map(c =>
+    `<option value="${esc(c.name)}"${c.name === selected ? " selected" : ""}>${esc(c.name)} · ${c.role === "category" ? "text" : c.role}</option>`);
+  return (optional ? `<option value="">None</option>` : "") + opts.join("");
+}
+
+function renderChartTypes() {
+  $("chart-types").innerHTML = Object.entries(CHARTS).map(([k, c]) =>
+    `<button type="button" data-chart="${k}" aria-pressed="${k === state.chart}">${c.label}</button>`).join("");
+}
+
+function renderFields() {
+  const chart = CHARTS[state.chart];
+  const html = [];
+  for (const f of chart.fields) {
+    const id = `field-${f.id}`;
+    if (f.id === "y" && (state.chart === "line" || state.chart === "bar") && state.fields.agg === "count") continue;
+    if (f.kind === "column") {
+      html.push(`<label class="field" for="${id}">${f.label}<select id="${id}" data-field="${f.id}">${columnOptions(f.roles, state.fields[f.id], f.optional)}</select></label>`);
+    } else if (f.kind === "columns") {
+      const key = `${f.id}_${state.chart}`;
+      const chosen = new Set(state.fields[key]);
+      const opts = columnsWithRole(f.roles).map(c => `<option value="${esc(c.name)}"${chosen.has(c.name) ? " selected" : ""}>${esc(c.name)}</option>`).join("");
+      html.push(`<label class="field" for="${id}">${f.label}<select id="${id}" data-field="${key}" multiple size="10">${opts}</select><span class="table-meta">${chosen.size} chosen. Cmd/Ctrl-click to add or remove.</span></label>`);
+    } else if (f.kind === "number") {
+      html.push(`<label class="field" for="${id}">${f.label}<input type="number" id="${id}" data-field="${f.id}" min="${f.min}" max="${f.max}" value="${state.fields[f.id]}"></label>`);
+    } else if (f.kind === "select") {
+      const opts = f.options.map(([v, l]) => `<option value="${v}"${v === state.fields[f.id] ? " selected" : ""}>${l}</option>`).join("");
+      html.push(`<label class="field" for="${id}">${f.label}<select id="${id}" data-field="${f.id}">${opts}</select></label>`);
+    } else if (f.kind === "check") {
+      html.push(`<label class="check" for="${id}"><input type="checkbox" id="${id}" data-field="${f.id}"${state.fields[f.id] ? " checked" : ""}>${f.label}</label>`);
+    }
+  }
+  $("fields").innerHTML = html.join("");
+}
+
+function renderFilters() {
+  const html = state.filters.map((f, i) => {
+    const info = columnInfo(f.column);
+    let body;
+    if (info.role === "numeric") {
+      body = `<div class="row"><input type="number" step="any" id="filter-${i}-min" data-filter="${i}" data-key="min" placeholder="Min" aria-label="Minimum" value="${f.min ?? ""}">` +
+             `<input type="number" step="any" id="filter-${i}-max" data-filter="${i}" data-key="max" placeholder="Max" aria-label="Maximum" value="${f.max ?? ""}"></div>`;
+    } else if (info.role === "date") {
+      body = `<div class="row"><input type="date" id="filter-${i}-min" data-filter="${i}" data-key="min" aria-label="From" value="${f.min ?? ""}">` +
+             `<input type="date" id="filter-${i}-max" data-filter="${i}" data-key="max" aria-label="To" value="${f.max ?? ""}"></div>`;
+    } else {
+      body = `<input type="text" id="filter-${i}-values" data-filter="${i}" data-key="values" list="filter-${i}-list" placeholder="Values, comma separated" aria-label="Values" value="${esc(f.values ?? "")}"><datalist id="filter-${i}-list"></datalist>`;
+    }
+    return `<div class="filter"><div class="row"><select id="filter-${i}-column" data-filter="${i}" data-key="column" aria-label="Filter column">${columnOptions(["numeric", "category", "date"], f.column, false)}</select>` +
+      `<button type="button" class="ghost remove" data-remove="${i}" aria-label="Remove filter">Remove</button></div>${body}</div>`;
+  }).join("");
+  $("filters").innerHTML = html;
+  $("add-filter").hidden = state.filters.length >= 4;
+  state.filters.forEach((f, i) => { if (columnInfo(f.column).role === "category") fillDatalist(i, f.column); });
+}
+
+async function fillDatalist(i, column) {
+  const cols = await loadColumns(meta(), [column]);
+  const counts = new Map();
+  for (const v of cols[column]) if (v !== null) counts.set(v, (counts.get(v) || 0) + 1);
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 200);
+  const list = $(`filter-${i}-list`);
+  if (list) list.innerHTML = top.map(([v, n]) => `<option value="${esc(v)}">${n.toLocaleString()} rows</option>`).join("");
+}
+
+function renderControls() {
+  ensureFields();
+  renderTableSelect();
+  renderTableMeta();
+  renderChartTypes();
+  renderFields();
+  renderFilters();
+}
+
+// ---------------------------------------------------------------- filters
+function filterColumns() { return state.filters.map(f => f.column); }
+function rowMask(cols, n) {
+  const active = state.filters.map(f => {
+    const info = columnInfo(f.column), v = cols[f.column];
+    if (info.role === "category") {
+      const set = new Set(String(f.values ?? "").split(",").map(s => s.trim()).filter(Boolean));
+      return set.size ? i => v[i] !== null && set.has(String(v[i])) : null;
+    }
+    const parse = x => x === "" || x === undefined || x === null ? null : info.role === "date" ? Date.parse(x + "T00:00:00Z") : Number(x);
+    const lo = parse(f.min), hi = parse(f.max);
+    const hiEnd = info.role === "date" && hi !== null ? hi + 86400000 : hi;
+    if (lo === null && hi === null) return null;
+    return i => finite(v[i]) && (lo === null || v[i] >= lo) && (hiEnd === null || (info.role === "date" ? v[i] < hiEnd : v[i] <= hiEnd));
+  }).filter(Boolean);
+  const keep = [];
+  for (let i = 0; i < n; i++) if (active.every(t => t(i))) keep.push(i);
+  return { keep, active: active.length };
+}
+
+function sqlWhere(extra = []) {
+  const parts = [];
+  for (const f of state.filters) {
+    const info = columnInfo(f.column), c = q(f.column);
+    if (info.role === "category") {
+      const vals = String(f.values ?? "").split(",").map(s => s.trim()).filter(Boolean);
+      if (vals.length) parts.push(`CAST(${c} AS VARCHAR) IN (${vals.map(v => `'${v.replace(/'/g, "''")}'`).join(", ")})`);
+    } else {
+      const lit = x => info.role === "date" ? `DATE '${x}'` : Number(x);
+      if (f.min !== undefined && f.min !== "") parts.push(`${c} >= ${lit(f.min)}`);
+      if (f.max !== undefined && f.max !== "") parts.push(info.role === "date" ? `${c} < ${lit(f.max)} + INTERVAL 1 DAY` : `${c} <= ${lit(f.max)}`);
+    }
+  }
+  parts.push(...extra);
+  return parts.length ? `\nWHERE ${parts.join("\n  AND ")}` : "";
+}
+const q = name => `"${name.replace(/"/g, '""')}"`;
+const fromSql = () => { const [s, t] = state.table.split("."); return `FROM ${s}.${q(t)}`; };
+
+// ---------------------------------------------------------------- colors & chart.js
+function token(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+function seriesColor(i) { return i < 0 ? token("--muted") : token(`--s${(i % 8) + 1}`); }
+function alpha(color, a) {
+  const m = color.match(/^#([0-9a-f]{6})$/i);
+  if (!m) return color;
+  const n = parseInt(m[1], 16);
+  return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+let chart = null;
+function destroyChart() { if (chart) { chart.destroy(); chart = null; } }
+function baseOptions({ xTitle, yTitle, xType = "category", yType = "linear", legend = false, indexAxis = "x" }) {
+  const ink2 = token("--ink-2"), grid = token("--grid"), muted = token("--muted");
+  const axis = (title, type) => ({
+    type, title: { display: !!title, text: title, color: ink2, font: { family: token("--body"), size: 12 } },
+    grid: { color: grid }, border: { color: token("--rule") },
+    ticks: { color: muted, font: { family: token("--mono"), size: 11 }, maxRotation: 0, autoSkipPadding: 10,
+      ...(type === "category" ? {} : { callback: v => fmt(v) }) },   // an explicit undefined would hide category labels
+  });
+  return {
+    responsive: true, maintainAspectRatio: false, animation: false, indexAxis,
+    interaction: { mode: "nearest", intersect: false },
+    plugins: {
+      legend: { display: legend, position: "bottom", labels: { color: ink2, boxWidth: 10, boxHeight: 10, font: { family: token("--body"), size: 12 } } },
+      tooltip: { backgroundColor: token("--surface"), titleColor: token("--ink"), bodyColor: ink2, borderColor: token("--rule"), borderWidth: 1,
+        titleFont: { family: token("--body"), weight: "600" }, bodyFont: { family: token("--mono"), size: 12 }, padding: 10 },
+    },
+    scales: indexAxis === "y"
+      ? { y: axis(xTitle, xType), x: axis(yTitle, yType) }
+      : { x: axis(xTitle, xType), y: axis(yTitle, yType) },
+  };
+}
+
+function groupKeys(values, keep) {
+  const counts = new Map();
+  for (const i of keep) { const v = values[i]; if (v !== null) counts.set(v, (counts.get(v) || 0) + 1); }
+  const ordered = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  const top = ordered.slice(0, MAX_GROUPS).map(e => e[0]);
+  const shown = [...top].sort(compareKeys);
+  const index = new Map(shown.map((k, i) => [k, i]));
+  return { shown, index, other: ordered.length > MAX_GROUPS };
+}
+function compareKeys(a, b) { return typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b), undefined, { numeric: true }); }
+
+// ---------------------------------------------------------------- render pipeline
+let renderToken = 0;
+function setStatus(text, error = false) {
+  const s = $("status");
+  s.hidden = !text; s.textContent = text || ""; s.classList.toggle("error", error);
+}
+function showSurface(kind) {
+  $("chart-box").hidden = kind !== "chart";
+  $("heatmap").hidden = kind !== "heatmap";
+  $("table-view").hidden = kind !== "table";
+}
+
+async function render() {
+  saveState();
+  const token_ = ++renderToken;
+  const m = meta();
+  const f = state.fields;
+  const chartDef = CHARTS[state.chart];
+  const needed = new Set(filterColumns());
+  for (const fd of chartDef.fields) {
+    if (fd.kind === "column" && f[fd.id]) needed.add(f[fd.id]);
+    if (fd.kind === "columns") for (const c of f[`${fd.id}_${state.chart}`]) needed.add(c);
+  }
+  if ((state.chart === "line" || state.chart === "bar") && f.agg === "count") needed.delete(f.y);
+  const names = [...needed].filter(n => columnInfo(n));
+  const files = m.files.length;
+  setStatus(`Loading ${names.length} column${names.length === 1 ? "" : "s"} from ${files} file${files === 1 ? "" : "s"} (${(m.bytes / 1e6).toFixed(1)} MB the first time)…`);
+  let cols;
+  try {
+    cols = await loadColumns(m, names);
+  } catch (e) {
+    if (token_ === renderToken) setStatus(e.message || String(e), true);
+    return;
+  }
+  if (token_ !== renderToken) return;
+  setStatus("");
+  const { keep, active } = rowMask(cols, m.rows);
+  $("filter-note").textContent = active ? `${keep.length.toLocaleString()} of ${m.rows.toLocaleString()} rows pass the filters.` : "No filters: every row is used.";
+  try {
+    const out = DRAW[state.chart](cols, keep);
+    $("chart-title").textContent = out.title;
+    $("chart-note").textContent = out.note || "";
+    $("chart").setAttribute("aria-label", out.title);
+    $("sql").textContent = out.sql;
+    renderLegend(out.legend);
+    renderSummary(cols, keep, out.summaryColumns || names);
+  } catch (e) {
+    console.error(e);
+    destroyChart();
+    setStatus(e.message || String(e), true);
+  }
+}
+
+function renderLegend(items) {
+  const el = $("legend");
+  if (!items || items.length < 2) { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  el.innerHTML = items.map(([label, color]) => `<span><i style="background:${color}"></i>${esc(label)}</span>`).join("");
+}
+
+function renderSummary(cols, keep, names) {
+  const rows = names.filter(n => cols[n]).map(n => {
+    const info = columnInfo(n), v = cols[n];
+    const vals = keep.map(i => v[i]);
+    const nonNull = vals.filter(x => x !== null);
+    if (info.role === "category") {
+      const counts = new Map(); for (const x of nonNull) counts.set(x, (counts.get(x) || 0) + 1);
+      const top = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+      return `<tr><td><code>${esc(n)}</code></td><td>text</td><td class="num">${nonNull.length.toLocaleString()}</td><td class="num">${(vals.length - nonNull.length).toLocaleString()}</td>` +
+        `<td colspan="6">${counts.size.toLocaleString()} distinct${top ? `; most common <code>${esc(top[0])}</code> (${top[1].toLocaleString()})` : ""}</td></tr>`;
+    }
+    const s = sortedNumbers(nonNull);
+    const show = x => fmtValue(x, info.role);
+    return `<tr><td><code>${esc(n)}</code></td><td>${info.role}</td><td class="num">${s.length.toLocaleString()}</td><td class="num">${(vals.length - s.length).toLocaleString()}</td>` +
+      `<td class="num">${info.role === "date" ? "–" : fmt(mean(s))}</td><td class="num">${info.role === "date" ? "–" : fmt(sd(s))}</td>` +
+      `<td class="num">${show(s[0])}</td><td class="num">${show(quantileSorted(s, 0.5))}</td><td class="num">${show(s[s.length - 1])}</td></tr>`;
+  });
+  $("summary").innerHTML = `<thead><tr><th>Column</th><th>Kind</th><th class="num">Values</th><th class="num">Missing</th><th class="num">Mean</th><th class="num">SD</th><th class="num">Min</th><th class="num">Median</th><th class="num">Max</th></tr></thead><tbody>${rows.join("")}</tbody>`;
+}
+
+// ---------------------------------------------------------------- the charts
+function noteRows(n) { return `n = ${n.toLocaleString()} rows`; }
+
+function bucketOf(role, bucket) {
+  if (role === "date") {
+    if (bucket === "year") return v => Date.UTC(new Date(v).getUTCFullYear(), 0, 1);
+    if (bucket === "month") { return v => { const d = new Date(v); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); }; }
+    if (bucket === "week") return v => { const d = Math.floor(v / 86400000); return (d - ((d + 3) % 7)) * 86400000; }; // Monday
+    return v => Math.floor(v / 86400000) * 86400000;
+  }
+  return v => v;
+}
+
+function categoryLabels(values, keep, role) {
+  const counts = new Map();
+  for (const i of keep) { const v = values[i]; if (v !== null) counts.set(v, (counts.get(v) || 0) + 1); }
+  const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_CATEGORIES).map(e => e[0]);
+  return { keys: top, total: counts.size, label: k => role === "date" ? fmtDate(k) : String(k) };
+}
+
+const DRAW = {
+  histogram(cols, keep) {
+    const f = state.fields, info = columnInfo(f.x), xs = cols[f.x];
+    const g = f.group ? cols[f.group] : null;
+    let vals = keep.filter(i => finite(xs[i]));
+    if (!vals.length) throw new Error(`No values of ${f.x} pass the filters.`);
+    const sorted = sortedNumbers(vals.map(i => xs[i]));
+    let lo = sorted[0], hi = sorted[sorted.length - 1];
+    if (f.trim) { lo = quantileSorted(sorted, 0.01); hi = quantileSorted(sorted, 0.99); vals = vals.filter(i => xs[i] >= lo && xs[i] <= hi); }
+    const bins = Math.max(5, Math.min(200, Number(f.bins) || 40));
+    const distinct = new Set(sorted).size;
+    const integral = sorted.every(Number.isInteger) && info.role === "numeric";
+    let width = (hi - lo) / bins || 1;
+    if (integral) width = Math.max(1, Math.ceil(width));
+    const nb = Math.max(1, Math.floor((hi - lo) / width) + 1);
+    const edges = Array.from({ length: nb }, (_, k) => lo + k * width);
+    const label = k => info.role === "date" ? fmtDate(edges[k]) : (integral && width === 1 ? fmt(edges[k]) : fmt(edges[k] + width / 2));
+    const binOf = v => Math.min(nb - 1, Math.floor((v - lo) / width));
+    const datasets = [];
+    let legend = null;
+    if (!g) {
+      const counts = new Array(nb).fill(0);
+      for (const i of vals) counts[binOf(xs[i])]++;
+      datasets.push({ label: "Rows", data: counts, backgroundColor: seriesColor(0), borderRadius: { topLeft: 3, topRight: 3 }, borderSkipped: "bottom", categoryPercentage: 1, barPercentage: 0.94 });
+    } else {
+      const { shown, index, other } = groupKeys(g, vals);
+      const series = shown.map(() => new Array(nb).fill(0)), totals = shown.map(() => 0);
+      const otherCounts = new Array(nb).fill(0); let otherTotal = 0;
+      for (const i of vals) {
+        const k = index.get(g[i]);
+        if (k === undefined) { if (g[i] !== null) { otherCounts[binOf(xs[i])]++; otherTotal++; } continue; }
+        series[k][binOf(xs[i])]++; totals[k]++;
+      }
+      shown.forEach((key, k) => datasets.push({ type: "line", label: String(key), data: series[k].map(c => totals[k] ? c / totals[k] : 0), borderColor: seriesColor(k), backgroundColor: seriesColor(k), borderWidth: 2, pointRadius: 0, stepped: "middle" }));
+      if (other && otherTotal) datasets.push({ type: "line", label: "Other", data: otherCounts.map(c => c / otherTotal), borderColor: seriesColor(-1), backgroundColor: seriesColor(-1), borderWidth: 1.5, borderDash: [4, 3], pointRadius: 0, stepped: "middle" });
+      legend = datasets.map(d => [d.label, d.borderColor]);
+    }
+    showSurface("chart"); destroyChart();
+    const opts = baseOptions({ xTitle: f.x, yTitle: g ? "Share of the group's rows" : "Rows" });
+    opts.interaction = { mode: "index", intersect: false };
+    if (g) opts.scales.y.ticks.callback = v => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%`;
+    opts.plugins.tooltip.callbacks = { label: c => `${c.dataset.label}: ${g ? (c.parsed.y * 100).toFixed(2) + "%" : c.parsed.y.toLocaleString()}` };
+    chart = new Chart($("chart"), { type: "bar", data: { labels: edges.map((_, k) => label(k)), datasets }, options: opts });
+    const sqlBin = info.role === "date"
+      ? `date_trunc('day', ${q(f.x)})`
+      : `${fmtSqlNum(lo)} + floor((${q(f.x)} - ${fmtSqlNum(lo)}) / ${fmtSqlNum(width)}) * ${fmtSqlNum(width)}`;
+    return {
+      title: `Distribution of ${f.x}${g ? ` by ${f.group}` : ""}`,
+      note: `${noteRows(vals.length)} · ${nb} bins of ${info.role === "date" ? Math.round(width / 86400000) + " days" : fmt(width)}${f.trim ? " · clipped to 1st–99th pct" : ""}${distinct < nb ? ` · ${distinct} distinct values` : ""}`,
+      legend,
+      sql: `SELECT ${g ? q(f.group) + ", " : ""}${sqlBin} AS bin_start, count(*) AS n\n${fromSql()}${sqlWhere([`${q(f.x)} IS NOT NULL`])}\nGROUP BY ALL\nORDER BY ALL;`,
+      summaryColumns: [f.x, f.group].filter(Boolean),
+    };
+  },
+
+  scatter(cols, keep) {
+    const f = state.fields, xs = cols[f.x], ys = cols[f.y], g = f.group ? cols[f.group] : null;
+    const xInfo = columnInfo(f.x);
+    const rows = keep.filter(i => finite(xs[i]) && finite(ys[i]));
+    if (!rows.length) throw new Error(`No rows have both ${f.x} and ${f.y}.`);
+    const cap = Math.max(200, Math.min(20000, Number(f.points) || 4000));
+    let sample = rows;
+    if (rows.length > cap) {           // deterministic sample: a seeded shuffle, the first `cap`
+      sample = rows.slice(); let seed = 20261018;
+      const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+      for (let i = sample.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [sample[i], sample[j]] = [sample[j], sample[i]]; }
+      sample = sample.slice(0, cap);
+    }
+    const datasets = [];
+    let legend = null;
+    const pointStyle = c => ({ backgroundColor: alpha(c, 0.55), borderColor: token("--surface"), borderWidth: 0.5, pointRadius: sample.length > 3000 ? 2.5 : 3.5, pointHoverRadius: 6 });
+    if (g) {
+      const { shown, index } = groupKeys(g, rows);
+      const buckets = shown.map(() => []), rest = [];
+      for (const i of sample) { const k = index.get(g[i]); (k === undefined ? rest : buckets[k]).push({ x: xs[i], y: ys[i] }); }
+      shown.forEach((key, k) => datasets.push({ label: String(key), data: buckets[k], ...pointStyle(seriesColor(k)) }));
+      if (rest.length) datasets.push({ label: "Other", data: rest, ...pointStyle(seriesColor(-1)) });
+      legend = datasets.map(d => [d.label, d.backgroundColor]);
+    } else {
+      datasets.push({ label: "Rows", data: sample.map(i => ({ x: xs[i], y: ys[i] })), ...pointStyle(seriesColor(0)) });
+    }
+    const fit = pearson(rows.map(i => xs[i]), rows.map(i => ys[i]));
+    if (f.fit && fit.r !== null) {
+      const s = sortedNumbers(rows.map(i => xs[i])), x0 = s[0], x1 = s[s.length - 1];
+      datasets.push({ type: "line", label: "Least-squares line", data: [{ x: x0, y: fit.intercept + fit.slope * x0 }, { x: x1, y: fit.intercept + fit.slope * x1 }], borderColor: token("--ink"), borderWidth: 2, borderDash: [6, 4], pointRadius: 0, order: -1 });
+    }
+    showSurface("chart"); destroyChart();
+    const opts = baseOptions({ xTitle: f.x, yTitle: f.y, xType: "linear" });
+    if (xInfo.role === "date") opts.scales.x.ticks.callback = v => fmtDate(v);
+    opts.plugins.tooltip.callbacks = { label: c => `${c.dataset.label}: ${fmtValue(c.parsed.x, xInfo.role)}, ${fmt(c.parsed.y)}` };
+    chart = new Chart($("chart"), { type: "scatter", data: { datasets }, options: opts });
+    return {
+      title: `${f.y} against ${f.x}`,
+      note: `${noteRows(rows.length)}${rows.length > sample.length ? ` · ${sample.length.toLocaleString()} drawn` : ""}${fit.r !== null ? ` · r = ${fit.r.toFixed(3)} · slope ${fmt(fit.slope)}` : ""}`,
+      legend,
+      sql: `SELECT count(*) AS n, corr(${q(f.y)}, ${q(f.x)}) AS r,\n       regr_slope(${q(f.y)}, ${q(f.x)}) AS slope, regr_intercept(${q(f.y)}, ${q(f.x)}) AS intercept\n${fromSql()}${sqlWhere([`${q(f.x)} IS NOT NULL`, `${q(f.y)} IS NOT NULL`])};`,
+      summaryColumns: [f.x, f.y, f.group].filter(Boolean),
+    };
+  },
+
+  line(cols, keep) {
+    const f = state.fields, info = columnInfo(f.x), xs = cols[f.x];
+    const agg = AGGREGATIONS[f.agg], ys = f.agg === "count" ? null : cols[f.y];
+    const g = f.group ? cols[f.group] : null;
+    const rows = keep.filter(i => finite(xs[i]));
+    if (!rows.length) throw new Error(`No values of ${f.x} pass the filters.`);
+    let key, keyLabel, sqlKey;
+    const distinct = new Set(rows.map(i => xs[i])).size;
+    if (f.bucket === "bins" || (info.role === "numeric" && distinct > 400)) {
+      const s = sortedNumbers(rows.map(i => xs[i])), lo = s[0], w = (s[s.length - 1] - lo) / 40 || 1;
+      key = v => lo + Math.min(39, Math.floor((v - lo) / w)) * w + w / 2;
+      keyLabel = v => info.role === "date" ? fmtDate(v) : fmt(v);
+      sqlKey = `${fmtSqlNum(lo)} + least(39, floor((${q(f.x)} - ${fmtSqlNum(lo)}) / ${fmtSqlNum(w)})) * ${fmtSqlNum(w)} + ${fmtSqlNum(w / 2)}`;
+    } else if (info.role === "date") {
+      const b = f.bucket === "auto" ? "day" : f.bucket;
+      key = bucketOf("date", b); keyLabel = v => fmtDate(v, b);
+      sqlKey = b === "day" ? `CAST(${q(f.x)} AS DATE)` : `date_trunc('${b}', ${q(f.x)})`;
+    } else {
+      key = v => v; keyLabel = v => fmt(v); sqlKey = q(f.x);
+    }
+    const groups = g ? groupKeys(g, rows) : { shown: [null], index: new Map([[null, 0]]) };
+    const cells = groups.shown.map(() => new Map());
+    for (const i of rows) {
+      const k = g ? groups.index.get(g[i]) : 0;
+      if (k === undefined) continue;
+      const kx = key(xs[i]);
+      let arr = cells[k].get(kx); if (!arr) cells[k].set(kx, arr = []);
+      arr.push(ys ? ys[i] : 1);
+    }
+    const datasets = groups.shown.map((gk, k) => ({
+      label: gk === null ? agg.label : String(gk),
+      data: [...cells[k].entries()].sort((a, b) => a[0] - b[0]).map(([x, v]) => ({ x, y: agg.fn(v), n: v.length })).filter(p => p.y !== null),
+      borderColor: seriesColor(k), backgroundColor: seriesColor(k), borderWidth: 2, tension: 0,
+      pointRadius: ctx => (ctx.dataset.data.length > 120 ? 0 : 3), pointHoverRadius: 5,
+    }));
+    showSurface("chart"); destroyChart();
+    const yTitle = f.agg === "count" ? "Rows" : `${agg.label} of ${f.y}`;
+    const opts = baseOptions({ xTitle: f.x, yTitle, xType: "linear" });
+    opts.scales.x.ticks.callback = v => keyLabel(v);
+    opts.interaction = { mode: g ? "nearest" : "index", intersect: false };
+    opts.plugins.tooltip.callbacks = {
+      title: items => keyLabel(items[0].parsed.x),
+      label: c => `${c.dataset.label}: ${fmt(c.parsed.y)} (n = ${c.raw.n.toLocaleString()})`,
+    };
+    chart = new Chart($("chart"), { type: "line", data: { datasets }, options: opts });
+    const points = datasets.reduce((s, d) => s + d.data.length, 0);
+    return {
+      title: `${yTitle} by ${f.x}${g ? `, split by ${f.group}` : ""}`,
+      note: `${noteRows(rows.length)} · ${points.toLocaleString()} points`,
+      legend: g ? datasets.map(d => [d.label, d.borderColor]) : null,
+      sql: `SELECT ${sqlKey} AS x${g ? ", " + q(f.group) : ""}, ${agg.sql(q(f.y))} AS value, count(*) AS n\n${fromSql()}${sqlWhere([`${q(f.x)} IS NOT NULL`])}\nGROUP BY ALL\nORDER BY ALL;`,
+      summaryColumns: [f.x, ys ? f.y : null, f.group].filter(Boolean),
+    };
+  },
+
+  bar(cols, keep) {
+    const f = state.fields, info = columnInfo(f.x), xs = cols[f.x];
+    const agg = AGGREGATIONS[f.agg], ys = f.agg === "count" ? null : cols[f.y];
+    const g = f.group ? cols[f.group] : null;
+    const rows = keep.filter(i => xs[i] !== null);
+    if (!rows.length) throw new Error(`No values of ${f.x} pass the filters.`);
+    const cats = categoryLabels(xs, rows, info.role);
+    const catIndex = new Map(cats.keys.map((k, i) => [k, i]));
+    const groups = g ? groupKeys(g, rows) : { shown: [null], index: new Map([[null, 0]]) };
+    const cells = groups.shown.map(() => cats.keys.map(() => []));
+    for (const i of rows) {
+      const c = catIndex.get(xs[i]); if (c === undefined) continue;
+      const k = g ? groups.index.get(g[i]) : 0; if (k === undefined) continue;
+      cells[k][c].push(ys ? ys[i] : 1);
+    }
+    const values = cells.map(series => series.map(v => (v.length ? agg.fn(v) : null)));
+    let order = cats.keys.map((_, i) => i);
+    if (f.sort === "value") order.sort((a, b) => (values[0][b] ?? -Infinity) - (values[0][a] ?? -Infinity));
+    else order.sort((a, b) => compareKeys(cats.keys[a], cats.keys[b]));
+    const horizontal = cats.keys.length > 12;
+    const datasets = groups.shown.map((gk, k) => ({
+      label: gk === null ? agg.label : String(gk),
+      data: order.map(i => values[k][i]),
+      n: order.map(i => cells[k][i].length),
+      backgroundColor: seriesColor(k), borderRadius: 3, borderSkipped: "start",
+      categoryPercentage: 0.8, barPercentage: g ? 0.92 : 0.8,
+    }));
+    showSurface("chart"); destroyChart();
+    const yTitle = f.agg === "count" ? "Rows" : `${agg.label} of ${f.y}`;
+    const opts = baseOptions({ xTitle: f.x, yTitle, indexAxis: horizontal ? "y" : "x" });
+    opts.interaction = { mode: "index", intersect: false, axis: horizontal ? "y" : "x" };
+    opts.plugins.tooltip.callbacks = { label: c => `${c.dataset.label}: ${fmt(c.raw)} (n = ${c.dataset.n[c.dataIndex].toLocaleString()})` };
+    if (horizontal) document.getElementById("chart-box").style.height = `${Math.max(460, order.length * (g ? 16 + 6 * groups.shown.length : 18) + 80)}px`;
+    else document.getElementById("chart-box").style.height = "";
+    chart = new Chart($("chart"), { type: "bar", data: { labels: order.map(i => cats.label(cats.keys[i])), datasets }, options: opts });
+    return {
+      title: `${yTitle} by ${f.x}${g ? `, split by ${f.group}` : ""}`,
+      note: `${noteRows(rows.length)}${cats.total > cats.keys.length ? ` · the ${cats.keys.length} most common of ${cats.total.toLocaleString()} values` : ""}`,
+      legend: g ? datasets.map(d => [d.label, d.backgroundColor]) : null,
+      sql: `SELECT ${q(f.x)}${g ? ", " + q(f.group) : ""}, ${agg.sql(q(f.y))} AS value, count(*) AS n\n${fromSql()}${sqlWhere([`${q(f.x)} IS NOT NULL`])}\nGROUP BY ALL\nORDER BY ${f.sort === "value" ? "value DESC" : "ALL"};`,
+      summaryColumns: [f.x, ys ? f.y : null, f.group].filter(Boolean),
+    };
+  },
+
+  box(cols, keep) {
+    const f = state.fields, ys = cols[f.y], xs = f.x ? cols[f.x] : null;
+    const rows = keep.filter(i => finite(ys[i]) && (!xs || xs[i] !== null));
+    if (!rows.length) throw new Error(`No values of ${f.y} pass the filters.`);
+    const xInfo = xs ? columnInfo(f.x) : null;
+    const cats = xs ? categoryLabels(xs, rows, xInfo.role) : { keys: ["All rows"], total: 1, label: k => k };
+    const index = new Map(cats.keys.map((k, i) => [k, i]));
+    const buckets = cats.keys.map(() => []);
+    for (const i of rows) { const c = xs ? index.get(xs[i]) : 0; if (c !== undefined) buckets[c].push(ys[i]); }
+    const order = cats.keys.map((_, i) => i).sort((a, b) => compareKeys(cats.keys[a], cats.keys[b]));
+    const stats = order.map(i => {
+      const s = buckets[i].sort((a, b) => a - b);
+      const q1 = quantileSorted(s, 0.25), med = quantileSorted(s, 0.5), q3 = quantileSorted(s, 0.75), iqr = q3 - q1;
+      const lo = s.find(v => v >= q1 - 1.5 * iqr), hi = [...s].reverse().find(v => v <= q3 + 1.5 * iqr);
+      return { n: s.length, q1, med, q3, lo, hi, mean: mean(s), out: s.filter(v => v < lo || v > hi).length };
+    });
+    const c = seriesColor(0);
+    const datasets = [
+      { type: "bar", label: "Whiskers (1.5 × IQR)", data: stats.map(s => [s.lo, s.hi]), backgroundColor: token("--muted"), barPercentage: 0.06, categoryPercentage: 1, grouped: false, order: 3 },
+      { type: "bar", label: "Middle half (25th–75th)", data: stats.map(s => [s.q1, s.q3]), backgroundColor: alpha(c, 0.35), borderColor: c, borderWidth: 1.5, borderSkipped: false, borderRadius: 3, barPercentage: 0.55, categoryPercentage: 1, grouped: false, order: 2 },
+      { type: "line", label: "Median", data: stats.map(s => s.med), showLine: false, pointStyle: "line", pointRadius: 12, pointHoverRadius: 12, borderColor: token("--ink"), borderWidth: 2.5, order: 1 },
+      { type: "line", label: "Mean", data: stats.map(s => s.mean), showLine: false, pointStyle: "circle", pointRadius: 3, borderColor: token("--ink"), backgroundColor: token("--surface"), borderWidth: 1.5, order: 0 },
+    ];
+    showSurface("chart"); destroyChart();
+    document.getElementById("chart-box").style.height = "";
+    const opts = baseOptions({ xTitle: f.x || "", yTitle: f.y });
+    opts.interaction = { mode: "index", intersect: false };
+    opts.plugins.tooltip.callbacks = {
+      label: ctx => ctx.datasetIndex === 1 ? (() => { const s = stats[ctx.dataIndex]; return [`n ${s.n.toLocaleString()}`, `median ${fmt(s.med)} · mean ${fmt(s.mean)}`, `25th–75th ${fmt(s.q1)} – ${fmt(s.q3)}`, `whiskers ${fmt(s.lo)} – ${fmt(s.hi)} · ${s.out.toLocaleString()} beyond`]; })() : null,
+    };
+    chart = new Chart($("chart"), { type: "bar", data: { labels: order.map(i => cats.label(cats.keys[i])), datasets }, options: opts });
+    return {
+      title: `${f.y}${xs ? ` by ${f.x}` : ""}`,
+      note: `${noteRows(rows.length)} · box = 25th–75th percentile, bar = median, dot = mean${cats.total > cats.keys.length ? ` · the ${cats.keys.length} most common of ${cats.total.toLocaleString()} values` : ""}`,
+      legend: [["Middle half", alpha(c, 0.6)], ["Whiskers", token("--muted")], ["Median / mean", token("--ink")]],
+      sql: `SELECT ${xs ? q(f.x) + ", " : ""}count(*) AS n, quantile_cont(${q(f.y)}, [0.25, 0.5, 0.75]) AS quartiles, avg(${q(f.y)}) AS mean\n${fromSql()}${sqlWhere([`${q(f.y)} IS NOT NULL`])}${xs ? "\nGROUP BY ALL\nORDER BY ALL" : ""};`,
+      summaryColumns: [f.y, f.x].filter(Boolean),
+    };
+  },
+
+  corr(cols, keep) {
+    const names = state.fields.cols_corr.filter(n => cols[n]);
+    if (names.length < 2) throw new Error("Choose at least two numeric columns.");
+    const vecs = names.map(n => keep.map(i => cols[n][i]));
+    const matrix = names.map((_, a) => names.map((_, b) => a === b ? { r: 1, n: vecs[a].filter(finite).length } : pearson(vecs[a], vecs[b])));
+    const pos = token("--pos-rgb"), neg = token("--neg-rgb");
+    const cell = ({ r, n }) => r === null
+      ? `<td class="cell muted" title="n = ${n}">–</td>`
+      : `<td class="cell" style="background: rgba(${r >= 0 ? pos : neg}, ${Math.min(0.85, Math.abs(r) * 0.85).toFixed(3)})" title="r = ${r.toFixed(4)}, n = ${n.toLocaleString()} rows with both">${r.toFixed(2)}</td>`;
+    const head = `<tr><th class="rowh"></th>${names.map(n => `<th title="${esc(n)}">${esc(short(n))}</th>`).join("")}</tr>`;
+    const body = names.map((n, a) => `<tr><th class="rowh" title="${esc(n)}">${esc(short(n))}</th>${matrix[a].map(cell).join("")}</tr>`).join("");
+    $("heatmap").innerHTML = `<div class="table-wrap"><table class="data heat"><thead>${head}</thead><tbody>${body}</tbody></table></div>` +
+      `<div class="scale"><span>−1</span><span class="bar" style="background: linear-gradient(90deg, rgba(${neg},0.85), rgba(${neg},0) 50%, rgba(${pos},0) 50%, rgba(${pos},0.85))"></span><span>+1</span><span>Pearson r over the rows where both columns have a value (hover a cell for n).</span></div>`;
+    destroyChart(); showSurface("heatmap");
+    return {
+      title: `Correlation between ${names.length} columns`,
+      note: noteRows(keep.length),
+      sql: `SELECT\n${names.slice(1).map(n => `  corr(${q(names[0])}, ${q(n)}) AS "r_${names[0]}_${n}"`).join(",\n")}\n${fromSql()}${sqlWhere()};\n-- one corr() per pair; the first column against the rest shown`,
+      summaryColumns: names,
+    };
+  },
+
+  table(cols, keep) {
+    const names = state.fields.cols_table.filter(n => cols[n]);
+    const roles = names.map(n => columnInfo(n).role);
+    const head = `<tr>${names.map((n, j) => `<th class="${roles[j] === "numeric" ? "num" : ""}">${esc(n)}</th>`).join("")}</tr>`;
+    const body = keep.slice(0, TABLE_ROWS).map(i => `<tr>${names.map((n, j) => `<td class="${roles[j] === "numeric" ? "num" : ""}">${esc(fmtCell(cols[n][i], roles[j]))}</td>`).join("")}</tr>`).join("");
+    $("table-view").innerHTML = `<div class="table-wrap"><table class="data"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+    destroyChart(); showSurface("table");
+    return {
+      title: `${state.table}: ${names.length} columns`,
+      note: `first ${Math.min(TABLE_ROWS, keep.length).toLocaleString()} of ${keep.length.toLocaleString()} rows`,
+      sql: `SELECT ${names.map(q).join(", ")}\n${fromSql()}${sqlWhere()}\nLIMIT ${TABLE_ROWS};`,
+      summaryColumns: names,
+    };
+  },
+};
+
+function short(n) { return n.length > 18 ? n.slice(0, 16) + "…" : n; }
+function fmtCell(v, role) {
+  if (v === null) return "";
+  if (role === "date") return new Date(v).toISOString().replace("T00:00:00.000Z", "").replace(".000Z", "Z");
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(+v.toPrecision(8));
+  return v;
+}
+function fmtSqlNum(v) { return Number.isInteger(v) ? String(v) : String(+v.toPrecision(10)); }
+
+// ---------------------------------------------------------------- events
+$("table-search").addEventListener("input", renderTableSelect);
+$("table").addEventListener("change", e => {
+  if (!e.target.value) return;
+  state.table = e.target.value;
+  state.filters = state.filters.filter(f => columnInfo(f.column));
+  renderControls(); render();
+});
+$("chart-types").addEventListener("click", e => {
+  const b = e.target.closest("button[data-chart]"); if (!b) return;
+  state.chart = b.dataset.chart;
+  renderControls(); render();
+});
+$("fields").addEventListener("change", e => {
+  const el = e.target, key = el.dataset.field; if (!key) return;
+  if (el.multiple) {
+    const max = CHARTS[state.chart].fields.find(f => `${f.id}_${state.chart}` === key)?.max ?? 40;
+    state.fields[key] = [...el.selectedOptions].map(o => o.value).slice(0, max);
+  } else if (el.type === "checkbox") state.fields[key] = el.checked;
+  else if (el.type === "number") state.fields[key] = Number(el.value);
+  else state.fields[key] = el.value;
+  if (key === "agg") { ensureFields(); renderFields(); }
+  render();
+});
+$("add-filter").addEventListener("click", () => {
+  const first = meta().columns.find(c => /season|year/i.test(c.name)) || meta().columns.find(c => c.role !== "category") || meta().columns[0];
+  state.filters.push({ column: first.name });
+  renderFilters();
+});
+let filterTimer = null;
+function onFilterEdit(e) {
+  const el = e.target, i = el.dataset.filter; if (i === undefined) return;
+  const f = state.filters[Number(i)];
+  if (el.dataset.key === "column") { state.filters[Number(i)] = { column: el.value }; renderFilters(); render(); return; }
+  f[el.dataset.key] = el.value;
+  clearTimeout(filterTimer); filterTimer = setTimeout(render, e.type === "input" ? 350 : 0);
+}
+$("filters").addEventListener("input", onFilterEdit);
+$("filters").addEventListener("change", onFilterEdit);
+$("filters").addEventListener("click", e => {
+  const b = e.target.closest("button[data-remove]"); if (!b) return;
+  state.filters.splice(Number(b.dataset.remove), 1);
+  renderFilters(); render();
+});
+$("copy-sql").addEventListener("click", async () => {
+  const text = $("sql").textContent;
+  try { await navigator.clipboard.writeText(text); $("copy-note").textContent = "Copied."; }
+  catch (e) {
+    const r = document.createRange(); r.selectNodeContents($("sql"));
+    const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    $("copy-note").textContent = "Selected: press Cmd/Ctrl-C to copy.";
+  }
+});
+// Redraw in the other theme's colors when the viewer switches.
+const rerender = () => render();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", rerender);
+new MutationObserver(rerender).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+renderControls();
+render();
+</script>
+</body>
+</html>

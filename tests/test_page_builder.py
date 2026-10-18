@@ -126,7 +126,7 @@ class TestRefreshTime(unittest.TestCase):
     def test_every_dashboard_stores_and_shows_the_refresh_time(self) -> None:
         directory = page_builder.DASHBOARD_DIRECTORY
         templates = sorted(directory.glob("*_template.html"))
-        self.assertEqual(len(templates), 4)
+        self.assertEqual(len(templates), 5)
         for template in templates:
             text = template.read_text(encoding="utf-8")
             self.assertIn("Last refreshed", text, template.name)
