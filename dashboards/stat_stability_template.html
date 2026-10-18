@@ -611,9 +611,9 @@ window.addEventListener("scroll", hideDefn, { passive: true });
 function renderAll() { renderControls(); renderChips(); renderReliability(); renderTable(); renderPrediction(); }
 function boot() {
   const seasons = DATA.seasons;
-  document.getElementById("eyebrow").textContent = `MLB ${seasons[0]}–${seasons[seasons.length - 1]} · player-seasons`;
+  document.getElementById("eyebrow").textContent = `MLB ${seasons[0]}–${seasons[seasons.length - 1]} · player-seasons · Last refreshed ${DATA.refreshed}`;
   const missing = []; for (let y = seasons[0]; y <= seasons[seasons.length - 1]; y++) if (!seasons.includes(y)) missing.push(y);
-  document.getElementById("foot-data").textContent = `Data: the project warehouse, regular seasons ${seasons[0]}–${seasons[seasons.length - 1]}` + (missing.length ? ` (no ${missing.join(", ")})` : "") + `, computed ${DATA.built}. A snapshot: rebuild the page to refresh it.`;
+  document.getElementById("foot-data").textContent = `Data: the project warehouse, regular seasons ${seasons[0]}–${seasons[seasons.length - 1]}` + (missing.length ? ` (no ${missing.join(", ")})` : "") + `, computed ${DATA.refreshed}. A snapshot: rebuild the page to refresh it.`;
   document.querySelectorAll("#seg-entity button, #seg-entity-2 button").forEach((b) => b.addEventListener("click", () => {
     state.entity = b.dataset.v; if (!unitsFor(state.entity).includes(state.unit)) state.unit = unitsFor(state.entity)[0]; resetPicks(); renderAll(); }));
   document.querySelectorAll("#seg-method button").forEach((b) => b.addEventListener("click", () => { state.method = b.dataset.v; renderAll(); }));

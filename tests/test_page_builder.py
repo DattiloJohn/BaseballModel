@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import tempfile
 import unittest
@@ -82,6 +83,61 @@ class TestPageWrite(unittest.TestCase):
             data = page_builder.compute_or_reuse(files, False, lambda: {"fresh": 1})
             saved = json.loads(files.data.read_text(encoding="utf-8"))
         self.assertEqual((data, saved), ({"fresh": 1}, {"fresh": 1}))
+
+    def test_the_page_carries_the_refresh_label_and_the_saved_data_does_not(self) -> None:
+        built = "2026-10-17T20:05:31-04:00"
+        with tempfile.TemporaryDirectory() as directory:
+            files = files_in(Path(directory))
+            files.template.write_text("const DATA = __DATA__;", encoding="utf-8")
+            data = page_builder.compute_or_reuse(files, False, lambda: {"built": built})
+            page_builder.write_page(files, data)
+            page = files.page.read_text(encoding="utf-8")
+            saved = json.loads(files.data.read_text(encoding="utf-8"))
+        self.assertEqual(
+            page, f'const DATA = {{"built":"{built}","refreshed":"10/17/2026 8:05 PM EDT"}};'
+        )
+        self.assertEqual(saved, {"built": built})
+
+
+class TestRefreshTime(unittest.TestCase):
+    def test_the_label_is_eastern_time_with_the_zone_of_that_date(self) -> None:
+        cases = {
+            "2026-10-17T20:05:31-04:00": "10/17/2026 8:05 PM EDT",
+            "2026-01-05T09:07:00-05:00": "01/05/2026 9:07 AM EST",
+            "2026-10-18T00:05:00+00:00": "10/17/2026 8:05 PM EDT",  # UTC turned into Eastern
+            "2026-07-04T12:00:00-04:00": "07/04/2026 12:00 PM EDT",
+            "2026-07-04T00:30:00-04:00": "07/04/2026 12:30 AM EDT",
+        }
+        for built, label in cases.items():
+            self.assertEqual(page_builder.refreshed_label(built), label, built)
+
+    def test_data_saved_with_only_a_date_shows_the_date(self) -> None:
+        self.assertEqual(page_builder.refreshed_label("2026-10-13"), "10/13/2026")
+
+    def test_the_stored_time_is_now_in_eastern_time_to_the_second(self) -> None:
+        stored = page_builder.refresh_time()
+        moment = datetime.datetime.fromisoformat(stored)
+        self.assertEqual(moment.microsecond, 0)
+        self.assertEqual(
+            moment.utcoffset(), moment.astimezone(page_builder.DISPLAY_TIME_ZONE).utcoffset()
+        )
+        self.assertLess(abs((datetime.datetime.now(datetime.UTC) - moment).total_seconds()), 60)
+
+    def test_every_dashboard_stores_and_shows_the_refresh_time(self) -> None:
+        directory = page_builder.DASHBOARD_DIRECTORY
+        templates = sorted(directory.glob("*_template.html"))
+        self.assertEqual(len(templates), 4)
+        for template in templates:
+            text = template.read_text(encoding="utf-8")
+            self.assertIn("Last refreshed", text, template.name)
+            self.assertIn("DATA.refreshed", text, template.name)
+            self.assertNotIn("DATA.built", text, template.name)
+            builder = (
+                directory / f"build_{template.name.removesuffix('_template.html')}_dashboard.py"
+            )
+            self.assertIn(
+                '"built": refresh_time(),', builder.read_text(encoding="utf-8"), builder.name
+            )
 
 
 if __name__ == "__main__":

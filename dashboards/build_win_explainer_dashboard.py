@@ -28,7 +28,13 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from dashboards.page_builder import DashboardData, dashboard_files, json_safe, run_builder
+from dashboards.page_builder import (
+    DashboardData,
+    dashboard_files,
+    json_safe,
+    refresh_time,
+    run_builder,
+)
 from src.analysis import win_explainer
 from src.core.sql_helpers import table_exists
 from src.modeling import model_experiments
@@ -390,7 +396,7 @@ def compute() -> DashboardData:
         probability = recorded[1] if recorded else pd.Series(dtype=float)
         histories = win_explainer.history_features(team_games, games)
         data: DashboardData = {
-            "built": datetime.date.today().isoformat(),
+            "built": refresh_time(),
             "pieces": piece_rows(),
             "kpi": {
                 "games": len(pieces),

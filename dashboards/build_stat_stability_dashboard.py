@@ -11,7 +11,6 @@ predictive power are computed.
 
 from __future__ import annotations
 
-import datetime
 import warnings
 from typing import Any, Literal, NamedTuple
 
@@ -24,6 +23,7 @@ from dashboards.page_builder import (
     json_records,
     json_safe,
     read_saved_data,
+    refresh_time,
     reuse_argument_parser,
     save_data,
     write_page,
@@ -233,7 +233,7 @@ def compute() -> DashboardData:
             for entity, settings in NEXT_GAMES.items()
         },
         "season_target": {"stat": SEASON_TARGET, "min_pa": SEASON_TARGET_MIN_PA},
-        "built": datetime.date.today().isoformat(),
+        "built": refresh_time(),
     }
     with connect(read_only=True) as connection:
         data["seasons"] = [

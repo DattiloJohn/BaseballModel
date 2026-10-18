@@ -29,7 +29,6 @@ a team-season has about 107 of them.
 # ruff: noqa: E501  (the definitions table holds one sentence per line)
 from __future__ import annotations
 
-import datetime
 import json
 import math
 import warnings
@@ -42,7 +41,13 @@ import pandas as pd
 from sklearn.metrics import brier_score_loss, roc_auc_score
 from sklearn.model_selection import train_test_split
 
-from dashboards.page_builder import DashboardData, dashboard_files, json_safe, run_builder
+from dashboards.page_builder import (
+    DashboardData,
+    dashboard_files,
+    json_safe,
+    refresh_time,
+    run_builder,
+)
 from src.analysis.stat_stability import correlation_with_interval
 from src.core.sql_helpers import table_exists
 from src.features import feature_sets
@@ -832,7 +837,7 @@ def compute() -> DashboardData:
             )
         redundant = redundancy(frame, input_names)
         data: DashboardData = {
-            "built": datetime.date.today().isoformat(),
+            "built": refresh_time(),
             "seasons": seasons,
             "kpi": {
                 "games": len(frame),

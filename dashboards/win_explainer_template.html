@@ -413,7 +413,7 @@ const symmetric = (values, pad = 1.3) => {
 };
 
 /* ---------- header and overview ---------- */
-document.getElementById("built").textContent = `built ${DATA.built}`;
+document.getElementById("built").textContent = `Last refreshed ${DATA.refreshed}`;
 function drawOverview() {
   const share = (natures) => DATA.importance.filter((row) => natures.includes(PIECE[row.name].nature)).reduce((sum, row) => sum + row.variance_share, 0);
   const baseline = DATA.finder.sets[0];
