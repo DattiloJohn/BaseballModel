@@ -1,4 +1,4 @@
-"""Tests for gold.batter_game_stats and gold.pitcher_game_stats (src/player_features.py).
+"""Tests for gold.batter_game_stats and gold.pitcher_game_stats (src/players/player_features.py).
 
 Synthetic in-memory tables keep the as-of arithmetic checkable by hand. These are the
 player-grain analog of test_leakage.py: a game's features may use ONLY the player's
@@ -13,8 +13,8 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import player_features as pf
-from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
+from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
+from src.players import player_features as pf
 from tests.support import create_game_spine, create_table, query_float, query_int, query_value
 
 SEASON_2023 = pf.LEAGUE_SEASON_CONSTANTS[2023]
@@ -525,9 +525,9 @@ class TestBuildSources(unittest.TestCase):
 
     def test_the_batter_rate_module_marks_the_tables_stale(self) -> None:
         # batter_rates.py holds the rate SQL, the stabilization points and the league rates
-        self.assertIn("src/batter_rates.py", pf.SOURCES)
+        self.assertIn("src/players/batter_rates.py", pf.SOURCES)
         # the batter rates import the pull-side definition from statcast_aggregates.py
-        self.assertIn("src/statcast_aggregates.py", pf.SOURCES)
+        self.assertIn("src/statcast/statcast_aggregates.py", pf.SOURCES)
 
 
 class TestWeightedSlope(unittest.TestCase):

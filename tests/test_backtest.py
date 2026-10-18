@@ -1,4 +1,4 @@
-"""Tests for src/backtest.py: which predicted games can be bet against a closing line."""
+"""Tests for src/modeling/backtest.py: which predicted games can be bet against a closing line."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import unittest
 
 import pandas as pd
 
-from src import backtest
+from src.modeling import backtest
 
 
 def game_odds(rows: list[dict[str, object]]) -> pd.DataFrame:

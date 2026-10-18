@@ -5,13 +5,13 @@ holds each book's moneyline and total at 6, 5, 4, 3, 2 and 1 hours before first 
 close, the out-of-sample predictions of each model, and the result. The page itself picks the bets:
 for the books the viewer selects, it takes the best price on each side at the chosen hour, bets
 the side whose model chance most exceeds that price's implied chance (the same edge rule as
-``src.backtest.value_bets`` and ``src.total_backtest.total_value_bets``), and settles it.
+``src.modeling.backtest.value_bets`` and ``src.totals.total_backtest.total_value_bets``), and settles it.
 
 Predictions, all out of sample (each season predicted by models fitted on earlier seasons):
 
-* **V2 ensemble**: the recorded walk-forward run ``src.model_runs.ADOPTED_V2_RUN_ID`` (June–September).
-* **Elo-anchored** and **Elo alone**: ``src.elo_model.walk_forward`` (all months).
-* **Totals model** and **compact totals model**: ``src.total_backtest.out_of_sample_totals``
+* **V2 ensemble**: the recorded walk-forward run ``src.modeling.model_runs.ADOPTED_V2_RUN_ID`` (June–September).
+* **Elo-anchored** and **Elo alone**: ``src.modeling.elo_model.walk_forward`` (all months).
+* **Totals model** and **compact totals model**: ``src.totals.total_backtest.out_of_sample_totals``
   with the totals notebook's inputs (June–October regulation games).
 
 The functions below the data section re-implement the page's betting rule in Python. The build
@@ -48,11 +48,13 @@ from dashboards.page_builder import (
     reuse_argument_parser,
     write_page,
 )
-from src import elo_model, feature_sets, total_backtest, total_features, total_models
-from src.model_runs import ADOPTED_V2_RUN_ID
-from src.odds_api import close as odds_api_close
-from src.odds_join import MATCH_UNMATCHED
-from src.warehouse import connect
+from src.features import feature_sets
+from src.modeling import elo_model
+from src.modeling.model_runs import ADOPTED_V2_RUN_ID
+from src.odds.odds_api import close as odds_api_close
+from src.odds.odds_join import MATCH_UNMATCHED
+from src.totals import total_backtest, total_features, total_models
+from src.warehouse.warehouse import connect
 
 FILES = dashboard_files("betting_roi")
 FIRST_SEASON: Final[int] = 2024
@@ -104,7 +106,7 @@ def lead_prices(
 
     A lead's price is the book's last snapshot before (first pitch minus the lead), taken within
     30 minutes of it, with the same validity and outlier rules as the warehouse's close
-    (:func:`src.odds_api.close.market_closes` on cutoffs moved earlier by the lead).
+    (:func:`src.odds.odds_api.close.market_closes` on cutoffs moved earlier by the lead).
 
     Raises:
         ValueError: If a (game, lead, book) has more than one usable price.
@@ -227,7 +229,7 @@ def resumed_games(connection: duckdb.DuckDBPyConnection) -> set[int]:
 def settlement_flags(history: pd.DataFrame, resumed: set[int]) -> pd.DataFrame:
     """``game_pk, totals_action``: whether a totals bet on the game stands (1) or is void (0).
 
-    A total stands on a regulation game (:func:`src.total_features.history_sql`: nine innings,
+    A total stands on a regulation game (:func:`src.totals.total_features.history_sql`: nine innings,
     no tie) that was not suspended and finished on another day.
     """
     flags = history[["game_pk", total_features.REGULATION_COLUMN]].copy()
@@ -528,7 +530,7 @@ def total_bets(
 ) -> list[Bet]:
     """Bets on the (book, line, side) whose push-free chance most exceeds its implied chance.
 
-    Chances come from the model's negative binomial (:func:`src.total_models.line_probabilities`)
+    Chances come from the model's negative binomial (:func:`src.totals.total_models.line_probabilities`)
     at each book's own line. Ties go to the first book, then the over. Games that were not
     regulation games are void (no stake); a total on the line is a push (stake returned).
     """

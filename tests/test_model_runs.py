@@ -1,4 +1,4 @@
-"""Tests for src/model_runs.py: saved walk-forward runs and the identity of their inputs.
+"""Tests for src/modeling/model_runs.py: saved walk-forward runs and the identity of their inputs.
 
 Synthetic frames, in-memory DuckDB and temporary git repositories only: no warehouse file.
 """
@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import brier_score_loss
 
-from src import model_runs as mr
+from src.modeling import model_runs as mr
 
 
 def _git(root: Path, *args: str) -> None:

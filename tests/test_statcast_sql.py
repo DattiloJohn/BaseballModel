@@ -1,4 +1,4 @@
-"""Tests for src/statcast_sql.py: the shared Statcast conditions, run in DuckDB."""
+"""Tests for src/statcast/statcast_sql.py: the shared Statcast conditions, run in DuckDB."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import unittest
 
 import duckdb
 
-from src import statcast_sql
-from src.functions import SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS
+from src.core.functions import SWING_DESCRIPTIONS, WHIFF_DESCRIPTIONS
+from src.statcast import statcast_sql
 from tests.support import query_value
 
 

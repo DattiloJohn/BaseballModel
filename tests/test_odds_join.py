@@ -1,4 +1,4 @@
-"""Tests for src/odds_join.py: feed validation, flattening, consensus and the MLB match.
+"""Tests for src/odds/odds_join.py: feed validation, flattening, consensus and the MLB match.
 
 Hand-built feed payloads and frames — no scraper output and no warehouse file.
 """
@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from pydantic import ValidationError
 
-from src import odds_join as oj
+from src.odds import odds_join as oj
 from tests.support import query_int
 
 

@@ -1,4 +1,4 @@
-"""Tests for src.data_pipeline.add_starter_rest_days.
+"""Tests for src.features.data_pipeline.add_starter_rest_days.
 
 Synthetic games with hand-checkable dates. Covers: rest measured across a pitcher's home
 *and* away starts (continuous timeline), the within-season reset (season openers are NaN,
@@ -11,7 +11,7 @@ import unittest
 
 import pandas as pd
 
-from src.data_pipeline import add_starter_rest_days
+from src.features.data_pipeline import add_starter_rest_days
 
 
 def _games() -> pd.DataFrame:

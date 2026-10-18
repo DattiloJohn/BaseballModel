@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.config import get_logger
+from src.core.config import get_logger
 from src.retrosheet.config import REPORTS_DIR
 from src.retrosheet.match import (
     CONFIDENCE_EXACT,

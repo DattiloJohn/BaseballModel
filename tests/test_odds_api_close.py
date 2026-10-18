@@ -1,4 +1,4 @@
-"""Tests for src/odds_api/close.py: the cutoff, the closing rule, the consensus and the archive.
+"""Tests for src/odds/odds_api/close.py: the cutoff, the closing rule, the consensus and the archive.
 
 Every table is built in an in-memory DuckDB from a few hand-written rows; no network, no warehouse.
 """
@@ -15,9 +15,9 @@ from unittest import mock
 import duckdb
 import pandas as pd
 
-from src.duckdb_queries import query_row
-from src.odds_api import close as oac
-from src.warehouse_meta import DataQualityError, Layer, TableBuild, materialize_table
+from src.core.duckdb_queries import query_row
+from src.odds.odds_api import close as oac
+from src.warehouse.warehouse_meta import DataQualityError, Layer, TableBuild, materialize_table
 from tests.support import query_int
 
 HOME, AWAY = "San Diego Padres", "Cleveland Guardians"
@@ -571,7 +571,7 @@ def add_sbr_tables(connection: duckdb.DuckDBPyConnection) -> None:
         build = TableBuild(
             table=source,
             layer=cast(Layer, layer),
-            sources=("src/odds_join.py",),
+            sources=("src/odds/odds_join.py",),
             builder=oac.SBR_BUILDER,
         )
         materialize_table(connection, build, select)

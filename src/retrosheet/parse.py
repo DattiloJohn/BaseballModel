@@ -14,7 +14,8 @@ from typing import Final, Literal, TypeAlias
 import numpy as np
 import pandas as pd
 
-from src.config import get_logger
+from src.core.config import get_logger
+from src.core.teams import RETRO_TO_FULLNAME
 from src.retrosheet.config import (
     AWAY_LINEUP_START,
     AWAY_STAT_FIELDS,
@@ -26,7 +27,6 @@ from src.retrosheet.config import (
     UMPIRE_POSITIONS,
 )
 from src.retrosheet.download import season_paths
-from src.teams import RETRO_TO_FULLNAME
 
 logger = get_logger("retrosheet.parse", timestamped=True)
 

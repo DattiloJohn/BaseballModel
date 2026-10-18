@@ -14,7 +14,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from dashboards import build_betting_roi_dashboard as rd
-from src import total_models as tm
+from src.totals import total_models as tm
 
 BOOKS = [{"key": "a", "name": "A"}, {"key": "b", "name": "B"}]
 

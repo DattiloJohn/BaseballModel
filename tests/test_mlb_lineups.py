@@ -1,4 +1,4 @@
-"""Tests for src/mlb_lineups.py: starter parsing, loading and the Retrosheet comparison.
+"""Tests for src/mlb/mlb_lineups.py: starter parsing, loading and the Retrosheet comparison.
 
 Hand-built Stats API payloads and an in-memory DuckDB — no network.
 """
@@ -10,7 +10,7 @@ import unittest
 import duckdb
 import pandas as pd
 
-from src import mlb_lineups as ml
+from src.mlb import mlb_lineups as ml
 from tests.support import create_table, query_int
 
 JsonObject = dict[str, object]

@@ -1,6 +1,6 @@
 """Compute the win-explainer results and build ``win_explainer_dashboard.html``.
 
-Reads the warehouse through ``src.win_explainer`` (read-only), embeds the results in
+Reads the warehouse through ``src.analysis.win_explainer`` (read-only), embeds the results in
 ``win_explainer_template.html`` and writes one self-contained page:
 
 * **One game**: any game's margin as its largest pieces, from the winner's side.
@@ -29,10 +29,11 @@ import numpy as np
 import pandas as pd
 
 from dashboards.page_builder import DashboardData, dashboard_files, json_safe, run_builder
-from src import model_experiments, win_explainer
-from src.model_runs import ADOPTED_V2_RUN_ID
-from src.sql_helpers import table_exists
-from src.warehouse import connect
+from src.analysis import win_explainer
+from src.core.sql_helpers import table_exists
+from src.modeling import model_experiments
+from src.modeling.model_runs import ADOPTED_V2_RUN_ID
+from src.warehouse.warehouse import connect
 
 FILES = dashboard_files("win_explainer")
 DECIMALS = 6
@@ -98,7 +99,7 @@ def encode_games(pieces: pd.DataFrame, probability: pd.Series[float]) -> dict[st
 
     Team and starter names are stored once and referred to by position; dates are days since
     :data:`EPOCH`; pieces are hundredths of a run from the home side, 24 per game in
-    :data:`src.win_explainer.PIECE_NAMES` order; ``probability`` is the model's home-win
+    :data:`src.analysis.win_explainer.PIECE_NAMES` order; ``probability`` is the model's home-win
     probability in thousandths, where the recorded run has one.
     """
     teams = sorted(set(pieces["home_team"]) | set(pieces["away_team"]))
@@ -133,7 +134,7 @@ def encode_games(pieces: pd.DataFrame, probability: pd.Series[float]) -> dict[st
 
 
 def importance_rows(pieces: pd.DataFrame) -> list[dict[str, Any]]:
-    """:func:`src.win_explainer.importance` as one record per piece."""
+    """:func:`src.analysis.win_explainer.importance` as one record per piece."""
     importance = win_explainer.importance(pieces)
     return [
         {
@@ -157,7 +158,7 @@ def finder_set(
 
     Args:
         inputs: The model's pre-game inputs, one row per game.
-        histories: :func:`src.win_explainer.history_features` for the same games.
+        histories: :func:`src.analysis.win_explainer.history_features` for the same games.
         targets: The play pieces, ``margin`` and :data:`HOME_WIN`, aligned to ``inputs``.
         data: The model frame the rows come from (seasons, dates, labels, game ids).
 
@@ -233,7 +234,7 @@ def win_screen(
 
     The predictions are a linear model of the home-win label (the same ridge as the pieces),
     kept inside :data:`PROBABILITY_RANGE`. Scoring is the project's protocol
-    (:func:`src.model_experiments.score_experiment`): June to September, the selection and
+    (:func:`src.modeling.model_experiments.score_experiment`): June to September, the selection and
     confirmation periods, a day-block interval and the adoption rule. It screens the
     histories as a block; it is not the registered test.
     """

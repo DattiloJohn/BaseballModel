@@ -1,4 +1,4 @@
-"""Tests for src/model_store.py: saving, checking and loading fitted models.
+"""Tests for src/modeling/model_store.py: saving, checking and loading fitted models.
 
 Small synthetic models, in-memory DuckDB and temporary directories only: no warehouse file.
 """
@@ -19,9 +19,9 @@ import pandas as pd
 from sklearn.linear_model import LogisticRegression
 from xgboost import XGBClassifier
 
-from src import model_store as ms
-from src import run_models
-from src.model_runs import to_json
+from src.modeling import model_store as ms
+from src.modeling import run_models
+from src.modeling.model_runs import to_json
 
 
 def _data(seed: int = 0, rows: int = 300) -> tuple[pd.DataFrame, pd.Series[int]]:

@@ -1,4 +1,4 @@
-"""Tests for src/swing_decision (Swing Decision+ / decision quality).
+"""Tests for src/pitch_metrics/swing_decision (Swing Decision+ / decision quality).
 
 Synthetic in-memory DuckDB and small frames with hand-checkable numbers — no warehouse
 and no LightGBM. Covers:
@@ -19,10 +19,10 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import data_pipeline as dp
-from src import swing_decision as sd
-from src.functions import SLOT_PA_WEIGHTS
-from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
+from src.core.functions import SLOT_PA_WEIGHTS
+from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
+from src.features import data_pipeline as dp
+from src.pitch_metrics import swing_decision as sd
 from tests.support import create_game_spine, create_table, query_int
 
 

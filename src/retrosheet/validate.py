@@ -13,9 +13,9 @@ from typing import Final
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.config import get_logger
+from src.core.config import get_logger
+from src.core.teams import RETRO_TO_FULLNAME
 from src.retrosheet.config import EXPECTED_GAMES, INCOMPLETE_SEASON_TOLERANCE, REPORTS_DIR
-from src.teams import RETRO_TO_FULLNAME
 
 logger = get_logger("retrosheet.validate", timestamped=True)
 

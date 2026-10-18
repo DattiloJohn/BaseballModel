@@ -1,4 +1,4 @@
-"""Tests for the player-ID crosswalk (src/player_xwalk.py).
+"""Tests for the player-ID crosswalk (src/warehouse/player_xwalk.py).
 
 Synthetic in-memory DuckDB — no network and no warehouse file. Covers the
 conform/dedup/filter SQL, the uniqueness invariant every Retrosheet join depends on,
@@ -13,7 +13,7 @@ from unittest import mock
 import duckdb
 import pandas as pd
 
-from src import player_xwalk as px
+from src.warehouse import player_xwalk as px
 from tests.support import create_table, query_int, query_value
 
 REGISTER_COLUMNS = [
@@ -91,7 +91,7 @@ class TestBuildPlayerXwalk(unittest.TestCase):
             self.connection,
             "SELECT builder FROM meta.build_state WHERE table_name = 'silver.player_xwalk'",
         )
-        self.assertEqual(builder, "python -m src.player_xwalk")
+        self.assertEqual(builder, "python -m src.warehouse.player_xwalk")
 
 
 class TestCoverageReport(unittest.TestCase):

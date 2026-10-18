@@ -1,4 +1,4 @@
-"""Tests for src.lightgbm_params: validation and the estimators it builds."""
+"""Tests for src.core.lightgbm_params: validation and the estimators it builds."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import unittest
 import pandas as pd
 from pydantic import ValidationError
 
-from src.lightgbm_params import LightGBMParams, frozen_categories
+from src.core.lightgbm_params import LightGBMParams, frozen_categories
 
 
 def _params(**overrides: object) -> LightGBMParams:

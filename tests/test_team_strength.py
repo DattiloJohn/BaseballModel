@@ -1,4 +1,4 @@
-"""Tests for src/team_strength.py: Game Score, the Marcel prior, the blend and Elo.
+"""Tests for src/features/team_strength.py: Game Score, the Marcel prior, the blend and Elo.
 
 Synthetic schedules only — no warehouse file.
 """
@@ -10,7 +10,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from src import team_strength as ts
+from src.features import team_strength as ts
 
 HOME_EDGE = 1 / (1 + 10 ** (-ts.ELO.home_advantage / 400))
 PLAIN = ts.EloSettings(margin_of_victory=False)

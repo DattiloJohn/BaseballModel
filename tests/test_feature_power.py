@@ -14,8 +14,8 @@ import numpy as np
 import pandas as pd
 
 from dashboards import build_feature_power_dashboard as fp
-from src import model_store
-from src.model_runs import ADOPTED_V2_RUN_ID
+from src.modeling import model_store
+from src.modeling.model_runs import ADOPTED_V2_RUN_ID
 
 
 def _schedule(

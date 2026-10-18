@@ -1,4 +1,4 @@
-"""Tests for src/umpire.py and its feature wiring (pipeline, feature sets, experiments).
+"""Tests for src/features/umpire.py and its feature wiring (pipeline, feature sets, experiments).
 
 Synthetic frames and an in-memory DuckDB — no warehouse file. The expected-strike model
 is replaced by a fixed probability where a test needs the whole umpire frame.
@@ -14,8 +14,8 @@ import numpy as np
 import pandas as pd
 from pydantic import ValidationError
 
-from src import data_pipeline, feature_sets, umpire
-from src import model_experiments as me
+from src.features import data_pipeline, feature_sets, umpire
+from src.modeling import model_experiments as me
 
 
 def _at(frame: pd.DataFrame, row: int, column: str) -> float:

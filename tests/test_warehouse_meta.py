@@ -1,4 +1,4 @@
-"""Tests for src.warehouse_meta: per-table provenance, freshness and quality gates."""
+"""Tests for src.warehouse.warehouse_meta: per-table provenance, freshness and quality gates."""
 
 from __future__ import annotations
 
@@ -10,10 +10,11 @@ from unittest import mock
 
 import duckdb
 
-from src import warehouse_meta
-from src.warehouse_meta import (
+from src.warehouse import warehouse_meta
+from src.warehouse.warehouse_meta import (
     DataQualityError,
     QualityRule,
+    RestampedBuild,
     TableBuild,
     adopt_existing_table,
     enforce_quality_rules,
@@ -21,6 +22,7 @@ from src.warehouse_meta import (
     materialize_table,
     range_rule,
     record_build,
+    restamp_moved_sources,
 )
 
 
@@ -93,7 +95,7 @@ class TestFreshness(_FreshnessTestCase):
     def test_cached_aggregate_is_rebuilt_after_its_upstream(self) -> None:
         # a cached gold aggregate must not be reused once its upstream data was rebuilt,
         # even though its own code is unchanged (it would miss newly loaded games)
-        from src import statcast_aggregates
+        from src.statcast import statcast_aggregates
 
         self.record("silver.upstream", "silver", "upstream.py")
         self.record("gold.downstream", "gold", "downstream.py", ("silver.upstream",))
@@ -143,6 +145,78 @@ class TestFreshness(_FreshnessTestCase):
         self.assertFalse(adopt_existing_table(self.connection, build))
         after = self.connection.execute("SELECT built_at FROM meta.build_state").fetchone()
         self.assertEqual(before, after)
+
+
+class TestRestampMovedSources(_FreshnessTestCase):
+    def move(self, name: str, folder: str) -> None:
+        """Move ``src/<name>`` into ``src/<folder>/`` and change its import line, as the move did."""
+        (self.project_root / "src" / folder).mkdir(exist_ok=True)
+        old = self.project_root / "src" / name
+        (self.project_root / "src" / folder / name).write_text(f"# {name} moved\n")
+        old.unlink()
+
+    def previous(self, *names: str) -> dict[str, bytes]:
+        return {f"src/{name}": (self.project_root / "src" / name).read_bytes() for name in names}
+
+    @staticmethod
+    def moved(text: str) -> str:
+        return text.replace("src/upstream.py", "src/core/upstream.py").replace(
+            "src.upstream", "src.core.upstream"
+        )
+
+    def built_at(self, table: str) -> object:
+        row = self.connection.execute(
+            "SELECT built_at FROM meta.build_state WHERE table_name = ?", [table]
+        ).fetchone()
+        return row[0] if row else None
+
+    def test_a_current_table_stays_current_under_its_new_path(self) -> None:
+        self.record("silver.upstream", "silver", "upstream.py")
+        self.record("gold.downstream", "gold", "downstream.py", ("silver.upstream",))
+        previous = self.previous("upstream.py", "downstream.py")
+        built_at = self.built_at("silver.upstream")
+        self.move("upstream.py", "core")
+        self.assertEqual(self.statuses()["silver.upstream"], "stale")  # what a plain move does
+
+        restamped = restamp_moved_sources(self.connection, previous, self.moved)
+
+        self.assertEqual(restamped, [RestampedBuild("silver.upstream", was_current=True)])
+        statuses = self.statuses()
+        self.assertEqual((statuses["silver.upstream"], statuses["gold.downstream"]), ("ok", "ok"))
+        self.assertEqual(self.built_at("silver.upstream"), built_at)
+        row = self.connection.execute(
+            "SELECT code_sources, builder FROM meta.build_state WHERE table_name = 'silver.upstream'"
+        ).fetchone()
+        self.assertEqual(row, (["src/core/upstream.py"], "python -m src.core.upstream"))
+
+    def test_a_stale_table_stays_stale(self) -> None:
+        self.record("silver.upstream", "silver", "upstream.py")
+        (self.project_root / "src" / "upstream.py").write_text("# edited, never rebuilt\n")
+        previous = self.previous("upstream.py")
+        self.move("upstream.py", "core")
+
+        restamped = restamp_moved_sources(self.connection, previous, self.moved)
+
+        self.assertEqual(restamped, [RestampedBuild("silver.upstream", was_current=False)])
+        self.assertEqual(self.statuses()["silver.upstream"], "stale")
+
+    def test_a_record_naming_an_unknown_old_file_is_left_alone(self) -> None:
+        self.record("silver.upstream", "silver", "upstream.py")
+        self.move("upstream.py", "core")
+        self.assertEqual(restamp_moved_sources(self.connection, {}, self.moved), [])
+        self.assertEqual(self.statuses()["silver.upstream"], "stale")
+
+    def test_a_second_run_changes_nothing(self) -> None:
+        self.record("silver.upstream", "silver", "upstream.py")
+        self.record("gold.downstream", "gold", "downstream.py")
+        previous = self.previous("upstream.py", "downstream.py")
+        self.move("upstream.py", "core")
+        restamp_moved_sources(self.connection, previous, self.moved)
+        before = self.connection.execute("SELECT * FROM meta.build_state ORDER BY 1").fetchall()
+
+        self.assertEqual(restamp_moved_sources(self.connection, previous, self.moved), [])
+        after = self.connection.execute("SELECT * FROM meta.build_state ORDER BY 1").fetchall()
+        self.assertEqual(after, before)
 
 
 class TestMaterializeTable(_FreshnessTestCase):

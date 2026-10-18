@@ -43,13 +43,14 @@ from sklearn.metrics import brier_score_loss, roc_auc_score
 from sklearn.model_selection import train_test_split
 
 from dashboards.page_builder import DashboardData, dashboard_files, json_safe, run_builder
-from src import feature_sets, model_store
-from src.data_pipeline import get_feature_artifacts
-from src.model_runs import ADOPTED_V2_RUN_ID
-from src.run_models import SEED
-from src.sql_helpers import table_exists
-from src.stat_stability import correlation_with_interval
-from src.warehouse import connect
+from src.analysis.stat_stability import correlation_with_interval
+from src.core.sql_helpers import table_exists
+from src.features import feature_sets
+from src.features.data_pipeline import get_feature_artifacts
+from src.modeling import model_store
+from src.modeling.model_runs import ADOPTED_V2_RUN_ID
+from src.modeling.run_models import SEED
+from src.warehouse.warehouse import connect
 
 FILES = dashboard_files("feature_power")
 DECIMALS = 6
@@ -93,7 +94,7 @@ reliability reflects how the state is built, not how steadily a team reads withi
 TEST_SHARE = 0.4
 """The notebook's holdout: the last 40% of the games, in time order."""
 # The model panels describe the model in use: the adopted V2 run and its saved model, pinned by
-# id (src.model_runs.ADOPTED_V2_RUN_ID, src.model_store.ADOPTED_V2_ARTIFACT_ID). Runs and models
+# id (src.modeling.model_runs.ADOPTED_V2_RUN_ID, src.modeling.model_store.ADOPTED_V2_ARTIFACT_ID). Runs and models
 # saved from experiments are listed in the registries but never replace them.
 
 

@@ -17,10 +17,10 @@ import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.config import get_logger
+from src.core.config import get_logger
 from src.retrosheet.config import PROCESSED_DIR
 from src.retrosheet.match import CONFIDENCE_EXACT, SUSPENDED_GAME_MAX_GAP_DAYS, load_mlb_games
-from src.warehouse import connect
+from src.warehouse.warehouse import connect
 
 logger = get_logger("retrosheet.verify", timestamped=True)
 

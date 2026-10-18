@@ -1,10 +1,10 @@
-"""Tests for src.config: environment parsing and validation of project settings."""
+"""Tests for src.core.config: environment parsing and validation of project settings."""
 
 from __future__ import annotations
 
 import unittest
 
-from src.config import DEFAULT_N_JOBS, PROJECT_ROOT, ProjectSettings, SettingsError
+from src.core.config import DEFAULT_N_JOBS, PROJECT_ROOT, ProjectSettings, SettingsError
 
 
 class TestProjectSettingsFromEnvironment(unittest.TestCase):

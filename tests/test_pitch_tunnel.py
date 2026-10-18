@@ -1,4 +1,4 @@
-"""Tests for src/pitch_tunnel (pitch tunneling).
+"""Tests for src/pitch_metrics/pitch_tunnel (pitch tunneling).
 
 Synthetic in-memory DuckDB with hand-checkable numbers — no warehouse. Three concerns:
 
@@ -18,10 +18,10 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from src import data_pipeline as dp
-from src import pitch_tunnel as pt
-from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON
-from src.pitch_trajectory import PLATE_AT_MIDDLE_FIRST_SEASON, REFERENCE_PLANE_FT
+from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
+from src.features import data_pipeline as dp
+from src.pitch_metrics import pitch_tunnel as pt
+from src.statcast.pitch_trajectory import PLATE_AT_MIDDLE_FIRST_SEASON, REFERENCE_PLANE_FT
 from tests.support import create_game_spine, create_table, front_minus_middle_ft, query_int
 
 

@@ -1,4 +1,4 @@
-"""Tests for src/elo_model.py: the logistic layer, walk-forward leakage, evaluation, guard.
+"""Tests for src/modeling/elo_model.py: the logistic layer, walk-forward leakage, evaluation, guard.
 
 Synthetic frames and an in-memory DuckDB — no warehouse file.
 """
@@ -11,8 +11,8 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import elo_model as em
-from src.feature_sets import FeatureLeakageError
+from src.features.feature_sets import FeatureLeakageError
+from src.modeling import elo_model as em
 
 
 def _frame(rows_per_season: int = 300, seed: int = 0) -> pd.DataFrame:

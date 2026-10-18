@@ -1,4 +1,4 @@
-"""Tests for src/probability_objectives.py: Brier gradients, the Brier logistic and LightGBM fits."""
+"""Tests for src/modeling/probability_objectives.py: Brier gradients, the Brier logistic and LightGBM fits."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from numpy.typing import NDArray
 from scipy.special import expit
 from sklearn.base import clone
 
-from src import probability_objectives as po
+from src.modeling import probability_objectives as po
 
 
 def _brier(labels: NDArray[np.float64], scores: NDArray[np.float64]) -> NDArray[np.float64]:

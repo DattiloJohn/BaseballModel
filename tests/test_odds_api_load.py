@@ -1,4 +1,4 @@
-"""Tests for src/odds_api/load.py: flattening, staging checks and the two loaded tables.
+"""Tests for src/odds/odds_api/load.py: flattening, staging checks and the two loaded tables.
 
 A two-instant pull file in a temporary folder and an in-memory DuckDB; no network, no warehouse.
 """
@@ -13,8 +13,8 @@ from typing import Any
 
 import duckdb
 
-from src.duckdb_queries import query_row
-from src.odds_api import load as oal
+from src.core.duckdb_queries import query_row
+from src.odds.odds_api import load as oal
 from tests.support import query_int
 
 JsonObject = dict[str, Any]

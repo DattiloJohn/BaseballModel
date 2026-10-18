@@ -1,4 +1,4 @@
-"""Tests for src/pitch_trajectory (front-of-plate location across the 2026 plane change).
+"""Tests for src/statcast/pitch_trajectory (front-of-plate location across the 2026 plane change).
 
 Synthetic in-memory DuckDB rows checked against an independent numpy solve of the same
 constant-acceleration flight. No warehouse.
@@ -11,7 +11,7 @@ import unittest
 import duckdb
 import pandas as pd
 
-from src import pitch_trajectory as trajectory
+from src.statcast import pitch_trajectory as trajectory
 from tests.support import (
     FRONT_OF_PLATE_FT,
     MIDDLE_OF_PLATE_FT,
