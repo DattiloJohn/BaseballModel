@@ -259,8 +259,7 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 
 | File | Purpose |
 |---|---|
-| `src/notebooks/BaseballModel.ipynb` | Model notebook for the **v1** feature set: model search on a 60/40 time split, calibration, walk-forward, feature importance, 2024 out-of-sample predictions and the value-bet backtest. Thin: all logic lives in `src/`. |
-| `src/notebooks/BaseballModelV2.ipynb` | The same notebook for the **v2** feature set (adds the lineup block and the team-strength columns, drops the starter tunneling scores): 2024 and 2025 out-of-sample predictions and backtests with a wider edge grid, plus the Elo-anchored model (`elo_model.py`) with its own walk-forward and backtest. |
+| `src/notebooks/BaseballModel.ipynb` | The home-win model notebook for both feature sets: set `FEATURE_SET_VERSION` (`"v1"` or `"v2"`, default `"v2"`) in its parameters cell (tagged `parameters`). `v2` adds the lineup block, the team-strength columns, the bullpen-availability groups and the chosen player groups, and drops the starter tunneling scores; `v1` is the original set. The rest is shared: model search on a 75/25 time split (loaded from the saved search when one exists), calibration, the saved winner, walk-forward (`RECORD_RUN`), optional feature importance (`RUN_FEATURE_IMPORTANCE`), 2024 and 2025 out-of-sample predictions and backtests, and the Elo-anchored model (`elo_model.py`) with its own walk-forward and backtest. Merged from `BaseballModel.ipynb` (v1) and `BaseballModelV2.ipynb` on 2026-10-18; both modes reproduce their old notebook's feature columns, model frame and walk-forward exactly. Thin: all logic lives in `src/`. |
 | `src/notebooks/BaseballModelTotal.ipynb` | The same notebook for the **total runs** of a game (home + away; added 2026-10-14): level inputs of both sides plus the run environment (`total_features.py`), a regression model search scored by squared error with a negative-binomial distribution around each expected total (`total_models.py`), over/under calibration at 7.5/8.5/9.5 and against the closing total, the saved winner (`total_store.py`), walk-forward, permutation importance, 2024–2026 out-of-sample over/under backtests against the consensus closing total (`total_backtest.py`), and a compact Poisson GLM as the simpler baseline. See "Totals model". |
 | `src/notebooks/TuneWindows.ipynb` | Window-length sweep (`src.modeling.tune_windows`) with plots. |
 | `src/notebooks/PitchTunnelViz.ipynb` | Six interactive Plotly views validating the tunneling metric; exports `docs/html/pitch_tunnel_viz.html`. |
@@ -414,7 +413,7 @@ three folders.
 
 ### Saving runs and fitted models
 
-The V2 notebook keeps two things. The fitted model is saved on every run; the walk-forward
+The model notebook (`BaseballModel.ipynb`) keeps two things. The fitted model is saved on every run; the walk-forward
 run is recorded only when asked.
 
 **Walk-forward runs** (`model_runs.py`; the `RECORD_RUN` flag in the walk-forward cell).
@@ -705,7 +704,7 @@ data exactly.
 
 ### Totals model (`BaseballModelTotal.ipynb`, `total_*.py`)
 
-Predicts the **total runs** of a game (home + away) the way the V2 notebook predicts the home
+Predicts the **total runs** of a game (home + away) the way the model notebook (v2) predicts the home
 win, and backtests it against the closing total. Built 2026-10-14; first full run the same day
 (`data/runs/BaseballModelTotal_20261014.ipynb`, about 12 minutes, 10.5 of them the search).
 
@@ -1154,8 +1153,9 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
     longer depend on Retrosheet (gap 9), so 2026 has lineups and lineup features like every
     other season.
 11. **Per-file reference docs predate the README-only rule.** `docs/markdown/file documentation/`
-    holds 48 generated files. They are out of date for `run_models.py` (`season_table`) and
-    for the V2 notebook (the record and save cells), and they are not kept current. Either fold
+    holds 53 generated files. They are out of date for `run_models.py` (`season_table`), and
+    they are not kept current (the model notebook's file was regenerated when the V1 and V2
+    notebooks were merged, 2026-10-18). Either fold
     their content into this README or delete the folder; the decision is open.
 12. **Duplicate and near-duplicate inputs.** The model frame carries an exact duplicate pair:
     `teamSP_sc_csw_rate_diff` and `SP_csw_pct_std_diff` (r = 1.0). Six more pairs exceed
@@ -1253,7 +1253,7 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
     compared both ways) and four `meta` tables had only gained rows: `build_state` 4,
     `dq_results` 28 (two builds), `model_experiments` 20, `model_artifacts` 3. Backup taken
     first: `data/warehouse_backup_pre_bullpen_2026-10-13.duckdb`.
-    The V2 notebook has used the five columns since 2026-10-13 (`BULLPEN_GROUPS`), by the
+    The model notebook's v2 mode (the V2 notebook until 2026-10-18) has used the five columns since 2026-10-13 (`BULLPEN_GROUPS`), by the
     user's choice and against this result; the pre-registered baselines and the recorded
     runs before that date do not include them.
     Open: the four tables are not in `warehouse.WAREHOUSE_CONTRACTS`, so `--validate` lists
@@ -1951,6 +1951,6 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
         and 176, `experiment_catalog` 187, `odds_api.match.match_events` 153) would read better
         split into named parts.
       - *Tests.* There are no tests for `total_store` and no coverage tool.
-      - *Format.* `BaseballModelV2.ipynb` stores each cell one character per list entry, which
-        makes its diffs unreadable, and fails `ruff format --check`. `ruff format` rewrites the
-        whole file (key order and source lines), so it was left for you to run.
+      - *Format.* Resolved 2026-10-18: `BaseballModelV2.ipynb` (one character per list entry,
+        failing `ruff format --check`) was merged into `BaseballModel.ipynb`, which passes
+        `ruff format --check` and `ruff check`.

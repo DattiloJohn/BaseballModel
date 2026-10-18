@@ -3,8 +3,9 @@
 > **Status (September 2026).** Phases 0–3 are built: `silver.player_xwalk`
 > (`src/player_xwalk.py`), `silver.lineup_actual` and `platinum.lineup_features`
 > (`src/lineup_pipeline.py`), and the player gold tables (`src/player_features.py`).
-> Phase 4 is realised as the two model notebooks: `src/notebooks/BaseballModel.ipynb` (the `v1`
-> team-level feature set) and `src/notebooks/BaseballModelV2.ipynb` (`v2`, which adds the lineup block);
+> Phase 4 is realised as the model notebook `src/notebooks/BaseballModel.ipynb`, whose
+> `FEATURE_SET_VERSION` picks the `v1` team-level feature set or `v2`, which adds the lineup block
+> (two notebooks, `BaseballModel` and `BaseballModelV2`, until 2026-10-18);
 > see `src/feature_sets.py`. Phases 5 (live lineup prediction) and 6 (cleanup of dominated
 > team features) are **not started**. `docs/markdown/README.md` describes the system as built;
 > this document is the original plan and is kept for its rationale.

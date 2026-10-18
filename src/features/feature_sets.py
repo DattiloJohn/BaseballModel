@@ -3,11 +3,11 @@
 ``game_features`` carries every engineered column; the models use a curated subset.
 Two sets are maintained:
 
-``v1`` (``src/notebooks/BaseballModel.ipynb``)
+``v1`` (``src/notebooks/BaseballModel.ipynb`` with ``FEATURE_SET_VERSION = "v1"``)
     Team rolling differences (minus the redundant or noisy ones), schedule/rest,
     bullpen usage, starter Statcast, the starter-vs-lineup matchup, Pythagenpat, starter
     Stuff+/Location+ and tunneling, and the full lineup Swing Decision+ block.
-``v2`` (``src/notebooks/BaseballModelV2.ipynb``)
+``v2`` (the same notebook with ``FEATURE_SET_VERSION = "v2"``, its default)
     ``v1`` without the starter-rest feature, the season/10-game Swing Decision+ columns
     and the starter tunneling scores, plus every numeric column of
     ``platinum.lineup_features``. Tunneling was dropped on 2026-09-27 after the
@@ -263,7 +263,7 @@ relievers on hand are and how much they have just thrown, the quality of everyon
 the quality of those who are rested with its gap to everyone's. The columns live in
 ``gold.bullpen_availability``, not in ``platinum.game_features``; only the ``bullpen_*``
 experiment suites and the opt-in ``bullpen_groups`` read them. The 2026-10-13 experiments did
-not adopt them; the V2 notebook uses them by the user's choice."""
+not adopt them; the model notebook's v2 mode uses them by the user's choice."""
 
 SWING_GROUP_COLUMNS: Final[dict[swing_timing.SwingGroup, tuple[str, ...]]] = {
     group: swing_timing.group_columns(group) for group in get_args(swing_timing.SwingGroup)
