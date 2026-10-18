@@ -1957,3 +1957,23 @@ Use the framework Python 3.12 (it has duckdb, catboost, lightgbm and the pinned 
       - *Format.* Resolved 2026-10-18: `BaseballModelV2.ipynb` (one character per list entry,
         failing `ruff format --check`) was merged into `BaseballModel.ipynb`, which passes
         `ruff format --check` and `ruff check`.
+24. **Feature windows set to the TuneWindows picks (2026-10-18, by the user's choice).**
+    `data_pipeline.FeatureWindowSettings` now defaults to a 20-game team window (was 45), a
+    5-start starter window (45), one 4-game bullpen-usage window (3, 5 and 7; the model used 5)
+    and one 21-day schedule-density window (1, 7, 10 and 14 days). The sweep
+    (`TuneWindows.ipynb`) scored every season, the confirmation seasons included, and flagged
+    all but the team window as within noise; the team window's best value, 20, was a lone dip
+    (25 and 30 scored worse than several longer windows).
+    - *Paired V2 test* (stumps ensemble, June–September, same protocol as the experiment
+      suites). All four together: −0.00026 on 2017–2021 (CI −0.00082 to +0.00027, 1 of 4
+      seasons) and −0.00003 on 2022–2026 (CI −0.00036 to +0.00029, 3 of 5). Each alone: team
+      20 −0.00018 / +0.00006, starter 5 +0.00007 / +0.00004, bullpen 4 −0.00006 / −0.00001,
+      rest 21 −0.00004 / −0.00002; every interval includes zero. Neutral: neither a gain nor a
+      cost.
+    - *Applied.* `platinum.game_features` and the allowlist were rebuilt (backup
+      `data/warehouse_backup_pre_windows_2026-10-18.duckdb`); `bullpen_ip_5g_diff` became
+      `bullpen_ip_4g_diff` and the four `games_last_*d_diff` columns one
+      `games_last_21d_diff`. The model notebook was rerun as V2 (150 inputs): walk-forward mean
+      Brier 0.2414 (2017–2026), against 0.2416 for the previous run. The search winner (MLP,
+      selection-slice pick; test Brier 0.24448 on a 25% holdout) is saved as artifact
+      `8dbfb0bb63dd43e4b66ce232c543f893`.

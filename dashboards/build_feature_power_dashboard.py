@@ -51,7 +51,7 @@ from dashboards.page_builder import (
 from src.analysis.stat_stability import correlation_with_interval
 from src.core.sql_helpers import table_exists
 from src.features import feature_sets
-from src.features.data_pipeline import get_feature_artifacts
+from src.features.data_pipeline import DEFAULT_FEATURE_WINDOWS, get_feature_artifacts
 from src.modeling import model_store
 from src.modeling.model_runs import ADOPTED_V2_RUN_ID
 from src.modeling.run_models import SEED
@@ -129,8 +129,8 @@ def classify(name: str) -> Input:
     raise ValueError(f"unclassified model input {name!r}")
 
 
-TEAM = "over the team's last 45 games"
-START = "over the starter's last 45 starts"
+TEAM = f"over the team's last {DEFAULT_FEATURE_WINDOWS.team_window} games"
+START = f"over the starter's last {DEFAULT_FEATURE_WINDOWS.starter_window} starts"
 SEASON_SP = "The starting pitcher's season-to-date"
 STEM_DEFINITIONS: Final[dict[str, str]] = {
     "teamOBP": f"On-base percentage of the team's hitters {TEAM}.",
@@ -177,8 +177,10 @@ STEM_DEFINITIONS: Final[dict[str, str]] = {
     "games_last_7d": "Games the team played in the last 7 days.",
     "games_last_10d": "Games the team played in the last 10 days.",
     "games_last_14d": "Games the team played in the last 14 days.",
+    "games_last_21d": "Games the team played in the last 21 days.",
     "consecutive_games_streak": "Days in a row the team has played without a day off.",
     "day_after_night": "1 when the team plays a day game the day after a night game, otherwise 0.",
+    "bullpen_ip_4g": "Innings the team's bullpen threw over its last 4 games.",
     "bullpen_ip_5g": "Innings the team's bullpen threw over its last 5 games.",
     "teamSP_sc_whiff_rate": f"Misses per swing against today's starter {START}.",
     "teamSP_sc_csw_rate": f"Called strikes plus whiffs per pitch for today's starter {START}.",
