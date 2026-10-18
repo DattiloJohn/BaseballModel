@@ -1,4 +1,4 @@
-"""Tests for src/total_models.py: the run distribution, scores, wrappers, search and walk-forward.
+"""Tests for src/totals/total_models.py: the run distribution, scores, wrappers, search and walk-forward.
 
 Synthetic negative-binomial totals and small registries only — no warehouse file.
 """
@@ -16,9 +16,14 @@ import pandas as pd
 from numpy.typing import NDArray
 from scipy import stats
 
-from src import total_models as tm
-from src.model_store import ModelLoadError
-from src.run_models import ENSEMBLE_NAME, ModelSpec, optimize_ensemble_weights, split_for_selection
+from src.modeling.model_store import ModelLoadError
+from src.modeling.run_models import (
+    ENSEMBLE_NAME,
+    ModelSpec,
+    optimize_ensemble_weights,
+    split_for_selection,
+)
+from src.totals import total_models as tm
 
 
 def negative_binomial(

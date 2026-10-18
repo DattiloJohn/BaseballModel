@@ -1,4 +1,4 @@
-"""Tests for the batter Statcast rates (src/batter_rates.py) and their gold columns.
+"""Tests for the batter Statcast rates (src/players/batter_rates.py) and their gold columns.
 
 The synthetic batter's pitches are counted by hand, so each rate's numerator and denominator
 are checkable. Every published value must come from games before the one it describes.
@@ -12,8 +12,8 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import batter_rates as br
-from src import player_features as pf
+from src.players import batter_rates as br
+from src.players import player_features as pf
 from tests.support import create_game_spine, create_table
 
 BATTER = 9

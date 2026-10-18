@@ -1,4 +1,4 @@
-"""Tests for src/bullpen_availability.py.
+"""Tests for src/players/bullpen_availability.py.
 
 Who is on hand, the rest states, the frozen rest effect, the team columns, no look-ahead, the
 gates and the experiment wiring. Small hand-made schedules and one simulated league in an
@@ -16,11 +16,12 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import bullpen_availability as ba
-from src import elo_model, feature_sets
-from src import model_experiments as me
-from src.player_features import LEAGUE_SEASON_CONSTANTS
-from src.warehouse_meta import DataQualityError
+from src.features import feature_sets
+from src.modeling import elo_model
+from src.modeling import model_experiments as me
+from src.players import bullpen_availability as ba
+from src.players.player_features import LEAGUE_SEASON_CONSTANTS
+from src.warehouse.warehouse_meta import DataQualityError
 from tests.support import create_table
 
 ACTUAL_WOBA = 0.9
@@ -1003,7 +1004,7 @@ class TestExperimentWiring(unittest.TestCase):
         connection = duckdb.connect(":memory:")
         frame = pd.DataFrame({"game_pk": [1]})
         try:
-            with self.assertRaisesRegex(ValueError, "python -m src.bullpen_availability"):
+            with self.assertRaisesRegex(ValueError, "python -m src.players.bullpen_availability"):
                 me.with_bullpen_availability(connection, frame, ba.MODEL_COLUMNS)
         finally:
             connection.close()

@@ -1,4 +1,4 @@
-"""Tests for src.sql_helpers: SQL fragments shared by the feature builders."""
+"""Tests for src.core.sql_helpers: SQL fragments shared by the feature builders."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import unittest
 import duckdb
 import pandas as pd
 
-from src.sql_helpers import (
+from src.core.sql_helpers import (
     RollingWindowSpec,
     rolling_table_sql,
     sql_in_list,

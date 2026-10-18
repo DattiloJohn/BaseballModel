@@ -1,4 +1,4 @@
-"""Tests for src/tunnel_gate.py: pair construction, per-row log loss, the date bootstrap.
+"""Tests for src/pitch_metrics/tunnel_gate.py: pair construction, per-row log loss, the date bootstrap.
 
 An in-memory DuckDB with a handful of hand-built pitches; no warehouse file.
 """
@@ -11,7 +11,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import tunnel_gate as tg
+from src.pitch_metrics import tunnel_gate as tg
 from tests.support import create_table
 
 

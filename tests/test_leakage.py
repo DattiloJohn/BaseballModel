@@ -12,9 +12,9 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from src.data_pipeline import MergeFanOutError, assert_no_fan_out
-from src.functions import add_lagged_rolling_means
-from src.warehouse import SAFE_ID_COLUMNS, feature_columns
+from src.core.functions import add_lagged_rolling_means
+from src.features.data_pipeline import MergeFanOutError, assert_no_fan_out
+from src.warehouse.warehouse import SAFE_ID_COLUMNS, feature_columns
 
 
 def _toy_games() -> pd.DataFrame:

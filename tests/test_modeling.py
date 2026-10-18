@@ -27,8 +27,9 @@ from sklearn.frozen import FrozenEstimator
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GridSearchCV, TimeSeriesSplit
 
-from src import backtest, calibration_metrics, feature_sets, reporting, run_models, tune_windows
-from src.data_pipeline import ROLLING_TEAM_METRICS
+from src.features import feature_sets
+from src.features.data_pipeline import ROLLING_TEAM_METRICS
+from src.modeling import backtest, calibration_metrics, reporting, run_models, tune_windows
 
 matplotlib.use("Agg")
 

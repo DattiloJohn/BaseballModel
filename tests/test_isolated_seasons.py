@@ -1,4 +1,4 @@
-"""Tests for src/isolated_seasons.py on in-memory DuckDB: the copy, the views and the checks.
+"""Tests for src/warehouse/isolated_seasons.py on in-memory DuckDB: the copy, the views and the checks.
 
 A tiny "main" warehouse holds 2019 and 2021; an attached in-memory "scratch" holds 2020 with
 slightly different column types, one missing column and one extra column.
@@ -10,7 +10,7 @@ import unittest
 
 import duckdb
 
-from src import isolated_seasons as iso
+from src.warehouse import isolated_seasons as iso
 
 SEASONS = (2020,)
 

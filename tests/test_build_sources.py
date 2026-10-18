@@ -16,32 +16,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INFRASTRUCTURE = frozenset(
     {
-        "src/config.py",
-        "src/warehouse.py",
-        "src/warehouse_meta.py",
-        "src/http_client.py",
-        "src/duckdb_queries.py",
+        "src/core/config.py",
+        "src/warehouse/warehouse.py",
+        "src/warehouse/warehouse_meta.py",
+        "src/core/http_client.py",
+        "src/core/duckdb_queries.py",
     }
 )
 BUILDERS = (
-    "src/bullpen_availability.py",
-    "src/lineup_pipeline.py",
-    "src/odds_api/close.py",
-    "src/odds_api/load.py",
-    "src/odds_api/match.py",
-    "src/pitch_plus.py",
-    "src/pitch_tunnel.py",
-    "src/player_features.py",
-    "src/statcast_aggregates.py",
-    "src/swing_decision.py",
-    "src/swing_timing.py",
-    "src/team_strength.py",
-    "src/umpire.py",
-    "src/weather.py",
+    "src/players/bullpen_availability.py",
+    "src/players/lineup_pipeline.py",
+    "src/odds/odds_api/close.py",
+    "src/odds/odds_api/load.py",
+    "src/odds/odds_api/match.py",
+    "src/pitch_metrics/pitch_plus.py",
+    "src/pitch_metrics/pitch_tunnel.py",
+    "src/players/player_features.py",
+    "src/statcast/statcast_aggregates.py",
+    "src/pitch_metrics/swing_decision.py",
+    "src/pitch_metrics/swing_timing.py",
+    "src/features/team_strength.py",
+    "src/features/umpire.py",
+    "src/features/weather.py",
 )
 KNOWN_GAPS: dict[str, frozenset[str]] = {
     # listing it would retrain the frozen expected-strike model (README §9 item 23)
-    "src/umpire.py": frozenset({"src/sql_helpers.py"}),
+    "src/features/umpire.py": frozenset({"src/core/sql_helpers.py"}),
 }
 
 
@@ -108,8 +108,8 @@ class TestBuildSources(unittest.TestCase):
             self.assertEqual(gaps & listed, set(), builder)
 
     def test_the_checker_finds_a_missing_module(self) -> None:
-        self.assertIn("src/statcast_sql.py", dependencies("src/batter_rates.py"))
-        self.assertNotIn("src/config.py", dependencies("src/batter_rates.py"))
+        self.assertIn("src/statcast/statcast_sql.py", dependencies("src/players/batter_rates.py"))
+        self.assertNotIn("src/core/config.py", dependencies("src/players/batter_rates.py"))
 
 
 if __name__ == "__main__":

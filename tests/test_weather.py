@@ -1,4 +1,4 @@
-"""Tests for src/weather.py and its feature wiring (pipeline, feature sets, experiments).
+"""Tests for src/features/weather.py and its feature wiring (pipeline, feature sets, experiments).
 
 An in-memory DuckDB with synthetic bronze/silver tables — no warehouse file.
 """
@@ -13,8 +13,8 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import ValidationError
 
-from src import data_pipeline, feature_sets, weather
-from src import model_experiments as me
+from src.features import data_pipeline, feature_sets, weather
+from src.modeling import model_experiments as me
 from src.retrosheet import config as retrosheet_config
 
 # game_pk, retrosheet id, temperature, wind speed, wind direction, sky

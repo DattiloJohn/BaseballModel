@@ -1,4 +1,4 @@
-"""Tests for src/swing_timing.py on hand-made pitches in an in-memory DuckDB.
+"""Tests for src/pitch_metrics/swing_timing.py on hand-made pitches in an in-memory DuckDB.
 
 Every count, window and share below is worked out by hand from the pitches in the fixtures, so the
 tests check numbers, not only that the SQL runs.
@@ -15,9 +15,9 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import feature_sets
-from src import model_experiments as me
-from src import swing_timing as st
+from src.features import feature_sets
+from src.modeling import model_experiments as me
+from src.pitch_metrics import swing_timing as st
 from tests.support import create_table, query_value
 
 PITCH_DEFAULTS: dict[str, Any] = {

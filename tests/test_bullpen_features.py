@@ -1,4 +1,4 @@
-"""Tests for gold.bullpen_game_stats (src/player_features.build_bullpen_game_stats).
+"""Tests for gold.bullpen_game_stats (src/players/player_features.build_bullpen_game_stats).
 
 Covers the team-minus-starter bullpen line, the as-of rolling with the minimum-innings
 guard, and the FIP formula with the season FIP constant.
@@ -11,7 +11,7 @@ import unittest
 import duckdb
 import pandas as pd
 
-from src import player_features as pf
+from src.players import player_features as pf
 from tests.support import create_game_spine, create_table, query_int
 
 

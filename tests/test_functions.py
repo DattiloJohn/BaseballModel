@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from src import functions as fn
+from src.core import functions as fn
 
 
 def series(*values: float) -> pd.Series[float]:

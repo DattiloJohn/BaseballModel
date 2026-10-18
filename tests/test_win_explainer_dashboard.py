@@ -12,8 +12,8 @@ import numpy as np
 import pandas as pd
 
 from dashboards import build_win_explainer_dashboard as wd
-from src import model_experiments as me
-from src import win_explainer as we
+from src.analysis import win_explainer as we
+from src.modeling import model_experiments as me
 from tests.win_simulation import simulate, warehouse
 
 SEASONS = (2020, 2021, 2022)  # the first is training only; 2021 and 2022 are the scored periods

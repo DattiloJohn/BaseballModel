@@ -1,4 +1,4 @@
-"""Tests for src/stat_stability.py: reliability, prediction pairing, aggregation, registry, plots.
+"""Tests for src/analysis/stat_stability.py: reliability, prediction pairing, aggregation, registry, plots.
 
 Synthetic frames and an in-memory DuckDB only — no warehouse file.
 """
@@ -14,7 +14,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 
-from src import stat_stability as ss
+from src.analysis import stat_stability as ss
 
 matplotlib.use("Agg")
 

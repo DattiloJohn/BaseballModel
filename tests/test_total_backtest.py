@@ -1,4 +1,4 @@
-"""Tests for src/total_backtest.py and src/total_store.py.
+"""Tests for src/totals/total_backtest.py and src/totals/total_store.py.
 
 Hand-made lines and outcomes, synthetic frames, an in-memory DuckDB and temporary folders only.
 """
@@ -14,12 +14,12 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from src import total_backtest as tb
-from src import total_models as tm
-from src import total_store as ts
-from src.feature_sets import GAME_ID_COLUMN, SEASON_COLUMN
-from src.model_store import ModelLoadError
-from src.total_features import TOTAL_COLUMN
+from src.features.feature_sets import GAME_ID_COLUMN, SEASON_COLUMN
+from src.modeling.model_store import ModelLoadError
+from src.totals import total_backtest as tb
+from src.totals import total_models as tm
+from src.totals import total_store as ts
+from src.totals.total_features import TOTAL_COLUMN
 
 
 def odds(rows: list[tuple[int, float, float, float]]) -> pd.DataFrame:

@@ -12,9 +12,9 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import feature_sets as fs
-from src import lineup_pipeline as lp
-from src import player_slots as ps
+from src.features import feature_sets as fs
+from src.players import lineup_pipeline as lp
+from src.players import player_slots as ps
 from tests.support import create_table
 
 HOME_IDS = {slot: 100 + slot for slot in range(1, 10)}
@@ -273,7 +273,7 @@ class TestFeatureSetFence(unittest.TestCase):
 
 class TestExperimentCatalog(unittest.TestCase):
     def test_the_player_suite_registers_a_baseline_then_candidates(self) -> None:
-        from src import model_experiments as me
+        from src.modeling import model_experiments as me
 
         variants = me.PLAYER_FAMILY.variants
         self.assertEqual(variants[0][2], ())
@@ -285,7 +285,7 @@ class TestExperimentCatalog(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
 
     def test_the_catalog_builds_one_entry_per_variant(self) -> None:
-        from src import model_experiments as me
+        from src.modeling import model_experiments as me
 
         catalog = me.experiment_catalog("player_v2")
         self.assertEqual(len(catalog), len(me.PLAYER_FAMILY.variants))
@@ -493,7 +493,7 @@ class TestRegistryConsistency(unittest.TestCase):
 
     def test_the_registry_is_a_build_source_of_the_lineup_table(self) -> None:
         # the registry decides the table's columns, so a change to it must mark the table stale
-        self.assertIn("src/player_slots.py", lp.SOURCES)
+        self.assertIn("src/players/player_slots.py", lp.SOURCES)
 
     def test_an_unknown_side_is_refused(self) -> None:
         with self.assertRaises(ValueError):

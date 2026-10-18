@@ -1,4 +1,4 @@
-"""Tests for src/http_client.py: the retry policy and the retry loop."""
+"""Tests for src/core/http_client.py: the retry policy and the retry loop."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from unittest import mock
 
 from pydantic import ValidationError
 
-from src.http_client import RetryPolicy, with_retries
+from src.core.http_client import RetryPolicy, with_retries
 
 
 class TestRetryPolicy(unittest.TestCase):

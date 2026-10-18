@@ -2,7 +2,7 @@
 
 Restartable and idempotent: downloads skip valid archives; parsing, validation and
 matching are pure functions of the raw files; every run overwrites the derived
-parquet, CSV and report deliverables. Load them with ``python -m src.warehouse``.
+parquet, CSV and report deliverables. Load them with ``python -m src.warehouse.warehouse``.
 
 CLI:
     python -m src.retrosheet.pipeline               # all seasons
@@ -23,10 +23,10 @@ import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.config import get_logger
+from src.core.config import get_logger
 from src.retrosheet import download, match, parse, report, validate
 from src.retrosheet.config import PROCESSED_DIR, SEASONS, ensure_dirs
-from src.warehouse import connect
+from src.warehouse.warehouse import connect
 
 logger = get_logger("retrosheet.pipeline", timestamped=True)
 
@@ -111,7 +111,7 @@ def rebuild_crosswalk_from_warehouse() -> pd.DataFrame:
     """Re-match the stored Retrosheet games to ``silver.games`` and write the crosswalk.
 
     For when the raw game logs are no longer on disk: ``bronze.retro_games`` holds every
-    parsed game. Load the result with ``python -m src.warehouse --layers silver``.
+    parsed game. Load the result with ``python -m src.warehouse.warehouse --layers silver``.
     """
     with connect(read_only=True) as connection:
         retro_games = games_from_warehouse(connection)

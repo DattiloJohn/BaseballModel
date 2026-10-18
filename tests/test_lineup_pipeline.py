@@ -1,4 +1,4 @@
-"""Tests for src/lineup_pipeline.py: silver.lineup_actual and platinum.lineup_features.
+"""Tests for src/players/lineup_pipeline.py: silver.lineup_actual and platinum.lineup_features.
 
 Synthetic in-memory DuckDB — no warehouse file and no network. Covers the build from the
 MLB Stats API lineups (team codes, the two-way DH rule, retro ids), the completeness gate
@@ -14,8 +14,8 @@ import unittest
 import duckdb
 import pandas as pd
 
-from src import lineup_pipeline as lp
-from src import player_slots as ps
+from src.players import lineup_pipeline as lp
+from src.players import player_slots as ps
 from tests.support import create_table, query_int
 
 AMERICAN_LEAGUE_POSITIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10]

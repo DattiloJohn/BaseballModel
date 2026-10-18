@@ -1,4 +1,4 @@
-"""Tests for src/fetch_mlb_games.py: payload validation, starter identification, loading.
+"""Tests for src/mlb/fetch_mlb_games.py: payload validation, starter identification, loading.
 
 Hand-built Stats API payloads — no network. The parser was also checked against real
 cached payloads from 2016, 2020 and 2024 during the refactor.
@@ -13,7 +13,7 @@ import duckdb
 import pandas as pd
 from pydantic import ValidationError
 
-from src import fetch_mlb_games as fmg
+from src.mlb import fetch_mlb_games as fmg
 from tests.support import query_int, query_value
 
 JsonObject = dict[str, object]

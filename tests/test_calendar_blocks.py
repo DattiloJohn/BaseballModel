@@ -1,4 +1,4 @@
-"""Bootstrap blocks are calendar days in Eastern time (src/calibration_metrics.py)."""
+"""Bootstrap blocks are calendar days in Eastern time (src/modeling/calibration_metrics.py)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from src import calibration_metrics as cm
+from src.modeling import calibration_metrics as cm
 
 
 class TestCalendarDayCodes(unittest.TestCase):

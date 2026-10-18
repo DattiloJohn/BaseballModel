@@ -18,8 +18,8 @@ import pandas as pd
 import requests
 from pydantic import BaseModel, ConfigDict
 
-from src.config import get_logger
-from src.http_client import RetryPolicy, with_retries
+from src.core.config import get_logger
+from src.core.http_client import RetryPolicy, with_retries
 from src.retrosheet.config import (
     GAMELOG_URL_TEMPLATE,
     PROCESSED_DIR,
@@ -68,7 +68,7 @@ class DownloadPolicy(BaseModel):
     timeout_seconds: int = 60
 
     def retry_policy(self) -> RetryPolicy:
-        """These settings as the shared :class:`src.http_client.RetryPolicy` (linear waits)."""
+        """These settings as the shared :class:`src.core.http_client.RetryPolicy` (linear waits)."""
         return RetryPolicy(
             attempts=self.max_attempts, first_wait_seconds=self.backoff_seconds, growth="linear"
         )

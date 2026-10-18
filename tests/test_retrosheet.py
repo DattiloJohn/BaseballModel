@@ -15,9 +15,9 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from src.core.teams import RETRO_TO_FULLNAME, fullname_to_retro, retro_franchise_code
 from src.retrosheet import download, events, match, parse, pipeline, report, validate
 from src.retrosheet.verify_crosswalk import verify
-from src.teams import RETRO_TO_FULLNAME, fullname_to_retro, retro_franchise_code
 from tests.support import create_table
 
 GAMELOG_FIELD_COUNT = 161

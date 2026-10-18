@@ -21,9 +21,9 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src.config import get_logger
-from src.teams import fullname_to_retro, retro_franchise_code
-from src.warehouse import connect
+from src.core.config import get_logger
+from src.core.teams import fullname_to_retro, retro_franchise_code
+from src.warehouse.warehouse import connect
 
 logger = get_logger("retrosheet.match", timestamped=True)
 

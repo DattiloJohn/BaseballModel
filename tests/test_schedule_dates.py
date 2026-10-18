@@ -1,4 +1,4 @@
-"""Calendar dates for rest, density and streak features (src/data_pipeline.py).
+"""Calendar dates for rest, density and streak features (src/features/data_pipeline.py).
 
 An evening game in the East is on the next UTC date. Rest and density count calendar days where
 the game was played, so the UTC date must never be used.
@@ -10,7 +10,7 @@ import unittest
 
 import pandas as pd
 
-from src import data_pipeline as dp
+from src.features import data_pipeline as dp
 
 
 class TestCalendarDates(unittest.TestCase):

@@ -1,8 +1,8 @@
 """Retrosheet source configuration: seasons, URLs, expected sizes and the game-log layout.
 
 Everything another module might need to know about Retrosheet lives here, so the rest
-of the package has no magic field indices. Team-code maps live in :mod:`src.teams`;
-filesystem locations come from :mod:`src.config`.
+of the package has no magic field indices. Team-code maps live in :mod:`src.core.teams`;
+filesystem locations come from :mod:`src.core.config`.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Final
 
-from src.config import get_settings
+from src.core.config import get_settings
 
 # --------------------------------------------------------------------------
 # Paths

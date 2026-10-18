@@ -1,4 +1,4 @@
-"""Tests for src/model_experiments.py: protocol, builders, scoring and experiment tracking.
+"""Tests for src/modeling/model_experiments.py: protocol, builders, scoring and experiment tracking.
 
 Synthetic frames and an in-memory DuckDB only — no warehouse file.
 """
@@ -15,10 +15,12 @@ import pandas as pd
 from numpy.typing import NDArray
 from scipy.special import expit
 
-from src import bullpen_availability, elo_model, feature_sets, player_slots
-from src import model_experiments as me
-from src.calibration_metrics import calibration_slope_intercept
-from src.run_models import default_ensemble_estimators, walk_forward_predictions
+from src.features import feature_sets
+from src.modeling import elo_model
+from src.modeling import model_experiments as me
+from src.modeling.calibration_metrics import calibration_slope_intercept
+from src.modeling.run_models import default_ensemble_estimators, walk_forward_predictions
+from src.players import bullpen_availability, player_slots
 
 
 def _compact_frame(
@@ -279,7 +281,7 @@ class TestV2DataLeakGuard(unittest.TestCase):
 
     def _load(self, extra_columns: tuple[str, ...]) -> me.ExperimentData:
         artifacts = SimpleNamespace(game_features=self.game_features)
-        with mock.patch("src.data_pipeline.build_game_features", return_value=artifacts):
+        with mock.patch("src.features.data_pipeline.build_game_features", return_value=artifacts):
             return me.v2_data(self.connection, False, extra_columns)
 
     def test_an_allowed_game_feature_is_loaded(self) -> None:
@@ -323,7 +325,7 @@ class TestV2DataLeakGuard(unittest.TestCase):
 
     def test_a_bullpen_column_needs_its_table(self) -> None:
         self._allow(self.game_columns)
-        with self.assertRaisesRegex(ValueError, "python -m src.bullpen_availability"):
+        with self.assertRaisesRegex(ValueError, "python -m src.players.bullpen_availability"):
             self._load((bullpen_availability.MODEL_COLUMNS[0],))
 
     def test_a_game_feature_named_like_a_bullpen_column_is_still_refused(self) -> None:

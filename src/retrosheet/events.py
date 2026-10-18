@@ -36,11 +36,11 @@ import duckdb
 import pandas as pd
 import requests
 
-from src.config import get_logger
-from src.http_client import RetryPolicy, with_retries
+from src.core.config import get_logger
+from src.core.http_client import RetryPolicy, with_retries
 from src.retrosheet.config import EVENTS_DIR, EVENTS_URL_TEMPLATE, SEASONS
-from src.warehouse import connect
-from src.warehouse_meta import TableBuild, materialize_table
+from src.warehouse.warehouse import connect
+from src.warehouse.warehouse_meta import TableBuild, materialize_table
 
 logger = get_logger("retrosheet.events", timestamped=True)
 

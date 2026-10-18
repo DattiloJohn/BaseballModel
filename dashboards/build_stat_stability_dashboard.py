@@ -1,6 +1,6 @@
 """Compute the stat-stability results and build ``stat_stability_dashboard.html``.
 
-Reads the warehouse through ``src.stat_stability`` (the same calls the StatStability
+Reads the warehouse through ``src.analysis.stat_stability`` (the same calls the StatStability
 notebook makes), embeds the results in ``stat_stability_template.html`` and writes one
 self-contained page. Takes about 20 minutes: every stat's reliability curve and its
 predictive power are computed.
@@ -28,8 +28,8 @@ from dashboards.page_builder import (
     save_data,
     write_page,
 )
-from src import stat_stability
-from src.warehouse import connect
+from src.analysis import stat_stability
+from src.warehouse.warehouse import connect
 
 FILES = dashboard_files("stat_stability")
 DECIMALS = 4

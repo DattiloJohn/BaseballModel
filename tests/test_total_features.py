@@ -1,4 +1,4 @@
-"""Tests for src/total_features.py: the built run-environment inputs, the frame and the guard.
+"""Tests for src/totals/total_features.py: the built run-environment inputs, the frame and the guard.
 
 Hand-made game histories only — no warehouse file.
 """
@@ -13,8 +13,9 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import bullpen_availability, feature_sets
-from src import total_features as tf
+from src.features import feature_sets
+from src.players import bullpen_availability
+from src.totals import total_features as tf
 from tests.support import create_table
 
 SETTINGS = tf.EnvironmentSettings(

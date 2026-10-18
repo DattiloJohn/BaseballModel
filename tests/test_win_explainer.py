@@ -1,4 +1,4 @@
-"""Tests for src/win_explainer.py on simulated games in an in-memory DuckDB.
+"""Tests for src/analysis/win_explainer.py on simulated games in an in-memory DuckDB.
 
 The games come from tests/win_simulation.py, which plays them pitch by pitch, so every score
 is the true result of the states the pitch rows show. No warehouse file is needed.
@@ -12,7 +12,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src import win_explainer as we
+from src.analysis import win_explainer as we
 from tests.win_simulation import (
     GAMES_PER_SEASON,
     SEASONS,

@@ -1,4 +1,4 @@
-"""Tests for src/pitch_plus (Stuff+ / Location+).
+"""Tests for src/pitch_metrics/pitch_plus (Stuff+ / Location+).
 
 Synthetic in-memory DuckDB with hand-checkable arithmetic — no warehouse and no
 LightGBM. Covered independently:
@@ -22,10 +22,10 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from src import data_pipeline as dp
-from src import pitch_plus as pp
-from src.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
-from src.pitch_trajectory import PLATE_AT_MIDDLE_FIRST_SEASON
+from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
+from src.features import data_pipeline as dp
+from src.pitch_metrics import pitch_plus as pp
+from src.statcast.pitch_trajectory import PLATE_AT_MIDDLE_FIRST_SEASON
 from tests.support import create_game_spine, create_table, front_minus_middle_ft, query_int
 
 
