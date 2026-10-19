@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 import duckdb
 
+from dashboards import baseball_analysis_definitions as definitions
 from dashboards import build_baseball_analysis_dashboard as analysis
 
 
@@ -71,6 +73,62 @@ class TestExport(unittest.TestCase):
     def test_the_isolated_and_meta_schemas_are_never_exported(self) -> None:
         for schema in ("isolated", "meta", "archive"):
             self.assertNotIn(schema, analysis.SCHEMAS)
+
+
+class TestDefinitions(unittest.TestCase):
+    def test_every_column_in_the_saved_manifest_has_a_definition(self) -> None:
+        manifest = json.loads(analysis.FILES.data.read_text(encoding="utf-8"))
+        for table in manifest["tables"]:
+            for column in table["columns"]:
+                text = definitions.column_definition(table["table"], column["name"])
+                self.assertTrue(text, f"{table['table']}.{column['name']}")
+
+    def test_sides_and_differences_compose_with_the_stem(self) -> None:
+        table = "platinum.game_features"
+        stem = definitions.column_definition(table, "teamOBP_rolling_avg")
+        assert stem is not None
+        self.assertIn(f"{definitions.GAME_FEATURES_TEAM_WINDOW} games", stem)
+        self.assertEqual(
+            definitions.column_definition(table, "home_teamOBP_rolling_avg"),
+            f"{stem} The home team's value.",
+        )
+        self.assertEqual(
+            definitions.column_definition(table, "teamOBP_rolling_avg_diff"),
+            f"{stem} Home team's value minus the away team's.",
+        )
+
+    def test_batter_windows_and_slots(self) -> None:
+        table = "platinum.lineup_features"
+        self.assertIn(
+            "previous 15 games",
+            definitions.column_definition("gold.batter_game_stats", "woba_r15") or "",
+        )
+        slot = definitions.column_definition(table, "away_batter_3_k_pct_eb") or ""
+        self.assertIn("3rd hitter in the away team's starting lineup", slot)
+        self.assertIn("strikeout rate", slot.lower())
+
+    def test_pitcher_tables_read_windows_as_starts(self) -> None:
+        rolled = definitions.column_definition(
+            "gold.pitch_tunnel_rolling", "rolling_fb_slider_tunnel_5"
+        )
+        self.assertIn("previous 5 starts", rolled or "")
+        decision = definitions.column_definition(
+            "gold.swing_decision_rolling", "rolling_take_quality_plus_25"
+        )
+        self.assertIn("previous 25 games", decision or "")
+        self.assertIn(
+            "not shrunk",
+            definitions.column_definition("gold.pitcher_game_stats", "xwoba_allowed_vs_L") or "",
+        )
+
+    def test_unknown_columns_have_no_definition_and_stop_the_build(self) -> None:
+        self.assertIsNone(definitions.column_definition("gold.anything", "no_such_column_xyz"))
+        with self.assertRaisesRegex(RuntimeError, "no definition"):
+            definitions.table_definitions("gold.anything", ["game_pk", "no_such_column_xyz"])
+
+    def test_game_features_built_with_other_windows_stops_the_build(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "other rolling windows"):
+            definitions.table_definitions("platinum.game_features", ["game_pk", "bullpen_ip_999g"])
 
 
 if __name__ == "__main__":

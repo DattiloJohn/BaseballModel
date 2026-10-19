@@ -494,9 +494,9 @@ def fetch_seasons(
     if not season_frames:
         return pd.DataFrame()
     games = pd.concat(season_frames, ignore_index=True)
-    # column aliases carried by bronze.mlb_boxscore since its CSV origin
+    # column aliases carried by bronze.mlb_boxscore since its CSV origin (season_y and the
+    # legacy per-team Statcast block were dropped 2026-10-18; season_x is the model's season)
     games["season_x"] = games["season"]
-    games["season_y"] = games["season"]
     games["game_pk"] = games["game_id"]
     return games.drop(columns=["season"])
 

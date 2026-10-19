@@ -9,6 +9,8 @@ from the warehouse.
 The builder exports each table of the bronze, silver, gold and platinum schemas to one
 compressed Parquet file in ``baseball_analysis_parquet/`` (next to this file, gitignored) and
 embeds a manifest of them (tables, row counts, columns and their types, file names) in the page.
+Every column carries a plain-English definition from
+``dashboards.baseball_analysis_definitions``, shown on hover; the build stops if a column has none.
 The page is local only: it fetches the files from beside itself, so open it through a web server
 (the ``dashboards`` launch configuration, ``python -m http.server 8765 --directory dashboards``)
 at http://localhost:8765/baseball_analysis_dashboard.html. It is not published as an artifact,
@@ -34,6 +36,7 @@ from typing import Any, Final, Literal
 
 import duckdb
 
+from dashboards.baseball_analysis_definitions import table_definitions
 from dashboards.page_builder import (
     DASHBOARD_DIRECTORY,
     DashboardData,
@@ -178,6 +181,7 @@ def compute() -> DashboardData:
             original = {str(row[0]): str(row[1]) for row in described}
             dropped = DROPPED_COLUMNS.get(table, ())
             columns = export_columns(list(original.items()), dropped)
+            definitions = table_definitions(table, [column for column, _ in columns])
             path = write_table(
                 connection, table, select_sql(table, columns, original), PARQUET_DIRECTORY
             )
@@ -193,7 +197,12 @@ def compute() -> DashboardData:
                     "bytes": size,
                     "files": [path.name],
                     "columns": [
-                        {"name": column, "type": column_type, "role": column_role(column_type)}
+                        {
+                            "name": column,
+                            "type": column_type,
+                            "role": column_role(column_type),
+                            "definition": definitions[column],
+                        }
                         for column, column_type in columns
                     ],
                     "dropped": list(dropped),

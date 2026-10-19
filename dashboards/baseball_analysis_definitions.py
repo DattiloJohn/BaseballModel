@@ -1,0 +1,1331 @@
+"""Plain-English definitions of the Baseball Analysis snapshot's columns, shown on hover.
+
+Every definition was written from the code that builds its table. Columns are named by a
+small grammar, so most definitions are composed from parts rather than listed one by one:
+
+* a side: ``home_`` / ``away_`` (and the box score's ``homeSP_``, ``awayBatting``, ...);
+* a home-minus-away difference: ``_diff``;
+* a batting slot: ``home_batter_3_``;
+* a stat with its window: ``_std`` (season to date), ``_r15`` / ``_r30`` (last 15 / 30 games),
+  ``_career``, ``_eb`` (empirical Bayes), ``_vs_L`` / ``_vs_R`` (platoon splits), and the
+  rolling tables' ``rolling_<metric>_<3|5|10|25|45|season|career>``.
+
+The rate descriptions kept with the code are reused: ``src.players.batter_rates.BATTER_RATES``,
+``src.pitch_metrics.swing_timing.SWING_RATES`` and ``src.players.player_slots``' slot and
+starter features.
+
+:func:`column_definition` looks in :data:`TABLE_COLUMNS` (meanings particular to one table),
+then :data:`COMMON_COLUMNS`, then the grammar. It returns ``None`` for a column nothing
+describes; the builder refuses to build the page then, so every exported column has a
+definition.
+"""
+
+# ruff: noqa: E501  (one definition per line reads better than wrapped strings)
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping, Sequence
+from typing import Final
+
+from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
+from src.features.data_pipeline import DEFAULT_FEATURE_WINDOWS
+from src.pitch_metrics.swing_timing import SWING_RATES
+from src.players.batter_rates import BATTER_RATES
+from src.players.player_slots import SLOT_FEATURES, STARTER_FEATURES
+
+FROZEN = f"seasons up to {GRADER_LAST_TRAINING_SEASON}"
+"""The seasons the frozen graders and scales were fitted on."""
+
+# ---------------------------------------------------------------------------
+# platinum.game_features: the windows it was built with
+# ---------------------------------------------------------------------------
+GAME_FEATURES_TEAM_WINDOW: Final[int] = DEFAULT_FEATURE_WINDOWS.team_window
+"""Games in the team rolling averages of ``platinum.game_features``: the pipeline's setting."""
+GAME_FEATURES_STARTER_WINDOW: Final[int] = DEFAULT_FEATURE_WINDOWS.starter_window
+"""Starts in the starter Statcast and platoon windows of ``platinum.game_features``."""
+GAME_FEATURES_WINDOW_COLUMNS: Final[frozenset[str]] = frozenset(
+    {f"home_bullpen_ip_{games}g" for games in DEFAULT_FEATURE_WINDOWS.bullpen_windows}
+    | {f"home_games_last_{days}d" for days in DEFAULT_FEATURE_WINDOWS.rest_windows}
+)
+"""Window-named columns the table has when it was built with the pipeline's current settings.
+
+The team and starter windows leave no trace in the column names, so the bullpen and rest windows
+stand in for the whole set: :func:`check_game_feature_windows` stops the build when the table was
+built with other settings than ``DEFAULT_FEATURE_WINDOWS`` (rebuild the platinum layer first)."""
+
+TEAM = f"over the team's last {GAME_FEATURES_TEAM_WINDOW} games this season, before this game"
+START = f"over his last {GAME_FEATURES_STARTER_WINDOW} starts this season, before this game"
+
+
+def check_game_feature_windows(columns: Sequence[str]) -> None:
+    """Stop when ``platinum.game_features`` was built with other windows than the pipeline's settings."""
+    missing = GAME_FEATURES_WINDOW_COLUMNS - set(columns)
+    if missing:
+        raise RuntimeError(
+            f"platinum.game_features has no {sorted(missing)}: it was built with other rolling "
+            f"windows than src.features.data_pipeline.DEFAULT_FEATURE_WINDOWS ({DEFAULT_FEATURE_WINDOWS}). "
+            "Rebuild it (python -m src.warehouse.warehouse --layers platinum) so the definitions match."
+        )
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+def sentence(text: str) -> str:
+    """``text`` with a capital first letter and a full stop."""
+    text = text.strip()
+    if not text:
+        return text
+    text = text[0].upper() + text[1:]
+    return text if text.endswith((".", "?")) else text + "."
+
+
+SIDE_NOTE: Final[dict[str, str]] = {
+    "home": "The home team's value.",
+    "away": "The away team's value.",
+}
+DIFF_NOTE: Final[str] = "Home team's value minus the away team's."
+ORDINALS: Final[dict[str, str]] = {
+    "1": "leadoff (1st)", "2": "2nd", "3": "3rd", "4": "4th", "5": "5th",
+    "6": "6th", "7": "7th", "8": "8th", "9": "9th",
+}  # fmt: skip
+
+# ---------------------------------------------------------------------------
+# Columns that mean the same wherever they appear
+# ---------------------------------------------------------------------------
+COMMON_COLUMNS: Final[dict[str, str]] = {
+    "game_pk": "MLB's game id (gamePk).",
+    "gamePk": "MLB's game id (same as game_pk).",
+    "game_id": "MLB's game id (same as game_pk).",
+    "mlb_gamepk": "MLB's game id (game_pk).",
+    "season": "Season (year).",
+    "game_date": "Date and time of the game (first pitch as scheduled).",
+    "local_date": "Calendar date of the game at the park.",
+    "game_start": "Scheduled first-pitch time, used to order games (a doubleheader's in the order played).",
+    "start_time": "Scheduled first-pitch time.",
+    "start_utc": "Scheduled first-pitch time in UTC.",
+    "is_home": "True (1) for the home team's row, false (0) for the away team's.",
+    "home_team": "Home team.",
+    "away_team": "Away team.",
+    "home_team_id": "MLB team id of the home team.",
+    "away_team_id": "MLB team id of the away team.",
+    "home_id": "MLB team id of the home team.",
+    "away_id": "MLB team id of the away team.",
+    "homeID": "MLB team id of the home team.",
+    "awayID": "MLB team id of the away team.",
+    "home_name": "Home team name.",
+    "away_name": "Away team name.",
+    "home_code": "Home team's franchise code.",
+    "away_code": "Away team's franchise code.",
+    "home_score": "Runs the home team scored in this game (final).",
+    "away_score": "Runs the away team scored in this game (final).",
+    "team_id": "MLB team id.",
+    "team_name": "Team name.",
+    "team_code": "Team code.",
+    "mlbam_id": "MLB (MLBAM) player id.",
+    "pitcher_id": "MLB (MLBAM) id of the pitcher.",
+    "pitcher": "MLB (MLBAM) id of the starting pitcher.",
+    "batter_id": "MLB (MLBAM) id of the hitter.",
+    "retro_id": "Retrosheet player id.",
+    "retrosheet_game_id": "Retrosheet game id (home team, date, game number).",
+    "player_id": "Retrosheet player id.",
+    "player_name": "Player name.",
+    "batting_order": "Batting-order slot, 1 (leadoff) to 9.",
+    "fielding_pos": "Fielding position number (1 pitcher, 2 catcher, ... 9 right field, 10 designated hitter).",
+    "team_side": "Which side the team was: home or away.",
+    "game_type": "Game type: R regular season, F/D/L/W postseason rounds, S spring, E exhibition.",
+    "status": "Game status (Final, Completed Early, Postponed, ...).",
+    "game_status": "Game status.",
+    "level": "Level of play recorded by Retrosheet.",
+    "season_x": "Season (the model's season column; the name comes from the box score's original CSV).",
+    "_built_at": "When this row was written by the warehouse build.",
+    "_ingested_at": "When this row was loaded into the warehouse.",
+}
+
+# ---------------------------------------------------------------------------
+# Player rates: stems and windows
+# ---------------------------------------------------------------------------
+BATTER_STEMS: Final[dict[str, str]] = {
+    **{rate.name: rate.description for rate in BATTER_RATES},
+    **{rate.name: rate.description for rate in SWING_RATES},
+    "pa": "plate appearances",
+    "woba": "weighted on-base average (wOBA)",
+    "xwoba": "expected wOBA (xwOBA): wOBA with each batted ball valued by its exit velocity and launch angle",
+    "obp": "on-base percentage",
+    "slg": "slugging percentage",
+    "iso": "isolated power (slugging minus batting average)",
+    "babip": "batting average on balls in play",
+    "woba_vs_sp": "wOBA against the opposing starter's throwing hand",
+}
+"""Batter stats, by the name the batter tables give them before the window suffix."""
+
+PITCHER_STEMS: Final[dict[str, str]] = {
+    "starts": "starts",
+    "ip": "innings pitched",
+    "fip": "fielding-independent pitching (FIP), from home runs, walks and strikeouts per inning with the season's FIP constant",
+    "xfip": "xFIP: FIP with a league-average home-run rate on fly balls",
+    "hr9": "home runs allowed per nine innings",
+    "whip": "walks plus hits per inning",
+    "k_pct": "strikeout rate (strikeouts per batter faced)",
+    "bb_pct": "walk rate (walks per batter faced)",
+    "k_minus_bb": "strikeout rate minus walk rate",
+    "str_pct": "share of pitches that were strikes (box score)",
+    "csw_pct": "called strikes plus whiffs per pitch",
+    "gb_pct": "ground balls per ground ball or fly ball",
+    "barrel_pct_allowed": "barrels per batted ball allowed",
+    "xwoba_allowed": "expected wOBA (xwOBA) allowed",
+}
+"""Starting-pitcher stats, by the name ``gold.pitcher_game_stats`` gives them before the window."""
+
+BATTER_WINDOWS: Final[dict[str, str]] = {
+    "std": "season to date, before this game",
+    "r15": "over his previous 15 games this season",
+    "r30": "over his previous 30 games this season",
+    "career": "over his whole career before this game (spans seasons)",
+    "eb": "empirical Bayes: his season-to-date rate shrunk toward his rate in earlier seasons, which is itself shrunk toward the league rate; always filled, before this game",
+    "vs_L": "against left-handed pitchers, season to date, before this game",
+    "vs_R": "against right-handed pitchers, season to date, before this game",
+    "vs_L_eb": "against left-handed pitchers this season, shrunk toward his overall empirical-Bayes wOBA",
+    "vs_R_eb": "against right-handed pitchers this season, shrunk toward his overall empirical-Bayes wOBA",
+}
+PITCHER_WINDOWS: Final[dict[str, str]] = {
+    "std": "season to date, before this start",
+    "r10": "over his previous 10 starts this season",
+    "career": "over his whole career before this start (spans seasons)",
+    "eb": "this season's value before the start, shrunk toward a prior (always filled)",
+    "eb_stuff": "this season's value before the start, shrunk toward a prior moved by his career Stuff+ entering the start",
+    "vs_L": "to left-handed hitters, season to date, before this start (not shrunk)",
+    "vs_R": "to right-handed hitters, season to date, before this start (not shrunk)",
+}
+PITCHER_EB_PRIORS: Final[dict[str, str]] = {
+    "xwoba_allowed": "his xwOBA allowed in earlier seasons, itself shrunk toward the league",
+    "k_pct": "the league strikeout rate",
+    "bb_pct": "the league walk rate",
+}
+WINDOW_PATTERN: Final[str] = r"(std|r10|r15|r30|career|eb_stuff|eb|vs_L_eb|vs_R_eb|vs_L|vs_R)"
+
+
+def batter_stat(name: str) -> str | None:
+    """A batter stat with its window, e.g. ``whiff_pct_fb_96p_eb`` or ``woba_vs_L``."""
+    match = re.fullmatch(rf"(.+?)_{WINDOW_PATTERN}", name)
+    if match is None:
+        return None
+    stem, window = match.groups()
+    if stem not in BATTER_STEMS or window not in BATTER_WINDOWS:
+        return None
+    return sentence(f"{BATTER_STEMS[stem]}, {BATTER_WINDOWS[window]}")
+
+
+def pitcher_stat(name: str) -> str | None:
+    """A starter stat with its window, e.g. ``xwoba_allowed_eb`` or ``fip_r10``."""
+    match = re.fullmatch(rf"(.+?)_{WINDOW_PATTERN}", name)
+    if match is None:
+        return None
+    stem, window = match.groups()
+    if stem not in PITCHER_STEMS or window not in PITCHER_WINDOWS:
+        return None
+    text = f"{PITCHER_STEMS[stem]}, {PITCHER_WINDOWS[window]}"
+    if window == "eb" and stem in PITCHER_EB_PRIORS:
+        text += f": the prior is {PITCHER_EB_PRIORS[stem]}"
+    return sentence(text)
+
+
+# ---------------------------------------------------------------------------
+# Per-game graded metrics and their rolling windows
+# ---------------------------------------------------------------------------
+TUNNEL_SCALE = (
+    f"Scaled 0-100: 50 is the average start of {FROZEN}, 15 points one standard deviation."
+)
+GAME_METRICS: Final[dict[str, str]] = {
+    "stuff_plus": f"Stuff+: the start's mean pitch grade from physical traits only (velocity, spin, movement, extension, release), no location or count. 100 is that season's average pitch, 10 points one standard deviation; graded by models frozen on {FROZEN}.",
+    "location_plus": f"Location+: the start's mean pitch grade from where pitches ended up and the count. 100 is that season's average pitch, 10 points one standard deviation; graded by models frozen on {FROZEN}.",
+    "overall_tunnel_score": f"Overall tunneling: the mean, over the start's pairings of his primary fastball with each other pitch type, of late break divided by release-point plus commit-point separation (commit point 23.8 ft from the plate). {TUNNEL_SCALE}",
+    "weighted_tunnel_score": f"Tunneling like the overall score, with each pairing weighted by how often the two pitches were thrown. {TUNNEL_SCALE}",
+    "fb_slider_tunnel": f"Tunneling of his primary fastball with his sliders and sweepers. {TUNNEL_SCALE}",
+    "fb_change_tunnel": f"Tunneling of his primary fastball with his changeup. {TUNNEL_SCALE}",
+    "fb_curve_tunnel": f"Tunneling of his primary fastball with his curveballs. {TUNNEL_SCALE}",
+    "fb_splitter_tunnel": f"Tunneling of his primary fastball with his splitter. {TUNNEL_SCALE}",
+    "release_similarity": f"How alike his release points are across pitch types (higher = less separation, no early tell). {TUNNEL_SCALE}",
+    "trajectory_similarity": f"How alike his pitches' positions are at the hitter's commit point (higher = better tunneled). {TUNNEL_SCALE}",
+    "late_break_score": f"Extra separation his pitch pairs gain between the commit point and the plate. {TUNNEL_SCALE}",
+    "best_tunnel_score": f"Tunneling of the start's best fastball pairing. {TUNNEL_SCALE}",
+    "worst_tunnel_score": f"Tunneling of the start's worst fastball pairing. {TUNNEL_SCALE}",
+    "decision_quality_plus": f"Swing Decision+: on every pitch, the expected run value of the choice he made (swing or take) minus that of the other choice, from models frozen on {FROZEN}. 100 is the average hitter-game of those seasons, 10 points one standard deviation.",
+    "chase_decision_plus": "Swing Decision+ on pitches outside the strike zone (rewarding takes of bad balls).",
+    "zone_decision_plus": "Swing Decision+ on pitches in the strike zone.",
+    "two_strike_decision_plus": "Swing Decision+ with two strikes.",
+    "fb_decision_plus": "Swing Decision+ on fastballs.",
+    "bb_decision_plus": "Swing Decision+ on breaking balls.",
+    "os_decision_plus": "Swing Decision+ on offspeed pitches.",
+    "take_quality_plus": "Swing Decision+ on the pitches he took (quality of his takes).",
+}
+"""Per-game graded metrics, the base of the rolling columns."""
+
+
+def rolling_window(window: str, unit: str) -> str:
+    """How a rolling column averages: ``3`` -> 'averaged over his previous 3 starts this season'."""
+    if window == "season":
+        return f"averaged over his earlier {unit} this season, before this one"
+    if window == "career":
+        return f"averaged over all his earlier {unit} (spans seasons)"
+    return f"averaged over his previous {window} {unit} this season"
+
+
+def rolled_metric(metric: str, window: str, unit: str) -> str | None:
+    """A per-game metric rolled over a window, e.g. ``stuff_plus`` over ``5`` starts."""
+    if metric not in GAME_METRICS:
+        return None
+    return f"{GAME_METRICS[metric]} {sentence(rolling_window(window, unit))}"
+
+
+# ---------------------------------------------------------------------------
+# platinum.game_features: team rolling stems and other blocks
+# ---------------------------------------------------------------------------
+TEAM_STEMS: Final[dict[str, str]] = {
+    "teamBattingR": "Runs scored per game",
+    "teamOBP": "On-base percentage of the team's hitters ((H + BB) / (AB + BB))",
+    "teamSLG": "Slugging percentage of the team's hitters",
+    "teamAVG": "Batting average of the team's hitters",
+    "teamOPS": "On-base plus slugging of the team's hitters",
+    "teamBABIP": "Batting average on balls in play of the team's hitters",
+    "teamISO": "Isolated power (slugging minus batting average) of the team's hitters",
+    "teamKPct": "Strikeouts per plate appearance by the team's hitters",
+    "teamBBPct": "Walks per plate appearance by the team's hitters",
+    "teamHRRate": "Home runs per plate appearance by the team's hitters",
+    "teamRunsPerAB": "Runs per at-bat",
+    "teamwOBA": "Weighted on-base average (wOBA) of the team's hitters (Statcast)",
+    "teamxwOBA": "Expected wOBA of the team's hitters, from exit velocity and launch angle",
+    "teamxwOBACON": "Expected wOBA on contact (balls in play) of the team's hitters",
+    "teamxwOBAminuswOBA": "Expected wOBA minus actual wOBA of the team's hitters (positive: results have lagged contact quality)",
+    "teamxSLG": "Expected slugging on contact of the team's hitters",
+    "teamxBA": "Expected batting average on contact of the team's hitters",
+    "teamBatZonePct": "Share of pitches the team's hitters saw in the strike zone",
+    "teamBatZSwingPct": "Swing rate of the team's hitters at pitches in the zone",
+    "teamBatChasePct": "Swing rate of the team's hitters at pitches outside the zone",
+    "teamBatSwingPct": "Swing rate of the team's hitters",
+    "teamBatWhiffPct": "Misses per swing by the team's hitters",
+    "teamPitZonePct": "Share of the team's pitches thrown in the strike zone",
+    "teamPitZSwingPct": "Opponents' swing rate at the team's pitches in the zone",
+    "teamPitChasePct": "Opponents' swing rate at the team's pitches outside the zone",
+    "teamPitSwingPct": "Opponents' swing rate at the team's pitches",
+    "teamPitWhiffPct": "Misses per swing against the team's pitchers",
+    "teamPitchAvgEV": "Average exit velocity (mph) allowed by the team's pitchers",
+    "teamPitchHardHit": "Share of batted balls allowed by the team's pitchers hit 95 mph or harder",
+    "teamPitchBarrel": "Barrels per batted ball allowed by the team's pitchers",
+    "teamLHBfrac": "Share of the team's plate appearances taken by left-handed hitters",
+    "teamPullAirRate": "Share of the team's batted balls hit in the air (launch angle 10 degrees or more) to the pull side",
+    "teamBattingSweetSpotRate": "Share of the team's batted balls at a sweet-spot launch angle (8-32 degrees)",
+    "teamBattingCSWRate": "Called strikes plus whiffs per pitch against the team's hitters",
+    "teamBattingPitchesPerPA": "Pitches seen per plate appearance by the team's hitters",
+    "teamPitchingWHIP": "Walks plus hits per inning allowed by the team's pitchers",
+    "teamPitchingFIP": "Fielding-independent pitching (FIP) of the team's pitchers",
+    "teamPitchingKPct": "Strikeouts per batter faced by the team's pitchers (batters faced estimated as 3 x IP + H + BB)",
+    "teamPitchingBBPct": "Walks per batter faced by the team's pitchers (batters faced estimated as 3 x IP + H + BB)",
+    "teamPitchingKBB": "Strikeout-to-walk ratio of the team's pitchers",
+    "teamPitchingHRPer9": "Home runs allowed per nine innings by the team's pitchers",
+    "teamPitchingHitsPerNine": "Hits allowed per nine innings by the team's pitchers",
+    "teamAvgEV": "Average exit velocity (mph) of the team's batted balls",
+    "teamAvgLA": "Average launch angle (degrees) of the team's batted balls",
+    "teamAvgDist": "Average projected distance (ft) of the team's batted balls",
+    "teamHardHit": "Share of the team's batted balls hit 95 mph or harder",
+    "teamBarrel": "Barrels per batted ball by the team's hitters",
+    "teamGBRate": "Ground balls per batted ball by the team's hitters",
+    "teamLDRate": "Line drives per batted ball by the team's hitters",
+    "teamFBRate": "Fly balls per batted ball by the team's hitters",
+    "teamPopupRate": "Pop-ups per batted ball by the team's hitters",
+    "teamInPlayRate": "Balls in play per tracked batted ball by the team's hitters",
+    "teamSP_WHIP": "Walks plus hits per inning by the team's starting pitchers",
+    "teamSP_FIP": "Fielding-independent pitching (FIP) of the team's starting pitchers",
+    "teamSP_KPct": "Strikeouts per batter faced by the team's starting pitchers",
+    "teamSP_BBPct": "Walks per batter faced by the team's starting pitchers",
+    "teamSP_StrPct": "Share of the team's starters' pitches that were strikes",
+    "teamSP_PPI": "Pitches per inning by the team's starting pitchers",
+}
+"""Team rolling-average stems in ``platinum.game_features`` (the name before ``_rolling_avg``)."""
+
+STARTER_STATCAST: Final[dict[str, str]] = {
+    "velo": "Average release speed (mph) of today's starter",
+    "eff_speed": "Average effective speed (mph, release speed adjusted for extension) of today's starter",
+    "spin": "Average spin rate (rpm) of today's starter",
+    "ext": "Average release extension (ft) of today's starter",
+    "pfx_z": "Average vertical movement (ft, Statcast pfx_z) of today's starter's pitches",
+    "pfx_x": "Average horizontal movement (ft, Statcast pfx_x) of today's starter's pitches",
+    "break_z": "Average vertical break with gravity (Statcast) of today's starter's pitches",
+    "break_x": "Average horizontal break toward his arm side (Statcast) of today's starter's pitches",
+    "whiff_rate": "Misses per swing against today's starter",
+    "csw_rate": "Called strikes plus whiffs per pitch for today's starter",
+    "hard_hit": "Share of batted balls off today's starter hit 95 mph or harder",
+    "barrel": "Barrels per batted ball allowed by today's starter",
+    "eff_speed_fb": "Average effective speed (mph) of today's starter's fastballs",
+    "induced_move_fb": "Induced vertical movement (inches) of today's starter's fastballs",
+    "xera": "Expected ERA of today's starter: his full xwOBA allowed mapped to the ERA scale (4.30 + 30 x (xwOBA - 0.320))",
+}
+"""``teamSP_sc_<stem>``: today's starter's Statcast stuff and contact."""
+
+TEAM_STRENGTH: Final[dict[str, str]] = {
+    "prior_rd_pg": "Pre-season expectation of the team's run differential per game: its previous three seasons weighted 5/4/3 and regressed toward 0 (Marcel-style).",
+    "strength_rd_pg": "The team's run differential per game: the pre-season prior blended with this season's results before this game.",
+    "games_so_far": "Games the team had played this season before this one.",
+    "elo_pre": "The team's Elo rating before this game (1500 is average; reverts one-third toward 1500 between seasons).",
+    "sp_adj": "Elo points for today's starter: a multiple of his rolling Game Score minus his team's rolling starter Game Score.",
+}
+
+SCHEDULE: Final[dict[str, str]] = {
+    "rest_days": "Days since the team's previous game this season (empty for its first game).",
+    "consecutive_games_streak": "Games in a row the team has played on back-to-back days, this one included.",
+    "day_after_night": "1 when the team plays a day game the day after a night game (start 5 pm Eastern or later), otherwise 0.",
+    "sp_rest_days": "Days since today's starter's previous start this season (empty for his first start).",
+    "pyth_winpct": f"Pythagenpat expected win rate from the team's runs scored and allowed over its last {DEFAULT_FEATURE_WINDOWS.pythagorean_window} games this season, before this game.",
+}
+
+BOX_STATS: Final[dict[str, str]] = {
+    "IP": "innings pitched", "H": "hits", "R": "runs", "ER": "earned runs", "BB": "walks",
+    "K": "strikeouts", "HR": "home runs", "PC": "pitches thrown", "STR": "strikes thrown",
+    "AB": "at-bats", "2B": "doubles", "3B": "triples", "ID": "MLB id", "name": "name",
+}  # fmt: skip
+
+WEATHER_TEMPERATURE: Final[dict[str, str]] = {
+    "dome": "a dome or closed roof",
+    "cold": "below 55 F at first pitch",
+    "cool": "55 to 69 F at first pitch",
+    "mild": "70 to 79 F at first pitch",
+    "warm": "80 to 89 F at first pitch",
+    "hot": "90 F or more at first pitch",
+}
+WEATHER_WIND: Final[dict[str, str]] = {
+    "unknown": "wind direction unknown, varying or calm, or speed missing",
+    "out_light": "wind blowing out to the outfield at under 10 mph",
+    "out_strong": "wind blowing out to the outfield at 10 mph or more",
+    "in_light": "wind blowing in from the outfield at under 10 mph",
+    "in_strong": "wind blowing in from the outfield at 10 mph or more",
+    "across_light": "wind blowing across the field at under 10 mph",
+    "across_strong": "wind blowing across the field at 10 mph or more",
+}
+POWER_GAP = "the matchup power gap (home minus away team barrel rate, minus home minus away barrel rate allowed)"
+UMPIRE_CATEGORIES: Final[dict[str, str]] = {
+    "most_pitcher_friendly": "+1.5 or more",
+    "pitcher_friendly": "+0.5 to +1.5",
+    "neutral": "-0.5 to +0.5",
+    "hitter_friendly": "-1.5 to -0.5",
+    "most_hitter_friendly": "below -1.5",
+}
+UMPIRE_SCORE = "the plate umpire's pre-game score: his extra called strikes per 100 taken pitches versus an expected-strike model and the league at the time, over his earlier plate games weighted by recency (half-life 365 days) and shrunk toward 0 by 1,200 pitches; positive = more strikes = pitcher-friendly"
+EDGE_SHARE = "the starter's share of border ('shadow') pitches over all his earlier starts, shrunk toward the league share"
+
+SWING_DECISION_LINEUP_WINDOWS: Final[dict[str, str]] = {
+    "season": "each hitter's average over his earlier games this season",
+    "10": "each hitter's average over his previous 10 games this season",
+    "45": "each hitter's average over his previous 45 games this season",
+}
+
+LINEUP_BASE: Final[dict[str, str]] = {
+    "lineup_woba": "wOBA of the starting lineup: each hitter's empirical-Bayes wOBA, weighted by his batting slot's expected plate appearances.",
+    "lineup_xwoba": "Expected wOBA of the starting lineup: each hitter's empirical-Bayes xwOBA, weighted by batting slot.",
+    "lineup_woba_vs_sp": "wOBA of the starting lineup against the opposing starter's throwing hand (each hitter's empirical-Bayes platoon split), weighted by batting slot.",
+    "lineup_top3_woba": "Average empirical-Bayes wOBA of the three best hitters in the starting lineup.",
+    "lineup_bot3_woba": "Average empirical-Bayes wOBA of the three weakest hitters in the starting lineup.",
+    "n_thin": "Hitters in the starting lineup with no plate appearances yet this season.",
+    "sp_throws": "Throwing hand of today's starting pitcher (L or R).",
+    "lineup_matchup_whiff_family": "The lineup's expected whiff rate against the opposing starter's pitch-family mix: each hitter's empirical-Bayes whiff rate on each family, weighted by the starter's shares, then weighted by batting slot.",
+    "lineup_matchup_whiff_velocity": "The lineup's expected whiff rate against the opposing starter's fastball-velocity mix, weighted by batting slot.",
+    "matchup_whiff_family": "The hitter's expected whiff rate against the opposing starter's pitch-family mix (his empirical-Bayes whiff rate on each family, weighted by the starter's shares).",
+    "matchup_whiff_velocity": "The hitter's expected whiff rate against the opposing starter's fastball-velocity bands.",
+    "team_timing_pct": "Share of the team's tracked swings that were well timed over its last 15 games this season, shrunk toward the league by 98 swings (from 2023, when bat tracking began).",
+    "team_timing_level": "The team's timing level by the previous season's percentiles: 1 poor (<10th), 2 below average, 3 average (30th-70th), 4 good, 5 great (90th+).",
+}
+
+TIMING_LEVEL_NAMES: Final[dict[str, str]] = {
+    "poor": "poor (below the 10th percentile)",
+    "below_average": "below average (10th-30th percentile)",
+    "average": "average (30th-70th percentile)",
+    "good": "good (70th-90th percentile)",
+    "great": "great (90th percentile or better)",
+}
+
+SLOT_DESCRIPTIONS: Final[dict[str, str]] = {
+    feature.name: feature.description for feature in SLOT_FEATURES
+}
+STARTER_DESCRIPTIONS: Final[dict[str, str]] = {
+    feature.name: feature.description for feature in STARTER_FEATURES
+}
+
+BULLPEN: Final[dict[str, str]] = {
+    "bp_ip_std": "Innings the team's bullpen has thrown this season, before this game.",
+    "bp_fip": "Season-to-date FIP of the team's bullpen, before this game (empty until it has enough innings).",
+    "bp_kbb_pct": "Season-to-date strikeout rate minus walk rate of the team's bullpen, before this game.",
+    "bp_hr9": "Season-to-date home runs per nine innings by the team's bullpen, before this game.",
+    "bp_whip": "Season-to-date walks plus hits per inning by the team's bullpen, before this game.",
+    "bp_fip_r30": "FIP of the team's bullpen over its previous 30 games this season.",
+}
+
+
+# ---------------------------------------------------------------------------
+# Table-specific definitions
+# ---------------------------------------------------------------------------
+TABLE_COLUMNS: Final[dict[str, dict[str, str]]] = {
+    "platinum.game_features": {
+        "elo_prob_home": "Elo's probability that the home team wins: both ratings, home advantage and both starters' adjustments, before this game.",
+        "net_matchup_woba": "The home lineup's wOBA against the away starter's hand, minus the away lineup's against the home starter's.",
+        "homeSP_proj_xwOBA_vs_lineup": f"The home starter's projected xwOBA allowed against the away lineup: his xwOBA allowed to left- and right-handed hitters over his last {GAME_FEATURES_STARTER_WINDOW} starts (not reset by season), weighted by the lineup's share of left-handed plate appearances.",
+        "awaySP_proj_xwOBA_vs_lineup": f"The away starter's projected xwOBA allowed against the home lineup: his xwOBA allowed to left- and right-handed hitters over his last {GAME_FEATURES_STARTER_WINDOW} starts (not reset by season), weighted by the lineup's share of left-handed plate appearances.",
+        "sp_matchup_xwOBA_diff": "Away starter's projected xwOBA against the home lineup minus the home starter's against the away lineup (positive favours the home team).",
+        "weather_power_gap": f"Home minus away power in this matchup: {POWER_GAP}.",
+        "umpire_score": sentence(UMPIRE_SCORE),
+        "umpire_pitcher_friendly_flag": "1 when the plate umpire's pre-game score is +0.5 or more (pitcher-friendly), otherwise 0.",
+        "sp_edge_share_diff": "Home starter's pre-game border-pitch share minus the away starter's.",
+        "umpire_score_x_edge_gap": "The umpire score times the starters' border-share gap (home minus away): where a pitcher-friendly umpire should help the starter who works the edges.",
+    },
+    "platinum.lineup_features": {
+        "net_matchup_woba": "The home lineup's wOBA against the away starter's hand, minus the away lineup's against the home starter's.",
+    },
+    "gold.batter_game_stats": {
+        "pa_career": "Plate appearances over his whole career before this game (spans seasons).",
+    },
+    "gold.pitcher_game_stats": {
+        "days_rest": "Days since his previous game (any appearance), known before the start.",
+        "starts_std": "Starts this season before this one.",
+        "ip_career": "Innings pitched over his career before this start.",
+        "xwoba_allowed_eb": "Expected wOBA allowed: this season's before the start, shrunk toward his xwOBA allowed in earlier seasons (itself shrunk toward the league); always filled.",
+    },
+    "gold.bullpen_availability": {
+        "relievers": "Relievers on hand: pitched in relief for the team in the previous 14 days, not today's starter, and not with another team since.",
+        "bp_rested_share": "Availability of the bullpen: each reliever's availability (how likely he is to pitch given his recent work), weighted by his share of the bullpen's batters faced.",
+        "bp_pitches_3d": "Relief pitches the team threw in the previous three days.",
+        "bp_full_xwoba": "Quality of everyone on hand: each reliever's career xwOBA allowed (shrunk), weighted by his share of the bullpen's work.",
+        "bp_avail_xwoba": "Quality of the relievers likely available: the same, weighted again by availability.",
+        "bp_fatigue_xwoba": "Available minus full bullpen xwOBA: positive when the rested arms are the weaker ones.",
+    },
+    "gold.bullpen_game_stats": BULLPEN,
+    "gold.reliever_availability": {
+        "relief_games": "His relief appearances for the team in the previous 14 days.",
+        "relief_batters": "Batters he faced in relief for the team in the previous 14 days (his weight in the bullpen).",
+        "team_games": "The team's games in the previous 14 days.",
+        "pitches_1d": "Pitches he threw yesterday or earlier today.",
+        "pitches_2d": "Pitches he threw two days ago.",
+        "last_game_start": "Start time of his most recent appearance before this game.",
+        "yesterday_bucket": "His pitches yesterday or earlier today as a bucket: 0 none, 1 = 1-15, 2 = 16-25, 3 = 26-35, 4 = more.",
+        "pitched_two_days_ago": "Whether he also pitched two days ago.",
+        "availability": f"How likely a reliever in his rest state is to pitch, relative to how often he usually does, as a share of a rested reliever's figure (capped at 1); measured on {FROZEN}.",
+        "career_pa": "Plate appearances he has faced over his career before this game.",
+        "xwoba_eb": "His career xwOBA allowed before this game, shrunk toward the previous season's league wOBA.",
+    },
+    "gold.reliever_rest_effect": {
+        "yesterday_bucket": "Pitches thrown yesterday or earlier today: 0 none, 1 = 1-15, 2 = 16-25, 3 = 26-35, 4 = more.",
+        "pitched_two_days_ago": "Whether the reliever also pitched two days ago.",
+        "reliever_games": f"Reliever-games in this rest state ({FROZEN}).",
+        "appearance_rate": "Share of those reliever-games in which he pitched.",
+        "usual_rate": "Average of how often those relievers usually pitch (their relief games over the team's games in the window).",
+        "relative_use": "Appearance rate divided by usual rate.",
+        "availability": "Relative use as a share of the rested state's, capped at 1.",
+    },
+    "gold.pitcher_appearance": {
+        "is_starter": "Whether he started the game.",
+        "pitches": "Pitches he threw in this game.",
+        "batters": "Batters he faced in this game.",
+        "woba_den": "Plate appearances counted for wOBA in this game.",
+        "xwoba_num": "Summed expected wOBA of the plate appearances he allowed in this game.",
+    },
+    "gold.pitcher_game_plus": {
+        "stuff_plus": GAME_METRICS["stuff_plus"],
+        "location_plus": GAME_METRICS["location_plus"],
+        "pitches": "Pitches he threw in this start.",
+    },
+    "gold.pitch_tunnel_game": {
+        "best_pair": "Pitch type that tunneled best with his primary fastball in this start.",
+        "worst_pair": "Pitch type that tunneled worst with his primary fastball in this start.",
+        "n_pairs": "Fastball pairings scored in this start (pitch types thrown 3 or more times).",
+        "n_pitches": "Pitches with trajectory data in this start.",
+        "overall_tunnel_pctl": f"Percentile of this start's overall tunneling among the starts of {FROZEN}.",
+        "weighted_tunnel_pctl": f"Percentile of this start's weighted tunneling among the starts of {FROZEN}.",
+    },
+    "gold.swing_decision_game": {
+        "swing_rate": "Swings per pitch in this game.",
+        "chase_rate": "Swings per pitch outside the zone in this game.",
+        "zswing_rate": "Swings per pitch in the zone in this game.",
+        "n_decisions": "Pitches with a swing-or-take decision in this game.",
+    },
+    "gold.swing_decision_lineup": {
+        "n_hitters": "Starting hitters with a Swing Decision+ value (the lineup needs 7).",
+    },
+    "gold.starter_edge_share": {
+        "pitches": "Pitches he threw in this start.",
+        "edge_pitches": "Border ('shadow' region) pitches he threw in this start.",
+        "prior_starts": "His starts before this one.",
+        "prior_pitches": "His pitches before this start.",
+        "edge_share": sentence(EDGE_SHARE) + " Known before the start.",
+    },
+    "gold.starter_pitch_mix": {
+        "mix_prior_pitches": "His own pitches behind the mix (over his previous 10 starts).",
+        "share_four_seam": "Share of his pitches that were four-seamers, over his previous 10 starts mixed with 100 league pitches.",
+        "share_sinker": "Share of his pitches that were sinkers, over his previous 10 starts mixed with 100 league pitches.",
+        "share_cutter": "Share of his pitches that were cutters, over his previous 10 starts mixed with 100 league pitches.",
+        "share_slider": "Share of his pitches that were sliders or sweepers, over his previous 10 starts mixed with 100 league pitches.",
+        "share_curveball": "Share of his pitches that were curveballs, over his previous 10 starts mixed with 100 league pitches.",
+        "share_offspeed": "Share of his pitches that were changeups or splitters, over his previous 10 starts mixed with 100 league pitches.",
+        "fb_share_lt93": "Share of his four-seamers and sinkers under 93 mph, over his previous 10 starts.",
+        "fb_share_93_96": "Share of his four-seamers and sinkers at 93-96 mph, over his previous 10 starts.",
+        "fb_share_96p": "Share of his four-seamers and sinkers at 96 mph or more, over his previous 10 starts.",
+    },
+    "gold.team_timing": {
+        "timing_swings": "The team's tracked swings over its last 15 games this season.",
+    },
+    "gold.timing_windows": {
+        "context": "Timing context: pitch class (hard, breaking, offspeed) and where it crossed the plate (in, mid, out relative to the batter).",
+        "depth_low": "Front edge of the window: the 25th percentile contact depth (in) of well-hit balls in this context, 2023-2024.",
+        "depth_high": "Back edge of the window: the 75th percentile contact depth (in) of well-hit balls in this context, 2023-2024.",
+        "fit_balls": "Well-hit balls (95+ mph at 8-32 degrees) the window was fitted on.",
+    },
+    "gold.team_strength": {
+        "elo_prob_home": "Elo's probability that the home team wins, before this game.",
+    },
+    "gold.umpire_game": {
+        "umpire_id": "Retrosheet id of the plate umpire.",
+        "umpire_name": "Plate umpire.",
+        "taken_pitches": "Pitches taken in this game (called strikes, balls, blocked balls).",
+        "called_strikes": "Called strikes in this game.",
+        "expected_strikes": f"Called strikes the expected-strike model predicts for this game's taken pitches (location, hands, count; frozen on {FROZEN}).",
+        "call_variance": "Summed binomial variance of the expected strikes.",
+        "league_adjustment": "League mean residual (called minus expected strikes) per taken pitch on earlier dates this season, shrunk toward the previous season.",
+        "adjusted_residual": "Called minus expected strikes in this game, minus the league adjustment.",
+        "prior_games": "The umpire's plate games before this one.",
+        "prior_taken_pitches": "Taken pitches in his earlier plate games.",
+        "prior_weighted_pitches": "Taken pitches in his earlier plate games, weighted by recency.",
+        "umpire_score": sentence(UMPIRE_SCORE),
+        "umpire_category": "The umpire score's category: most pitcher friendly, pitcher friendly, neutral, hitter friendly or most hitter friendly.",
+    },
+    "gold.game_weather": {
+        "temperature_f": "Temperature (F) at first pitch (Retrosheet).",
+        "wind_speed_mph": "Wind speed (mph) at first pitch.",
+        "wind_direction": "Wind direction relative to the field (tocf = out to center, fromlf = in from left, ltor = left to right, ...).",
+        "sky": "Sky at first pitch (sunny, cloudy, overcast, night, dome).",
+        "is_dome": "Whether the game was under a dome or closed roof.",
+        "temperature_category": "dome, cold (<55 F), cool (55-69), mild (70-79), warm (80-89) or hot (90+).",
+        "wind_category": "dome, unknown, or the direction (out, in, across) and speed (light <10 mph, strong 10+).",
+    },
+    "gold.sp_platoon": {
+        "stand": "Batter side faced (L or R).",
+        "sp_woba_num": "Summed wOBA value of plate appearances against this side.",
+        "sp_woba_den": "Plate appearances against this side counted for wOBA.",
+        "sp_xwoba_num": "Summed expected wOBA (actual value where there is no batted ball).",
+    },
+    "gold.team_game_statcast": {
+        "team": "Batting team.",
+        "opponent": "Pitching team.",
+        "is_home": "1 when the batting team is the home team.",
+    },
+    "gold.team_batting_statcast": {
+        "bat_is_home": "1 when the batting side is the home team.",
+    },
+    "silver.games": {
+        "is_tie": "Whether the game ended tied.",
+    },
+    "silver.team_game": {
+        "opponent_id": "MLB team id of the opponent.",
+        "opponent_name": "Opponent name.",
+        "runs_scored": "Runs the team scored.",
+        "runs_allowed": "Runs the team allowed.",
+    },
+    "silver.teams": {
+        "first_season": "First season of the team in the data.",
+        "last_season": "Last season of the team in the data.",
+    },
+    "silver.lineup_actual": {
+        "source": "Where the lineup came from.",
+        "team_code": "Team code.",
+    },
+    "silver.player_xwalk": {
+        "fangraphs_id": "FanGraphs player id.",
+        "bbref_id": "Baseball-Reference player id.",
+        "name_first": "First name.",
+        "name_last": "Last name.",
+        "birth_year": "Birth year.",
+        "mlb_first_year": "First MLB season.",
+        "mlb_last_year": "Last MLB season.",
+    },
+    "silver.game_crosswalk": {
+        "confidence_score": "Confidence of the Retrosheet-to-MLB game match.",
+        "matched_fields": "Fields that matched.",
+        "matching_method": "How the game was matched.",
+        "validation_status": "Result of the match validation.",
+        "matching_timestamp": "When the match was made.",
+    },
+    "bronze.mlb_lineups": {
+        "position_code": "Position code from the MLB lineup.",
+    },
+    "bronze.mlb_first_pitch": {
+        "scheduled_ts": "Scheduled start time.",
+        "first_pitch_ts": "Actual first pitch (MLB gameInfo.firstPitch).",
+        "delay_minutes": "Minutes between the scheduled start and the first pitch.",
+    },
+    "bronze.mlb_schedule_games": {},
+    "bronze.retro_parks": {
+        "park_id": "Retrosheet park id.",
+        "games": "Games played at the park in the data.",
+        "first_date": "First game at the park.",
+        "last_date": "Last game at the park.",
+        "home_teams": "Teams that played home games there.",
+    },
+    "bronze.retro_umpires": {
+        "position": "Umpire position: HP home plate, 1B, 2B, 3B, LF, RF.",
+        "umpire_id": "Retrosheet umpire id.",
+        "umpire_name": "Umpire name.",
+    },
+    "bronze.retro_event_starts": {
+        "inning": "Inning of the event.",
+        "team": "Batting team (0 away, 1 home).",
+        "position": "Fielding position.",
+    },
+    "bronze.retro_substitutions": {
+        "inning": "Inning of the substitution.",
+        "team": "Team (0 away, 1 home).",
+        "position": "Position the substitute took.",
+        "sub_type": "Kind of substitution.",
+    },
+    "bronze.retro_lineups": {
+        "fielding_position": "Fielding position number.",
+    },
+    "bronze.retro_weather": {
+        "temperature_f": "Temperature (F) at first pitch.",
+        "wind_speed_mph": "Wind speed (mph).",
+        "wind_direction": "Wind direction relative to the field.",
+        "sky": "Sky conditions.",
+        "precipitation": "Precipitation.",
+        "field_condition": "Field condition.",
+    },
+}
+
+
+def merge_tables(*tables: str, extra: Mapping[str, str]) -> None:
+    """Add ``extra`` to the table-specific definitions of each of ``tables``."""
+    for table in tables:
+        TABLE_COLUMNS.setdefault(table, {}).update(extra)
+
+
+RETRO_GAME: Final[dict[str, str]] = {
+    "date_raw": "Game date as Retrosheet writes it (YYYYMMDD).",
+    "doubleheader": "Game number: 0 single game, 1 or 2 in a doubleheader.",
+    "day_of_week": "Day of the week.",
+    "away_league": "Away team's league.",
+    "home_league": "Home team's league.",
+    "length_outs": "Length of the game in outs.",
+    "innings_played": "Innings played.",
+    "day_night": "D day game, N night game.",
+    "park_id": "Retrosheet park id.",
+    "attendance": "Attendance.",
+    "duration_minutes": "Length of the game in minutes.",
+    "winning_pitcher_id": "Retrosheet id of the winning pitcher.",
+    "winning_pitcher_name": "Winning pitcher.",
+    "losing_pitcher_id": "Retrosheet id of the losing pitcher.",
+    "losing_pitcher_name": "Losing pitcher.",
+    "save_pitcher_id": "Retrosheet id of the pitcher credited with the save.",
+    "save_pitcher_name": "Pitcher credited with the save.",
+    "away_sp_id": "Retrosheet id of the away starter.",
+    "home_sp_id": "Retrosheet id of the home starter.",
+    "winning_team": "Team that won.",
+    "home_team_name": "Home team name.",
+    "away_team_name": "Away team name.",
+}
+merge_tables("bronze.retro_games", "bronze.retro_game_info", extra=RETRO_GAME)
+
+RETRO_TEAM_STATS: Final[dict[str, str]] = {
+    "AB": "At-bats.", "H": "Hits.", "2B": "Doubles.", "3B": "Triples.", "HR": "Home runs.",
+    "RBI": "Runs batted in.", "SH": "Sacrifice hits (bunts).", "SF": "Sacrifice flies.",
+    "HBP": "Hit by pitch.", "BB": "Walks.", "IBB": "Intentional walks.", "SO": "Strikeouts.",
+    "SB": "Stolen bases.", "CS": "Caught stealing.", "GIDP": "Grounded into double plays.",
+    "CI": "Reached on catcher's interference.", "LOB": "Runners left on base.",
+    "PO": "Putouts.", "A": "Assists.", "E": "Errors.", "passed_balls": "Passed balls.",
+    "DP": "Double plays turned.", "TP": "Triple plays turned.",
+    "pitchers_used": "Pitchers used.", "individual_ER": "Earned runs charged to individual pitchers.",
+    "team_ER": "Team earned runs.", "WP": "Wild pitches.", "balks": "Balks.",
+}  # fmt: skip
+merge_tables(
+    "bronze.retro_batting", "bronze.retro_fielding", "bronze.retro_pitching",
+    extra={name: f"The team's game total: {text[0].lower()}{text[1:]}" for name, text in RETRO_TEAM_STATS.items()},
+)  # fmt: skip
+
+CHADWICK: Final[dict[str, str]] = {
+    "key_person": "Chadwick Bureau person id.",
+    "key_uuid": "Chadwick Bureau person UUID.",
+    "key_mlbam": "MLB (MLBAM) id.",
+    "key_retro": "Retrosheet id.",
+    "key_bbref": "Baseball-Reference id.",
+    "key_bbref_minors": "Baseball-Reference minor-league id.",
+    "key_fangraphs": "FanGraphs id.",
+    "key_npb": "Nippon Professional Baseball id.",
+    "key_sr_nfl": "Sports Reference NFL id.",
+    "key_sr_nba": "Sports Reference NBA id.",
+    "key_sr_nhl": "Sports Reference NHL id.",
+    "key_wikidata": "Wikidata id.",
+    "name_last": "Last name.",
+    "name_first": "First name.",
+    "name_given": "Given name.",
+    "name_suffix": "Name suffix (Jr., III).",
+    "name_matrilineal": "Matrilineal surname.",
+    "name_nick": "Nickname.",
+    "birth_year": "Birth year.", "birth_month": "Birth month.", "birth_day": "Birth day.",
+    "death_year": "Death year.", "death_month": "Death month.", "death_day": "Death day.",
+}  # fmt: skip
+for _role, _verb in (("played", "Played"), ("managed", "Managed"), ("umpired", "Umpired")):
+    for _level, _label in (("pro", "professional"), ("mlb", "MLB"), ("col", "college")):
+        CHADWICK[f"{_level}_{_role}_first"] = f"{_verb}: first {_label} season."
+        CHADWICK[f"{_level}_{_role}_last"] = f"{_verb}: last {_label} season."
+merge_tables("bronze.chadwick_register", extra=CHADWICK)
+
+# ---------------------------------------------------------------------------
+# Odds
+# ---------------------------------------------------------------------------
+ODDS_API_SNAPSHOT: Final[dict[str, str]] = {
+    "requested_ts": "When the Odds API snapshot was requested.",
+    "snapshot_ts": "Time of the snapshot the Odds API returned.",
+    "previous_ts": "Time of the previous available snapshot.",
+    "next_ts": "Time of the next available snapshot.",
+    "credits_remaining": "Odds API credits left after the request.",
+    "n_events": "Events in the snapshot.",
+}
+merge_tables(
+    "bronze.odds_api_snapshots", "bronze.odds_api_spread_total_snapshots", extra=ODDS_API_SNAPSHOT
+)
+
+ODDS_API_EVENTS: Final[dict[str, str]] = {
+    "requested_ts": "When the snapshot listing the event was requested.",
+    "event_id": "The Odds API event id.",
+    "copy_no": "Which listing of the event within the snapshot (0 first, 1 second).",
+    "copies_in_snapshot": "How many times the snapshot lists the event.",
+    "sport_key": "The Odds API sport key.",
+    "commence_ts": "Start time the feed listed for the event.",
+    "home_team": "Home team as the feed names it.",
+    "away_team": "Away team as the feed names it.",
+    "n_bookmakers": "Books quoting the event in the snapshot.",
+}
+merge_tables("silver.odds_api_events", "silver.odds_api_spread_total_events", extra=ODDS_API_EVENTS)
+
+merge_tables(
+    "silver.odds_api_event_games",
+    extra={
+        "event_id": "The Odds API event id.",
+        "n_candidates": "MLB games with these two teams the event could match.",
+        "n_instants": "Snapshots in which the event appears.",
+        "commence_ts": "Earliest start time the feed listed for the event.",
+        "local_date": "Park-local (New York) date of the event's listed start.",
+        "home_team": "Home team as the feed names it.",
+        "away_team": "Away team as the feed names it.",
+        "game_local_date": "Park-local date of the matched MLB game.",
+        "match_tier": "How the event matched: on the same local date, or 'adjacent_day' (one day either side; the listed start is then unreliable).",
+        "home_away_swapped": "Whether the feed listed home and away the other way round.",
+        "start_gap_min": "Minutes between the event's listed start and the game's scheduled start.",
+        "role": "primary (the event for a played game), secondary (another listing of it), unplayed (postponed or cancelled) or unmatched.",
+        "reason": "Why an unmatched event did not match.",
+    },
+)
+
+ODDS_API_CLOSE: Final[dict[str, str]] = {
+    "event_id": "The Odds API event that supplied the close.",
+    "event_role": "Role of that event (primary or secondary).",
+    "bookmaker_key": "Sportsbook.",
+    "close_ts": "Time of the snapshot this book's close was taken from.",
+    "game_close_ts": "Time of the game's close snapshot (the latest before first pitch).",
+    "requested_ts": "When that snapshot was requested.",
+    "commence_ts": "Start time the feed listed.",
+    "market_last_update": "When the book last updated this market.",
+    "scheduled_ts": "Scheduled start.",
+    "cutoff_ts": "Cutoff for a close: MLB's first pitch (the scheduled start when that is missing or suspect).",
+    "lead_minutes": "Minutes between the close snapshot and the cutoff.",
+    "after_scheduled": "Whether the close came after the scheduled start (a delayed game still trading).",
+    "at_game_close": "Whether this book's close is from the game's close snapshot.",
+    "fallback": "Whether the book's latest row was not a valid price, so its last valid row within 30 minutes was used.",
+    "home_price": "Closing American odds on the home side.",
+    "away_price": "Closing American odds on the away side.",
+    "home_prob": "Implied home probability with the vig (1 / decimal odds).",
+    "home_prob_novig": "No-vig home win probability (the two implied probabilities scaled to sum to 1).",
+    "overround": "Sum of the two implied probabilities (the book's margin plus 1).",
+    "home_dec": "Closing decimal odds on the home side.",
+    "away_dec": "Closing decimal odds on the away side.",
+    "home_spread": "The book's closing run line for the home team (-1.5 = home gives 1.5 runs).",
+    "home_cover_prob_novig": "No-vig probability that the home team covers the run line.",
+    "total": "The book's closing total (runs).",
+    "over_price": "Closing American odds on the over.",
+    "under_price": "Closing American odds on the under.",
+    "over_prob_novig": "No-vig probability of the over at this line.",
+    "over_dec": "Closing decimal odds on the over.",
+    "under_dec": "Closing decimal odds on the under.",
+    "line_disagrees": "Whether the over and under rows quoted different totals.",
+    "invalid": "Whether the price pair is not a real two-sided price (overround outside 1.00-1.10, a missing side, or a line out of range).",
+    "outlier": "Whether this book is far from the other books' median (5 points of probability, or 2 runs on a total).",
+    "usable": "Valid, from the game's close snapshot, within 30 minutes of the cutoff and not an outlier: enters the consensus.",
+}
+merge_tables(
+    "silver.odds_api_close_h2h", "silver.odds_api_close_spreads", "silver.odds_api_close_totals",
+    extra=ODDS_API_CLOSE,
+)  # fmt: skip
+
+CONSENSUS: Final[dict[str, str]] = {
+    "n_books": "Books whose close is usable.",
+    "open_home_prob": "Opening implied home probability (median across books).",
+    "open_home_prob_novig": "Opening no-vig home win probability (median across books).",
+    "close_home_prob": "Closing implied home probability with the vig (median across usable books).",
+    "close_home_prob_novig": "Closing no-vig home win probability (median across usable books).",
+    "close_home_dec": "Closing decimal odds on the home team (median across usable books).",
+    "close_away_dec": "Closing decimal odds on the away team (median across usable books).",
+    "open_home_spread": "Opening run line for the home team (the line most books opened at).",
+    "n_open_books_at_line": "Books opening at that run line or total.",
+    "open_home_cover_prob_novig": "Opening no-vig probability that the home team covers.",
+    "close_home_spread": "Closing run line for the home team (the line most books quoted).",
+    "n_books_at_line": "Usable books quoting that closing line.",
+    "close_home_cover_prob_novig": "Closing no-vig probability that the home team covers (median at the consensus line).",
+    "open_total": "Opening total (the line most books opened at).",
+    "open_over_prob_novig": "Opening no-vig probability of the over.",
+    "close_total": "Closing total (the line most books quoted).",
+    "close_over_prob_novig": "Closing no-vig probability of the over at the consensus total.",
+    "close_over_dec": "Closing decimal odds on the over (median at the consensus total).",
+    "close_under_dec": "Closing decimal odds on the under (median at the consensus total).",
+    "line_tied": "Whether two lines were quoted by equally many books (the one priced closest to even was taken).",
+    "close_ts": "Time of the closing snapshot.",
+    "lead_minutes": "Minutes between the closing snapshot and first pitch.",
+    "close_lead_minutes": "Minutes between the closing snapshot and first pitch.",
+    "close_cutoff_utc": "Cutoff for the close: MLB's first pitch (the scheduled start when missing or suspect).",
+    "first_pitch_utc": "MLB's actual first pitch.",
+    "first_pitch_suspect": "Whether MLB's first-pitch time was missing or implausibly early, so the scheduled start was used.",
+    "close_source": "Where the close came from (odds_api).",
+    "match_conf": "How the odds were matched to the MLB game.",
+    "odds_match_conf": "How the odds were matched to the MLB game.",
+    "event_id": "The Odds API event that supplied the close.",
+    "event_role": "Role of that event (primary or secondary).",
+    "commence_ts": "Start time the feed listed.",
+    "after_scheduled": "Whether the close came after the scheduled start.",
+    "scheduled_ts": "Scheduled start.",
+    "first_pitch_ts": "MLB's actual first pitch.",
+    "cutoff_ts": "Cutoff for the close.",
+}
+"""Per-game consensus columns, named alone or with a ``h2h_`` / ``spread_`` / ``total_`` market prefix."""
+MARKETS: Final[dict[str, str]] = {"h2h": "Moneyline", "spread": "Run line", "total": "Total"}
+
+SBR_LINES: Final[dict[str, str]] = {
+    "sportsbook": "Sportsbook.",
+    "open_home_odds": "Opening American odds on the home team.",
+    "open_away_odds": "Opening American odds on the away team.",
+    "close_home_odds": "Closing American odds on the home team (the book's latest price when the scraper ran).",
+    "close_away_odds": "Closing American odds on the away team.",
+    "open_home_spread": "Opening run line for the home team.",
+    "open_away_spread": "Opening run line for the away team.",
+    "close_home_spread": "Closing run line for the home team.",
+    "close_away_spread": "Closing run line for the away team.",
+    "open_over_odds": "Opening American odds on the over.",
+    "open_under_odds": "Opening American odds on the under.",
+    "close_over_odds": "Closing American odds on the over.",
+    "close_under_odds": "Closing American odds on the under.",
+    "open_total": "Opening total.",
+    "close_total": "Closing total.",
+    "open_invalid": "Whether the opening price pair is not a real two-sided price.",
+    "close_invalid": "Whether the closing price pair is not a real two-sided price.",
+    "open_home_prob": "Opening implied home probability with the vig.",
+    "close_home_prob": "Closing implied home probability with the vig.",
+    "open_home_prob_novig": "Opening no-vig home win probability.",
+    "close_home_prob_novig": "Closing no-vig home win probability.",
+    "open_home_cover_prob_novig": "Opening no-vig probability that the home team covers.",
+    "close_home_cover_prob_novig": "Closing no-vig probability that the home team covers.",
+    "open_over_prob_novig": "Opening no-vig probability of the over.",
+    "close_over_prob_novig": "Closing no-vig probability of the over.",
+    "close_in_game": "Whether the close moved further from the open than any pre-game move does (taken after first pitch); left out of the consensus.",
+    "close_line_moved": "Whether the line changed between open and close (run line) or moved more than 2 runs (total): not usable.",
+    "close_usable": "Whether this close enters the consensus.",
+    "close_home_dec": "Closing decimal odds on the home team.",
+    "close_away_dec": "Closing decimal odds on the away team.",
+    "close_over_dec": "Closing decimal odds on the over.",
+    "close_under_dec": "Closing decimal odds on the under.",
+}
+"""Columns of the SBR scraper odds (one row per game and sportsbook)."""
+merge_tables(
+    "silver.odds_book_lines", "silver.odds_spread_lines", "silver.odds_total_lines", extra=SBR_LINES
+)
+
+
+def consensus(name: str) -> str | None:
+    """A per-game odds consensus column, with or without a market prefix."""
+    if name in CONSENSUS:
+        return CONSENSUS[name]
+    match = re.fullmatch(r"(h2h|spread|total)_(.+)", name)
+    if match is None:
+        return None
+    market, rest = match.groups()
+    base = CONSENSUS.get(rest)
+    if base is None:
+        return None
+    return f"{MARKETS[market]}: {base[0].lower()}{base[1:]}"
+
+
+ODDS_TABLES: Final[frozenset[str]] = frozenset(
+    {
+        "platinum.game_odds", "platinum.game_spread_total", "gold.odds_api_close_by_game",
+        "gold.odds_by_game", "gold.odds_spread_by_game", "gold.odds_total_by_game",
+    }
+)  # fmt: skip
+
+
+# ---------------------------------------------------------------------------
+# Grammar rules
+# ---------------------------------------------------------------------------
+PITCHER_TABLES: Final[frozenset[str]] = frozenset(
+    {"gold.pitcher_game_stats", "gold.pitch_tunnel_rolling", "gold.pitcher_rolling_plus_metrics"}
+)
+STATCAST_SUM: Final[dict[str, str]] = {
+    "pitch_count": "Pitches the team's hitters saw in this game",
+    "swing_count": "Swings by the team's hitters",
+    "whiff_count": "Swings and misses by the team's hitters",
+    "csw_count": "Called strikes plus whiffs against the team's hitters",
+    "sweet_spot_count": "Batted balls at 8-32 degrees of launch angle",
+    "is_hard_hit_sum": "Batted balls hit 95 mph or harder",
+    "is_barrel_sum": "Barrels",
+    "is_hr_sum": "Home runs",
+    "is_in_play_sum": "Balls in play",
+    "is_ground_ball_sum": "Ground balls",
+    "is_line_drive_sum": "Line drives",
+    "is_fly_ball_sum": "Fly balls",
+    "is_popup_sum": "Pop-ups",
+    "batted_events_count": "Batted balls with an exit velocity (fouls excluded)",
+    "exit_velocity": "exit velocity (mph)",
+    "launch_angle": "launch angle (degrees)",
+    "hit_distance_sc": "projected distance (ft)",
+    "bat_speed": "bat speed (mph)",
+    "swing_length": "swing length (ft)",
+    "hc_x": "hit coordinate x",
+    "hc_y": "hit coordinate y",
+    "plate_x": "plate location x (ft)",
+    "plate_z": "plate location z (ft)",
+    "release_speed": "release speed (mph) of pitches seen",
+    "bat_woba_num": "Summed wOBA value of the team's plate appearances",
+    "bat_woba_den": "The team's plate appearances counted for wOBA",
+    "bat_xwoba_num": "Summed expected wOBA of the team's plate appearances (actual value where there is no ball in play)",
+    "bat_xwobacon_sum": "Summed expected wOBA on the team's balls in play",
+    "bat_xslg_sum": "Summed expected slugging on the team's balls in play",
+    "bat_xba_sum": "Summed expected batting average on the team's balls in play",
+    "bat_bip": "The team's balls in play",
+    "bat_lhb_pa": "Plate appearances by the team's left-handed hitters",
+    "bat_rhb_pa": "Plate appearances by the team's right-handed hitters",
+    "bat_bbe_n": "The team's tracked batted balls",
+    "bat_pull_air_n": "The team's batted balls in the air (10+ degrees) to the pull side",
+    "bat_pitches": "Pitches the team's hitters saw",
+    "bat_pitches_in_zone": "Pitches the team's hitters saw in the zone (zones 1-9)",
+    "bat_pitches_out_zone": "Pitches the team's hitters saw outside the zone (zones 11-14)",
+    "bat_z_swings": "The team's swings at pitches in the zone",
+    "bat_o_swings": "The team's swings at pitches outside the zone",
+    "bat_swings": "The team's swings",
+    "bat_whiffs": "The team's swings and misses",
+    "pit_pitches": "Pitches the team's pitchers threw",
+    "pit_pitches_in_zone": "Pitches the team's pitchers threw in the zone",
+    "pit_pitches_out_zone": "Pitches the team's pitchers threw outside the zone",
+    "pit_z_swings": "Opponents' swings at the team's pitches in the zone",
+    "pit_o_swings": "Opponents' swings at the team's pitches outside the zone",
+    "pit_swings": "Opponents' swings at the team's pitches",
+    "pit_whiffs": "Opponents' swings and misses against the team's pitchers",
+    "pit_ev_sum": "Summed exit velocity allowed by the team's pitchers",
+    "pit_bip": "Balls in play allowed with an exit velocity",
+    "pit_hard_sum": "Batted balls allowed at 95 mph or more",
+    "pit_barrel_sum": "Barrels allowed",
+}
+TRACKED_STATCAST: Final[frozenset[str]] = frozenset(
+    {"exit_velocity", "launch_angle", "hit_distance_sc", "bat_speed", "swing_length",
+     "hc_x", "hc_y", "plate_x", "plate_z", "release_speed"}
+)  # fmt: skip
+"""Measurements ``gold.team_game_statcast`` keeps as a ``_sum`` and ``_nonnull_count`` pair."""
+SP_STATCAST_SUM: Final[dict[str, str]] = {
+    "sp_pitch_n": "Pitches the starter threw in this game",
+    "sp_velo": "release speed (mph)",
+    "sp_eff": "effective speed (mph)",
+    "sp_eff_fb": "effective speed (mph) of fastballs",
+    "sp_ivm_fb": "induced vertical movement (ft) of fastballs",
+    "sp_spin": "spin rate (rpm)",
+    "sp_ext": "release extension (ft)",
+    "sp_pfxz": "vertical movement pfx_z (ft)",
+    "sp_pfxx": "horizontal movement pfx_x (ft)",
+    "sp_breakz": "vertical break with gravity",
+    "sp_breakx": "horizontal break toward his arm side",
+    "sp_arm": "arm angle (degrees)",
+    "sp_xwoba": "expected wOBA on contact",
+    "sp_swing_n": "Swings against the starter",
+    "sp_whiff_n": "Swings and misses against the starter",
+    "sp_csw_n": "Called strikes plus whiffs for the starter",
+    "sp_batted_n": "Balls in play off the starter",
+    "sp_hard_hit_n": "Balls in play off the starter at 95 mph or more",
+    "sp_barrel_n": "Barrels off the starter",
+    "sp_xwobafull_num": "Summed expected wOBA of plate appearances against the starter (actual value where there is no ball in play)",
+    "sp_wobadenom_sum": "Plate appearances against the starter counted for wOBA",
+}
+
+Rule = Callable[[re.Match[str], str], "str | None"]
+
+
+def side_rule(match: re.Match[str], table: str) -> str | None:
+    """``home_<x>`` / ``away_<x>``: the definition of ``x`` and the side."""
+    side, rest = match.groups()
+    base = column_definition(table, rest)
+    return None if base is None else f"{base} {SIDE_NOTE[side]}"
+
+
+def diff_rule(match: re.Match[str], table: str) -> str | None:
+    """``<x>_diff``: the definition of ``x``, home minus away."""
+    (rest,) = match.groups()
+    base = column_definition(table, rest)
+    return None if base is None else f"{base} {DIFF_NOTE}"
+
+
+def slot_rule(match: re.Match[str], table: str) -> str | None:
+    """``home_batter_3_<feature>``: one hitter's pre-game value."""
+    side, slot, feature = match.groups()
+    if feature in SLOT_DESCRIPTIONS:
+        text = SLOT_DESCRIPTIONS[feature].removeprefix("the hitter's ")
+    elif feature in BASE_FEATURES:
+        text = BASE_FEATURES[feature].rstrip(".")
+    else:
+        described = batter_stat(feature)
+        if described is None:
+            return None
+        text = described.rstrip(".")
+    return sentence(
+        f"{text}, of the {ORDINALS[slot]} hitter in the {side} team's starting lineup, before this game"
+    )
+
+
+def team_rolling_rule(match: re.Match[str], table: str) -> str | None:
+    """``teamOBP_rolling_avg`` (and its vs-starter-hand difference)."""
+    stem, hand = match.group(1), match.group(2)
+    if stem not in TEAM_STEMS:
+        return None
+    if hand:
+        return sentence(
+            f"{TEAM_STEMS[stem]} against pitchers who throw with the opposing starter's hand, {TEAM}"
+        )
+    return sentence(f"{TEAM_STEMS[stem]}, {TEAM}")
+
+
+def starter_statcast_rule(match: re.Match[str], table: str) -> str | None:
+    """``teamSP_sc_<stem>``: today's starter's Statcast over his recent starts."""
+    (stem,) = match.groups()
+    return None if stem not in STARTER_STATCAST else sentence(f"{STARTER_STATCAST[stem]}, {START}")
+
+
+def sp_rule(match: re.Match[str], table: str) -> str | None:
+    """``SP_<x>``: today's starting pitcher's value of ``x``."""
+    (rest,) = match.groups()
+    rolled = re.fullmatch(r"(.+)_(\d+|season|career)", rest)
+    if rolled and rolled.group(1) in GAME_METRICS:
+        return rolled_metric(rolled.group(1), rolled.group(2), "starts")
+    if rest in STARTER_DESCRIPTIONS:
+        text = sentence(STARTER_DESCRIPTIONS[rest])
+    elif rest == "days_rest":
+        text = TABLE_COLUMNS["gold.pitcher_game_stats"]["days_rest"]
+    elif rest == "barrel_pct_allowed":
+        text = "Barrels per batted ball allowed this season, before this start."
+    else:
+        described = pitcher_stat(rest)
+        if described is None:
+            return None
+        text = described
+    return f"Today's starting pitcher. {text}"
+
+
+def rolling_rule(match: re.Match[str], table: str) -> str | None:
+    """``rolling_<metric>_<window>`` in the rolling tables."""
+    metric, window = match.groups()
+    unit = "starts" if table in PITCHER_TABLES else "games"
+    return rolled_metric(metric, window, unit)
+
+
+def lineup_decision_rule(match: re.Match[str], table: str) -> str | None:
+    """``lineup_<decision metric>_<season|10|45>``: the starting lineup's Swing Decision+."""
+    metric, window = match.groups()
+    if metric not in GAME_METRICS:
+        return None
+    return sentence(
+        f"{GAME_METRICS[metric].split('.')[0]}, for the starting lineup: {SWING_DECISION_LINEUP_WINDOWS[window]}, "
+        "weighted by batting slot (needs 7 hitters)"
+    )
+
+
+def lineup_swing_rule(match: re.Match[str], table: str) -> str | None:
+    """``lineup_<batter swing stat>``: the starting lineup's batting-slot-weighted average."""
+    (metric,) = match.groups()
+    described = batter_stat(metric)
+    if described is None:
+        return None
+    return sentence(
+        f"{described.rstrip('.')}; averaged over the starting lineup, weighted by batting slot (needs 7 hitters)"
+    )
+
+
+def lineup_timing_rule(match: re.Match[str], table: str) -> str | None:
+    """``lineup_timing_<level>_pct``: share of the lineup at a timing level."""
+    (level,) = match.groups()
+    return f"Share of the starting lineup whose swing timing is {TIMING_LEVEL_NAMES[level]} by the previous season's percentiles (from 2023)."
+
+
+def team_timing_flag_rule(match: re.Match[str], table: str) -> str | None:
+    """``team_timing_<level>``: 0/1 flag."""
+    (level,) = match.groups()
+    return f"1 when the team's timing level is {TIMING_LEVEL_NAMES[level]}, otherwise 0."
+
+
+def games_last_rule(match: re.Match[str], table: str) -> str | None:
+    """``games_last_<N>d``: games in the N days before this game."""
+    days = match.group(1)
+    return f"Games the team played in the {days} day{'s' if days != '1' else ''} before this game."
+
+
+def bullpen_ip_rule(match: re.Match[str], table: str) -> str | None:
+    """``bullpen_ip_<N>g``: bullpen innings over the previous N games."""
+    games = match.group(1)
+    return f"Innings the team's bullpen threw over its previous {games} games this season (team innings minus starter innings)."
+
+
+def weather_rule(match: re.Match[str], table: str) -> str | None:
+    """``weather_temp_*`` / ``weather_wind_*`` indicators and their ``_x_power`` / ``_x_elo`` interactions."""
+    kind, category, interaction = match.groups()
+    names = WEATHER_TEMPERATURE if kind == "temp" else WEATHER_WIND
+    if category not in names:
+        return None
+    text = f"1 when the game had {names[category]}, otherwise 0"
+    if interaction == "power":
+        return sentence(f"Weather indicator ({names[category]}) times {POWER_GAP}")
+    if interaction == "elo":
+        return sentence(f"Weather indicator ({names[category]}) times the Elo home-win log-odds")
+    return sentence(text)
+
+
+def umpire_category_rule(match: re.Match[str], table: str) -> str | None:
+    """``umpire_<category>``: 0/1 indicator of the umpire score's category."""
+    (category,) = match.groups()
+    if category not in UMPIRE_CATEGORIES:
+        return None
+    return f"1 when the plate umpire's pre-game score is {UMPIRE_CATEGORIES[category]} ({category.replace('_', ' ')}), otherwise 0."
+
+
+def box_rule(match: re.Match[str], table: str) -> str | None:
+    """Box-score lines: ``homeSP_IP``, ``awayBattingHR``, ``homePitchingK``, ..."""
+    side, group, stat = match.groups()
+    if stat not in BOX_STATS:
+        return None
+    who = {"SP_": "starting pitcher's", "Batting": "hitters'", "Pitching": "pitchers'"}[group]
+    label = BOX_STATS[stat]
+    if group == "Pitching" and stat in ("H", "BB", "K", "HR"):
+        label = f"{label} allowed" if stat != "K" else "strikeouts"
+    return sentence(f"The {side} team's {who} {label} in this game (box score, post-game)")
+
+
+def statcast_sum_rule(match: re.Match[str], table: str) -> str | None:
+    """Per-game Statcast sums and counts (``exit_velocity_sum``, ``bat_whiffs_vsL``, ...)."""
+    base, split = match.group(1), match.group(2)
+    hand = {
+        "vsL": " against left-handed pitchers",
+        "vsR": " against right-handed pitchers",
+        None: "",
+    }[split]
+    for suffix, kind in (("_sum", "Summed"), ("_nonnull_count", "Batted balls with a")):
+        stem = base.removesuffix(suffix)
+        if stem != base and stem in TRACKED_STATCAST:
+            return sentence(
+                f"{kind} {STATCAST_SUM[stem]} over the team's batted balls in this game{hand}"
+            )
+    if base in STATCAST_SUM:
+        return sentence(f"{STATCAST_SUM[base]} in this game{hand}")
+    return None
+
+
+def sp_statcast_sum_rule(match: re.Match[str], table: str) -> str | None:
+    """``sp_<metric>_sum`` / ``_n`` in ``gold.sp_game_statcast``."""
+    name = match.group(0)
+    if name in SP_STATCAST_SUM:
+        return sentence(f"{SP_STATCAST_SUM[name]}")
+    for suffix, kind in (("_sum", "Summed"), ("_n", "Pitches with a measured")):
+        stem = name.removesuffix(suffix)
+        if stem != name and stem in SP_STATCAST_SUM:
+            return sentence(f"{kind} {SP_STATCAST_SUM[stem]} for the starter in this game")
+    return None
+
+
+BASE_FEATURES: Final[dict[str, str]] = {
+    **LINEUP_BASE,
+    **TEAM_STRENGTH,
+    **SCHEDULE,
+    **BULLPEN,
+    "sp_edge_share": sentence(EDGE_SHARE) + " Known before the game.",
+    "sp_xwoba_vsL": f"Today's starter's xwOBA allowed to left-handed hitters over his last {GAME_FEATURES_STARTER_WINDOW} starts (not reset by season).",
+    "sp_xwoba_vsR": f"Today's starter's xwOBA allowed to right-handed hitters over his last {GAME_FEATURES_STARTER_WINDOW} starts (not reset by season).",
+}
+"""Side-free names whose home and away versions are built by :func:`side_rule`."""
+
+
+RULES: Final[tuple[tuple[re.Pattern[str], Rule], ...]] = (
+    (re.compile(r"(home|away)_batter_(\d)_(.+)"), slot_rule),
+    (re.compile(r"(home|away)(SP_|Batting|Pitching)(\w+)"), box_rule),
+    (re.compile(r"(home|away)_(.+)"), side_rule),
+    (re.compile(r"(team\w+?)(_vsSPhand)?_rolling_avg"), team_rolling_rule),
+    (re.compile(r"(.+)_diff"), diff_rule),
+    (re.compile(r"teamSP_sc_(.+)"), starter_statcast_rule),
+    (re.compile(r"SP_(.+)"), sp_rule),
+    (re.compile(r"rolling_(.+)_(\d+|season|career)"), rolling_rule),
+    (re.compile(r"lineup_(.+?)_(season|10|45)"), lineup_decision_rule),
+    (re.compile(r"lineup_timing_(\w+?)_pct"), lineup_timing_rule),
+    (re.compile(r"team_timing_(poor|below_average|average|good|great)"), team_timing_flag_rule),
+    (re.compile(r"lineup_(.+)"), lineup_swing_rule),
+    (re.compile(r"games_last_(\d+)d"), games_last_rule),
+    (re.compile(r"bullpen_ip_(\d+)g"), bullpen_ip_rule),
+    (re.compile(r"weather_(temp|wind)_(\w+?)(?:_x_(power|elo))?"), weather_rule),
+    (re.compile(r"umpire_(\w+)"), umpire_category_rule),
+    (re.compile(r"(sp_\w+)"), sp_statcast_sum_rule),
+    (re.compile(r"(\w+?)(?:_(vsL|vsR))?"), statcast_sum_rule),
+)
+"""Tried in order after the dictionaries; the first rule that returns a definition wins."""
+
+
+def _dictionaries(table: str, column: str) -> str | None:
+    """A definition listed for this table, for every table, or as a base feature or metric."""
+    for source in (TABLE_COLUMNS.get(table, {}), COMMON_COLUMNS, BASE_FEATURES, GAME_METRICS):
+        if column in source:
+            return source[column]
+    return None
+
+
+def _table_families(table: str, column: str) -> str | None:
+    """Families particular to some tables: odds consensus and starters."""
+    if table in ODDS_TABLES:
+        return consensus(column)
+    if table in PITCHER_TABLES:
+        return pitcher_stat(column)
+    return None
+
+
+def _grammar(table: str, column: str) -> str | None:
+    """The first grammar rule that describes ``column``."""
+    for pattern, rule in RULES:
+        match = pattern.fullmatch(column)
+        if match is not None and (described := rule(match, table)) is not None:
+            return described
+    return None
+
+
+LOOKUPS: Final[tuple[Callable[[str, str], str | None], ...]] = (
+    _dictionaries,
+    _table_families,
+    lambda table, column: batter_stat(column),
+    lambda table, column: pitcher_stat(column),
+    _grammar,
+)
+"""Where a definition is looked for, in order."""
+
+
+def column_definition(table: str, column: str) -> str | None:
+    """The plain-English definition of ``column`` of ``table``, or ``None`` when nothing describes it."""
+    for lookup in LOOKUPS:
+        if (described := lookup(table, column)) is not None:
+            return described
+    return None
+
+
+def table_definitions(table: str, columns: Sequence[str]) -> dict[str, str]:
+    """Every column's definition; raises when any column has none."""
+    if table == "platinum.game_features":
+        check_game_feature_windows(columns)
+    definitions = {column: column_definition(table, column) for column in columns}
+    missing = [column for column, text in definitions.items() if text is None]
+    if missing:
+        raise RuntimeError(f"{table}: no definition for {missing}")
+    return {column: text for column, text in definitions.items() if text is not None}
