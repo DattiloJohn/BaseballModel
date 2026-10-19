@@ -1189,10 +1189,13 @@ is not recomputed.
    `platinum.game_features` but in no model: tested 2026-09-30, neither passed in the
    Elo-anchored model or V2 (`model_optimization_2026-09-27.md`, weather and umpire
    addenda).
-4. **Full-sample constants** in starter handedness (§4). The graders and the tunneling scale
-   are frozen on 2016–2021, so those seasons' grades are in-sample.
+4. **Full-sample constants** in starter handedness (§4): harmless, see item 26 (the as-of
+   hand never disagrees where known; replacing it changed nothing). The graders and the
+   tunneling scale are frozen on 2016–2021, so those seasons' grades are in-sample.
 5. **Semantically different definitions** remain separate (§5): the flat FIP constant for
-   team FIP, two starter rest features, starter platoon form without a season reset.
+   team FIP, two starter rest features, starter platoon form without a season reset (not
+   tested). The hitter and starter platoon-split definitions were corrected and tested in
+   item 26, not adopted.
 6. **Reproducibility limits.** Rounded SQL aggregates (notably `gold.swing_decision_lineup`) can flip at a rounding
    boundary between default-thread builds; order-deterministic aggregation
    (`sum(… ORDER BY batting_order)`) would fix it at the cost of a one-time change in those rows.
