@@ -51,10 +51,11 @@ from dashboards.page_builder import (
 from src.analysis.stat_stability import correlation_with_interval
 from src.core.sql_helpers import table_exists
 from src.features import feature_sets
-from src.features.data_pipeline import get_feature_artifacts
+from src.features.data_pipeline import DEFAULT_FEATURE_WINDOWS, get_feature_artifacts
 from src.modeling import model_store
 from src.modeling.model_runs import ADOPTED_V2_RUN_ID
 from src.modeling.run_models import SEED
+from src.players import bullpen_availability
 from src.warehouse.warehouse import connect
 
 FILES = dashboard_files("feature_power")
@@ -62,6 +63,10 @@ DECIMALS = 6
 """Decimals every correlation, share and Brier on the page is rounded to."""
 
 FEATURE_SET_VERSION: Final[Literal["v1", "v2"]] = "v2"
+PLAYER_GROUPS: Final[tuple[feature_sets.PlayerGroup, ...]] = ("starter_recent", "starter_contact")
+BULLPEN_GROUPS: Final[tuple[feature_sets.BullpenGroup, ...]] = ("rest", "roster", "available")
+"""The opt-in groups the model notebook's V2 adds (its parameters cell), so the page describes
+the inputs of the pinned model; :func:`permutation` stops if the two ever differ."""
 TEAM_SEASON = ["team_id", "season"]
 """The keys of a team-season, the unit every team-view statistic is computed over."""
 MIN_TEAM_GAMES = 100
@@ -96,7 +101,7 @@ CARRIED_OVER = (
 )
 """Team series built from state that carries across seasons (the Marcel prior and Elo). Their
 reliability reflects how the state is built, not how steadily a team reads within a season."""
-TEST_SHARE = 0.4
+TEST_SHARE = 0.25
 """The notebook's holdout: the last 40% of the games, in time order."""
 # The model panels describe the model in use: the adopted V2 run and its saved model, pinned by
 # id (src.modeling.model_runs.ADOPTED_V2_RUN_ID, src.modeling.model_store.ADOPTED_V2_ARTIFACT_ID). Runs and models
@@ -129,8 +134,8 @@ def classify(name: str) -> Input:
     raise ValueError(f"unclassified model input {name!r}")
 
 
-TEAM = "over the team's last 45 games"
-START = "over the starter's last 45 starts"
+TEAM = f"over the team's last {DEFAULT_FEATURE_WINDOWS.team_window} games"
+START = f"over the starter's last {DEFAULT_FEATURE_WINDOWS.starter_window} starts"
 SEASON_SP = "The starting pitcher's season-to-date"
 STEM_DEFINITIONS: Final[dict[str, str]] = {
     "teamOBP": f"On-base percentage of the team's hitters {TEAM}.",
@@ -177,8 +182,10 @@ STEM_DEFINITIONS: Final[dict[str, str]] = {
     "games_last_7d": "Games the team played in the last 7 days.",
     "games_last_10d": "Games the team played in the last 10 days.",
     "games_last_14d": "Games the team played in the last 14 days.",
+    "games_last_21d": "Games the team played in the last 21 days.",
     "consecutive_games_streak": "Days in a row the team has played without a day off.",
     "day_after_night": "1 when the team plays a day game the day after a night game, otherwise 0.",
+    "bullpen_ip_4g": "Innings the team's bullpen threw over its last 4 games.",
     "bullpen_ip_5g": "Innings the team's bullpen threw over its last 5 games.",
     "teamSP_sc_whiff_rate": f"Misses per swing against today's starter {START}.",
     "teamSP_sc_csw_rate": f"Called strikes plus whiffs per pitch for today's starter {START}.",
@@ -221,6 +228,26 @@ STEM_DEFINITIONS: Final[dict[str, str]] = {
     "bp_hr9": "Season-to-date home runs allowed per nine innings by the team's bullpen.",
     "bp_whip": "Season-to-date walks plus hits per inning by the team's bullpen.",
     "bp_fip_r30": "Fielding-independent pitching of the team's bullpen over its last 30 games.",
+    "SP_fip_r10": "Fielding-independent pitching of today's starter over his last 10 starts.",
+    "SP_xwoba_allowed_r10": "Expected wOBA allowed by today's starter over his last 10 starts.",
+    "SP_barrel_pct_allowed": "Barrels per batted ball allowed by today's starter this season.",
+    "bp_rested_share": (
+        "How rested the team's bullpen is: each reliever on hand weighted by the batters he has "
+        "faced, his availability given yesterday's and recent pitches (1 = fully rested)."
+    ),
+    "bp_pitches_3d": "Pitches the team's relievers threw over the previous three days.",
+    "bp_full_xwoba": (
+        "Quality of every reliever on hand: career expected wOBA allowed, shrunk toward the "
+        "league, weighted by the batters each has faced (lower is better)."
+    ),
+    "bp_avail_xwoba": (
+        "The same bullpen quality, weighted again by each reliever's availability today "
+        "(lower is better)."
+    ),
+    "bp_fatigue_xwoba": (
+        "Available bullpen quality minus full bullpen quality: how much fatigue weakens the "
+        "pen today (positive means the rested relievers are the weaker ones)."
+    ),
     "prior_rd_pg": "Pre-season expectation of the team's run differential per game, from its previous three seasons (Marcel-style).",
     "strength_rd_pg": "The team's run differential per game: the pre-season prior blended with this season's results so far.",
     "elo_pre": "The team's Elo rating before the game.",
@@ -316,11 +343,29 @@ def model_frame(
     lineup_features = connection.execute("SELECT * FROM platinum.lineup_features").df()
     allowed = feature_sets.load_allowed_feature_columns(connection)
     lineup_columns = feature_sets.lineup_feature_columns(lineup_features)
-    frame = feature_sets.prepare_model_frame(game_features, lineup_features)
-    feature_set = feature_sets.build_feature_set(
-        FEATURE_SET_VERSION, lineup_columns, include_team_strength=True
+    frame = feature_sets.prepare_model_frame(
+        game_features,
+        lineup_features,
+        bullpen_features=bullpen_availability.load_game_features(connection),
     )
-    feature_sets.require_pre_game_features(feature_set, allowed, lineup_columns)
+    feature_set = feature_sets.build_feature_set(
+        FEATURE_SET_VERSION,
+        lineup_columns,
+        include_team_strength=True,
+        player_groups=PLAYER_GROUPS,
+        bullpen_groups=BULLPEN_GROUPS,
+    )
+    # player and bullpen columns come from their own lag-1 tables, exempt like the lineup block
+    exempt = [
+        *lineup_columns,
+        *(column for group in PLAYER_GROUPS for column in feature_sets.PLAYER_GROUP_COLUMNS[group]),
+        *(
+            column
+            for group in BULLPEN_GROUPS
+            for column in feature_sets.BULLPEN_GROUP_COLUMNS[group]
+        ),
+    ]
+    feature_sets.require_pre_game_features(feature_set, allowed, exempt)
     columns = list(feature_set.columns)
     teams = connection.execute(
         "SELECT game_pk AS gamePk, home_team_id, away_team_id FROM silver.games"
@@ -644,6 +689,12 @@ def permutation(
     if in_use is None:
         return None
     saved = model_store.load_model(connection, str(in_use["artifact_id"]))
+    if set(saved.fitted.feature_columns) != set(columns):
+        raise ValueError(
+            "the pinned model's inputs differ from the page's V2 feature set: "
+            f"model only {sorted(set(saved.fitted.feature_columns) - set(columns))}, "
+            f"page only {sorted(set(columns) - set(saved.fitted.feature_columns))}"
+        )
     model_inputs = frame[list(saved.fitted.feature_columns)]
     labels = frame["label"].astype(int)
     _, holdout_inputs, _, holdout_labels = train_test_split(

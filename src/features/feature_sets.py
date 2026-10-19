@@ -123,8 +123,9 @@ the table. Player-level columns enter only through :data:`PLAYER_GROUP_COLUMNS`.
 LABEL_COLUMN: Final[str] = "is_win_home"
 SEASON_COLUMN: Final[str] = "season_x"
 GAME_ID_COLUMN: Final[str] = "gamePk"
-MODELED_BULLPEN_WINDOW: Final[int] = 5
-"""The model uses a single bullpen-usage window (``bullpen_ip_5g_diff``)."""
+MODELED_BULLPEN_WINDOW: Final[int] = 4
+"""The model uses a single bullpen-usage window (``bullpen_ip_4g_diff``; 5 games before
+2026-10-18)."""
 
 DROPPED_TEAM_ROLLING_COLUMNS: Final[frozenset[str]] = frozenset(
     {

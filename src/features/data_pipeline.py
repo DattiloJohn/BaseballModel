@@ -86,14 +86,18 @@ class FeatureWindowSettings(BaseModel):
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
-    team_window: int = 45
+    team_window: int = 20
     """Team rolling-average window, in games."""
-    starter_window: int = 45
+    starter_window: int = 5
     """Starting-pitcher Statcast and platoon windows, in starts."""
-    bullpen_windows: tuple[int, ...] = (3, 5, 7)
+    bullpen_windows: tuple[int, ...] = (4,)
     """Bullpen innings-usage windows, in games."""
-    rest_windows: tuple[int, ...] = (1, 7, 10, 14)
-    """Schedule-density windows, in days."""
+    rest_windows: tuple[int, ...] = (21,)
+    """Schedule-density windows, in days.
+
+    The four defaults above are the TuneWindows sweep's picks (2026-10-18, user's choice; the
+    sweep scored every season and flagged all but the team window as within noise). Before
+    they were 45 games, 45 starts, (3, 5, 7) games and (1, 7, 10, 14) days."""
     pythagorean_window: int = 45
     """Runs scored/allowed window for Pythagenpat, in games (not part of the window sweep)."""
 

@@ -45,9 +45,10 @@ from src.modeling.run_models import DECISION_THRESHOLD, SEED, season_table
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import read_build_state
 
-ADOPTED_V2_RUN_ID: Final[str] = "cdbae570196a48fba78acc2a798d0cf9"
-"""The recorded walk-forward run of the adopted V2 model (README §9). Dashboards pin it by
-id, so a later run saved under the same name cannot change which run they describe."""
+ADOPTED_V2_RUN_ID: Final[str] = "b4a5d9d76e6545d5b0553eec9e6e6e51"
+"""The recorded walk-forward run of the adopted V2 model (README §9; recorded 2026-10-18 with the
+TuneWindows feature windows, 150 inputs, mean Brier 0.2414; before it ``cdbae570``). Dashboards
+pin it by id, so a later run saved under the same name cannot change which run they describe."""
 RUNS_TABLE: Final[str] = "meta.model_runs"
 RUN_SEASONS_TABLE: Final[str] = "meta.model_run_seasons"
 RUN_PREDICTIONS_TABLE: Final[str] = "meta.model_run_predictions"
@@ -133,7 +134,8 @@ def code_state(root: Path = PROJECT_ROOT) -> CodeState:
         untracked = _git(root, "ls-files", "--others", "--exclude-standard").decode().splitlines()
         for name in untracked:
             digest.update(name.encode())
-            digest.update((root / name).read_bytes())
+            if (root / name).is_file():  # a link to a directory is listed as one entry
+                digest.update((root / name).read_bytes())
     except (OSError, subprocess.CalledProcessError):
         return CodeState("unknown", dirty=True)
     return CodeState(f"{commit}+{digest.hexdigest()[:12]}", dirty=True)
