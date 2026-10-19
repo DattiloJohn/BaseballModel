@@ -65,6 +65,17 @@ SCHEDULE_GAME_TYPES: Final[frozenset[str]] = frozenset({'R', 'F', 'D', 'L', 'W',
 
 Regular season, postseason and the All-Star game. Spring training (S) is left out.
 
+The letters are the MLB Stats API's `gameType` codes:
+
+| Code | Game type |
+|---|---|
+| `R` | Regular season |
+| `F` | Wild Card round |
+| `D` | Division Series |
+| `L` | League Championship Series |
+| `W` | World Series |
+| `A` | All-Star Game |
+
 ### `REQUEST_TIMEOUT_SECONDS`
 
 ```python
@@ -76,6 +87,60 @@ REQUEST_TIMEOUT_SECONDS: Final[int] = 60
 ```python
 PARK_TIME_ZONE: Final[str] = 'America/New_York'
 ```
+
+The zone that event and schedule start times (both given in UTC) are converted to before their
+calendar date is taken, so that a night game keeps the date it is listed under.
+
+#### Time zones and matching (checked 2026-10-17)
+
+Games played in different time zones do not upset the matching.
+
+**Why time zones cannot break a match.** Both sides go through the same conversion: the Odds
+API event's start time and the MLB schedule's start time arrive in UTC, and both are turned into
+Eastern time before the date is taken. If a game's Eastern date ever differed from the date at
+the ballpark, the event and the game would shift together and still land on the same date.
+Comparing start times is safe too: both are converted to the same zone, so the difference
+between them is the real gap.
+
+**Eastern dates match the ballpark's date for every game in the data (2024–2026).**
+
+- The latest Eastern start in the schedule is 10:15 pm, which is 7:15 pm Pacific. No US game
+  crosses midnight Eastern.
+- The overseas games (Seoul 2024, London 2024, Tokyo 2025) start between 6 and 10 am Eastern,
+  on the same date as at the venue.
+
+**What the matcher produced:**
+
+| Outcome | Events |
+|---|---|
+| Matched to a played game, same day | 7,397 |
+| … start time within 5 minutes | 7,329 |
+| … off by 5–60 minutes | 28 |
+| … off by more than an hour | 40 |
+| Extra listing of a game already matched (same day) | 74 |
+| Extra listing found one day either side | 5 |
+| Game postponed or not yet played | 96 |
+| No game with these teams within a day | 2 |
+
+- *The 40 big gaps are not a time-zone pattern.* In every one, the odds feed's start time is
+  later than the schedule's. They cluster at outdoor Eastern and Central parks (Yankees,
+  Orioles, White Sox, Mets, Tigers), mostly about three hours late, which looks like rain delays.
+  A time-zone slip would show up at West Coast parks as exact 1–3 hour offsets in either
+  direction. Only 5 of 1,973 games at Mountain and Pacific parks are off by more than an hour,
+  and only one by exactly an hour.
+- *The 5 one-day-off matches* are duplicate postseason or rescheduled listings, about 23–24
+  hours apart. They are marked as extra listings, so their prices are never used as the closing
+  line.
+- *The 2 unmatched events* (Tigers at Cardinals on 2025-05-31, White Sox at Giants on
+  2025-08-26) have no game between those teams within a day, so they look like errors in the
+  odds feed, not a date problem.
+
+The closing lines (`src.odds.odds_api.close`) do not use dates at all: each book's last price is
+compared with MLB's actual first pitch, both as UTC instants.
+
+**One case to watch in future seasons:** a daytime game in Asia, say at noon in Tokyo, is 11 pm
+Eastern the day before. It would still match correctly, but the stored `local_date` would be
+one day earlier than the calendar date in Tokyo. No such game exists in 2024–2026.
 
 ### `PLAYED_STATUSES`
 
