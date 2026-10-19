@@ -41,6 +41,14 @@ Two suites exist:
     Bullpen availability (:mod:`src.players.bullpen_availability`) added to the same two models: how
     rested the relievers on hand are, the quality of everyone on hand, the quality of the
     rested ones, and all three together.
+``platoon_compact`` / ``platoon_v2``
+    Same- and opposite-hand splits (:mod:`src.players.platoon_splits`) added to the same two models:
+    hitters with the platoon advantage, the shrunk split projection against the opposing starter,
+    the neutral / platoon / reverse groups, groups with the projection, and everything.
+``platoon_fix_compact`` / ``platoon_fix_v2``
+    Corrected definitions (:mod:`src.players.platoon_corrected`) *in place of* the platoon inputs
+    the models already read: the same columns, at the same positions, with new values (as-of
+    starter hand; career splits shrunk toward the league gap; the starter's shrunk splits).
 
 Each weather, umpire, player and bullpen suite tests a :class:`FeatureFamily`: its baseline is
 the same model on the same frame with every column of the family removed.
@@ -54,6 +62,8 @@ CLI
     python -m src.modeling.model_experiments --suite v2 --record       # also record in the warehouse
     python -m src.modeling.model_experiments --suite weather_compact   # weather in the Elo-anchored model
     python -m src.modeling.model_experiments --suite bullpen_v2        # bullpen availability in V2
+    python -m src.modeling.model_experiments --suite platoon_v2        # platoon splits in V2
+    python -m src.modeling.model_experiments --suite platoon_fix_v2    # corrected platoon inputs
     python -m src.modeling.model_experiments --history                 # recorded experiments
 """
 
@@ -64,8 +74,9 @@ import json
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple, TypeAlias, get_args
 
 import duckdb
@@ -101,7 +112,7 @@ from src.modeling.run_models import (
     walk_forward_predictions,
 )
 from src.pitch_metrics import swing_timing
-from src.players import bullpen_availability
+from src.players import bullpen_availability, platoon_corrected, platoon_splits
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS, connect
 
 Suite: TypeAlias = Literal[
@@ -117,6 +128,10 @@ Suite: TypeAlias = Literal[
     "bullpen_v2",
     "swing_compact",
     "swing_v2",
+    "platoon_compact",
+    "platoon_v2",
+    "platoon_fix_compact",
+    "platoon_fix_v2",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ParameterValue: TypeAlias = float | int | str | bool | None
@@ -188,6 +203,10 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "bullpen_v2": PROTOCOL,
     "swing_compact": PROTOCOL,
     "swing_v2": PROTOCOL,
+    "platoon_compact": PROTOCOL,
+    "platoon_v2": PROTOCOL,
+    "platoon_fix_compact": PROTOCOL,
+    "platoon_fix_v2": PROTOCOL,
 }
 MIN_MARKET_TRAINING_GAMES: Final[int] = 500
 """A market model trains only once this many earlier games have an opening line."""
@@ -518,6 +537,10 @@ class FeatureFamily(NamedTuple):
     group_columns: dict[str, tuple[str, ...]]
     variants: tuple[Variant, ...]
     """The first keeps no group: the baseline."""
+    replaces: Mapping[str, str] = MappingProxyType({})
+    """Replacement family: each of its columns -> the model column whose values it takes. A kept
+    group's columns are copied over those columns (same name and position) and then dropped, so
+    the model sees the baseline's columns with new values. Empty: the columns are added."""
 
     @property
     def columns(self) -> tuple[str, ...]:
@@ -710,6 +733,112 @@ SWING_FAMILY: Final[FeatureFamily] = FeatureFamily(
         ),
     ),
 )
+PLATOON_FAMILY: Final[FeatureFamily] = FeatureFamily(
+    name="platoon",
+    group_columns=dict(feature_sets.PLATOON_GROUP_COLUMNS.items()),
+    variants=(
+        ("no platoon splits", "the same model without the platoon-split columns (baseline)", ()),
+        (
+            "platoon advantage",
+            "hitters with the platoon advantage against the opposing starter, count and share",
+            ("advantage_count", "advantage_share"),
+        ),
+        (
+            "platoon split projection",
+            "the lineup's shrunk same/opposite-hand expected wOBA against the starter, the "
+            "starter's against tonight's nine, and their sum",
+            ("projection",),
+        ),
+        (
+            "platoon groups",
+            "neutral / platoon / reverse hitters with and without the advantage, the starter's "
+            "group and group x same-hand share",
+            ("groups",),
+        ),
+        (
+            "platoon groups + projection",
+            "the groups and the split projection together",
+            ("projection", "groups"),
+        ),
+        (
+            "platoon splits: everything",
+            "advantage, projection and groups together",
+            ("advantage_count", "advantage_share", "projection", "groups"),
+        ),
+        (
+            "platoon advantage share",
+            "home minus away share of hitters with the platoon advantage against the opposing "
+            "starter, alone (registered 2026-10-19 by the user's request)",
+            ("advantage_share",),
+        ),
+        (
+            "platoon advantage share by side",
+            "each lineup's share of hitters with the platoon advantage, home and away as two "
+            "columns; each starter's share of same-handed hitters is one minus the other side's "
+            "(registered 2026-10-19 by the user's request)",
+            ("share_by_side",),
+        ),
+    ),
+)
+
+
+def _platoon_fix_family(compact: bool) -> FeatureFamily:
+    """Corrected platoon inputs in place of the current ones (``compact``: ``net_matchup_woba``)."""
+    groups: tuple[platoon_corrected.CorrectionGroup, ...] = (
+        ("hand", "offset_lineup", "rates_lineup")
+        if compact
+        else ("hand", "offset_lineup", "offset_starter", "rates_lineup", "rates_starter")
+    )
+    targets = ("net_matchup_woba",) if compact else None
+    replaces = {
+        column: target
+        for group in groups
+        for column, target in platoon_corrected.GROUP_REPLACEMENTS[group].items()
+        if targets is None or target in targets
+    }
+    group_columns: dict[str, tuple[str, ...]] = {
+        group: tuple(c for c in platoon_corrected.GROUP_REPLACEMENTS[group] if c in replaces)
+        for group in groups
+    }
+    variants: list[Variant] = [
+        ("current platoon inputs", "the model's own platoon columns (baseline)", ()),
+        (
+            "as-of starter hand",
+            "lineup wOBA vs the starter with his hand from earlier pitches only",
+            ("hand",),
+        ),
+        (
+            "shrunk hitter splits",
+            "each hitter's level plus his career split shrunk toward his hand group's gap",
+            ("offset_lineup",),
+        ),
+    ]
+    if not compact:
+        variants.append(
+            (
+                "shrunk hitter and starter splits",
+                "the shrunk hitter splits and the starters' vs L / vs R from the level plus "
+                "their shrunk career splits",
+                ("offset_lineup", "offset_starter"),
+            )
+        )
+    variants.append(
+        (
+            "platoon split rates",
+            "the split rates of gold.platoon_player_game directly (career level, expected wOBA)",
+            ("rates_lineup",) if compact else ("rates_lineup", "rates_starter"),
+        )
+    )
+    return FeatureFamily(
+        name="platoon_fix",
+        group_columns=group_columns,
+        variants=tuple(variants),
+        replaces=MappingProxyType(replaces),
+    )
+
+
+PLATOON_FIX_COMPACT_FAMILY: Final[FeatureFamily] = _platoon_fix_family(compact=True)
+PLATOON_FIX_V2_FAMILY: Final[FeatureFamily] = _platoon_fix_family(compact=False)
 FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal["compact", "v2"]]]] = {
     "weather_compact": (WEATHER_FAMILY, "compact"),
     "weather_v2": (WEATHER_FAMILY, "v2"),
@@ -720,22 +849,45 @@ FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal["compact", "v2"]]]
     "bullpen_v2": (BULLPEN_FAMILY, "v2"),
     "swing_compact": (SWING_FAMILY, "compact"),
     "swing_v2": (SWING_FAMILY, "v2"),
+    "platoon_compact": (PLATOON_FAMILY, "compact"),
+    "platoon_v2": (PLATOON_FAMILY, "v2"),
+    "platoon_fix_compact": (PLATOON_FIX_COMPACT_FAMILY, "compact"),
+    "platoon_fix_v2": (PLATOON_FIX_V2_FAMILY, "v2"),
 }
 """Each feature-family suite: the family and the model it is added to."""
+
+
+def family_features(
+    features: pd.DataFrame, unused: list[str], replaced: Mapping[str, str]
+) -> pd.DataFrame:
+    """``features`` without ``unused``, each ``replaced`` column copied over its target and dropped."""
+    kept = features.drop(columns=unused)
+    if not replaced:
+        return kept
+    kept = kept.copy()
+    for column, target in replaced.items():
+        kept[target] = kept[column]
+    return kept.drop(columns=list(replaced))
 
 
 class WithoutColumns:
     """A fitted model that is handed ``features`` minus ``columns`` when predicting."""
 
-    def __init__(self, model: ProbabilityModel, columns: list[str]) -> None:
-        """Wrap a model fitted without ``columns``."""
+    def __init__(
+        self,
+        model: ProbabilityModel,
+        columns: list[str],
+        replaced: Mapping[str, str] = MappingProxyType({}),
+    ) -> None:
+        """Wrap a model fitted without ``columns`` (and with ``replaced`` swapped in)."""
         self.model = model
         self.columns = columns
+        self.replaced = replaced
 
     def predict_proba(self, features: pd.DataFrame) -> NDArray[np.float64]:
-        """The wrapped model's probabilities for ``features`` without ``columns``."""
+        """The wrapped model's probabilities for ``features`` as it was fitted on them."""
         probabilities: NDArray[np.float64] = self.model.predict_proba(
-            features.drop(columns=self.columns)
+            family_features(features, self.columns, self.replaced)
         )
         return probabilities
 
@@ -743,19 +895,34 @@ class WithoutColumns:
 def feature_group_builder(
     builder: EstimatorBuilder, family: FeatureFamily, groups: tuple[str, ...]
 ) -> EstimatorBuilder:
-    """``builder`` fitted and applied without the ``family`` columns outside ``groups``."""
+    """``builder`` fitted and applied without the ``family`` columns outside ``groups``.
+
+    For a replacement family the kept groups' columns take the place of the columns they
+    replace (:func:`family_features`).
+    """
     unused = [
         column
         for group, columns in family.group_columns.items()
         if group not in groups
         for column in columns
     ]
+    replaced = {
+        column: family.replaces[column]
+        for group in groups
+        for column in family.group_columns[group]
+        if column in family.replaces
+    }
 
     def build(
         x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
     ) -> ProbabilityModel:
-        model = builder(x_fit.drop(columns=unused), y_fit, x_cal.drop(columns=unused), y_cal)
-        return WithoutColumns(model, unused)
+        model = builder(
+            family_features(x_fit, unused, replaced),
+            y_fit,
+            family_features(x_cal, unused, replaced),
+            y_cal,
+        )
+        return WithoutColumns(model, unused, replaced)
 
     return build
 
@@ -1029,7 +1196,24 @@ SWING_TABLE: Final[FamilyTable] = FamilyTable(
     swing_timing.MODEL_COLUMNS,
     swing_timing.load_game_features,
 )
-FAMILY_TABLES: Final[tuple[FamilyTable, ...]] = (BULLPEN_TABLE, SWING_TABLE)
+PLATOON_TABLE: Final[FamilyTable] = FamilyTable(
+    platoon_splits.GAME_TABLE,
+    platoon_splits.BUILDER_COMMAND,
+    platoon_splits.MODEL_COLUMNS,
+    platoon_splits.load_game_features,
+)
+PLATOON_FIX_TABLE: Final[FamilyTable] = FamilyTable(
+    platoon_corrected.TABLE,
+    platoon_corrected.BUILDER_COMMAND,
+    platoon_corrected.MODEL_COLUMNS,
+    platoon_corrected.load_game_features,
+)
+FAMILY_TABLES: Final[tuple[FamilyTable, ...]] = (
+    BULLPEN_TABLE,
+    SWING_TABLE,
+    PLATOON_TABLE,
+    PLATOON_FIX_TABLE,
+)
 
 
 def family_table_columns(columns: tuple[str, ...]) -> tuple[str, ...]:

@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from src.features import umpire, weather
 from src.features.data_pipeline import DEFAULT_FEATURE_WINDOWS, ROLLING_TEAM_METRICS
 from src.pitch_metrics import swing_timing
-from src.players import bullpen_availability, player_slots
+from src.players import bullpen_availability, platoon_splits, player_slots
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS
 
 FeatureSetVersion = Literal["v1", "v2", "total"]
@@ -39,6 +39,9 @@ FeatureSetVersion = Literal["v1", "v2", "total"]
 WeatherGroup = Literal["indicators", "power", "favorite"]
 UmpireGroup = Literal["categories", "flag", "border"]
 BullpenGroup = Literal["rest", "roster", "available"]
+PlatoonGroup = Literal[
+    "advantage_count", "advantage_share", "share_by_side", "projection", "groups"
+]
 PlayerGroup = Literal[
     "batter_expected",
     "batter_discipline",
@@ -274,6 +277,19 @@ band, zone and two-strike contact with pull and opposite-field shares, each line
 whiff rate against the opposing starter's mix, a few per-slot hitter columns, and bat tracking
 (2023 on). The columns live in ``gold.lineup_swing_matchup``; only the ``swing_*`` experiment
 suites read them, and no default set uses them until an experiment adopts them."""
+
+PLATOON_GROUP_COLUMNS: Final[dict[PlatoonGroup, tuple[str, ...]]] = {
+    "advantage_count": ("pl_adv_hitters_diff",),
+    "advantage_share": ("pl_adv_share_diff",),
+    "share_by_side": platoon_splits.SHARE_BY_SIDE_COLUMNS,
+    "projection": platoon_splits.difference_columns(platoon_splits.PROJECTION_COLUMNS),
+    "groups": platoon_splits.difference_columns(platoon_splits.GROUP_COLUMNS),
+}
+"""Same- and opposite-hand splits (:mod:`src.players.platoon_splits`), home minus away: hitters with
+the platoon advantage against the opposing starter, the lineup's and the starter's shrunk splits
+crossed with tonight's nine, and the neutral / platoon / reverse groups of the hitters and the
+starter. The columns live in ``gold.platoon_game``; only the ``platoon_*`` experiment suites read
+them, and no default set uses them until an experiment adopts them."""
 
 LINEUP_SWING_DECISION_LONG_COLUMNS: Final[tuple[str, ...]] = (
     "home_lineup_decision_quality_plus_45",
