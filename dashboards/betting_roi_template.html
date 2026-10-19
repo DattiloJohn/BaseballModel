@@ -724,7 +724,7 @@ const DATA = __DATA__;
 
   // ---------------------------------------------------------------- controls
   const $ = id => document.getElementById(id);
-  $("built").textContent = "built " + DATA.built;
+  $("built").textContent = "Last refreshed " + DATA.refreshed;
   $("v2-run").textContent = DATA.v2_run.slice(0, 8);
   $("hour").innerHTML = LEADS.map(l => `<option value="${l}">${hourLabel(l)}</option>`).join("");
   const points = e => Math.round(e * 100) + (Math.round(e * 100) === 1 ? " point" : " points");

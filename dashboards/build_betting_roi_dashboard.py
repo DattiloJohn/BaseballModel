@@ -31,7 +31,6 @@ with it, kept between 0 and 1) is fitted on the seasons before the bet's season 
 
 from __future__ import annotations
 
-import datetime
 import warnings
 from collections.abc import Sequence
 from typing import Any, Final, NamedTuple
@@ -45,6 +44,7 @@ from dashboards.page_builder import (
     DashboardData,
     compute_or_reuse,
     dashboard_files,
+    refresh_time,
     reuse_argument_parser,
     write_page,
 )
@@ -314,7 +314,7 @@ def compute() -> DashboardData:
         flush=True,
     )
     return {
-        "built": datetime.date.today().isoformat(),
+        "built": refresh_time(),
         "v2_run": ADOPTED_V2_RUN_ID,
         "leads": list(LEADS),
         "books": [{"key": book, "name": BOOK_NAMES.get(book, book)} for book in books],
