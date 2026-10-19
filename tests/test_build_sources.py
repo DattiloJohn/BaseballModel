@@ -26,6 +26,8 @@ INFRASTRUCTURE = frozenset(
 BUILDERS = (
     "src/players/bullpen_availability.py",
     "src/players/lineup_pipeline.py",
+    "src/players/platoon_splits.py",
+    "src/players/platoon_corrected.py",
     "src/odds/odds_api/close.py",
     "src/odds/odds_api/load.py",
     "src/odds/odds_api/match.py",
