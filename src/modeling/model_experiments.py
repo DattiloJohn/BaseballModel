@@ -1334,10 +1334,10 @@ def compact_data(
             holds the Odds API closing lines, which have no opening line; the SBR opening lines
             are in ``archive.platinum_game_odds``.
     """
-    from_tables = family_table_columns(extra_game_features)
-    from_game_features = tuple(
-        column for column in extra_game_features if column not in from_tables
-    )
+    # a family column the model already reads (an adopted one) comes with the model's frame
+    extra = tuple(c for c in extra_game_features if c not in elo_model.COMPACT_FEATURES)
+    from_tables = family_table_columns(extra)
+    from_game_features = tuple(column for column in extra if column not in from_tables)
     frame = with_family_tables(
         connection, elo_model.load_compact_frame(connection, from_game_features), from_tables
     )
@@ -1348,7 +1348,7 @@ def compact_data(
             "the SBR opening lines are in archive.platinum_game_odds"
         )
     market = [elo_model.OPEN_LOGIT, elo_model.HAS_OPEN] if include_market else []
-    features = frame[[*elo_model.COMPACT_FEATURES, *market, *extra_game_features]].copy()
+    features = frame[[*elo_model.COMPACT_FEATURES, *market, *extra]].copy()
     features[SEASON_HELPER] = frame["season"].to_numpy()
     return ExperimentData(
         features, frame["home_win"], frame["season"], pd.to_datetime(frame["local_date"]), frame["game_pk"]

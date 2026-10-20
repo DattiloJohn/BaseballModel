@@ -587,14 +587,31 @@ class TestExperimentWiring(unittest.TestCase):
         self.assertEqual(me.DEFENSE_FAMILY.columns, tuple(grouped))
         self.assertIn(me.DEFENSE_TABLE, me.FAMILY_TABLES)
 
-    def test_no_default_feature_set_uses_them(self) -> None:
+    def test_only_the_elo_anchored_model_reads_lineup_defence(self) -> None:
         defaults = (
             feature_sets.build_feature_set("v1").columns,
             feature_sets.build_feature_set("v2", feature_sets.LINEUP_BASE_COLUMNS).columns,
-            elo_model.COMPACT_FEATURES,
         )
         for default in defaults:
             self.assertFalse(set(default) & set(d.MODEL_COLUMNS))
+        # adopted 2026-10-19 (README §9 item 27); framing and team defence were not
+        self.assertEqual(
+            set(elo_model.COMPACT_FEATURES) & set(d.MODEL_COLUMNS), {"def_lineup_outs_diff"}
+        )
+
+    def test_the_compact_suite_baseline_still_leaves_it_out(self) -> None:
+        catalog = me.experiment_catalog("defense_compact")
+        frame = pd.DataFrame({column: [0.1, 0.2] for column in elo_model.COMPACT_FEATURES})
+        frame["def_framing_strikes_diff"], frame["def_team_outs_diff"] = 0.3, 0.4
+        frame[me.SEASON_HELPER] = [2020, 2021]
+        unused = [
+            column
+            for group, columns in me.DEFENSE_FAMILY.group_columns.items()
+            for column in columns
+        ]
+        kept = me.family_features(frame, unused, {})
+        self.assertNotIn("def_lineup_outs_diff", kept.columns)
+        self.assertEqual(catalog[0].spec.parameters["defense"], "none")
 
     def test_suites_have_the_baseline_first(self) -> None:
         suites: tuple[me.Suite, ...] = ("defense_compact", "defense_v2")
