@@ -34,7 +34,7 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from src.core.sql_helpers import SqlText, sql_in_list
+from src.core.sql_helpers import COUNTED_FILTER, SqlText, sql_in_list
 from src.statcast.statcast_sql import (
     IN_ZONE,
     OUT_OF_ZONE,
@@ -283,8 +283,12 @@ def window_sum_columns(rate: BatterRate) -> list[str]:
     prefixes = {"w_season": "s", "w_r15": "r15", "w_r30": "r30", "w_career": "c"}
     items = []
     for window, prefix in prefixes.items():
-        items.append(f"sum({rate.numerator}) OVER {window} AS {prefix}_{rate.name}_num")
-        items.append(f"sum({rate.denominator}) OVER {window} AS {prefix}_{rate.name}_den")
+        items.append(
+            f"sum({rate.numerator}) {COUNTED_FILTER} OVER {window} AS {prefix}_{rate.name}_num"
+        )
+        items.append(
+            f"sum({rate.denominator}) {COUNTED_FILTER} OVER {window} AS {prefix}_{rate.name}_den"
+        )
     return items
 
 
@@ -299,8 +303,9 @@ def prior_sums(rate: BatterRate) -> dict[str, str]:
 def earlier_season_sums_sql(source: str, sums: Mapping[str, str]) -> SqlText:
     """Each count of ``source`` summed over the player's EARLIER seasons, per (player, season).
 
-    ``source`` holds one row per (player, game) with ``mlbam_id``, ``season`` and the per-game
-    counts; ``sums`` maps each output column to the count it sums. A season with no earlier season
+    ``source`` holds one row per (player, game) with ``mlbam_id``, ``season``, the
+    :data:`~src.core.sql_helpers.COUNTED_COLUMN` and the per-game counts (a game finished on a
+    later day adds nothing); ``sums`` maps each output column to the count it sums. A season with no earlier season
     reads NULL, as does a count that is NULL in every earlier game, so callers COALESCE to 0.
 
     The counts are summed per season first, then rolled over the season rows with a ROWS frame
@@ -310,7 +315,7 @@ def earlier_season_sums_sql(source: str, sums: Mapping[str, str]) -> SqlText:
     several threads (found 2026-10-17), so it is not used.
     """
     season_totals = ",\n                       ".join(
-        f"sum({count}) AS {count}" for count in dict.fromkeys(sums.values())
+        f"sum({count}) {COUNTED_FILTER} AS {count}" for count in dict.fromkeys(sums.values())
     )
     rolled = ",\n                   ".join(
         f"sum({count}) OVER w_earlier AS {column}" for column, count in sums.items()

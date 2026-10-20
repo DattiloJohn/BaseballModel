@@ -67,6 +67,8 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.core.sql_helpers import (
+    ALL_COUNTED,
+    COUNTED_FILTER,
     SqlText,
     fetch_count,
     fetch_optional_float,
@@ -74,6 +76,7 @@ from src.core.sql_helpers import (
     table_exists,
 )
 from src.players.player_features import PRIORS, league_constants_cte
+from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -89,6 +92,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/players/bullpen_availability.py",
     "src/players/player_features.py",
     "src/core/sql_helpers.py",
+    "src/warehouse/finished_later.py",
     "src/core/lightgbm_params.py",
     "src/players/batter_rates.py",
     "src/core/functions.py",
@@ -201,7 +205,9 @@ def yesterday_bucket_sql(settings: AvailabilitySettings = SETTINGS) -> SqlText:
     return f"CASE WHEN pitches_1d = 0 THEN 0 {branches} ELSE {len(settings.pitch_buckets) + 1} END"
 
 
-def candidates_sql(settings: AvailabilitySettings = SETTINGS) -> SqlText:
+def candidates_sql(
+    settings: AvailabilitySettings = SETTINGS, counted: SqlText = ALL_COUNTED
+) -> SqlText:
     """SELECT for :data:`CANDIDATES`: each reliever on hand for each team-game.
 
     Everything but ``appeared`` comes from appearances that started before the game.
@@ -215,12 +221,12 @@ def candidates_sql(settings: AvailabilitySettings = SETTINGS) -> SqlText:
         team_game AS ({team_game_sql()}),
         history AS (   -- each appearance with his career totals through it, and his next one
             SELECT *,
-                   sum(xwoba_num) OVER career AS career_xwoba_num,
-                   sum(woba_den) OVER career AS career_woba_den,
+                   sum(xwoba_num) {COUNTED_FILTER} OVER career AS career_xwoba_num,
+                   sum(woba_den) {COUNTED_FILTER} OVER career AS career_woba_den,
                    lead(game_start) OVER (
                        PARTITION BY pitcher_id ORDER BY game_start, game_pk
                    ) AS next_start
-            FROM {APPEARANCE_TABLE}
+            FROM (SELECT a.*, {counted} AS counted FROM {APPEARANCE_TABLE} a)
             WINDOW career AS (
                 PARTITION BY pitcher_id ORDER BY game_start, game_pk
                 ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
@@ -409,7 +415,10 @@ def build_tables(
     materialize_table(
         connection, _build(APPEARANCE_TABLE, ("silver.pitches", *spine)), appearance_sql()
     )
-    connection.execute(f"CREATE OR REPLACE TEMP TABLE {CANDIDATES} AS {candidates_sql(settings)}")
+    counted = counted_condition(connection)
+    connection.execute(
+        f"CREATE OR REPLACE TEMP TABLE {CANDIDATES} AS {candidates_sql(settings, counted)}"
+    )
     try:
         materialize_table(
             connection,

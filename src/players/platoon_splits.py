@@ -77,8 +77,16 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger
 from src.core.functions import SLOT_PA_WEIGHTS
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
-from src.core.sql_helpers import SqlText, fetch_count, fetch_optional_float, table_exists
+from src.core.sql_helpers import (
+    ALL_COUNTED,
+    COUNTED_FILTER,
+    SqlText,
+    fetch_count,
+    fetch_optional_float,
+    table_exists,
+)
 from src.players.player_features import PRIORS, league_constants_cte
+from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -94,6 +102,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/players/platoon_splits.py",
     "src/players/player_features.py",
     "src/core/sql_helpers.py",
+    "src/warehouse/finished_later.py",
     "src/core/lightgbm_params.py",
     "src/players/batter_rates.py",
     "src/core/functions.py",
@@ -220,11 +229,14 @@ def splits_sql() -> SqlText:
     """
 
 
-def game_order_sql() -> SqlText:
-    """Every game with its place in first-pitch order (``game_start``, then ``game_pk``)."""
-    return """
+def game_order_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
+    """Every game with its place in first-pitch order (``game_start``, then ``game_pk``).
+
+    ``counted`` (a condition on ``game_pk``) marks the games that count toward histories.
+    """
+    return f"""
         SELECT game_pk, CAST(season AS SMALLINT) AS season, local_date AS game_date,
-               game_date AS game_start,
+               game_date AS game_start, {counted} AS counted,
                row_number() OVER (ORDER BY game_date, game_pk) AS game_seq
         FROM silver.games
     """
@@ -252,7 +264,7 @@ def _constant_case(role_hand: str, field: Literal["gap", "stabilization"]) -> Sq
     return f"CASE {role_hand} {branches} END"
 
 
-def player_sql(settings: PlatoonSettings = SETTINGS) -> SqlText:
+def player_sql(settings: PlatoonSettings = SETTINGS, counted: SqlText = ALL_COUNTED) -> SqlText:
     """SELECT for :data:`PLAYER_TABLE`: each target's career through his previous game.
 
     ``last_seq`` is the place of the latest game counted, always before the row's own game.
@@ -263,9 +275,9 @@ def player_sql(settings: PlatoonSettings = SETTINGS) -> SqlText:
     margin = settings.group_margin
     return f"""
         WITH {league_constants_cte()},
-        games AS ({game_order_sql()}),
+        games AS ({game_order_sql(counted)}),
         per_game AS (   -- one row per (game, player, role)
-            SELECT s.player_id, s.role, g.game_seq,
+            SELECT s.player_id, s.role, g.game_seq, g.counted,
                    sum(s.pa) FILTER (WHERE s.own_side = 'L') AS own_l,
                    sum(s.pa) FILTER (WHERE s.own_side = 'R') AS own_r,
                    sum(s.pa) FILTER (WHERE s.opponent_hand = 'L') AS vs_l,
@@ -273,16 +285,16 @@ def player_sql(settings: PlatoonSettings = SETTINGS) -> SqlText:
                    sum(s.xwoba_num) FILTER (WHERE s.opponent_hand = 'L') AS x_vs_l,
                    sum(s.xwoba_num) FILTER (WHERE s.opponent_hand = 'R') AS x_vs_r
             FROM {SPLITS_TABLE} s JOIN games g USING (game_pk)
-            GROUP BY s.player_id, s.role, g.game_seq
+            GROUP BY s.player_id, s.role, g.game_seq, g.counted
         ),
         career AS (   -- running totals through each of his games
             SELECT player_id, role, game_seq AS last_seq,
-                   sum(coalesce(own_l, 0)) OVER w AS own_l,
-                   sum(coalesce(own_r, 0)) OVER w AS own_r,
-                   sum(coalesce(vs_l, 0)) OVER w AS vs_l,
-                   sum(coalesce(vs_r, 0)) OVER w AS vs_r,
-                   sum(coalesce(x_vs_l, 0)) OVER w AS x_vs_l,
-                   sum(coalesce(x_vs_r, 0)) OVER w AS x_vs_r
+                   sum(coalesce(own_l, 0)) {COUNTED_FILTER} OVER w AS own_l,
+                   sum(coalesce(own_r, 0)) {COUNTED_FILTER} OVER w AS own_r,
+                   sum(coalesce(vs_l, 0)) {COUNTED_FILTER} OVER w AS vs_l,
+                   sum(coalesce(vs_r, 0)) {COUNTED_FILTER} OVER w AS vs_r,
+                   sum(coalesce(x_vs_l, 0)) {COUNTED_FILTER} OVER w AS x_vs_l,
+                   sum(coalesce(x_vs_r, 0)) {COUNTED_FILTER} OVER w AS x_vs_r
             FROM per_game
             WINDOW w AS (
                 PARTITION BY player_id, role ORDER BY game_seq
@@ -559,7 +571,9 @@ def build_tables(
     spine = ("silver.games", "silver.lineup_actual", "silver.game_boxscore")
     materialize_table(connection, _build(SPLITS_TABLE, ("silver.pitches",)), splits_sql())
     materialize_table(
-        connection, _build(PLAYER_TABLE, (SPLITS_TABLE, *spine)), player_sql(settings)
+        connection,
+        _build(PLAYER_TABLE, (SPLITS_TABLE, *spine)),
+        player_sql(settings, counted_condition(connection)),
     )
     materialize_table(connection, _build(GAME_TABLE, (PLAYER_TABLE, *spine)), side_sql())
 

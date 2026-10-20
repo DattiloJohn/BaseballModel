@@ -41,6 +41,7 @@ BUILDERS = (
     "src/features/team_strength.py",
     "src/features/umpire.py",
     "src/features/weather.py",
+    "src/warehouse/finished_later.py",
 )
 KNOWN_GAPS: dict[str, frozenset[str]] = {
     # listing it would retrain the frozen expected-strike model (README §9 item 23)

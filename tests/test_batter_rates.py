@@ -173,6 +173,7 @@ class TestEarlierSeasonSums(unittest.TestCase):
                 "season": [2019, 2019, 2021, 2022, 2022, 2021, 2021],
                 "x": [1.5, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0],
                 "y": [None, None, 3, 5, 7, 11, 13],
+                "counted": True,
             }
         )
         games["y"] = games["y"].astype("Int64")
@@ -203,6 +204,18 @@ class TestEarlierSeasonSums(unittest.TestCase):
         self.assertIsNone(self.by_key[(1, 2021)][1])
         self.assertEqual(self.by_key[(1, 2022)][1], 3)
 
+    def test_a_game_finished_later_adds_nothing(self) -> None:
+        games = pd.DataFrame(
+            {"mlbam_id": 1, "season": [2021, 2021, 2022], "x": [1.0, 100.0, 5.0],
+             "counted": [True, False, True]}
+        )  # fmt: skip
+        create_table(self.connection, "late_games", games)
+        rows = self.connection.execute(
+            f"SELECT season, p_x FROM ({br.earlier_season_sums_sql('late_games', {'p_x': 'x'})}) "
+            "ORDER BY season"
+        ).fetchall()
+        self.assertEqual(rows, [(2021, None), (2022, 1.0)])
+
     def test_one_count_can_feed_two_columns(self) -> None:
         for key, (_, y, y_again) in self.by_key.items():
             self.assertEqual(y, y_again, key)
@@ -216,6 +229,7 @@ class TestEarlierSeasonSums(unittest.TestCase):
                 "season": rng.choice([2016, 2017, 2019, 2021, 2022, 2024], n),
                 "game_pk": np.arange(n),
                 "x": np.where(rng.random(n) < 0.2, np.nan, rng.normal(0.3, 0.2, n)),
+                "counted": True,
             }
         )
         create_table(self.connection, "random_games", games)

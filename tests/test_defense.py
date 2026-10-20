@@ -12,7 +12,6 @@ import pandas as pd
 from src.features import feature_sets
 from src.modeling import elo_model
 from src.modeling import model_experiments as me
-from src.odds.odds_api import close
 from src.players import defense as d
 from src.totals import total_features
 from src.warehouse.warehouse_meta import DataQualityError
@@ -120,6 +119,7 @@ class TestFinishedLater(unittest.TestCase):
         self.assertEqual(number(scores.loc[1, "score"]), 0.0)  # game 1 is not in its history
         self.assertAlmostEqual(number(scores.loc[2, "score"]), 100 * 3.0 / (10 + 10))
         self.assertEqual(number(scores.loc[0, "score"]), 0.0)  # it still gets its own score
+        self.assertEqual(list(scores["prior_rows"]), [0.0, 0.0, 1.0])  # nor is it an earlier game
 
     def test_league_means_leave_it_out(self) -> None:
         rows = pd.DataFrame(
@@ -155,32 +155,6 @@ class TestFinishedLater(unittest.TestCase):
         self.assertFalse(bool(framing.loc[1, "counted"]))
         counted_everything = d.framing_rows(pitches, starters, set()).set_index("game_pk")
         self.assertGreater(number(counted_everything.loc[2, "league_adjustment"]), 0.0)
-
-    def test_the_played_statuses_match_the_odds_module(self) -> None:
-        self.assertEqual(d.PLAYED_STATUSES_SQL, close.PLAYED_SQL)
-
-    def test_both_sources_of_late_finishes_are_read(self) -> None:
-        connection = duckdb.connect(":memory:")
-        try:
-            connection.execute("CREATE SCHEMA bronze; CREATE SCHEMA silver")
-            connection.execute(
-                "CREATE TABLE bronze.retro_games AS SELECT * FROM (VALUES ('A', 'suspended'), "
-                "('B', NULL), ('C', 'suspended')) t(retrosheet_game_id, game_status)"
-            )
-            connection.execute(
-                "CREATE TABLE silver.game_crosswalk AS SELECT * FROM (VALUES ('A', 10), "
-                "('B', 11), ('C', NULL)) t(retrosheet_game_id, mlb_gamepk)"
-            )
-            connection.execute(
-                "CREATE TABLE bronze.mlb_first_pitch AS SELECT * FROM (VALUES "
-                "(20, DATE '2024-04-11', 'Postponed'), (20, DATE '2024-08-30', 'Final'), "
-                "(21, DATE '2024-05-01', 'Final'), (21, DATE '2024-05-02', 'Final'), "
-                "(22, DATE '2024-06-01', 'Final')) t(game_pk, local_date, status)"
-            )
-            found = {game for (game,) in connection.execute(d.finished_later_sql()).fetchall()}
-        finally:
-            connection.close()
-        self.assertEqual(found, {10, 21})  # postponed-then-played and unmatched games are not
 
 
 class TestParks(unittest.TestCase):

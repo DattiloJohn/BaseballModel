@@ -19,6 +19,14 @@ SqlText: TypeAlias = str
 QualifiedTableName: TypeAlias = str
 """A ``schema.table`` name such as ``gold.pitch_tunnel_game``."""
 
+COUNTED_COLUMN: SqlText = "counted"
+"""Boolean column of a builder's per-game rows: False for a game finished on a later day
+(:mod:`src.warehouse.finished_later`), which no history may count."""
+COUNTED_FILTER: SqlText = f"FILTER (WHERE {COUNTED_COLUMN})"
+"""Placed before ``OVER`` in a window aggregate: the game's row keeps its slot and adds nothing."""
+ALL_COUNTED: SqlText = "TRUE"
+"""The counted condition when no game is excluded: the default of the pure SQL generators."""
+
 
 def sql_string_literal(value: str) -> SqlText:
     """Quote ``value`` as a SQL string literal, escaping embedded quotes."""
@@ -111,14 +119,17 @@ the smaller id). Either way the earlier game's window could hold the later game'
 """
 
 
-def game_start_source_sql(source_table: QualifiedTableName) -> SqlText:
+def game_start_source_sql(
+    source_table: QualifiedTableName, counted: SqlText = ALL_COUNTED
+) -> SqlText:
     """A per-game table with its start time attached as ``game_start``.
 
     ``silver.games.game_date`` is the first-pitch timestamp of each game, so it orders the
-    two games of a doubleheader correctly where the calendar date cannot.
+    two games of a doubleheader correctly where the calendar date cannot. ``counted`` (a
+    condition on ``game_pk``) becomes the :data:`COUNTED_COLUMN`.
     """
     return (
-        f"(SELECT src.*, spine.game_date AS game_start "
+        f"(SELECT src.*, spine.game_date AS game_start, {counted} AS {COUNTED_COLUMN} "
         f"FROM {source_table} src JOIN silver.games spine USING (game_pk))"
     )
 
@@ -153,10 +164,12 @@ def rolling_average_columns(
     """Select-list expressions averaging each metric over every window in ``spec``.
 
     Output columns are named ``rolling_<metric>_<suffix>`` (suffix = window size,
-    ``season`` or ``career``), grouped by metric.
+    ``season`` or ``career``), grouped by metric. Rows whose :data:`COUNTED_COLUMN` is False
+    keep their slot in an N-game window and add nothing.
     """
     expressions = [
-        f"round(avg({metric}) OVER {window_name}, {round_digits}) AS rolling_{metric}_{suffix}"
+        f"round(avg({metric}) {COUNTED_FILTER} OVER {window_name}, {round_digits}) "
+        f"AS rolling_{metric}_{suffix}"
         for metric in metrics
         for window_name, suffix in spec.window_names()
     ]
@@ -169,6 +182,7 @@ def rolling_table_sql(
     metrics: Sequence[str],
     spec: RollingWindowSpec,
     round_digits: int,
+    counted: SqlText = ALL_COUNTED,
 ) -> SqlText:
     """``SELECT`` producing one lag-1 rolling row per source row.
 
@@ -181,12 +195,14 @@ def rolling_table_sql(
         metrics: Columns to average.
         spec: Entity and window sizes.
         round_digits: Decimal places kept in the averages.
+        counted: Condition on ``game_pk`` for the games that count toward the windows
+            (:func:`src.warehouse.finished_later.counted_condition`).
     """
     ordering = f"{spec.entity_column}, season, game_start, game_pk"
     return f"""
         SELECT {", ".join(key_columns)},
                {rolling_average_columns(metrics, spec, round_digits)}
-        FROM {game_start_source_sql(source_table)} AS games
+        FROM {game_start_source_sql(source_table, counted)} AS games
         WINDOW {lag1_window_clause(spec)}
         ORDER BY {ordering}
     """

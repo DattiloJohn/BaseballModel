@@ -51,6 +51,7 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.core.sql_helpers import (
+    ALL_COUNTED,
     RollingWindowSpec,
     SqlText,
     fetch_count,
@@ -60,6 +61,7 @@ from src.core.sql_helpers import (
     starting_pitchers_sql,
 )
 from src.statcast.pitch_trajectory import flight_time_sql, plate_at_front_sql
+from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -76,6 +78,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/lightgbm_params.py",
     "src/statcast/pitch_trajectory.py",
     "src/core/sql_helpers.py",
+    "src/warehouse/finished_later.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.pitch_metrics.pitch_tunnel"
 
@@ -362,7 +365,7 @@ def build_pitch_tunnel_game(connection: duckdb.DuckDBPyConnection) -> int:
     return materialize_table(connection, build, pitch_tunnel_game_sql())
 
 
-def pitch_tunnel_rolling_sql() -> SqlText:
+def pitch_tunnel_rolling_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """SELECT for ``gold.pitch_tunnel_rolling``: rolling means over each starter's prior starts."""
     return rolling_table_sql(
         "gold.pitch_tunnel_game",
@@ -370,6 +373,7 @@ def pitch_tunnel_rolling_sql() -> SqlText:
         ROLLING_METRICS,
         ROLLING_WINDOWS,
         round_digits=1,
+        counted=counted,
     )
 
 
@@ -382,7 +386,9 @@ def build_pitch_tunnel_rolling(connection: duckdb.DuckDBPyConnection) -> int:
         depends_on=("gold.pitch_tunnel_game", "silver.games"),
         builder=f"{BUILDER_COMMAND} --rolling-only",
     )
-    return materialize_table(connection, build, pitch_tunnel_rolling_sql())
+    return materialize_table(
+        connection, build, pitch_tunnel_rolling_sql(counted_condition(connection))
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -459,16 +465,19 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> TunnelQualityReport
                 FROM gold.pitch_tunnel_rolling
             ) WHERE rn=1 AND rolling_overall_tunnel_score_career IS NOT NULL""",
         ),
+        # a career value is due once an earlier start counts (one finished later does not)
         season_reset_broken=fetch_count(
             connection,
-            """
+            f"""
             SELECT count(*) FROM (
                 SELECT rolling_overall_tunnel_score_season AS s,
                        rolling_overall_tunnel_score_career  AS c,
                        row_number() OVER (PARTITION BY pitcher_id, season ORDER BY game_date, game_pk) rn_s,
-                       row_number() OVER (PARTITION BY pitcher_id ORDER BY season, game_date, game_pk) rn_c
-                FROM gold.pitch_tunnel_rolling
-            ) WHERE rn_s=1 AND rn_c>1 AND (s IS NOT NULL OR c IS NULL)""",
+                       count(*) FILTER (WHERE counted) OVER (
+                           PARTITION BY pitcher_id ORDER BY season, game_date, game_pk
+                           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_counted
+                FROM (SELECT *, {counted_condition(connection)} AS counted FROM gold.pitch_tunnel_rolling)
+            ) WHERE rn_s=1 AND (s IS NOT NULL OR (c IS NULL AND earlier_counted > 0))""",
         ),
         mean_overall_score=None if mean_overall is None else round(mean_overall, 1),
         score_out_of_range=fetch_count(

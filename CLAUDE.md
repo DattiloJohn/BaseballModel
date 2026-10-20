@@ -38,6 +38,8 @@ decisions, §8 commands and dashboards, §9 known gaps.
   `1 PRECEDING`, and pandas uses `shift(1)` or `closed='left'`.
 - Order games by first-pitch time (`game_start`, then `game_pk`), not by date. Calendar dates
   are Eastern.
+- A game finished on a later day (`silver.finished_later`) counts in no history: SQL window
+  aggregates take `FILTER (WHERE counted)`, pandas windows mask it; it keeps its own pre-game row.
 - `meta.feature_columns` is an allowlist built from provenance. Call
   `feature_sets.require_pre_game_features` before training.
 - Walk-forward trains on earlier seasons only. Model choices are made on 2017–2021 and
