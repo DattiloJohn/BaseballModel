@@ -49,6 +49,10 @@ Two suites exist:
     Corrected definitions (:mod:`src.players.platoon_corrected`) *in place of* the platoon inputs
     the models already read: the same columns, at the same positions, with new values (as-of
     starter hand; career splits shrunk toward the league gap; the starter's shrunk splits).
+``defense_compact`` / ``defense_v2``
+    Catcher framing and team defence (:mod:`src.players.defense`) added to the same two models:
+    the starting catcher's framing, tonight's fielders' outs above expected, the team's own
+    defence, framing with the fielders, and all three.
 
 Each weather, umpire, player and bullpen suite tests a :class:`FeatureFamily`: its baseline is
 the same model on the same frame with every column of the family removed.
@@ -64,6 +68,7 @@ CLI
     python -m src.modeling.model_experiments --suite bullpen_v2        # bullpen availability in V2
     python -m src.modeling.model_experiments --suite platoon_v2        # platoon splits in V2
     python -m src.modeling.model_experiments --suite platoon_fix_v2    # corrected platoon inputs
+    python -m src.modeling.model_experiments --suite defense_v2        # framing and defence in V2
     python -m src.modeling.model_experiments --history                 # recorded experiments
 """
 
@@ -112,7 +117,7 @@ from src.modeling.run_models import (
     walk_forward_predictions,
 )
 from src.pitch_metrics import swing_timing
-from src.players import bullpen_availability, platoon_corrected, platoon_splits
+from src.players import bullpen_availability, defense, platoon_corrected, platoon_splits
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS, connect
 
 Suite: TypeAlias = Literal[
@@ -132,6 +137,8 @@ Suite: TypeAlias = Literal[
     "platoon_v2",
     "platoon_fix_compact",
     "platoon_fix_v2",
+    "defense_compact",
+    "defense_v2",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ParameterValue: TypeAlias = float | int | str | bool | None
@@ -207,6 +214,8 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "platoon_v2": PROTOCOL,
     "platoon_fix_compact": PROTOCOL,
     "platoon_fix_v2": PROTOCOL,
+    "defense_compact": PROTOCOL,
+    "defense_v2": PROTOCOL,
 }
 MIN_MARKET_TRAINING_GAMES: Final[int] = 500
 """A market model trains only once this many earlier games have an opening line."""
@@ -839,6 +848,34 @@ def _platoon_fix_family(compact: bool) -> FeatureFamily:
 
 PLATOON_FIX_COMPACT_FAMILY: Final[FeatureFamily] = _platoon_fix_family(compact=True)
 PLATOON_FIX_V2_FAMILY: Final[FeatureFamily] = _platoon_fix_family(compact=False)
+DEFENSE_FAMILY: Final[FeatureFamily] = FeatureFamily(
+    name="defense",
+    group_columns=dict(feature_sets.DEFENSE_GROUP_COLUMNS.items()),
+    variants=(
+        ("no defence", "the same model without the framing and defence columns (baseline)", ()),
+        (
+            "catcher framing",
+            "the starting catcher's extra strikes per game from earlier games",
+            ("framing",),
+        ),
+        (
+            "lineup defence",
+            "tonight's fielders' outs above expected per game from their earlier games",
+            ("lineup",),
+        ),
+        (
+            "team defence",
+            "the team's own outs above expected per game, whoever fielded",
+            ("team",),
+        ),
+        ("framing + lineup defence", "framing and tonight's fielders", ("framing", "lineup")),
+        (
+            "defence: everything",
+            "framing, tonight's fielders and the team",
+            ("framing", "lineup", "team"),
+        ),
+    ),
+)
 FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal["compact", "v2"]]]] = {
     "weather_compact": (WEATHER_FAMILY, "compact"),
     "weather_v2": (WEATHER_FAMILY, "v2"),
@@ -853,6 +890,8 @@ FAMILY_SUITES: Final[dict[Suite, tuple[FeatureFamily, Literal["compact", "v2"]]]
     "platoon_v2": (PLATOON_FAMILY, "v2"),
     "platoon_fix_compact": (PLATOON_FIX_COMPACT_FAMILY, "compact"),
     "platoon_fix_v2": (PLATOON_FIX_V2_FAMILY, "v2"),
+    "defense_compact": (DEFENSE_FAMILY, "compact"),
+    "defense_v2": (DEFENSE_FAMILY, "v2"),
 }
 """Each feature-family suite: the family and the model it is added to."""
 
@@ -1208,11 +1247,18 @@ PLATOON_FIX_TABLE: Final[FamilyTable] = FamilyTable(
     platoon_corrected.MODEL_COLUMNS,
     platoon_corrected.load_game_features,
 )
+DEFENSE_TABLE: Final[FamilyTable] = FamilyTable(
+    defense.GAME_TABLE,
+    defense.BUILDER_COMMAND,
+    defense.MODEL_COLUMNS,
+    defense.load_game_features,
+)
 FAMILY_TABLES: Final[tuple[FamilyTable, ...]] = (
     BULLPEN_TABLE,
     SWING_TABLE,
     PLATOON_TABLE,
     PLATOON_FIX_TABLE,
+    DEFENSE_TABLE,
 )
 
 

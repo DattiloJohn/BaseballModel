@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from src.features import umpire, weather
 from src.features.data_pipeline import DEFAULT_FEATURE_WINDOWS, ROLLING_TEAM_METRICS
 from src.pitch_metrics import swing_timing
-from src.players import bullpen_availability, platoon_splits, player_slots
+from src.players import bullpen_availability, defense, platoon_splits, player_slots
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS
 
 FeatureSetVersion = Literal["v1", "v2", "total"]
@@ -290,6 +290,15 @@ the platoon advantage against the opposing starter, the lineup's and the starter
 crossed with tonight's nine, and the neutral / platoon / reverse groups of the hitters and the
 starter. The columns live in ``gold.platoon_game``; only the ``platoon_*`` experiment suites read
 them, and no default set uses them until an experiment adopts them."""
+
+DEFENSE_GROUP_COLUMNS: Final[dict[defense.DefenseGroup, tuple[str, ...]]] = dict(
+    defense.GROUP_COLUMNS.items()
+)
+"""Catcher framing and team defence (:mod:`src.players.defense`), home minus away: the starting
+catcher's extra strikes per game, tonight's fielders' outs above expected per game, and the
+team's own outs above expected per game. The columns live in ``gold.defense_game``; only the
+``defense_*`` experiment suites read them, and no default set uses them until an experiment
+adopts them."""
 
 LINEUP_SWING_DECISION_LONG_COLUMNS: Final[tuple[str, ...]] = (
     "home_lineup_decision_quality_plus_45",
