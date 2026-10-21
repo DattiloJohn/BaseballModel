@@ -42,7 +42,9 @@ game is his share of border pitches over all earlier starts, shrunk toward the l
                               share.
 
 The plate umpire is known before the game (crews are assigned ahead), and every score
-and share uses earlier games only.
+and share uses earlier games only. A game finished on a later day
+(:mod:`src.warehouse.finished_later`) gets its own pre-game values and adds nothing to any
+league adjustment, umpire score or border share.
 
 CLI
 ---
@@ -67,6 +69,7 @@ from src.core.config import get_logger, get_settings
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams
 from src.core.sql_helpers import fetch_count, fetch_optional_float
 from src.retrosheet.config import LAST_SEASON as RETROSHEET_LAST_SEASON
+from src.warehouse.finished_later import load_finished_later
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -82,6 +85,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/features/umpire.py",
     "src/core/lightgbm_params.py",
     "src/retrosheet/config.py",
+    "src/warehouse/finished_later.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.features.umpire"
 UMPIRE_TABLE: Final[str] = "gold.umpire_game"
@@ -323,14 +327,22 @@ def plate_umpires_sql() -> str:
 def game_calls_frame(
     connection: duckdb.DuckDBPyConnection, settings: UmpireSettings = SETTINGS
 ) -> pd.DataFrame:
-    """Every game with its plate umpire, call totals and league-adjusted residual (post-game)."""
+    """Every game with its plate umpire, call totals and league-adjusted residual (post-game).
+
+    ``counted`` is False for a game finished on a later day, which the league adjustment and
+    the umpire scores leave out.
+    """
     pitches = connection.execute(taken_pitches_sql()).df()
     totals = game_call_totals(pitches, expected_strikes(pitches))
     games = connection.execute(plate_umpires_sql()).df().merge(totals, on="game_pk", how="left")
+    games["counted"] = ~games["game_pk"].isin(load_finished_later(connection))
     with_calls = games["taken_pitches"].notna()
+    counted_games = games[with_calls].copy()
+    late = ~counted_games["counted"]
+    counted_games.loc[late, ["taken_pitches", "called_strikes", "expected_strikes"]] = 0
     games["league_adjustment"] = np.nan
     games.loc[with_calls, "league_adjustment"] = league_adjustment(
-        games[with_calls], settings.league_prior_pitches
+        counted_games, settings.league_prior_pitches
     )
     games["adjusted_residual"] = (
         games["called_strikes"] - games["expected_strikes"]
@@ -354,8 +366,14 @@ def recency_weighted_scores(
     officiated = games[games["umpire_id"].notna()].sort_values(
         ["umpire_id", "start_time", "game_pk"], kind="stable"
     )
-    residuals = officiated["adjusted_residual"].fillna(0.0).to_numpy(dtype=float)
-    pitches = officiated["taken_pitches"].fillna(0.0).to_numpy(dtype=float)
+    # a game finished on a later day (``counted`` False) is scored but adds nothing
+    counted = (
+        officiated["counted"].astype(bool)
+        if "counted" in officiated
+        else pd.Series(True, index=officiated.index)
+    ).to_numpy(dtype=float)
+    residuals = officiated["adjusted_residual"].fillna(0.0).to_numpy(dtype=float) * counted
+    pitches = officiated["taken_pitches"].fillna(0.0).to_numpy(dtype=float) * counted
     days = (
         (officiated["start_time"] - pd.Timestamp("2000-01-01")).dt.total_seconds() / 86_400
     ).to_numpy()
@@ -379,7 +397,7 @@ def recency_weighted_scores(
         weighted_residual += residuals[row]
         weighted_pitches += pitches[row]
         raw_pitches += pitches[row]
-        count += 1
+        count += int(counted[row])  # a game finished later is not an earlier game
     result = pd.DataFrame(
         {
             "prior_games": prior_games,
@@ -489,6 +507,7 @@ def starter_edge_frame(
 ) -> tuple[pd.DataFrame, ShrinkageEstimate, float]:
     """Rows of ``gold.starter_edge_share``, the shrinkage used and the league share."""
     starts = connection.execute(starter_pitches_sql(settings)).df()
+    late = starts["game_pk"].isin(load_finished_later(connection))
     training = starts[(starts["season"] <= GRADER_LAST_TRAINING_SEASON) & (starts["pitches"] > 0)]
     league_share = float(training["edge_pitches"].sum() / training["pitches"].sum())
     by_pitcher_season = training.groupby(["pitcher_id", "season"])[
@@ -499,8 +518,13 @@ def starter_edge_frame(
         by_pitcher_season["pitches"].astype(float),
         by_pitcher_season["pitches"] * league_share * (1 - league_share),
     )
+    # a start finished on a later day adds nothing to the career totals
+    counted_starts = starts.assign(
+        edge_pitches=starts["edge_pitches"].where(~late, 0),
+        pitches=starts["pitches"].where(~late, 0),
+    )
     prior = prior_career_totals(
-        starts, "pitcher_id", ["edge_pitches", "pitches"], ["start_time", "game_pk"]
+        counted_starts, "pitcher_id", ["edge_pitches", "pitches"], ["start_time", "game_pk"]
     )
     starts["prior_starts"] = prior["prior_rows"]
     starts["prior_pitches"] = prior["pitches"]

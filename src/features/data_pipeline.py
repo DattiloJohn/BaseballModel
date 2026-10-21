@@ -26,6 +26,7 @@ attributes (``from src.features.data_pipeline import game_features``).
 from __future__ import annotations
 
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from typing import Final, TypeAlias
 
 import duckdb
@@ -71,6 +72,7 @@ from src.statcast.statcast_aggregates import (
     load_or_build_gold_table,
     load_starter_hands,
 )
+from src.warehouse.finished_later import load_finished_later
 
 logger = get_logger(__name__)
 
@@ -506,9 +508,14 @@ def _attach_team_batting_statcast(
 # Stage 2 — rolling team form and sabermetric rates
 # ---------------------------------------------------------------------------
 def add_team_rolling_features(
-    team_games: pd.DataFrame, window: int = DEFAULT_FEATURE_WINDOWS.team_window
+    team_games: pd.DataFrame,
+    window: int = DEFAULT_FEATURE_WINDOWS.team_window,
+    finished_later_games: AbstractSet[int] = frozenset(),
 ) -> pd.DataFrame:
-    """Add lagged rolling averages of every raw team statistic and the derived rates."""
+    """Add lagged rolling averages of every raw team statistic and the derived rates.
+
+    Games in ``finished_later_games`` keep their slot in each window and add nothing.
+    """
     team_games = team_games.copy()
     # Windows reset each season so they never span the missing 2020 season or carry
     # prior-year form into the current one.
@@ -521,6 +528,8 @@ def add_team_rolling_features(
         lag=1,
         suffix="_rolling_avg",
         season_column="_season",
+        excluded_games=finished_later_games,
+        game_column="game_id",
     )
     rate_blocks = [
         _batting_rates(rolled),
@@ -990,12 +999,14 @@ def add_pythagorean_win_percentage(
     game_features: pd.DataFrame,
     raw_games: pd.DataFrame,
     window: int = DEFAULT_FEATURE_WINDOWS.pythagorean_window,
+    finished_later_games: AbstractSet[int] = frozenset(),
 ) -> pd.DataFrame:
     """Add each team's rolling Pythagenpat expected win% and the home−away difference.
 
     ``exponent = ((RS + RA) / G) ** 0.287`` and ``win% = RS^exp / (RS^exp + RA^exp)``,
     with RS/RA summed over the previous ``window`` games of the season (the current game
-    excluded), which regresses out won-lost luck.
+    excluded), which regresses out won-lost luck. A game in ``finished_later_games`` keeps its
+    slot and adds nothing.
     """
     team_results = pd.concat(
         [
@@ -1020,9 +1031,9 @@ def add_pythagorean_win_percentage(
     team_results["games"] = 1
     team_results["_season"] = team_results["game_date"].dt.year
     team_results = team_results.sort_values(["team", "_season", "game_date"])
-    trailing_totals = team_results.groupby(["team", "_season"])[
-        ["runs_scored", "runs_allowed", "games"]
-    ].transform(
+    totals = ["runs_scored", "runs_allowed", "games"]
+    counted = team_results[totals].mask(team_results["game_id"].isin(finished_later_games))
+    trailing_totals = counted.groupby([team_results["team"], team_results["_season"]]).transform(
         lambda totals: totals.rolling(window, min_periods=PYTHAGOREAN_MIN_GAMES).sum().shift(1)
     )
     runs_scored, runs_allowed = trailing_totals["runs_scored"], trailing_totals["runs_allowed"]
@@ -1046,10 +1057,16 @@ def add_pythagorean_win_percentage(
     return game_features
 
 
-def _trailing_bullpen_innings(bullpen: pd.DataFrame, window: int) -> pd.Series[float]:
-    """Bullpen innings summed over each team's previous ``window`` games of the season."""
-    return bullpen.groupby(["team_name", "_season"])["bullpen_ip"].transform(
-        lambda innings: innings.rolling(window, min_periods=1).sum().shift(1)
+def _trailing_bullpen_innings(
+    bullpen: pd.DataFrame, window: int, finished_later_games: AbstractSet[int] = frozenset()
+) -> pd.Series[float]:
+    """Bullpen innings summed over each team's previous ``window`` games of the season.
+
+    A game in ``finished_later_games`` keeps its slot and adds nothing.
+    """
+    innings = bullpen["bullpen_ip"].mask(bullpen["game_id"].isin(finished_later_games))
+    return innings.groupby([bullpen["team_name"], bullpen["_season"]]).transform(
+        lambda values: values.rolling(window, min_periods=1).sum().shift(1)
     )
 
 
@@ -1057,6 +1074,7 @@ def add_bullpen_usage(
     game_features: pd.DataFrame,
     team_games: pd.DataFrame,
     windows: Sequence[int] = DEFAULT_FEATURE_WINDOWS.bullpen_windows,
+    finished_later_games: AbstractSet[int] = frozenset(),
 ) -> pd.DataFrame:
     """Add rolling bullpen innings (team innings minus starter innings), lagged one game."""
     bullpen = team_games[
@@ -1068,7 +1086,9 @@ def add_bullpen_usage(
         ["team_name", "_season", "game_date"]
     )
     for window in windows:
-        bullpen[f"bullpen_ip_{window}g"] = _trailing_bullpen_innings(bullpen, window)
+        bullpen[f"bullpen_ip_{window}g"] = _trailing_bullpen_innings(
+            bullpen, window, finished_later_games
+        )
     usage_columns = [f"bullpen_ip_{window}g" for window in windows]
     return join_team_features(game_features, bullpen, usage_columns, "bullpen")
 
@@ -1076,13 +1096,20 @@ def add_bullpen_usage(
 # ---------------------------------------------------------------------------
 # Stage 3 — starting-pitcher blocks
 # ---------------------------------------------------------------------------
-def _rolling_starter_sums(starter_games: pd.DataFrame, window: int) -> pd.DataFrame:
-    """Sum each starter's aggregate columns over his previous ``window`` starts of the season."""
+def _rolling_starter_sums(
+    starter_games: pd.DataFrame, window: int, finished_later_games: AbstractSet[int] = frozenset()
+) -> pd.DataFrame:
+    """Sum each starter's aggregate columns over his previous ``window`` starts of the season.
+
+    A start in ``finished_later_games`` keeps its slot and adds nothing.
+    """
     sum_columns = [c for c in starter_games.columns if c not in ("game_pk", "game_date", "pitcher")]
     starter_games = starter_games.copy()
     starter_games["_season"] = pd.to_datetime(starter_games["game_date"], errors="coerce").dt.year
     starter_games = starter_games.sort_values(["pitcher", "_season", "game_date"])
-    rolled = starter_games.groupby(["pitcher", "_season"], sort=False)[sum_columns].transform(
+    counted = starter_games[sum_columns].mask(starter_games["game_pk"].isin(finished_later_games))
+    keys = [starter_games["pitcher"], starter_games["_season"]]
+    rolled = counted.groupby(keys, sort=False).transform(
         lambda values: values.rolling(window, min_periods=1).sum().shift(1)
     )
     rolled.columns = [f"{column}_r" for column in sum_columns]
@@ -1145,6 +1172,7 @@ def add_starter_statcast(
     connection: duckdb.DuckDBPyConnection,
     window: int = DEFAULT_FEATURE_WINDOWS.starter_window,
     use_gold_cache: bool = True,
+    finished_later_games: AbstractSet[int] = frozenset(),
 ) -> pd.DataFrame:
     """Add rolling starting-pitcher stuff and contact metrics (home/away/diff)."""
     starter_games = load_or_build_gold_table(
@@ -1154,7 +1182,9 @@ def add_starter_statcast(
         depends_on=("silver.pitches", "bronze.mlb_boxscore"),
         use_cache=use_gold_cache,
     )
-    metrics = _starter_statcast_metrics(_rolling_starter_sums(starter_games, window))
+    metrics = _starter_statcast_metrics(
+        _rolling_starter_sums(starter_games, window, finished_later_games)
+    )
     metric_columns = [c for c in metrics.columns if c.startswith("teamSP_sc_")]
     return join_starter_features(
         game_features, raw_games, metrics, "pitcher", metric_columns, "SP Statcast"
@@ -1358,16 +1388,22 @@ def add_umpire(
     return pd.concat([game_features, features], axis=1)
 
 
-def _rolling_platoon_xwoba(platoon_games: pd.DataFrame, window: int) -> pd.DataFrame:
+def _rolling_platoon_xwoba(
+    platoon_games: pd.DataFrame, window: int, finished_later_games: AbstractSet[int] = frozenset()
+) -> pd.DataFrame:
     """Each starter's xwOBA allowed vs LHB and vs RHB over his previous ``window`` starts.
 
     Note: unlike the other starter blocks this window is not reset by season (debt,
-    kept to preserve the trained model's features).
+    kept to preserve the trained model's features). A start in ``finished_later_games`` keeps
+    its slot and adds nothing.
     """
     platoon_games = platoon_games.sort_values(["pitcher", "stand", "game_date"])
-    rolled = platoon_games.groupby(["pitcher", "stand"], sort=False, observed=True)[
-        ["sp_xwoba_num", "sp_woba_den"]
-    ].transform(lambda values: values.rolling(window, min_periods=1).sum().shift(1))
+    sums = ["sp_xwoba_num", "sp_woba_den"]
+    counted = platoon_games[sums].mask(platoon_games["game_pk"].isin(finished_later_games))
+    keys = [platoon_games["pitcher"], platoon_games["stand"]]
+    rolled = counted.groupby(keys, sort=False, observed=True).transform(
+        lambda values: values.rolling(window, min_periods=1).sum().shift(1)
+    )
     platoon_games["sp_xwoba_allowed"] = rounded_ratio(rolled["sp_xwoba_num"], rolled["sp_woba_den"])
     by_hand = (
         platoon_games.pivot_table(
@@ -1388,6 +1424,7 @@ def add_starter_lineup_matchup(
     connection: duckdb.DuckDBPyConnection,
     window: int = DEFAULT_FEATURE_WINDOWS.starter_window,
     use_gold_cache: bool = True,
+    finished_later_games: AbstractSet[int] = frozenset(),
 ) -> pd.DataFrame:
     """Add each starter's projected xwOBA allowed against the lineup he faces.
 
@@ -1403,7 +1440,7 @@ def add_starter_lineup_matchup(
         depends_on=("silver.pitches", "bronze.mlb_boxscore"),
         use_cache=use_gold_cache,
     )
-    by_hand = _rolling_platoon_xwoba(platoon_games, window)
+    by_hand = _rolling_platoon_xwoba(platoon_games, window, finished_later_games)
     game_features = join_starter_features(
         game_features,
         raw_games,
@@ -1511,8 +1548,9 @@ def build_game_features(
             return build_game_features(windows, owned_connection, use_gold_cache)
 
     raw_games, team_game_statcast = load_raw_games(connection)
+    late = load_finished_later(connection)
     team_games = build_team_games(raw_games, team_game_statcast, connection, use_gold_cache)
-    rolled_team_games = add_team_rolling_features(team_games, window=windows.team_window)
+    rolled_team_games = add_team_rolling_features(team_games, windows.team_window, late)
 
     game_features = join_team_rolling_metrics(
         raw_games.copy(), rolled_team_games, ROLLING_TEAM_METRICS
@@ -1520,16 +1558,16 @@ def build_game_features(
     game_features = add_rest_days(game_features, team_games, windows.rest_windows)
     game_features = add_starter_rest_days(game_features, raw_games)
     game_features = add_pythagorean_win_percentage(
-        game_features, raw_games, windows.pythagorean_window
+        game_features, raw_games, windows.pythagorean_window, late
     )
-    game_features = add_bullpen_usage(game_features, team_games, windows.bullpen_windows)
+    game_features = add_bullpen_usage(game_features, team_games, windows.bullpen_windows, late)
     game_features = add_starter_statcast(
-        game_features, raw_games, connection, windows.starter_window, use_gold_cache
+        game_features, raw_games, connection, windows.starter_window, use_gold_cache, late
     )
     game_features = add_starter_stuff_plus(game_features, raw_games, connection)
     game_features = add_starter_tunneling(game_features, raw_games, connection)
     game_features = add_starter_lineup_matchup(
-        game_features, raw_games, connection, windows.starter_window, use_gold_cache
+        game_features, raw_games, connection, windows.starter_window, use_gold_cache, late
     )
     game_features = add_batting_platoon_matchup(
         game_features, rolled_team_games, raw_games, connection

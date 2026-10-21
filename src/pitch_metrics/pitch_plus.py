@@ -93,6 +93,7 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger, get_settings
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams, frozen_categories
 from src.core.sql_helpers import (
+    ALL_COUNTED,
     RollingWindowSpec,
     SqlText,
     fetch_count,
@@ -102,6 +103,7 @@ from src.core.sql_helpers import (
     starting_pitchers_sql,
 )
 from src.statcast.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql, plate_at_front_sql
+from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     QualityRule,
@@ -123,6 +125,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/lightgbm_params.py",
     "src/statcast/pitch_trajectory.py",
     "src/core/sql_helpers.py",
+    "src/warehouse/finished_later.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.pitch_metrics.pitch_plus"
 
@@ -1060,7 +1063,7 @@ def build_pitcher_game_plus(connection: duckdb.DuckDBPyConnection) -> int:
 # ---------------------------------------------------------------------------
 # Step 3 — rolling table
 # ---------------------------------------------------------------------------
-def pitcher_rolling_plus_metrics_sql() -> SqlText:
+def pitcher_rolling_plus_metrics_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """SELECT for ``gold.pitcher_rolling_plus_metrics``: form over each starter's prior starts."""
     return rolling_table_sql(
         "gold.pitcher_game_plus",
@@ -1068,6 +1071,7 @@ def pitcher_rolling_plus_metrics_sql() -> SqlText:
         ROLLING_METRICS,
         ROLLING_WINDOWS,
         round_digits=2,
+        counted=counted,
     )
 
 
@@ -1080,7 +1084,11 @@ def build_pitcher_rolling_plus_metrics(connection: duckdb.DuckDBPyConnection) ->
         depends_on=("gold.pitcher_game_plus", "silver.games"),
         builder=f"{BUILDER_COMMAND} --rolling-only",
     )
-    return materialize_table(connection, build, pitcher_rolling_plus_metrics_sql())
+    return materialize_table(
+        connection,
+        build,
+        pitcher_rolling_plus_metrics_sql(counted_condition(connection)),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1150,19 +1158,21 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> PitchPlusQualityRep
                 FROM gold.pitcher_rolling_plus_metrics
             ) WHERE rn = 1 AND rolling_stuff_plus_career IS NOT NULL""",
         ),
+        # a career value is due once an earlier start counts (one finished later does not)
         season_reset_broken=fetch_count(
             connection,
-            """
+            f"""
             SELECT count(*) FROM (
                 SELECT rolling_stuff_plus_season, rolling_stuff_plus_career,
                        row_number() OVER (PARTITION BY pitcher_id, season
                            ORDER BY game_date, game_pk) AS rn_s,
-                       row_number() OVER (PARTITION BY pitcher_id
-                           ORDER BY season, game_date, game_pk) AS rn_c
-                FROM gold.pitcher_rolling_plus_metrics
-            ) WHERE rn_s = 1 AND rn_c > 1
+                       count(*) FILTER (WHERE counted) OVER (
+                           PARTITION BY pitcher_id ORDER BY season, game_date, game_pk
+                           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_counted
+                FROM (SELECT *, {counted_condition(connection)} AS counted FROM gold.pitcher_rolling_plus_metrics)
+            ) WHERE rn_s = 1
               AND (rolling_stuff_plus_season IS NOT NULL
-                   OR rolling_stuff_plus_career IS NULL)""",
+                   OR (rolling_stuff_plus_career IS NULL AND earlier_counted > 0))""",
         ),
         mean_stuff_plus=_rounded(
             fetch_optional_float(connection, "SELECT avg(stuff_plus) FROM gold.pitcher_game_plus"),

@@ -72,6 +72,7 @@ GAME_FEATURE_SOURCES: Final[tuple[str, ...]] = (
     "src/core/teams.py",
     "src/features/weather.py",
     "src/features/umpire.py",
+    "src/warehouse/finished_later.py",
 )
 """Source files that determine ``platinum.game_features``."""
 

@@ -74,6 +74,8 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from src.core.config import get_logger
 from src.core.functions import HARD_HIT_MPH, SLOT_PA_WEIGHTS
 from src.core.sql_helpers import (
+    ALL_COUNTED,
+    COUNTED_FILTER,
     SqlText,
     fetch_count,
     fetch_optional_float,
@@ -92,6 +94,7 @@ from src.players.batter_rates import (
 )
 from src.players.player_slots import BATTING_SLOTS, SIDES, Side
 from src.statcast.statcast_sql import IN_ZONE, OUT_OF_ZONE, SPRAY_ANGLE, SWING, WHIFF
+from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -107,6 +110,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/pitch_metrics/swing_timing.py",
     "src/players/batter_rates.py",
     "src/core/sql_helpers.py",
+    "src/warehouse/finished_later.py",
     "src/statcast/statcast_aggregates.py",
     "src/core/functions.py",
     "src/players/player_slots.py",
@@ -660,18 +664,23 @@ _WINDOWS: Final[SqlText] = """
 """The batter table's windows (:mod:`src.players.player_features`): every one ends at the game before."""
 
 
-def batter_counts_sql(rates: Sequence[SwingRate] = SWING_RATES) -> SqlText:
-    """Per-(batter, game) numerators and denominators, with the game's season and first pitch."""
+def batter_counts_sql(
+    rates: Sequence[SwingRate] = SWING_RATES, counted: SqlText = ALL_COUNTED
+) -> SqlText:
+    """Per-(batter, game) numerators and denominators, with the game's season and first pitch.
+
+    ``counted`` (a condition on ``game_pk``) marks whether the game counts toward histories.
+    """
     counts = ",\n               ".join(column for rate in rates for column in rate.count_columns())
     return f"""
         SELECT p.batter AS mlbam_id, p.game_pk, CAST(g.season AS INTEGER) AS season,
-               g.game_date AS game_start,
+               g.game_date AS game_start, {counted} AS counted,
                {counts}
         FROM silver.pitches p JOIN silver.games g USING (game_pk)
         LEFT JOIN {TIMING_WINDOW_TABLE} {TIMED_SWING_ALIAS}
                ON {TIMED_SWING_ALIAS}.context = {timing_context_sql(SETTINGS)}
         WHERE p.batter IS NOT NULL
-        GROUP BY p.batter, p.game_pk, g.season, g.game_date
+        GROUP BY p.batter, p.game_pk, g.season, g.game_date, counted
     """
 
 
@@ -682,7 +691,8 @@ def league_targets_sql(rates: Sequence[SwingRate] = SWING_RATES) -> SqlText:
     The ``counts`` CTE must be in scope.
     """
     sums = ", ".join(
-        f"sum({rate.name}_num) AS {rate.name}_num, sum({rate.name}_den) AS {rate.name}_den"
+        f"sum({rate.name}_num) {COUNTED_FILTER} AS {rate.name}_num, "
+        f"sum({rate.name}_den) {COUNTED_FILTER} AS {rate.name}_den"
         for rate in rates
     )
     own = ", ".join(
@@ -699,7 +709,9 @@ def league_targets_sql(rates: Sequence[SwingRate] = SWING_RATES) -> SqlText:
     """  # fmt: skip
 
 
-def batter_table_sql(rates: Sequence[SwingRate] = SWING_RATES) -> SqlText:
+def batter_table_sql(
+    rates: Sequence[SwingRate] = SWING_RATES, counted: SqlText = ALL_COUNTED
+) -> SqlText:
     """One row per (batter, game) with every rate rolled over the batter table's windows.
 
     A rate's empirical-Bayes value is NULL for every game up to its first measured game, so
@@ -727,7 +739,7 @@ def batter_table_sql(rates: Sequence[SwingRate] = SWING_RATES) -> SqlText:
         column for rate in windowed for column in rate_output_columns(rate)
     )
     return f"""
-        WITH counts AS ({batter_counts_sql(rates)}),
+        WITH counts AS ({batter_counts_sql(rates, counted)}),
         league_targets AS ({league_targets_sql(rates)}),
         first_measured AS (SELECT {first} FROM counts),
         prior_sums AS ({earlier}),
@@ -773,7 +785,9 @@ def band_share_column(band: VelocityBand) -> str:
     return f"fb_share_{band.name}"
 
 
-def mix_table_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
+def mix_table_sql(
+    settings: SwingTimingSettings = SETTINGS, counted: SqlText = ALL_COUNTED
+) -> SqlText:
     """One row per (game, side): the starter's mix over his previous ``starter_mix_starts`` starts.
 
     Each share is shrunk toward the latest earlier season's league share by
@@ -802,11 +816,13 @@ def mix_table_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
     filled = ", ".join(f"COALESCE(t.{name}, 0) AS {name}" for name in count_names)
     league = ", ".join(
         [
-            f"sum(n_{family.name}) / NULLIF(sum(n_family_total), 0) AS own_{family.name}"
+            f"sum(n_{family.name}) {COUNTED_FILTER} "
+            f"/ NULLIF(sum(n_family_total) {COUNTED_FILTER}, 0) AS own_{family.name}"
             for family in families
         ]
         + [
-            f"sum(n_fb_{band.name}) / NULLIF(sum(n_fb_total), 0) AS own_fb_{band.name}"
+            f"sum(n_fb_{band.name}) {COUNTED_FILTER} "
+            f"/ NULLIF(sum(n_fb_total) {COUNTED_FILTER}, 0) AS own_fb_{band.name}"
             for band in bands
         ]
     )
@@ -816,7 +832,7 @@ def mix_table_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
         for share in shares
     )
     rolled = ",\n                   ".join(
-        f"sum({name}) OVER w AS r_{name}" for name in count_names
+        f"sum({name}) {COUNTED_FILTER} OVER w AS r_{name}" for name in count_names
     )
     prior_pitches = settings.starter_mix_prior_pitches
     family_shares = ",\n               ".join(
@@ -835,7 +851,7 @@ def mix_table_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
         WITH starters AS ({starting_pitchers_sql()}),
         spine AS (
             SELECT s.game_pk, s.is_home, s.pitcher_id, CAST(s.season AS INTEGER) AS season,
-                   g.game_date AS game_start
+                   g.game_date AS game_start, {counted} AS counted
             FROM starters s JOIN silver.games g USING (game_pk)
         ),
         thrown AS (
@@ -912,7 +928,9 @@ def timing_rate(settings: SwingTimingSettings = SETTINGS) -> SwingRate:
     return _timing_rates(settings)[0]
 
 
-def team_timing_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
+def team_timing_sql(
+    settings: SwingTimingSettings = SETTINGS, counted: SqlText = ALL_COUNTED
+) -> SqlText:
     """One row per (game, side): the batting team's share of well-timed swings and its level.
 
     The share is over the team's previous ``team_timing_games`` games of the season (every
@@ -939,7 +957,8 @@ def team_timing_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
         spine AS (
             SELECT g.game_pk, side.is_home,
                    CASE WHEN side.is_home THEN g.home_team_id ELSE g.away_team_id END AS team_id,
-                   CAST(g.season AS INTEGER) AS season, g.game_date AS game_start
+                   CAST(g.season AS INTEGER) AS season, g.game_date AS game_start,
+                   {counted} AS counted
             FROM silver.games g CROSS JOIN (VALUES (TRUE), (FALSE)) side(is_home)
         ),
         team_games AS (
@@ -949,7 +968,8 @@ def team_timing_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
         ),
         league_targets AS (
             SELECT season, COALESCE(last_value(own IGNORE NULLS) OVER earlier, own) AS league
-            FROM (SELECT season, sum(timing_num) / NULLIF(sum(timing_den), 0) AS own
+            FROM (SELECT season, sum(timing_num) {COUNTED_FILTER}
+                                 / NULLIF(sum(timing_den) {COUNTED_FILTER}, 0) AS own
                   FROM team_games GROUP BY season)
             WINDOW earlier AS (ORDER BY season ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
         ),
@@ -957,7 +977,8 @@ def team_timing_sql(settings: SwingTimingSettings = SETTINGS) -> SqlText:
             SELECT min(game_start) FILTER (WHERE timing_den > 0) AS first_game FROM team_games
         ),
         rolled AS (
-            SELECT t.*, sum(timing_num) OVER w AS recent_num, sum(timing_den) OVER w AS recent_den
+            SELECT t.*, sum(timing_num) {COUNTED_FILTER} OVER w AS recent_num,
+                   sum(timing_den) {COUNTED_FILTER} OVER w AS recent_den
             FROM team_games t
             WINDOW w AS (PARTITION BY team_id, season ORDER BY game_start, game_pk
                          ROWS BETWEEN {window} PRECEDING AND 1 PRECEDING)
@@ -1266,21 +1287,24 @@ def build_tables(
 ) -> None:
     """Materialise the five tables, in dependency order."""
     pitches = ("silver.pitches", "silver.games")
+    counted = counted_condition(connection)
     materialize_table(
         connection, _build(TIMING_WINDOW_TABLE, ("silver.pitches",)), timing_windows_sql(settings)
     )
     materialize_table(
-        connection, _build(BATTER_TABLE, (*pitches, TIMING_WINDOW_TABLE)), batter_table_sql()
+        connection,
+        _build(BATTER_TABLE, (*pitches, TIMING_WINDOW_TABLE)),
+        batter_table_sql(counted=counted),
     )
     materialize_table(
         connection,
         _build(MIX_TABLE, (*pitches, "silver.game_boxscore")),
-        mix_table_sql(settings),
+        mix_table_sql(settings, counted),
     )
     materialize_table(
         connection,
         _build(TEAM_TIMING_TABLE, (*pitches, TIMING_WINDOW_TABLE)),
-        team_timing_sql(settings),
+        team_timing_sql(settings, counted),
     )
     materialize_table(
         connection,

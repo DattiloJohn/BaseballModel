@@ -55,6 +55,7 @@ from src.core.config import get_logger, get_settings
 from src.core.functions import SLOT_PA_WEIGHTS
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams, frozen_categories
 from src.core.sql_helpers import (
+    ALL_COUNTED,
     RollingWindowSpec,
     SqlText,
     fetch_count,
@@ -63,6 +64,7 @@ from src.core.sql_helpers import (
     rolling_table_sql,
     sql_in_list,
 )
+from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -81,6 +83,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/pitch_metrics/swing_decision.py",
     "src/core/lightgbm_params.py",
     "src/core/sql_helpers.py",
+    "src/warehouse/finished_later.py",
     "src/core/functions.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.pitch_metrics.swing_decision"
@@ -413,7 +416,7 @@ def build_swing_decision_game(connection: duckdb.DuckDBPyConnection) -> int:
 # ---------------------------------------------------------------------------
 # Rolling form and the lineup aggregate
 # ---------------------------------------------------------------------------
-def swing_decision_rolling_sql() -> SqlText:
+def swing_decision_rolling_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """SELECT for ``gold.swing_decision_rolling``: means over each hitter's prior games."""
     return rolling_table_sql(
         "gold.swing_decision_game",
@@ -421,6 +424,7 @@ def swing_decision_rolling_sql() -> SqlText:
         ROLLING_METRICS,
         ROLLING_WINDOWS,
         round_digits=1,
+        counted=counted,
     )
 
 
@@ -433,7 +437,9 @@ def build_swing_decision_rolling(connection: duckdb.DuckDBPyConnection) -> int:
         depends_on=("gold.swing_decision_game", "silver.games"),
         builder=f"{BUILDER_COMMAND} --rolling-only",
     )
-    return materialize_table(connection, build, swing_decision_rolling_sql())
+    return materialize_table(
+        connection, build, swing_decision_rolling_sql(counted_condition(connection))
+    )
 
 
 def _slot_weight_case() -> SqlText:
@@ -586,10 +592,12 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> SwingDecisionQualit
                        rolling_decision_quality_plus_career c,
                        row_number() OVER (PARTITION BY batter_id, season
                            ORDER BY game_start, game_pk) rn_s,
-                       row_number() OVER (PARTITION BY batter_id
-                           ORDER BY season, game_start, game_pk) rn_c
-                FROM {game_start_source_sql("gold.swing_decision_rolling")} AS games
-            ) WHERE rn_s=1 AND rn_c>1 AND (s IS NOT NULL OR c IS NULL)""",
+                       count(*) FILTER (WHERE counted) OVER (
+                           PARTITION BY batter_id ORDER BY season, game_start, game_pk
+                           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_counted
+                FROM {game_start_source_sql("gold.swing_decision_rolling", counted_condition(connection))}
+                     AS games
+            ) WHERE rn_s=1 AND (s IS NOT NULL OR (c IS NULL AND earlier_counted > 0))""",
         ),
         mean_decision_quality_plus=None if mean_score is None else round(mean_score, 1),
         games_with_both_lineup_sides=fetch_count(

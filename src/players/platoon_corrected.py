@@ -86,6 +86,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/sql_helpers.py",
     "src/core/lightgbm_params.py",
     "src/statcast/statcast_sql.py",
+    "src/warehouse/finished_later.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.players.platoon_corrected"
 TABLE: Final[str] = "gold.platoon_corrected_inputs"

@@ -29,6 +29,7 @@ def _games(rows: list[tuple[int, int, int, int, int]], starters: bool = False) -
     for side in ("home", "away"):
         frame[f"{side}_sp_id"] = frame[f"{side}_team_id"] * 100 if starters else np.nan
         frame[f"{side}_sp_game_score"] = 50.0 if starters else np.nan
+    frame["counted"] = True
     return frame[list(ts.GAME_COLUMNS)]
 
 
@@ -148,6 +149,23 @@ class TestElo(unittest.TestCase):
         self.assertGreater(
             float(original["elo_prob_home"].iloc[1]), float(changed["elo_prob_home"].iloc[1])
         )
+
+    def test_a_game_finished_later_updates_nothing(self) -> None:
+        games = _games([(2016, 1, 2, 9, 0), (2016, 1, 2, 3, 1)], starters=True)
+        late = games.assign(counted=pd.Series([False, True], index=games.index))
+        elo, late_elo = ts.elo_ratings(games), ts.elo_ratings(late)
+        # it still gets its pre-game values
+        self.assertEqual(
+            float(late_elo["elo_prob_home"].iloc[0]), float(elo["elo_prob_home"].iloc[0])
+        )
+        # but the next game sees no rating change from it
+        self.assertEqual(float(late_elo["home_elo_pre"].iloc[1]), ts.ELO.mean_rating)
+        strength = ts.blended_strength(
+            ts.team_game_rows(late), ts.marcel_prior(ts.season_totals(ts.team_game_rows(late)))
+        )
+        second_home = strength[(strength["game_index"] == 1) & strength["is_home"]].iloc[0]
+        self.assertEqual(int(second_home["games_so_far"]), 0)
+        self.assertEqual(int(ts.season_totals(ts.team_game_rows(late))["games"].iloc[0]), 1)
 
     def test_ratings_revert_between_seasons(self) -> None:
         games = _games([(2016, 1, 2, 3, 1), (2017, 1, 2, 3, 1)])

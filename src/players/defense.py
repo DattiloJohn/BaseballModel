@@ -74,7 +74,7 @@ favours the home team.
 
 Leakage: every value for a game comes from games that started earlier (ordered by first pitch,
 then ``game_pk``); league adjustments use earlier dates. A game finished on a later day (suspended
-and resumed: :func:`finished_later_sql`, the totals model's rule) adds nothing to any history or
+and resumed: :mod:`src.warehouse.finished_later`) adds nothing to any history or
 adjustment, because Statcast files its resumed innings under the day it started; it still gets
 its own pre-game values. The expected-strike model, the
 responsibility shares, the park pseudo-count and the league rates are fitted on seasons ≤ 2021
@@ -91,6 +91,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Set as AbstractSet
 from typing import Final, Literal, NamedTuple, TypeAlias
 
 import duckdb
@@ -109,6 +110,8 @@ from src.features.umpire import (
     league_adjustment,
     shrinkage_from_groups,
 )
+from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
+from src.warehouse.finished_later import load_finished_later
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -126,6 +129,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/lightgbm_params.py",
     "src/core/sql_helpers.py",
     "src/retrosheet/config.py",
+    "src/warehouse/finished_later.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.players.defense"
 FRAMING_TABLE: Final[str] = "gold.catcher_framing_game"
@@ -154,9 +158,6 @@ SEASON_PARK_OVERRIDES: Final[dict[tuple[int, int], str]] = {(139, 2026): "STP01"
 Rays back at Tropicana Field in 2026); equal to the totals model's copy (tested)."""
 
 
-PLAYED_STATUSES_SQL: Final[str] = "'Completed Early', 'Final'"
-"""``bronze.mlb_first_pitch`` statuses of a played game; equal to
-:data:`src.odds.odds_api.close.PLAYED_SQL` (tested), not imported for the same reason as the parks."""
 COUNTED: Final[str] = "counted"
 """Boolean column: False for a game finished on a later day, which adds nothing to histories."""
 
@@ -231,7 +232,8 @@ def recency_scores(
     Rows are ordered by ``start_time`` then ``game_pk`` within ``key``. An earlier row counts
     ``0.5 ** (days since it / half_life_days)``; the score is ``100 × weighted value /
     (weighted weight + prior)``. A row whose :data:`COUNTED` column is False (when present) is
-    scored but adds nothing. Returns ``prior_rows``, ``prior_weight`` (unweighted sum) and
+    scored but adds nothing, not even to ``prior_rows``. Returns ``prior_rows`` (earlier rows
+    that count), ``prior_weight`` (unweighted sum) and
     ``score``, indexed like ``rows``; rows without a key get ``NaN``.
     """
     keyed = rows[rows[key].notna()].sort_values([key, "start_time", "game_pk"], kind="stable")
@@ -260,7 +262,7 @@ def recency_scores(
         weighted_value += values[row]
         weighted_weight += weights[row]
         raw_weight += weights[row]
-        rows_seen += 1
+        rows_seen += int(counted[row])  # a game finished later is not an earlier game
     result = pd.DataFrame(
         {"prior_rows": prior_rows, "prior_weight": prior_weight, "score": scores},
         index=keyed.index,
@@ -303,27 +305,9 @@ def earlier_dates_mean(
     return pd.Series(means.reindex(lookup).to_numpy(), index=rows.index)
 
 
-def finished_later_sql() -> SqlText:
-    """Games finished on a later day (the totals model's rule).
-
-    Retrosheet's ``suspended`` games, and games ``bronze.mlb_first_pitch`` lists as played on
-    more than one date (2024 on; it covers 2026, which has no Retrosheet file yet).
-    """
-    return f"""
-        SELECT x.mlb_gamepk AS game_pk
-        FROM bronze.retro_games r
-        JOIN silver.game_crosswalk x USING (retrosheet_game_id)
-        WHERE r.game_status = 'suspended' AND x.mlb_gamepk IS NOT NULL
-        UNION
-        SELECT game_pk FROM bronze.mlb_first_pitch
-        WHERE status IN ({PLAYED_STATUSES_SQL})
-        GROUP BY game_pk HAVING count(DISTINCT local_date) > 1
-    """
-
-
-def with_counted(rows: pd.DataFrame, finished_later: set[int]) -> pd.DataFrame:
-    """``rows`` with :data:`COUNTED` (False for games in ``finished_later``)."""
-    return rows.assign(**{COUNTED: ~rows["game_pk"].isin(finished_later)})
+def with_counted(rows: pd.DataFrame, finished_later_games: AbstractSet[int]) -> pd.DataFrame:
+    """``rows`` with :data:`COUNTED` (False for games in ``finished_later_games``)."""
+    return rows.assign(**{COUNTED: ~rows["game_pk"].isin(finished_later_games)})
 
 
 def lineup_sql() -> SqlText:
@@ -390,18 +374,18 @@ FRAMING_SUMS: Final[tuple[str, ...]] = (
 def framing_rows(
     pitches: pd.DataFrame,
     starters: pd.DataFrame,
-    finished_later: set[int],
+    finished_later_games: AbstractSet[int],
     settings: DefenseSettings = SETTINGS,
 ) -> pd.DataFrame:
     """Catcher-game rows with their post-game residual (``pitches`` from :func:`taken_pitches_sql`).
 
-    The league adjustment leaves out games in ``finished_later``.
+    The league adjustment leaves out games in ``finished_later_games``.
     """
     pitches = pitches.assign(expected_strike=expected_strikes(pitches))
     games = game_call_totals(pitches, pitches["expected_strike"]).merge(
         pitches.drop_duplicates("game_pk")[["game_pk", "season", "local_date"]], on="game_pk"
     )
-    late = games["game_pk"].isin(finished_later)
+    late = games["game_pk"].isin(finished_later_games)
     counted_games = games.copy()
     counted_games.loc[late, ["taken_pitches", "called_strikes", "expected_strikes"]] = 0
     games["league_adjustment"] = league_adjustment(counted_games, settings.league_prior_pitches)
@@ -426,7 +410,9 @@ def framing_rows(
     rows["taken_pitches"] = rows["taken_pitches"].astype(float)
     rows["called_strikes"] = rows["called_strikes"].astype(float)
     catchers = starters[starters["fielding_pos"] == 2]
-    return with_counted(with_starters(rows, catchers, "catcher_id", FRAMING_SUMS), finished_later)
+    return with_counted(
+        with_starters(rows, catchers, "catcher_id", FRAMING_SUMS), finished_later_games
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -771,14 +757,12 @@ def load_inputs(
 ) -> DefenseInputs:
     """Read the warehouse and compute the post-game rows of every table."""
     starters = connection.execute(lineup_sql()).df()
-    finished_later = {int(game) for (game,) in connection.execute(finished_later_sql()).fetchall()}
-    framing = framing_rows(
-        connection.execute(taken_pitches_sql()).df(), starters, finished_later, settings
-    )
+    late = load_finished_later(connection)
+    framing = framing_rows(connection.execute(taken_pitches_sql()).df(), starters, late, settings)
     games = connection.execute(games_sql()).df()
     parks = connection.execute(park_sql()).df()
     park_by_game = pd.Series(park_keys(parks).to_numpy(), index=parks["game_pk"])
-    raw_balls = with_counted(connection.execute(balls_in_play_sql(settings)).df(), finished_later)
+    raw_balls = with_counted(connection.execute(balls_in_play_sql(settings)).df(), late)
     shares = responsibility_shares(raw_balls)
     balls = adjusted_balls(raw_balls, park_by_game, shares, settings)
     fielders = with_counted(
@@ -788,9 +772,9 @@ def load_inputs(
             "fielder_id",
             ("chances", "outs_above_expected"),
         ),
-        finished_later,
+        late,
     )
-    teams = with_counted(team_rows(balls, games), finished_later)
+    teams = with_counted(team_rows(balls, games), late)
     return DefenseInputs(framing, shares, balls, fielders, teams, starters)
 
 
@@ -947,7 +931,7 @@ def build_tables(
         "silver.lineup_actual",
         "silver.game_crosswalk",
         "bronze.retro_games",
-        "bronze.mlb_first_pitch",
+        FINISHED_LATER_TABLE,
     )
     _materialize(
         connection,

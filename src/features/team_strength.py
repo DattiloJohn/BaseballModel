@@ -35,6 +35,7 @@ import argparse
 import itertools
 import sys
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from typing import Final
 
 import duckdb
@@ -45,6 +46,8 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger
 from src.core.sql_helpers import fetch_count, fetch_optional_float
 from src.core.teams import fullname_to_retro
+from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
+from src.warehouse.finished_later import load_finished_later
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -60,6 +63,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/features/team_strength.py",
     "src/core/teams.py",
     "src/core/sql_helpers.py",
+    "src/warehouse/finished_later.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.features.team_strength"
 TABLE: Final[str] = "gold.team_strength"
@@ -131,8 +135,11 @@ ELO: Final[EloSettings] = EloSettings()
 GAME_COLUMNS: Final[tuple[str, ...]] = (
     "game_pk", "season", "start_time", "home_team_id", "away_team_id", "home_score",
     "away_score", "home_sp_id", "away_sp_id", "home_sp_game_score", "away_sp_game_score",
+    "counted",
 )  # fmt: skip
-"""Columns of the chronological game frame the priors are computed from."""
+"""Columns of the chronological game frame the priors are computed from. ``counted`` is False
+for a game finished on a later day (:mod:`src.warehouse.finished_later`): it gets its pre-game
+values but updates nothing."""
 
 
 # ---------------------------------------------------------------------------
@@ -153,7 +160,9 @@ def game_score_v2(
     return score
 
 
-def _mlb_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+def _mlb_games(
+    connection: duckdb.DuckDBPyConnection, finished_later_games: AbstractSet[int] = frozenset()
+) -> pd.DataFrame:
     games = connection.execute("""
         SELECT g.game_pk, CAST(g.season AS INTEGER) AS season, g.game_date AS start_time,
                g.home_team_id, g.away_team_id, g.home_score, g.away_score,
@@ -173,6 +182,7 @@ def _mlb_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
             games[f"{side}_r"],
             games[f"{side}_hr"],
         )
+    games["counted"] = ~games["game_pk"].isin(finished_later_games)
     return games[list(GAME_COLUMNS)]
 
 
@@ -192,7 +202,8 @@ def _retrosheet_games(
     games = connection.execute(f"""
         SELECT CAST(season AS INTEGER) AS season,
                game_date + to_hours(13 + 4 * doubleheader) AS start_time,
-               home_team, away_team, home_score, away_score
+               home_team, away_team, home_score, away_score,
+               game_status IS DISTINCT FROM 'suspended' AS counted
         FROM bronze.retro_games
         WHERE season IN ({season_list}) AND home_score IS NOT NULL
     """).df()
@@ -217,9 +228,11 @@ def load_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
     MLB games (with starters) come from the warehouse; seasons the warehouse lacks but
     Retrosheet has, up to the latest MLB season, are filled from Retrosheet (no starter
-    lines, so no pitcher adjustment in those games).
+    lines, so no pitcher adjustment in those games). A game finished on a later day has
+    ``counted`` False: :data:`silver.finished_later` for MLB games, Retrosheet's
+    ``suspended`` status for the Retrosheet seasons.
     """
-    mlb = _mlb_games(connection)
+    mlb = _mlb_games(connection, load_finished_later(connection))
     mlb_seasons = set(mlb["season"].unique())
     retro_seasons = {
         int(season)
@@ -236,6 +249,14 @@ def load_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Marcel-style prior
 # ---------------------------------------------------------------------------
+def counted_games(frame: pd.DataFrame) -> pd.Series[bool]:
+    """``frame``'s ``counted`` column as booleans (every game counts when it has none)."""
+    if "counted" not in frame:
+        return pd.Series(True, index=frame.index)
+    counted: pd.Series[bool] = frame["counted"].astype(bool)
+    return counted
+
+
 def team_game_rows(games: pd.DataFrame) -> pd.DataFrame:
     """One row per (game, team), in game order, with the team's runs scored and allowed."""
     sides = []
@@ -249,6 +270,7 @@ def team_game_rows(games: pd.DataFrame) -> pd.DataFrame:
                     "team_id": games[f"{side}_team_id"],
                     "runs_scored": games[f"{side}_score"],
                     "runs_allowed": games[f"{other}_score"],
+                    "counted": counted_games(games),
                 }
             )
         )
@@ -258,8 +280,9 @@ def team_game_rows(games: pd.DataFrame) -> pd.DataFrame:
 
 
 def season_totals(team_games: pd.DataFrame) -> pd.DataFrame:
-    """Games and run differential per (season, team)."""
-    return team_games.groupby(["season", "team_id"], as_index=False).agg(
+    """Games and run differential per (season, team); games finished later count for nothing."""
+    counted = team_games[counted_games(team_games)]
+    return counted.groupby(["season", "team_id"], as_index=False).agg(
         games=("run_diff", "size"), run_diff=("run_diff", "sum")
     )
 
@@ -299,9 +322,14 @@ def blended_strength(
     """
     rows = team_games.merge(priors, on=["season", "team_id"], how="left")
     rows = rows.sort_values(["game_index", "is_home"]).reset_index(drop=True)
+    counted = counted_games(rows)
+    # a game finished on a later day adds nothing to the season so far
+    rows["_counted_diff"] = rows["run_diff"].where(counted, 0.0)
+    rows["_counted_games"] = counted.astype(int)
     grouped = rows.groupby(["team_id", "season"], sort=False)
-    diff_so_far = grouped["run_diff"].cumsum() - rows["run_diff"]
-    games_so_far = grouped.cumcount()
+    diff_so_far = grouped["_counted_diff"].cumsum() - rows["_counted_diff"]
+    games_so_far = grouped["_counted_games"].cumsum() - rows["_counted_games"]
+    rows = rows.drop(columns=["_counted_diff", "_counted_games"])
     rows["games_so_far"] = games_so_far
     rows["strength_rd_pg"] = (rows["prior_rd_pg"] * settings.blend_games + diff_so_far) / (
         settings.blend_games + games_so_far
@@ -385,7 +413,8 @@ def elo_ratings(games: pd.DataFrame, settings: EloSettings = ELO) -> pd.DataFram
     One pass in game order. Before each game the stored values are read; after it the
     team ratings and the rolling Game Scores are updated, so no game sees its own result.
     Team ratings are updated against the starter-adjusted expectation, so a team is not
-    credited with a win its starter was expected to deliver.
+    credited with a win its starter was expected to deliver. A game whose ``counted`` is False
+    (finished on a later day) gets its pre-game values and updates nothing.
     """
     ratings: dict[int, float] = {}
     pitcher_score: dict[int, float] = {}
@@ -395,10 +424,11 @@ def elo_ratings(games: pd.DataFrame, settings: EloSettings = ELO) -> pd.DataFram
     columns = zip(
         games["season"], games["home_team_id"], games["away_team_id"], games["home_score"],
         games["away_score"], games["home_sp_id"], games["away_sp_id"],
-        games["home_sp_game_score"], games["away_sp_game_score"], strict=True,
+        games["home_sp_game_score"], games["away_sp_game_score"], counted_games(games), strict=True,
     )  # fmt: skip
     for row, game in enumerate(columns):
-        game_season, home, away, home_runs, away_runs, home_sp, away_sp, home_gs, away_gs = game
+        game_season, home, away, home_runs, away_runs, home_sp, away_sp, home_gs, away_gs = game[:9]
+        counted = bool(game[9])
         if game_season != season:
             season = game_season
             ratings = _reverted_to_mean(ratings, settings)
@@ -416,6 +446,8 @@ def elo_ratings(games: pd.DataFrame, settings: EloSettings = ELO) -> pd.DataFram
         output[row] = (home_rating, away_rating, home_adjustment, away_adjustment, home_probability)
 
         # after the game: ratings and the starters' rolling Game Scores
+        if not counted:
+            continue
         shift = _rating_shift(gap, home_probability, home_runs, away_runs, settings)
         ratings[home] = home_rating + shift
         ratings[away] = away_rating - shift
@@ -456,7 +488,12 @@ def build_team_strength(connection: duckdb.DuckDBPyConnection) -> int:
         table=TABLE,
         layer="gold",
         sources=SOURCES,
-        depends_on=("silver.games", "silver.game_boxscore", "bronze.retro_games"),
+        depends_on=(
+            "silver.games",
+            "silver.game_boxscore",
+            "bronze.retro_games",
+            FINISHED_LATER_TABLE,
+        ),
         builder=BUILDER_COMMAND,
     )
     connection.register("_team_strength", frame)

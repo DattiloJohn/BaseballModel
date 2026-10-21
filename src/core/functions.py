@@ -13,6 +13,7 @@ decimal place.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from typing import Final, TypeAlias
 
 import numpy as np
@@ -394,6 +395,8 @@ def add_lagged_rolling_means(
     lag: int = 1,
     suffix: str = "_rolling_avg",
     season_column: str | None = None,
+    excluded_games: AbstractSet[int] = frozenset(),
+    game_column: str = "game_id",
 ) -> pd.DataFrame:
     """Append per-team rolling means of ``columns``, shifted so no row sees itself.
 
@@ -410,6 +413,9 @@ def add_lagged_rolling_means(
         lag: Games to shift the window back (1 = exclude the current game).
         suffix: Appended to each averaged column's name.
         season_column: Optional column that resets windows when it changes.
+        excluded_games: Games (in ``game_column``) that keep their slot in the window and add
+            nothing: games finished on a later day (:mod:`src.warehouse.finished_later`).
+        game_column: Column holding each row's game id.
 
     Returns:
         ``frame`` sorted by team (and season) and date, with the rolling columns appended,
@@ -417,8 +423,11 @@ def add_lagged_rolling_means(
     """
     group_keys = [team_column] if season_column is None else [team_column, season_column]
     sorted_frame = frame.sort_values(by=[*group_keys, "game_date"]).reset_index(drop=True)
+    counted_values = sorted_frame[list(columns)]
+    if excluded_games:
+        counted_values = counted_values.mask(sorted_frame[game_column].isin(excluded_games))
     rolling_means = (
-        sorted_frame.groupby(group_keys)[list(columns)]
+        counted_values.groupby([sorted_frame[key] for key in group_keys])
         .rolling(window=window_size, min_periods=1)
         .mean()
     )

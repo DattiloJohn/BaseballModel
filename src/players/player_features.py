@@ -55,6 +55,8 @@ from src.core.functions import (
 )
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.core.sql_helpers import (
+    ALL_COUNTED,
+    COUNTED_FILTER,
     SqlText,
     fetch_count,
     game_start_source_sql,
@@ -71,6 +73,7 @@ from src.players.batter_rates import (
     rate_window_sums_sql,
     require_league_seasons,
 )
+from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     QualityRule,
@@ -90,6 +93,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/functions.py",
     "src/core/lightgbm_params.py",
     "src/statcast/statcast_sql.py",
+    "src/warehouse/finished_later.py",
 )
 """Source files whose contents determine these tables. A change to any marks the tables stale."""
 BUILDER_COMMAND: Final[str] = "python -m src.players.player_features"
@@ -178,7 +182,9 @@ def _expected_woba_numerator(pa_filter: str = "") -> SqlText:
 # ---------------------------------------------------------------------------
 # Batters
 # ---------------------------------------------------------------------------
-def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
+def batter_game_stats_sql(
+    priors: ShrinkagePriors = PRIORS, counted: SqlText = ALL_COUNTED
+) -> SqlText:
     """SELECT for ``gold.batter_game_stats`` (one row per hitter per game with a PA).
 
     Season-to-date and last-N windows reset each season (so the missing 2020 season and
@@ -198,11 +204,11 @@ def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
         WITH {league_constants_cte()},
         {league_rates_cte()},
         starts AS (   -- first-pitch time of each game: orders a doubleheader's two games
-            SELECT game_pk, game_date AS game_start FROM silver.games
+            SELECT game_pk, game_date AS game_start, {counted} AS counted FROM silver.games
         ),
         game_agg AS (
             -- per (batter, game) counts over PA-ending events (woba_denom > 0)
-            SELECT batter AS mlbam_id, game_pk, game_date, game_year AS season, game_start,
+            SELECT batter AS mlbam_id, game_pk, game_date, game_year AS season, game_start, counted,
                    count(*)                                                    AS pa,
                    count(*) FILTER (WHERE events NOT IN {non_at_bat_events})  AS ab,
                    count(*) FILTER (WHERE events='single')                     AS singles,
@@ -230,7 +236,7 @@ def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    {_expected_woba_numerator("p_throws='R'")}                  AS xwoba_num_vsR
             FROM silver.pitches JOIN starts USING (game_pk)
             WHERE woba_denom > 0 AND batter IS NOT NULL
-            GROUP BY batter, game_pk, game_date, game_year, game_start
+            GROUP BY batter, game_pk, game_date, game_year, game_start, counted
         ),
         pitch_counts AS ({batter_pitch_counts_sql()}),
         counts AS (   -- PA-level and pitch-level counts for each (batter, game)
@@ -242,40 +248,40 @@ def batter_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
         ),
         rolled AS (
             SELECT g.*,
-                   sum(pa)       OVER w_season AS s_pa,
-                   sum(ab)       OVER w_season AS s_ab,
-                   sum(singles)  OVER w_season AS s_1b,
-                   sum(doubles)  OVER w_season AS s_2b,
-                   sum(triples)  OVER w_season AS s_3b,
-                   sum(hr)       OVER w_season AS s_hr,
-                   sum(bb)       OVER w_season AS s_bb,
-                   sum(k)        OVER w_season AS s_k,
-                   sum(hbp)      OVER w_season AS s_hbp,
-                   sum(sf)       OVER w_season AS s_sf,
-                   sum(batted)   OVER w_season AS s_batted,
-                   sum(barrels)  OVER w_season AS s_barrels,
-                   sum(hardhit)  OVER w_season AS s_hardhit,
-                   sum(woba_num) OVER w_season AS s_woba_num,
-                   sum(woba_den) OVER w_season AS s_woba_den,
-                   sum(xwoba_num) OVER w_season AS s_xwoba_num,
-                   sum(woba_num) OVER w_r15 AS r15_woba_num,
-                   sum(woba_den) OVER w_r15 AS r15_woba_den,
-                   sum(xwoba_num) OVER w_r15 AS r15_xwoba_num,
-                   sum(woba_num) OVER w_r30 AS r30_woba_num,
-                   sum(woba_den) OVER w_r30 AS r30_woba_den,
-                   sum(xwoba_num) OVER w_r30 AS r30_xwoba_num,
-                   sum(pa)       OVER w_career AS c_pa,
-                   sum(woba_num) OVER w_career AS c_woba_num,
-                   sum(woba_den) OVER w_career AS c_woba_den,
-                   sum(xwoba_num) OVER w_career AS c_xwoba_num,
-                   sum(pa_vsL)       OVER w_season AS s_pa_vsL,
-                   sum(pa_vsR)       OVER w_season AS s_pa_vsR,
-                   sum(woba_num_vsL) OVER w_season AS s_woba_num_vsL,
-                   sum(woba_den_vsL) OVER w_season AS s_woba_den_vsL,
-                   sum(woba_num_vsR) OVER w_season AS s_woba_num_vsR,
-                   sum(woba_den_vsR) OVER w_season AS s_woba_den_vsR,
-                   sum(xwoba_num_vsL) OVER w_season AS s_xwoba_num_vsL,
-                   sum(xwoba_num_vsR) OVER w_season AS s_xwoba_num_vsR,
+                   sum(pa) {COUNTED_FILTER}       OVER w_season AS s_pa,
+                   sum(ab) {COUNTED_FILTER}       OVER w_season AS s_ab,
+                   sum(singles) {COUNTED_FILTER}  OVER w_season AS s_1b,
+                   sum(doubles) {COUNTED_FILTER}  OVER w_season AS s_2b,
+                   sum(triples) {COUNTED_FILTER}  OVER w_season AS s_3b,
+                   sum(hr) {COUNTED_FILTER}       OVER w_season AS s_hr,
+                   sum(bb) {COUNTED_FILTER}       OVER w_season AS s_bb,
+                   sum(k) {COUNTED_FILTER}        OVER w_season AS s_k,
+                   sum(hbp) {COUNTED_FILTER}      OVER w_season AS s_hbp,
+                   sum(sf) {COUNTED_FILTER}       OVER w_season AS s_sf,
+                   sum(batted) {COUNTED_FILTER}   OVER w_season AS s_batted,
+                   sum(barrels) {COUNTED_FILTER}  OVER w_season AS s_barrels,
+                   sum(hardhit) {COUNTED_FILTER}  OVER w_season AS s_hardhit,
+                   sum(woba_num) {COUNTED_FILTER} OVER w_season AS s_woba_num,
+                   sum(woba_den) {COUNTED_FILTER} OVER w_season AS s_woba_den,
+                   sum(xwoba_num) {COUNTED_FILTER} OVER w_season AS s_xwoba_num,
+                   sum(woba_num) {COUNTED_FILTER} OVER w_r15 AS r15_woba_num,
+                   sum(woba_den) {COUNTED_FILTER} OVER w_r15 AS r15_woba_den,
+                   sum(xwoba_num) {COUNTED_FILTER} OVER w_r15 AS r15_xwoba_num,
+                   sum(woba_num) {COUNTED_FILTER} OVER w_r30 AS r30_woba_num,
+                   sum(woba_den) {COUNTED_FILTER} OVER w_r30 AS r30_woba_den,
+                   sum(xwoba_num) {COUNTED_FILTER} OVER w_r30 AS r30_xwoba_num,
+                   sum(pa) {COUNTED_FILTER}       OVER w_career AS c_pa,
+                   sum(woba_num) {COUNTED_FILTER} OVER w_career AS c_woba_num,
+                   sum(woba_den) {COUNTED_FILTER} OVER w_career AS c_woba_den,
+                   sum(xwoba_num) {COUNTED_FILTER} OVER w_career AS c_xwoba_num,
+                   sum(pa_vsL) {COUNTED_FILTER}       OVER w_season AS s_pa_vsL,
+                   sum(pa_vsR) {COUNTED_FILTER}       OVER w_season AS s_pa_vsR,
+                   sum(woba_num_vsL) {COUNTED_FILTER} OVER w_season AS s_woba_num_vsL,
+                   sum(woba_den_vsL) {COUNTED_FILTER} OVER w_season AS s_woba_den_vsL,
+                   sum(woba_num_vsR) {COUNTED_FILTER} OVER w_season AS s_woba_num_vsR,
+                   sum(woba_den_vsR) {COUNTED_FILTER} OVER w_season AS s_woba_den_vsR,
+                   sum(xwoba_num_vsL) {COUNTED_FILTER} OVER w_season AS s_xwoba_num_vsL,
+                   sum(xwoba_num_vsR) {COUNTED_FILTER} OVER w_season AS s_xwoba_num_vsR,
                    {rate_window_sums_sql()}
             FROM counts g
             WINDOW
@@ -368,7 +374,11 @@ def build_batter_game_stats(connection: duckdb.DuckDBPyConnection) -> int:
         depends_on=("silver.pitches", "silver.games"),
         builder=f"{BUILDER_COMMAND} --table batter",
     )
-    return materialize_table(connection, build, batter_game_stats_sql())
+    return materialize_table(
+        connection,
+        build,
+        batter_game_stats_sql(counted=counted_condition(connection)),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -389,7 +399,9 @@ def weighted_slope_sql(x: str, weight: str, count: str, row_filter: str) -> SqlT
     )
 
 
-def pitcher_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
+def pitcher_game_stats_sql(
+    priors: ShrinkagePriors = PRIORS, counted: SqlText = ALL_COUNTED
+) -> SqlText:
     """SELECT for ``gold.pitcher_game_stats`` (one row per starter per game started).
 
     Innings-based rates (FIP, xFIP, HR/9, WHIP, K%, BB%) come from the box-score starter
@@ -417,13 +429,13 @@ def pitcher_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    TRUE AS is_home, b.homeSP_ID AS mlbam_id,
                    b.homeSP_IP AS ip, b.homeSP_K AS k, b.homeSP_BB AS bb, b.homeSP_HR AS hr,
                    b.homeSP_H AS h, b.homeSP_ER AS er, b.homeSP_PC AS pc, b.homeSP_STR AS strk,
-                   g.game_date AS game_start
+                   g.game_date AS game_start, {counted} AS counted
             FROM silver.game_boxscore b JOIN silver.games g USING (game_pk)
             WHERE b.homeSP_ID IS NOT NULL
             UNION ALL
             SELECT g.game_pk, g.local_date, CAST(g.season AS SMALLINT), FALSE, b.awaySP_ID,
                    b.awaySP_IP, b.awaySP_K, b.awaySP_BB, b.awaySP_HR,
-                   b.awaySP_H, b.awaySP_ER, b.awaySP_PC, b.awaySP_STR, g.game_date
+                   b.awaySP_H, b.awaySP_ER, b.awaySP_PC, b.awaySP_STR, g.game_date, {counted}
             FROM silver.game_boxscore b JOIN silver.games g USING (game_pk)
             WHERE b.awaySP_ID IS NOT NULL
         ),
@@ -468,38 +480,38 @@ def pitcher_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
         ),
         rolled AS (
             SELECT g.*,
-                   count(*)     OVER w_season AS s_starts,
-                   sum(ip)      OVER w_season AS s_ip,
-                   sum(k)       OVER w_season AS s_k,
-                   sum(bb)      OVER w_season AS s_bb,
-                   sum(hr)      OVER w_season AS s_hr,
-                   sum(h)       OVER w_season AS s_h,
-                   sum(pc)      OVER w_season AS s_pc,
-                   sum(strk)    OVER w_season AS s_str,
-                   sum(csw)     OVER w_season AS s_csw,
-                   sum(pitches) OVER w_season AS s_pitches,
-                   sum(gb)      OVER w_season AS s_gb,
-                   sum(fb)      OVER w_season AS s_fb,
-                   sum(batted)  OVER w_season AS s_batted,
-                   sum(barrels) OVER w_season AS s_barrels,
-                   sum(woba_den)  OVER w_season AS s_woba_den,
-                   sum(xwoba_num) OVER w_season AS s_xwoba_num,
-                   sum(woba_den_vsL)  OVER w_season AS s_woba_den_vsL,
-                   sum(woba_den_vsR)  OVER w_season AS s_woba_den_vsR,
-                   sum(xwoba_num_vsL) OVER w_season AS s_xwoba_num_vsL,
-                   sum(xwoba_num_vsR) OVER w_season AS s_xwoba_num_vsR,
-                   sum(ip)        OVER w_r10 AS r10_ip,
-                   sum(k)         OVER w_r10 AS r10_k,
-                   sum(bb)        OVER w_r10 AS r10_bb,
-                   sum(hr)        OVER w_r10 AS r10_hr,
-                   sum(woba_den)  OVER w_r10 AS r10_woba_den,
-                   sum(xwoba_num) OVER w_r10 AS r10_xwoba_num,
-                   sum(ip)        OVER w_career AS c_ip,
-                   sum(k)         OVER w_career AS c_k,
-                   sum(bb)        OVER w_career AS c_bb,
-                   sum(hr)        OVER w_career AS c_hr,
-                   sum(woba_den)  OVER w_career AS c_woba_den,
-                   sum(xwoba_num) OVER w_career AS c_xwoba_num
+                   count(*) {COUNTED_FILTER}     OVER w_season AS s_starts,
+                   sum(ip) {COUNTED_FILTER}      OVER w_season AS s_ip,
+                   sum(k) {COUNTED_FILTER}       OVER w_season AS s_k,
+                   sum(bb) {COUNTED_FILTER}      OVER w_season AS s_bb,
+                   sum(hr) {COUNTED_FILTER}      OVER w_season AS s_hr,
+                   sum(h) {COUNTED_FILTER}       OVER w_season AS s_h,
+                   sum(pc) {COUNTED_FILTER}      OVER w_season AS s_pc,
+                   sum(strk) {COUNTED_FILTER}    OVER w_season AS s_str,
+                   sum(csw) {COUNTED_FILTER}     OVER w_season AS s_csw,
+                   sum(pitches) {COUNTED_FILTER} OVER w_season AS s_pitches,
+                   sum(gb) {COUNTED_FILTER}      OVER w_season AS s_gb,
+                   sum(fb) {COUNTED_FILTER}      OVER w_season AS s_fb,
+                   sum(batted) {COUNTED_FILTER}  OVER w_season AS s_batted,
+                   sum(barrels) {COUNTED_FILTER} OVER w_season AS s_barrels,
+                   sum(woba_den) {COUNTED_FILTER}  OVER w_season AS s_woba_den,
+                   sum(xwoba_num) {COUNTED_FILTER} OVER w_season AS s_xwoba_num,
+                   sum(woba_den_vsL) {COUNTED_FILTER}  OVER w_season AS s_woba_den_vsL,
+                   sum(woba_den_vsR) {COUNTED_FILTER}  OVER w_season AS s_woba_den_vsR,
+                   sum(xwoba_num_vsL) {COUNTED_FILTER} OVER w_season AS s_xwoba_num_vsL,
+                   sum(xwoba_num_vsR) {COUNTED_FILTER} OVER w_season AS s_xwoba_num_vsR,
+                   sum(ip) {COUNTED_FILTER}        OVER w_r10 AS r10_ip,
+                   sum(k) {COUNTED_FILTER}         OVER w_r10 AS r10_k,
+                   sum(bb) {COUNTED_FILTER}        OVER w_r10 AS r10_bb,
+                   sum(hr) {COUNTED_FILTER}        OVER w_r10 AS r10_hr,
+                   sum(woba_den) {COUNTED_FILTER}  OVER w_r10 AS r10_woba_den,
+                   sum(xwoba_num) {COUNTED_FILTER} OVER w_r10 AS r10_xwoba_num,
+                   sum(ip) {COUNTED_FILTER}        OVER w_career AS c_ip,
+                   sum(k) {COUNTED_FILTER}         OVER w_career AS c_k,
+                   sum(bb) {COUNTED_FILTER}        OVER w_career AS c_bb,
+                   sum(hr) {COUNTED_FILTER}        OVER w_career AS c_hr,
+                   sum(woba_den) {COUNTED_FILTER}  OVER w_career AS c_woba_den,
+                   sum(xwoba_num) {COUNTED_FILTER} OVER w_career AS c_xwoba_num
             FROM game_agg g
             WINDOW
                 w_season AS (PARTITION BY mlbam_id, season ORDER BY game_start, game_pk
@@ -581,7 +593,11 @@ def build_pitcher_game_stats(connection: duckdb.DuckDBPyConnection) -> int:
         ),
         builder=f"{BUILDER_COMMAND} --table pitcher",
     )
-    return materialize_table(connection, build, pitcher_game_stats_sql())
+    return materialize_table(
+        connection,
+        build,
+        pitcher_game_stats_sql(counted=counted_condition(connection)),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -595,7 +611,9 @@ def _relief_line(column: str) -> SqlText:
     )
 
 
-def bullpen_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
+def bullpen_game_stats_sql(
+    priors: ShrinkagePriors = PRIORS, counted: SqlText = ALL_COUNTED
+) -> SqlText:
     """SELECT for ``gold.bullpen_game_stats`` — a team's rolling relief-corps quality.
 
     Rates are NULL until the rolling relief sample reaches the minimum innings: below
@@ -613,19 +631,19 @@ def bullpen_game_stats_sql(priors: ShrinkagePriors = PRIORS) -> SqlText:
                    {_relief_line("BB")} AS bp_bb,
                    {_relief_line("HR")} AS bp_hr,
                    {_relief_line("H")} AS bp_h,
-                   spine.game_date AS game_start
+                   spine.game_date AS game_start, {counted} AS counted
             FROM silver.team_game tg
             JOIN silver.game_boxscore b USING (game_pk)
             JOIN silver.games spine USING (game_pk)
         ),
         rolled AS (
             SELECT bp.*,
-                   sum(bp_ip) OVER w_season AS s_ip, sum(bp_k) OVER w_season AS s_k,
-                   sum(bp_bb) OVER w_season AS s_bb, sum(bp_hr) OVER w_season AS s_hr,
-                   sum(bp_h)  OVER w_season AS s_h,
-                   sum(bp_ip) OVER w_r30 AS r30_ip, sum(bp_k) OVER w_r30 AS r30_k,
-                   sum(bp_bb) OVER w_r30 AS r30_bb, sum(bp_hr) OVER w_r30 AS r30_hr,
-                   sum(bp_h)  OVER w_r30 AS r30_h
+                   sum(bp_ip) {COUNTED_FILTER} OVER w_season AS s_ip, sum(bp_k) {COUNTED_FILTER} OVER w_season AS s_k,
+                   sum(bp_bb) {COUNTED_FILTER} OVER w_season AS s_bb, sum(bp_hr) {COUNTED_FILTER} OVER w_season AS s_hr,
+                   sum(bp_h) {COUNTED_FILTER}  OVER w_season AS s_h,
+                   sum(bp_ip) {COUNTED_FILTER} OVER w_r30 AS r30_ip, sum(bp_k) {COUNTED_FILTER} OVER w_r30 AS r30_k,
+                   sum(bp_bb) {COUNTED_FILTER} OVER w_r30 AS r30_bb, sum(bp_hr) {COUNTED_FILTER} OVER w_r30 AS r30_hr,
+                   sum(bp_h) {COUNTED_FILTER}  OVER w_r30 AS r30_h
             FROM bp
             WINDOW
                 w_season AS (PARTITION BY team_id, season ORDER BY game_start, game_pk
@@ -661,7 +679,11 @@ def build_bullpen_game_stats(connection: duckdb.DuckDBPyConnection) -> int:
         depends_on=("silver.team_game", "silver.game_boxscore", "silver.games"),
         builder=f"{BUILDER_COMMAND} --table bullpen",
     )
-    return materialize_table(connection, build, bullpen_game_stats_sql())
+    return materialize_table(
+        connection,
+        build,
+        bullpen_game_stats_sql(counted=counted_condition(connection)),
+    )
 
 
 # ---------------------------------------------------------------------------
