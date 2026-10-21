@@ -492,8 +492,9 @@ Cautions:
   time order, which is about the first 36% of all games (2016 to August 2019). The next 12% of
   games calibrate it, and the next 12% set its shrinkage. `training_rows` in the index (9,628)
   counts the whole training split, not the rows the estimator saw. The adopted model
-  `8dbfb0bb` is the exception: it was saved from a 75/25 split (12,035 training rows, a
-  4,012-game holdout). A model for live use needs a separate fit on all seasons.
+  `59a0a315` (since 2026-10-21) uses this split; the one before it, `8dbfb0bb`, was saved from
+  a 75/25 split (12,035 training rows, a 4,012-game holdout). A model for live use needs a
+  separate fit on all seasons.
 
 `python -m src.modeling.model_runs --history` lists the runs and `python -m src.modeling.model_store --list`
 lists the saved models, newest first.
@@ -536,9 +537,11 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
   on the saved model's holdout; the experiment registry (selection and confirmation Brier
   differences, and whether each was adopted); the run registry; and a table of every saved
   model with the same holdout metrics. The card, calibration and permutation panels describe the model in use, pinned by
-  id: `model_runs.ADOPTED_V2_RUN_ID` (run `b4a5d9d7`, "v2 walk-forward") and
-  `model_store.ADOPTED_V2_ARTIFACT_ID` (model `8dbfb0bb`, "v2 MLP (model search winner)"), both
-  since 2026-10-18. Runs and models saved from experiments that were not adopted
+  id: `model_runs.ADOPTED_V2_RUN_ID` (run `c9e62e91`, "v2 walk-forward", Brier 0.24132) and
+  `model_store.ADOPTED_V2_ARTIFACT_ID` (model `59a0a315`, "v2 Gradient Boosting (model search
+  winner)", holdout Brier 0.24398), both since 2026-10-21, the first run on the warehouse with
+  the games finished on a later day left out of every history (§9 item 28; before them run
+  `b4a5d9d7` and model `8dbfb0bb`, 0.24136 and 0.24448). Runs and models saved from experiments that were not adopted
   appear in the registries and never replace those panels. The page is a snapshot: rebuild it
   after recording an experiment, a run or a model.
 
@@ -553,8 +556,8 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
   season, because the model frame drops March–May.
 - *Next season* uses consecutive seasons only. 2020 is absent from the model frame (it is stored
   only in the `isolated` schema), so 2019 pairs with nothing and 2021 pairs with 2022.
-- *Permutation importance* shuffles one input's values across the holdout (the last 25% of the
-  model frame in time order, as the pinned model `8dbfb0bb` was split; 4,012 games; the build
+- *Permutation importance* shuffles one input's values across the holdout (the last 40% of the
+  model frame in time order, as the pinned model `59a0a315` was split; 6,419 games; the build
   script's `TEST_SHARE` must match the split of whichever model is pinned) and records the Brier increase, averaged
   over ten shuffles, with the spread across shuffles. That spread is not a confidence interval.
   Every effect is under 0.0004 Brier. The shuffle standard error ignores holdout sampling: a
@@ -703,8 +706,8 @@ Reading:
 - The player groups do not anticipate more of the margin than the baseline.
 
 **Model misses.** The recorded walk-forward run of the adopted V2 model (pinned by
-`model_runs.ADOPTED_V2_RUN_ID`: `b4a5d9d7`, 150 inputs, since 2026-10-18) explains 4.3% of the
-margin's variance (the earlier run `cdbae570`, 4.2%). Each piece's share of the rest sits next
+`model_runs.ADOPTED_V2_RUN_ID`, `c9e62e91` since 2026-10-21; the figures here are from the run
+before it, `b4a5d9d7`, 150 inputs) explains 4.3% of the margin's variance (the earlier run `cdbae570`, 4.2%). Each piece's share of the rest sits next
 to its share of the margin; the model sees coming mostly strikeouts and contact in the
 starter's innings.
 
