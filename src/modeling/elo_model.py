@@ -2,9 +2,9 @@
 
 The 140-column ensemble loses to Elo alone by ~0.005 Brier, because it dilutes the
 strongest signal. This model starts from Elo instead: a heavily regularized logistic
-regression on Elo's log-odds and twelve pre-game differences (home − away) that
-describe what Elo does not see — tonight's lineups, the starters' skill, bullpens and
-rest. Every input is recorded before first pitch:
+regression on Elo's log-odds and thirteen pre-game differences (home − away) that
+describe what Elo does not see — tonight's lineups, the starters' skill, bullpens, rest
+and tonight's fielders. Every input is recorded before first pitch:
 
 * ``gold.team_strength``      Elo (with its starter adjustment), blended run differential
 * ``platinum.lineup_features`` the posted lineups' wOBA/xwOBA, lineup-vs-starter matchup,
@@ -12,6 +12,8 @@ rest. Every input is recorded before first pitch:
 * ``gold.pitcher_game_stats`` the starters' shrunk K% − BB% entering the game
 * ``gold.pitcher_rolling_plus_metrics`` the starters' career Stuff+ entering the game
 * ``platinum.game_features``  rest days and day-after-night
+* ``gold.defense_game``       tonight's seven fielders' outs above expected per game
+                              (:mod:`src.players.defense`)
 
 Walk-forward: each season is predicted by a model fit on every earlier season (all
 months), and scored June–September like the other models.
@@ -19,6 +21,10 @@ months), and scored June–September like the other models.
 Selection (on 2017-2021 only, June–September): this feature set at ``C = 0.01`` beat
 Elo + lineup/starter signals and a recalibrated Elo. Held-out 2022-2024: 0.2398 vs
 0.2411 for Elo alone (paired Δ −0.0013, CI below zero, 3/3 seasons).
+
+``def_lineup_outs_diff`` was added on 2026-10-19 after the pre-registered ``defense_compact``
+suite: −0.00028 Brier on 2017-2021 (4/4 seasons, interval below zero) and −0.00036 on
+2022-2026 (5/5, interval below zero), recorded from commit 1a593e3 (README §9 item 27).
 
 CLI
 ---
@@ -47,6 +53,7 @@ from sklearn.preprocessing import StandardScaler
 from src.features.feature_sets import FeatureLeakageError, load_allowed_feature_columns
 from src.modeling.calibration_metrics import paired_brier_difference
 from src.modeling.run_models import Features, Labels, walk_forward_predictions
+from src.players import defense
 from src.warehouse.warehouse import connect
 
 ELO_LOGIT: Final[str] = "elo_logit"
@@ -64,6 +71,7 @@ COMPACT_FEATURES: Final[tuple[str, ...]] = (
     "SP_ip_std_diff",
     "rest_days_diff",
     "day_after_night_diff",
+    "def_lineup_outs_diff",
 )
 """Model inputs, all pre-game home − away differences except Elo's log-odds."""
 
@@ -120,6 +128,7 @@ def compact_frame_sql(extra_game_features: Sequence[str] = ()) -> str:
                l.SP_xwoba_allowed_eb_diff, l.bp_fip_diff, l.bp_fip_r30_diff, l.SP_ip_std_diff,
                (hp.k_pct_eb - hp.bb_pct_eb) - (ap.k_pct_eb - ap.bb_pct_eb) AS sp_k_minus_bb_diff,
                hs.rolling_stuff_plus_career - as_.rolling_stuff_plus_career AS sp_stuff_plus_diff,
+               dh.def_lineup_outs - da.def_lineup_outs AS def_lineup_outs_diff,
                ln(o.open_home_prob_novig / (1 - o.open_home_prob_novig)) AS {OPEN_LOGIT},
                CAST(o.open_home_prob_novig IS NOT NULL AS INTEGER) AS {HAS_OPEN}{extra}
         FROM silver.games g
@@ -135,6 +144,8 @@ def compact_frame_sql(extra_game_features: Sequence[str] = ()) -> str:
                ON hs.game_pk = g.game_pk AND hs.pitcher_id = b.homeSP_ID
         LEFT JOIN gold.pitcher_rolling_plus_metrics as_
                ON as_.game_pk = g.game_pk AND as_.pitcher_id = b.awaySP_ID
+        LEFT JOIN {defense.GAME_TABLE} dh ON dh.game_pk = g.game_pk AND dh.is_home
+        LEFT JOIN {defense.GAME_TABLE} da ON da.game_pk = g.game_pk AND NOT da.is_home
         LEFT JOIN platinum.game_odds o ON o.gamePk = g.game_pk
         WHERE NOT g.is_tie
         ORDER BY g.game_date, g.game_pk

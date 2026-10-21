@@ -25,6 +25,7 @@ INFRASTRUCTURE = frozenset(
 )
 BUILDERS = (
     "src/players/bullpen_availability.py",
+    "src/players/defense.py",
     "src/players/lineup_pipeline.py",
     "src/players/platoon_splits.py",
     "src/players/platoon_corrected.py",
