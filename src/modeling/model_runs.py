@@ -45,7 +45,7 @@ from src.modeling.run_models import DECISION_THRESHOLD, SEED, season_table
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import read_build_state
 
-ADOPTED_V2_RUN_ID: Final[str] = "b4a5d9d76e6545d5b0553eec9e6e6e51"
+ADOPTED_V2_RUN_ID: Final[str] = "c9e62e9153ce403287e29e2177112059"
 """The recorded walk-forward run of the adopted V2 model (README §9; recorded 2026-10-18 with the
 TuneWindows feature windows, 150 inputs, mean Brier 0.2414; before it ``cdbae570``). Dashboards
 pin it by id, so a later run saved under the same name cannot change which run they describe."""

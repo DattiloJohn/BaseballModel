@@ -101,7 +101,7 @@ CARRIED_OVER = (
 )
 """Team series built from state that carries across seasons (the Marcel prior and Elo). Their
 reliability reflects how the state is built, not how steadily a team reads within a season."""
-TEST_SHARE = 0.25
+TEST_SHARE = 0.4
 """The notebook's holdout: the last 40% of the games, in time order."""
 # The model panels describe the model in use: the adopted V2 run and its saved model, pinned by
 # id (src.modeling.model_runs.ADOPTED_V2_RUN_ID, src.modeling.model_store.ADOPTED_V2_ARTIFACT_ID). Runs and models
@@ -375,9 +375,11 @@ def model_frame(
         raise ValueError("model games without team ids in silver.games")
     if frame[feature_sets.SEASON_COLUMN].isna().any():
         raise ValueError("model games without a season")
-    present = frame["season"].notna()
-    if not (frame.loc[present, "season"] == frame.loc[present, feature_sets.SEASON_COLUMN]).all():
-        raise ValueError("the frame's two season columns disagree")
+    if "season" in frame:  # the legacy box-score copy, dropped from game_features on 2026-10-18
+        present = frame["season"].notna()
+        same = frame.loc[present, "season"] == frame.loc[present, feature_sets.SEASON_COLUMN]
+        if not same.all():
+            raise ValueError("the frame's two season columns disagree")
     frame["season"] = frame[feature_sets.SEASON_COLUMN].astype(int)
     for column in columns:
         frame[column] = pd.to_numeric(frame[column], errors="coerce").astype("float64")

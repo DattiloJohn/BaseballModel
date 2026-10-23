@@ -64,7 +64,7 @@ from src.warehouse.warehouse import connect
 
 MODELS_DIR: Final[Path] = PROJECT_ROOT / "data" / "models"
 ARTIFACTS_TABLE: Final[str] = "meta.model_artifacts"
-ADOPTED_V2_ARTIFACT_ID: Final[str] = "8dbfb0bb63dd43e4b66ce232c543f893"
+ADOPTED_V2_ARTIFACT_ID: Final[str] = "59a0a31543da481a9fc5b02afce1a828"
 """The saved copy of the adopted V2 model (MLP search winner, 150 inputs, TuneWindows feature
 windows, holdout Brier 0.24448 on the last 25% of games; before 2026-10-18 the XGBoost winner
 ``8841260c``, 139 inputs). Pinned by id: later notebook runs saved models under the same name with extra
