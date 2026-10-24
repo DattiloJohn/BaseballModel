@@ -241,3 +241,43 @@ class TestRecordAlignment(unittest.TestCase):
                 game_pks=pks, games=wrong, config={},
             )  # fmt: skip
         connection.close()
+
+
+class TestChooseThenBet(unittest.TestCase):
+    """The shared choose-then-bet rule with the over/under betting rule plugged in."""
+
+    @staticmethod
+    def games(over_chances: list[float], results: list[str]) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "p_over_decided": over_chances,
+                "total_close_over_dec": 2.0,
+                "total_close_under_dec": 2.0,
+                "result": results,
+            }
+        )
+
+    def test_the_over_under_rule_is_used_and_pushes_are_refunded(self) -> None:
+        chances = [0.7] * 6 + [0.45] * 6
+        bettable = {
+            # 2024: the confident overs win, the mild unders lose
+            2024: self.games(chances, ["over"] * 6 + ["over"] * 6),
+            # 2025: the confident overs push or lose
+            2025: self.games(chances, ["push"] * 2 + ["under"] * 4 + ["under"] * 6),
+        }
+        grid = tb.setting_grid(bands=((0.0, 1.0),), edges=(0.0, 0.1))
+        chosen = tb.choose_setting(bettable[2024], grid, min_bets=1)
+        self.assertEqual(chosen, tb.BetSetting(band_low=0.0, band_high=1.0, min_edge=0.1))
+        row = tb.choose_then_bet(bettable, (2025,), grid, min_bets=1).iloc[0]
+        self.assertEqual(row["setting"], "no band, edge 0.10")
+        # six over bets in 2025: two pushes refunded, four losses
+        self.assertEqual(
+            (row["bet_bets"], row["bet_record"], row["bet_profit"]), (6, "0-4 (2 pushes)", -400.0)
+        )
+
+    def test_the_band_is_on_the_over_chance(self) -> None:
+        games = self.games([0.7, 0.45], ["over", "under"])
+        setting = tb.BetSetting(band_low=0.4, band_high=0.6, min_edge=0.0)
+        table = tb.grid_results(games, [setting])
+        self.assertEqual(table["n_bets"].tolist(), [1])  # only the 0.45 game is in the band
+        self.assertEqual(table["record"].tolist(), ["1-0"])

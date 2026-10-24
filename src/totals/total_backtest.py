@@ -13,7 +13,7 @@ Closing lines are benchmarks and backtest prices, never model inputs (README §4
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final, Literal, TypeAlias
 
 import duckdb
@@ -22,7 +22,13 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.features.feature_sets import GAME_ID_COLUMN, SEASON_COLUMN
+from src.modeling import backtest
+from src.modeling.backtest import CHOICE_BANDS as CHOICE_BANDS
+from src.modeling.backtest import CHOICE_EDGES as CHOICE_EDGES
+from src.modeling.backtest import MIN_CHOICE_BETS as MIN_CHOICE_BETS
 from src.modeling.backtest import BacktestResultRow, threshold_table
+from src.modeling.backtest import BetSetting as BetSetting
+from src.modeling.backtest import setting_grid as setting_grid
 from src.modeling.run_models import CALIBRATION_FRACTION
 from src.odds.odds_join import MATCH_UNMATCHED
 from src.totals.total_features import TOTAL_COLUMN
@@ -182,3 +188,39 @@ def bet_every_side_roi_pct(games: pd.DataFrame, side: Side, stake: float) -> flo
         return 0.0
     profit = settle(games, pd.Series(side, index=games.index), stake)
     return float(profit.sum() / (len(games) * stake) * 100)
+
+
+# ---------------------------------------------------------------------------
+# Choose the betting setting on one season, bet the next
+# ---------------------------------------------------------------------------
+def grid_results(
+    games: pd.DataFrame, grid: Sequence[BetSetting], stake: float = 100.0
+) -> pd.DataFrame:
+    """:func:`src.modeling.backtest.grid_results` with :func:`total_value_bets`."""
+    return backtest.grid_results(games, grid, total_value_bets, stake)
+
+
+def choose_setting(
+    games: pd.DataFrame,
+    grid: Sequence[BetSetting],
+    stake: float = 100.0,
+    min_bets: int = MIN_CHOICE_BETS,
+) -> BetSetting | None:
+    """:func:`src.modeling.backtest.choose_setting` with :func:`total_value_bets`."""
+    return backtest.choose_setting(games, grid, total_value_bets, stake, min_bets)
+
+
+def choose_then_bet(
+    bettable: Mapping[int, pd.DataFrame],
+    bet_seasons: Sequence[int],
+    grid: Sequence[BetSetting] | None = None,
+    stake: float = 100.0,
+    min_bets: int = MIN_CHOICE_BETS,
+) -> pd.DataFrame:
+    """Choose the over/under setting on season N-1, bet season N with it.
+
+    :func:`src.modeling.backtest.choose_then_bet` with :func:`total_value_bets` (the band is on
+    the over chance, push set aside); ``bettable`` holds each season's
+    :func:`total_bettable_games` from :func:`out_of_sample_totals`.
+    """
+    return backtest.choose_then_bet(bettable, bet_seasons, total_value_bets, grid, stake, min_bets)

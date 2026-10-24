@@ -14,7 +14,7 @@ that has no closing line there; the SBR closes for 2021-2023 are in
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Final, Protocol
 
 import duckdb
@@ -201,3 +201,164 @@ def bet_all_home_roi_pct(games: pd.DataFrame, stake: float) -> float:
     """ROI (%) of betting every home team — the naive baseline."""
     profits = np.where(games["home_win"] == 1, (games["close_home_dec"] - 1) * stake, -stake)
     return float(profits.sum() / (len(games) * stake) * 100)
+
+
+# ---------------------------------------------------------------------------
+# Choose the betting setting on one season, bet the next
+# ---------------------------------------------------------------------------
+class BetSetting(BaseModel):
+    """One betting setting: the band of the model's chance it is trusted in, and the minimum edge."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    band_low: float
+    band_high: float
+    min_edge: float
+
+    def label(self) -> str:
+        """``band 0.40-0.60, edge 0.03`` (``no band`` for the full range)."""
+        band = (
+            "no band"
+            if (self.band_low, self.band_high) == (0.0, 1.0)
+            else f"band {self.band_low:.2f}-{self.band_high:.2f}"
+        )
+        return f"{band}, edge {self.min_edge:.2f}"
+
+
+CHOICE_BANDS: Final[tuple[tuple[float, float], ...]] = (
+    (0.40, 0.60), (0.35, 0.65), (0.30, 0.70), (0.0, 1.0),
+)  # fmt: skip
+CHOICE_EDGES: Final[tuple[float, ...]] = (0.0, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.1)
+MIN_CHOICE_BETS: Final[int] = 100
+"""A setting needs this many bets on the choosing season to be chosen: fewer is mostly noise."""
+
+
+def setting_grid(
+    bands: Sequence[tuple[float, float]] = CHOICE_BANDS,
+    edges: Sequence[float] = CHOICE_EDGES,
+) -> list[BetSetting]:
+    """Every band crossed with every minimum edge."""
+    return [
+        BetSetting(band_low=low, band_high=high, min_edge=edge)
+        for low, high in bands
+        for edge in edges
+    ]
+
+
+def bets_at(
+    games: pd.DataFrame, setting: BetSetting, rule: BetsAtEdge, stake: float = 100.0
+) -> BacktestResultRow:
+    """The betting ``rule`` under one setting."""
+    return rule(games, setting.min_edge, stake, (setting.band_low, setting.band_high))
+
+
+def grid_results(
+    games: pd.DataFrame, grid: Sequence[BetSetting], rule: BetsAtEdge, stake: float = 100.0
+) -> pd.DataFrame:
+    """Every setting's result on ``games``: ``setting`` plus the :class:`BacktestResultRow` fields."""
+    return pd.DataFrame(
+        [
+            {"setting": setting.label(), **bets_at(games, setting, rule, stake).model_dump()}
+            for setting in grid
+        ]
+    )
+
+
+def choose_setting(
+    games: pd.DataFrame,
+    grid: Sequence[BetSetting],
+    rule: BetsAtEdge,
+    stake: float = 100.0,
+    min_bets: int = MIN_CHOICE_BETS,
+) -> BetSetting | None:
+    """The setting with the best ROI on ``games`` among those with ``min_bets`` bets or more.
+
+    Returns ``None`` (bet nothing) when no such setting made money: a rule that lost on the
+    choosing season is not carried into the next one. Ties go to the earlier setting in ``grid``.
+    """
+    best: tuple[float, BetSetting] | None = None
+    for setting in grid:
+        result = bets_at(games, setting, rule, stake)
+        if result.n_bets < min_bets:
+            continue
+        if best is None or result.roi_pct > best[0]:
+            best = (result.roi_pct, setting)
+    if best is None or best[0] <= 0:
+        return None
+    return best[1]
+
+
+class ChosenBetResult(BaseModel):
+    """A setting chosen on one season and its result on the next, untouched."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    choose_season: int
+    bet_season: int
+    setting: str
+    """The chosen setting's label, or ``no bets`` when none made money on the choosing season."""
+    choose_bets: int
+    choose_roi_pct: float
+    bet_bets: int
+    bet_record: str
+    bet_profit: float
+    bet_roi_pct: float
+
+
+def choose_then_bet(
+    bettable: Mapping[int, pd.DataFrame],
+    bet_seasons: Sequence[int],
+    rule: BetsAtEdge,
+    grid: Sequence[BetSetting] | None = None,
+    stake: float = 100.0,
+    min_bets: int = MIN_CHOICE_BETS,
+) -> pd.DataFrame:
+    """Choose the setting on season N-1, then bet season N with it; one row per bet season.
+
+    ``bettable`` holds each season's bettable games with out-of-sample predictions (a season
+    predicted by a model trained on the seasons before it), so season N-1 is predicted by a model
+    trained on seasons up to N-2, and season N by one refitted on seasons up to N-1. The bet
+    season's results never inform its setting. ``rule`` is the market's betting rule (e.g.
+    :func:`src.spreads.spread_backtest.spread_value_bets`).
+
+    Raises:
+        ValueError: If a bet season or the season before it has no bettable games.
+    """
+    settings = grid if grid is not None else setting_grid()
+    rows: list[ChosenBetResult] = []
+    for season in bet_seasons:
+        choose = season - 1
+        if choose not in bettable or season not in bettable:
+            raise ValueError(f"betting {season} needs bettable games for {choose} and {season}")
+        chosen = choose_setting(bettable[choose], settings, rule, stake, min_bets)
+        if chosen is None:
+            rows.append(
+                ChosenBetResult(
+                    choose_season=choose,
+                    bet_season=season,
+                    setting="no bets",
+                    choose_bets=0,
+                    choose_roi_pct=0.0,
+                    bet_bets=0,
+                    bet_record="0-0",
+                    bet_profit=0.0,
+                    bet_roi_pct=0.0,
+                )
+            )
+            continue
+        on_choose = bets_at(bettable[choose], chosen, rule, stake)
+        on_bet = bets_at(bettable[season], chosen, rule, stake)
+        rows.append(
+            ChosenBetResult(
+                choose_season=choose,
+                bet_season=season,
+                setting=chosen.label(),
+                choose_bets=on_choose.n_bets,
+                choose_roi_pct=on_choose.roi_pct,
+                bet_bets=on_bet.n_bets,
+                bet_record=on_bet.record,
+                bet_profit=on_bet.profit,
+                bet_roi_pct=on_bet.roi_pct,
+            )
+        )
+    return pd.DataFrame([row.model_dump() for row in rows])
