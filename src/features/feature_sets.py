@@ -34,8 +34,9 @@ from src.pitch_metrics import swing_timing
 from src.players import bullpen_availability, defense, platoon_splits, player_slots
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS
 
-FeatureSetVersion = Literal["v1", "v2", "total"]
-"""``total`` is the totals model's level set, built by :mod:`src.totals.total_features`."""
+FeatureSetVersion = Literal["v1", "v2", "total", "spread"]
+"""``total`` is the totals model's level set (:mod:`src.totals.total_features`), ``spread`` the
+spread model's set (:mod:`src.spreads.spread_features`)."""
 WeatherGroup = Literal["indicators", "power", "favorite"]
 UmpireGroup = Literal["categories", "flag", "border"]
 BullpenGroup = Literal["rest", "roster", "available"]
@@ -444,6 +445,10 @@ def build_feature_set(
     if version == "total":
         raise ValueError(
             "the totals set is built by src.totals.total_features.build_total_feature_set"
+        )
+    if version == "spread":
+        raise ValueError(
+            "the spread set is built by src.spreads.spread_features.build_spread_feature_set"
         )
     if version == "v1" and lineup_columns:
         raise ValueError("lineup_columns only apply to the v2 feature set")

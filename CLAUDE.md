@@ -24,7 +24,7 @@ decisions, §8 commands and dashboards, §9 known gaps.
   everything downstream is derived inside the database.
 - `src/` is organised in folders by purpose: `core/`, `warehouse/`, `statcast/`, `mlb/`,
   `retrosheet/`, `odds/`, `pitch_metrics/`, `players/`, `features/`, `modeling/`, `totals/`,
-  `analysis/`, `notebooks/`. Imports are absolute (`from src.core.config import …`), and
+  `spreads/`, `analysis/`, `notebooks/`. Imports are absolute (`from src.core.config import …`), and
   commands run as modules (`$PY -m src.pitch_metrics.pitch_plus`).
 - Notebooks are thin: all logic lives in `src/`. `src/notebooks/BaseballModel.ipynb` serves both
   feature sets through `FEATURE_SET_VERSION` (`"v1"` or `"v2"`, default `"v2"`).
