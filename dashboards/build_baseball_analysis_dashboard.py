@@ -59,6 +59,7 @@ into memory)."""
 DROPPED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
     "bronze.odds_api_snapshots": ("snapshot",),
     "bronze.odds_api_spread_total_snapshots": ("snapshot",),
+    "bronze.odds_api_pitcher_prop_snapshots": ("snapshot",),
 }
 """Columns not exported: the raw Odds API JSON responses, unchartable and most of the bytes."""
 ZSTD_LEVEL: Final[int] = 9
