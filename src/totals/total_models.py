@@ -57,7 +57,6 @@ from sklearn.model_selection import (
     GridSearchCV,
     RandomizedSearchCV,
     TimeSeriesSplit,
-    train_test_split,
 )
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
@@ -80,11 +79,13 @@ from src.modeling.run_models import (
     SHRINKAGE_IDENTITY_THRESHOLD,
     Features,
     ModelSpec,
-    fill_with_training_medians,
+    concat_folds,
+    fold_slices,
     make_search,
     optimize_ensemble_weights,
     optimize_shrinkage,
     search_fit_count,
+    season_folds,
     split_for_selection,
 )
 
@@ -928,13 +929,9 @@ def fold_totals(
     calibration_fraction: float = CALIBRATION_FRACTION,
 ) -> FoldPrediction:
     """Fit on ``train`` (time-ordered fit/calibration split) and predict ``x_test``."""
-    x_train, y_train = train
-    x_fit, x_cal, y_fit, y_cal = train_test_split(
-        x_train, y_train, test_size=calibration_fraction, shuffle=False
-    )
-    x_fit, x_cal, x_test_filled = fill_with_training_medians(x_fit, x_cal, x_test)
-    model = builder(x_fit, y_fit, x_cal, y_cal)
-    return FoldPrediction(model.predict(x_test_filled), model.size)
+    slices = fold_slices(train, x_test, calibration_fraction)
+    model = builder(slices.x_fit, slices.y_fit, slices.x_cal, slices.y_cal)
+    return FoldPrediction(model.predict(slices.x_test), model.size)
 
 
 def walk_forward_totals(
@@ -956,37 +953,21 @@ def walk_forward_totals(
     Raises:
         ValueError: If no season has earlier seasons to train on and games to score.
     """
-    labels = pd.Series(np.asarray(totals), index=features.index)
-    season_values = pd.Series(np.asarray(seasons), index=features.index)
     folds: list[pd.DataFrame] = []
-    for test_season in sorted(season_values.unique())[min_train_seasons:]:
-        in_train, in_test = season_values < test_season, season_values == test_season
-        if not in_train.any() or not in_test.any():
-            continue
-        prediction = fold_totals(
-            (
-                features[in_train].reset_index(drop=True),
-                labels[in_train].reset_index(drop=True),
-            ),
-            features[in_test].reset_index(drop=True),
-            builder,
-        )
+    for fold in season_folds(features, totals, seasons, min_train_seasons):
+        prediction = fold_totals(fold.train, fold.x_test, builder)
         folds.append(
             pd.DataFrame(
                 {
-                    "season": test_season,
-                    "label": labels[in_test],
+                    "season": fold.season,
+                    "label": fold.test_labels,
                     "mean": prediction.means,
                     "size": prediction.size,
                 },
-                index=features.index[in_test],
+                index=fold.test_labels.index,
             )
         )
-    if not folds:
-        raise ValueError(
-            f"no season has {min_train_seasons} earlier season(s) to train on and games to score"
-        )
-    return pd.concat(folds)
+    return concat_folds(folds, min_train_seasons)
 
 
 class TotalFold(BaseModel):

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import time
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Final, Literal, NamedTuple, Protocol, TypeAlias, runtime_checkable
 
 import numpy as np
@@ -966,6 +966,83 @@ def fill_with_training_medians(x_fit: Features, *others: Features) -> tuple[Feat
     return tuple(frame.fillna(medians).fillna(0) for frame in (x_fit, *others))
 
 
+class SeasonFold[Label: (int, float)](NamedTuple):
+    """One walk-forward fold: a test season and every earlier season to train on."""
+
+    season: int
+    """The test season, as the seasons column holds it."""
+    train: tuple[Features, pd.Series[Label]]
+    """Features and labels of every earlier season, re-indexed from 0."""
+    x_test: Features
+    """The test season's features, re-indexed from 0."""
+    test_labels: pd.Series[Label]
+    """The test season's labels, indexed like the caller's features."""
+
+
+def season_folds[Label: (int, float)](
+    features: Features,
+    labels: pd.Series[Label] | NDArray[np.generic],
+    seasons: pd.Series[int] | NDArray[np.generic],
+    min_train_seasons: int = 1,
+) -> Iterator[SeasonFold[Label]]:
+    """The expanding-window folds every walk-forward shares, oldest test season first.
+
+    ``labels`` and ``seasons`` are aligned to ``features`` by position. A season with no
+    earlier season to train on, or no games, is skipped.
+    """
+    label_values: pd.Series[Label] = pd.Series(np.asarray(labels), index=features.index)
+    season_values = pd.Series(np.asarray(seasons), index=features.index)
+    for test_season in sorted(season_values.unique())[min_train_seasons:]:
+        in_train, in_test = season_values < test_season, season_values == test_season
+        if not in_train.any() or not in_test.any():
+            continue
+        yield SeasonFold(
+            test_season,
+            (
+                features[in_train].reset_index(drop=True),
+                label_values[in_train].reset_index(drop=True),
+            ),
+            features[in_test].reset_index(drop=True),
+            label_values[in_test],
+        )
+
+
+def concat_folds(folds: Sequence[pd.DataFrame], min_train_seasons: int) -> pd.DataFrame:
+    """The folds' prediction rows as one frame.
+
+    Raises:
+        ValueError: If there is no fold, i.e. no season had both earlier training seasons and
+            games to score.
+    """
+    if not folds:
+        raise ValueError(
+            f"no season has {min_train_seasons} earlier season(s) to train on and games to score"
+        )
+    return pd.concat(folds)
+
+
+class FoldSlices[Label: (int, float)](NamedTuple):
+    """A fold's training rows split in time order, and all three slices filled."""
+
+    x_fit: Features
+    y_fit: pd.Series[Label]
+    x_cal: Features
+    y_cal: pd.Series[Label]
+    x_test: Features
+
+
+def fold_slices[Label: (int, float)](
+    train: tuple[Features, pd.Series[Label]], x_test: Features, calibration_fraction: float
+) -> FoldSlices[Label]:
+    """Split ``train`` into fit and calibration slices (the tail), filled with the fit medians."""
+    x_train, y_train = train
+    x_fit, x_cal, y_fit, y_cal = train_test_split(
+        x_train, y_train, test_size=calibration_fraction, shuffle=False
+    )
+    x_fit, x_cal, x_test_filled = fill_with_training_medians(x_fit, x_cal, x_test)
+    return FoldSlices(x_fit, y_fit, x_cal, y_cal, x_test_filled)
+
+
 def fold_probabilities(
     train: tuple[Features, Labels],
     x_test: Features,
@@ -973,13 +1050,9 @@ def fold_probabilities(
     calibration_fraction: float,
 ) -> Probabilities:
     """Fit on ``train`` (time-ordered fit/calibration split) and predict ``x_test``."""
-    x_train, y_train = train
-    x_fit, x_cal, y_fit, y_cal = train_test_split(
-        x_train, y_train, test_size=calibration_fraction, shuffle=False
-    )
-    x_fit, x_cal, x_test_filled = fill_with_training_medians(x_fit, x_cal, x_test)
-    model = estimator_builder(x_fit, y_fit, x_cal, y_cal)
-    return home_win_probability(model, x_test_filled)
+    slices = fold_slices(train, x_test, calibration_fraction)
+    model = estimator_builder(slices.x_fit, slices.y_fit, slices.x_cal, slices.y_cal)
+    return home_win_probability(model, slices.x_test)
 
 
 def season_metrics(
@@ -1015,28 +1088,20 @@ def walk_forward_predictions(
     Raises:
         ValueError: If no season has both earlier training seasons and games to score.
     """
-    labels = pd.Series(np.asarray(labels), index=features.index)
-    seasons = pd.Series(np.asarray(seasons), index=features.index)
-    folds: list[pd.DataFrame] = []
-    for test_season in sorted(seasons.unique())[min_train_seasons:]:
-        in_train, in_test = seasons < test_season, seasons == test_season
-        if not in_train.any() or not in_test.any():
-            continue
-        train = (features[in_train].reset_index(drop=True), labels[in_train].reset_index(drop=True))
-        probabilities = fold_probabilities(
-            train, features[in_test].reset_index(drop=True), estimator_builder, calibration_fraction
+    folds = [
+        pd.DataFrame(
+            {
+                "season": fold.season,
+                "label": fold.test_labels,
+                "probability": fold_probabilities(
+                    fold.train, fold.x_test, estimator_builder, calibration_fraction
+                ),
+            },
+            index=fold.test_labels.index,
         )
-        folds.append(
-            pd.DataFrame(
-                {"season": test_season, "label": labels[in_test], "probability": probabilities},
-                index=features.index[in_test],
-            )
-        )
-    if not folds:
-        raise ValueError(
-            f"no season has {min_train_seasons} earlier season(s) to train on and games to score"
-        )
-    return pd.concat(folds)
+        for fold in season_folds(features, labels, seasons, min_train_seasons)
+    ]
+    return concat_folds(folds, min_train_seasons)
 
 
 def walk_forward_validation(

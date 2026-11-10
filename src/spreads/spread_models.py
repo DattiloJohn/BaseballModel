@@ -52,7 +52,6 @@ from sklearn.model_selection import (
     GridSearchCV,
     RandomizedSearchCV,
     TimeSeriesSplit,
-    train_test_split,
 )
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
@@ -75,11 +74,13 @@ from src.modeling.run_models import (
     SHRINKAGE_IDENTITY_THRESHOLD,
     Features,
     ModelSpec,
-    fill_with_training_medians,
+    concat_folds,
+    fold_slices,
     make_search,
     optimize_ensemble_weights,
     optimize_shrinkage,
     search_fit_count,
+    season_folds,
     split_for_selection,
 )
 
@@ -1020,13 +1021,9 @@ def fold_spreads(
     calibration_fraction: float = CALIBRATION_FRACTION,
 ) -> FoldPrediction:
     """Fit on ``train`` (time-ordered fit/calibration split) and predict ``x_test``."""
-    x_train, y_train = train
-    x_fit, x_cal, y_fit, y_cal = train_test_split(
-        x_train, y_train, test_size=calibration_fraction, shuffle=False
-    )
-    x_fit, x_cal, x_test_filled = fill_with_training_medians(x_fit, x_cal, x_test)
-    model = builder(x_fit, y_fit, x_cal, y_cal)
-    return FoldPrediction(model.predict(x_test_filled), model.distribution)
+    slices = fold_slices(train, x_test, calibration_fraction)
+    model = builder(slices.x_fit, slices.y_fit, slices.x_cal, slices.y_cal)
+    return FoldPrediction(model.predict(slices.x_test), model.distribution)
 
 
 class SpreadWalkForward(NamedTuple):
@@ -1053,41 +1050,25 @@ def walk_forward_spreads(
     Raises:
         ValueError: If no season has earlier seasons to train on and games to score.
     """
-    labels = pd.Series(np.asarray(margins), index=features.index)
-    season_values = pd.Series(np.asarray(seasons), index=features.index)
     folds: list[pd.DataFrame] = []
     distributions: dict[int, MarginDistribution] = {}
-    for test_season in sorted(season_values.unique())[min_train_seasons:]:
-        in_train, in_test = season_values < test_season, season_values == test_season
-        if not in_train.any() or not in_test.any():
-            continue
-        prediction = fold_spreads(
-            (
-                features[in_train].reset_index(drop=True),
-                labels[in_train].reset_index(drop=True),
-            ),
-            features[in_test].reset_index(drop=True),
-            builder,
-        )
+    for fold in season_folds(features, margins, seasons, min_train_seasons):
+        prediction = fold_spreads(fold.train, fold.x_test, builder)
         distribution = prediction.distribution
-        distributions[int(test_season)] = distribution
+        distributions[int(fold.season)] = distribution
         folds.append(
             pd.DataFrame(
                 {
-                    "season": test_season,
-                    "label": labels[in_test],
+                    "season": fold.season,
+                    "label": fold.test_labels,
                     "mean": prediction.means,
                     "p_home_win": distribution.home_win(prediction.means),
-                    "log_chance": distribution.log_pmf(labels[in_test], prediction.means),
+                    "log_chance": distribution.log_pmf(fold.test_labels, prediction.means),
                 },
-                index=features.index[in_test],
+                index=fold.test_labels.index,
             )
         )
-    if not folds:
-        raise ValueError(
-            f"no season has {min_train_seasons} earlier season(s) to train on and games to score"
-        )
-    return SpreadWalkForward(pd.concat(folds), distributions)
+    return SpreadWalkForward(concat_folds(folds, min_train_seasons), distributions)
 
 
 def walk_forward_metrics(games: pd.DataFrame) -> SpreadMetrics:
