@@ -6,6 +6,10 @@ Every table a builder writes is recorded in ``meta.build_state`` together with
 * the upstream tables it was built from, and
 * the command that rebuilds it.
 
+It also records ``build_seconds``: how long this process worked since it started or since
+it last recorded a build, whichever is later, which for a builder run as a command is the
+time that table took (loading, model fitting and the SQL). ``--timings`` lists the slowest.
+
 That makes freshness a per-table question with a precise answer. A table is
 **stale** when its own code has changed since it was built, or when one of its
 upstream tables was rebuilt later (or is itself stale). Rows written before
@@ -16,17 +20,24 @@ already been ingested, so bronze freshness depends only on being present.
 Data-quality checks run by the builders are persisted to ``meta.dq_results`` and a
 failing gate raises :class:`DataQualityError` (explicit exceptions, not ``assert``,
 which ``python -O`` would strip).
+
+CLI
+---
+    python -m src.warehouse.warehouse_meta --timings      # how long each table took to build
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Final, Literal, NamedTuple, TypeAlias
 
 import duckdb
+import pandas as pd
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from src.core.config import PROJECT_ROOT, get_logger
@@ -40,6 +51,9 @@ WAREHOUSE_SCHEMAS: Final[tuple[str, ...]] = ("bronze", "silver", "gold", "platin
 FINGERPRINT_LENGTH: Final[int] = 16
 
 logger = get_logger(__name__)
+
+_last_build_recorded: float = time.monotonic()
+"""When this process started (imported this module) or last recorded a build."""
 
 
 class DataQualityError(RuntimeError):
@@ -82,6 +96,8 @@ class BuildStateRow(BaseModel):
     code_sources: tuple[str, ...] | None
     depends_on: tuple[QualifiedTableName, ...] | None
     builder: str | None
+    build_seconds: float | None = None
+    """How long the build took (None for a table built before this was recorded, or adopted)."""
 
 
 class TableFreshness(BaseModel):
@@ -139,6 +155,7 @@ def ensure_meta_tables(connection: duckdb.DuckDBPyConnection) -> None:
         ("code_sources", "VARCHAR[]"),
         ("depends_on", "VARCHAR[]"),
         ("builder", "VARCHAR"),
+        ("build_seconds", "DOUBLE"),
     ):
         connection.execute(
             f"ALTER TABLE meta.build_state ADD COLUMN IF NOT EXISTS {column} {column_type}"
@@ -178,15 +195,33 @@ def _fingerprint(files: Iterable[tuple[str, bytes]]) -> str:
     return digest.hexdigest()[:FINGERPRINT_LENGTH]
 
 
-def record_build(connection: duckdb.DuckDBPyConnection, build: TableBuild) -> int:
-    """Record that ``build.table`` was just (re)built and return its row count."""
+def _seconds_since_last_build() -> float:
+    """Seconds this process has worked since it started or last recorded a build; resets it."""
+    global _last_build_recorded  # one clock per process
+    now = time.monotonic()
+    elapsed, _last_build_recorded = now - _last_build_recorded, now
+    return elapsed
+
+
+def record_build(
+    connection: duckdb.DuckDBPyConnection, build: TableBuild, *, timed: bool = True
+) -> int:
+    """Record that ``build.table`` was just (re)built and return its row count.
+
+    Args:
+        connection: A read-write warehouse connection.
+        build: What was built, from which sources and upstream tables.
+        timed: Record ``build_seconds`` (the time since this process started or last recorded
+            a build). False for a table that was not built just now.
+    """
     ensure_meta_tables(connection)
     row_count = count_rows(connection, build.table)
+    build_seconds = _seconds_since_last_build()
     connection.execute("DELETE FROM meta.build_state WHERE table_name = ?", [build.table])
     connection.execute(
         "INSERT INTO meta.build_state "
-        "(table_name, layer, rows, code_fingerprint, built_at, code_sources, depends_on, builder) "
-        "VALUES (?, ?, ?, ?, now(), ?, ?, ?)",
+        "(table_name, layer, rows, code_fingerprint, built_at, code_sources, depends_on, builder, "
+        "build_seconds) VALUES (?, ?, ?, ?, now(), ?, ?, ?, ?)",
         [
             build.table,
             build.layer,
@@ -195,6 +230,7 @@ def record_build(connection: duckdb.DuckDBPyConnection, build: TableBuild) -> in
             list(build.sources),
             list(build.depends_on),
             build.builder,
+            build_seconds if timed else None,
         ],
     )
     return row_count
@@ -245,7 +281,7 @@ def adopt_existing_table(connection: duckdb.DuckDBPyConnection, build: TableBuil
             ],
         )
         return False
-    record_build(connection, build)
+    record_build(connection, build, timed=False)
     return True
 
 
@@ -307,11 +343,15 @@ def read_build_state(
     columns = {row[0] for row in connection.execute("DESCRIBE meta.build_state").fetchall()}
     has_provenance = {"code_sources", "depends_on", "builder"} <= columns
     provenance = "code_sources, depends_on, builder" if has_provenance else "NULL, NULL, NULL"
+    seconds = "build_seconds" if "build_seconds" in columns else "NULL"
     rows = connection.execute(
-        f"SELECT table_name, layer, rows, code_fingerprint, built_at, {provenance} FROM meta.build_state"
+        f"SELECT table_name, layer, rows, code_fingerprint, built_at, {provenance}, {seconds} "
+        "FROM meta.build_state"
     ).fetchall()
     state: dict[QualifiedTableName, BuildStateRow] = {}
-    for table, layer, row_count, fingerprint, built_at, sources, depends_on, builder in rows:
+    for (
+        table, layer, row_count, fingerprint, built_at, sources, depends_on, builder, build_seconds
+    ) in rows:  # fmt: skip
         state[table] = BuildStateRow(
             table=table,
             layer=layer,
@@ -321,8 +361,34 @@ def read_build_state(
             code_sources=tuple(sources) if sources is not None else None,
             depends_on=tuple(depends_on) if depends_on is not None else None,
             builder=builder,
+            build_seconds=build_seconds,
         )
     return state
+
+
+def build_timings(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """Each table's last build, slowest first.
+
+    Returns:
+        ``table``, ``layer``, ``rows``, ``built_at``, ``build_seconds`` and ``builder``; tables
+        built before the time was recorded (``build_seconds`` missing) come last.
+    """
+    rows = [
+        {
+            "table": row.table,
+            "layer": row.layer,
+            "rows": row.rows,
+            "built_at": row.built_at,
+            "build_seconds": row.build_seconds,
+            "builder": row.builder,
+        }
+        for row in read_build_state(connection).values()
+    ]
+    columns = ["table", "layer", "rows", "built_at", "build_seconds", "builder"]
+    timings = pd.DataFrame(rows, columns=columns)
+    return timings.sort_values(
+        ["build_seconds", "table"], ascending=[False, True], na_position="last"
+    ).reset_index(drop=True)
 
 
 class RestampedBuild(NamedTuple):
@@ -528,3 +594,28 @@ def enforce_quality_rules(
     failures = [rule.detail for rule in rules if not rule.passed]
     if failures:
         raise DataQualityError(f"{table} failed data-quality checks: " + "; ".join(failures))
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Print how long each table's last build took, slowest first (``--timings``)."""
+    from src.warehouse.warehouse import connect  # warehouse.py imports this module
+
+    parser = argparse.ArgumentParser(description="Warehouse build records")
+    parser.add_argument("--timings", action="store_true", help="print each table's build time")
+    args = parser.parse_args(argv)
+    if not args.timings:
+        parser.error("nothing to do: pass --timings")
+    with connect(read_only=True) as connection:
+        timings = build_timings(connection)
+    timed = timings["build_seconds"].notna()
+    print(timings.assign(build_seconds=timings["build_seconds"].round(1)).to_string(index=False))
+    print(
+        f"\n{int(timed.sum())} of {len(timings)} tables have a recorded build time, "
+        f"{timings.loc[timed, 'build_seconds'].sum() / 60:.1f} minutes in all; "
+        "the others were built before it was recorded"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
