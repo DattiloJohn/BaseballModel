@@ -18,13 +18,11 @@ order is fixed by :func:`src.strikeouts.strikeout_features.order_starts`).
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple
 
-import joblib
 import pandas as pd
 from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor
@@ -35,9 +33,9 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBRegressor
 
-from src.core.moved_modules import load_pickle
+from src.modeling import store_common
 from src.modeling.model_runs import environment, input_hash
-from src.modeling.model_store import SEARCHES_DIR, ModelLoadError
+from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import N_JOBS, SEED, Features, ModelSpec
 from src.totals import total_models
 from src.totals.total_models import (
@@ -259,18 +257,14 @@ def registry_fingerprint(registry: Mapping[str, ModelSpec] | None = None) -> str
     budget runs the search again instead of quietly loading the old one.
     """
     specs = registry if registry is not None else build_strikeout_registry()
-    text = "|".join(
-        f"{name}:{spec.estimator!r}:{spec.parameter_space!r}:{spec.search_iterations}"
-        for name, spec in specs.items()
-    )
-    return hashlib.sha256(f"strikeouts|{text}".encode()).hexdigest()
+    return store_common.specs_fingerprint(specs, "strikeouts|")
 
 
 def strikeout_search_path(
     features: pd.DataFrame, strikeouts: Strikeouts, directory: Path = SEARCHES_DIR
 ) -> Path:
     """Where the search for exactly these features and strikeouts is (or would be) saved."""
-    return directory / f"{STRIKEOUT_SEARCH_PREFIX}{input_hash(features, strikeouts)[:20]}.joblib"
+    return store_common.search_file(directory, STRIKEOUT_SEARCH_PREFIX, features, strikeouts)
 
 
 def save_strikeout_search(
@@ -280,19 +274,14 @@ def save_strikeout_search(
     directory: Path = SEARCHES_DIR,
 ) -> Path:
     """Write a whole strikeout search, replacing an earlier one for the same data."""
-    path = strikeout_search_path(features, strikeouts, directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    joblib.dump(
-        SavedStrikeoutSearch(
-            result,
-            input_hash(features, strikeouts),
-            environment(),
-            datetime.now(),
-            registry_fingerprint(),
-        ),
-        path,
+    saved = SavedStrikeoutSearch(
+        result,
+        input_hash(features, strikeouts),
+        environment(),
+        datetime.now(),
+        registry_fingerprint(),
     )
-    return path
+    return store_common.write_search(saved, strikeout_search_path(features, strikeouts, directory))
 
 
 def load_strikeout_search(
@@ -309,23 +298,14 @@ def load_strikeout_search(
             search spaces, or it was built with other library versions (unless
             ``allow_version_mismatch``).
     """
-    path = strikeout_search_path(features, strikeouts, directory)
-    if not path.exists():
-        raise ModelLoadError(
-            f"no saved strikeout search for these features and strikeouts ({path.name}); "
-            "run the search once and save it"
-        )
-    saved = load_pickle(path.read_bytes(), SavedStrikeoutSearch)
-    if saved.registry != registry_fingerprint():
-        raise ModelLoadError(
-            "the saved strikeout search was run with other model families or search spaces; "
-            "run the search again"
-        )
-    if saved.environment != environment() and not allow_version_mismatch:
-        raise ModelLoadError(
-            "the saved strikeout search was built with different library versions; "
-            "pass allow_version_mismatch=True to load it anyway"
-        )
+    saved = store_common.read_search(
+        strikeout_search_path(features, strikeouts, directory),
+        SavedStrikeoutSearch,
+        registry=registry_fingerprint(),
+        kind="strikeout",
+        label_name="strikeouts",
+        allow_version_mismatch=allow_version_mismatch,
+    )
     return saved.result
 
 

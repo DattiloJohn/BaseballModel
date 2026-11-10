@@ -27,7 +27,6 @@ positional, so rows must be in time order.
 
 from __future__ import annotations
 
-import hashlib
 import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
@@ -35,7 +34,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
 
-import joblib
 import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
@@ -60,10 +58,10 @@ from tqdm import tqdm  # type: ignore[import-untyped]  # no stubs installed
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
-from src.core.moved_modules import load_pickle
+from src.modeling import store_common
 from src.modeling.calibration_metrics import PairedBrierComparison, paired_brier_difference
 from src.modeling.model_runs import environment, input_hash
-from src.modeling.model_store import SEARCHES_DIR, ModelLoadError
+from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
     CV_SPLITS,
@@ -837,18 +835,14 @@ def registry_fingerprint(registry: Mapping[str, ModelSpec] | None = None) -> str
     budget runs the search again instead of quietly loading the old one.
     """
     specs = registry if registry is not None else build_spread_registry()
-    text = "|".join(
-        f"{name}:{spec.estimator!r}:{spec.parameter_space!r}:{spec.search_iterations}"
-        for name, spec in specs.items()
-    )
-    return hashlib.sha256(text.encode()).hexdigest()
+    return store_common.specs_fingerprint(specs)
 
 
 def spread_search_path(
     features: pd.DataFrame, margins: Margins, directory: Path = SEARCHES_DIR
 ) -> Path:
     """Where the spread search for exactly these features and margins is (or would be) saved."""
-    return directory / f"{SPREAD_SEARCH_PREFIX}{input_hash(features, margins)[:20]}.joblib"
+    return store_common.search_file(directory, SPREAD_SEARCH_PREFIX, features, margins)
 
 
 def save_spread_search(
@@ -858,19 +852,10 @@ def save_spread_search(
     directory: Path = SEARCHES_DIR,
 ) -> Path:
     """Write a whole spread search, replacing an earlier one for the same data."""
-    path = spread_search_path(features, margins, directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    joblib.dump(
-        SavedSpreadSearch(
-            result,
-            input_hash(features, margins),
-            environment(),
-            datetime.now(),
-            registry_fingerprint(),
-        ),
-        path,
+    saved = SavedSpreadSearch(
+        result, input_hash(features, margins), environment(), datetime.now(), registry_fingerprint()
     )
-    return path
+    return store_common.write_search(saved, spread_search_path(features, margins, directory))
 
 
 def load_spread_search(
@@ -887,23 +872,14 @@ def load_spread_search(
             spaces (:func:`registry_fingerprint`), or it was built with other library versions
             (unless ``allow_version_mismatch``).
     """
-    path = spread_search_path(features, margins, directory)
-    if not path.exists():
-        raise ModelLoadError(
-            f"no saved spread search for these features and margins ({path.name}); "
-            "run the search once and save it"
-        )
-    saved = load_pickle(path.read_bytes(), SavedSpreadSearch)
-    if saved.registry != registry_fingerprint():
-        raise ModelLoadError(
-            "the saved spread search was run with other model families or search spaces; "
-            "run the search again"
-        )
-    if saved.environment != environment() and not allow_version_mismatch:
-        raise ModelLoadError(
-            "the saved spread search was built with different library versions; "
-            "pass allow_version_mismatch=True to load it anyway"
-        )
+    saved = store_common.read_search(
+        spread_search_path(features, margins, directory),
+        SavedSpreadSearch,
+        registry=registry_fingerprint(),
+        kind="spread",
+        label_name="margins",
+        allow_version_mismatch=allow_version_mismatch,
+    )
     return saved.result
 
 

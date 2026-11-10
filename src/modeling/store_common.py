@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import duckdb
 import joblib
@@ -43,7 +43,7 @@ from src.modeling.model_runs import (
     to_json,
 )
 from src.modeling.model_store import ModelLoadError
-from src.modeling.run_models import SEED
+from src.modeling.run_models import SEED, ModelSpec
 from src.warehouse.warehouse import connect
 
 
@@ -186,6 +186,92 @@ def newest_first(
     if not qualified_table_exists(connection, table):
         return pd.DataFrame()
     return connection.execute(f"SELECT * FROM {table} ORDER BY {time_column} DESC").df()
+
+
+# ---------------------------------------------------------------------------
+# Saved searches
+# ---------------------------------------------------------------------------
+class SavedSearchFile(Protocol):
+    """What a saved search holds so that it can be trusted on load."""
+
+    @property
+    def environment(self) -> dict[str, str]:
+        """The library versions it was built with."""
+
+    @property
+    def registry(self) -> str | None:
+        """:func:`specs_fingerprint` of the families searched (None in the oldest files)."""
+
+
+def specs_fingerprint(specs: Mapping[str, ModelSpec], salt: str = "") -> str:
+    """SHA-256 of the families, their estimators, search spaces and budgets.
+
+    A saved search is reused only under the same fingerprint, so widening a search space or a
+    budget runs the search again instead of quietly loading the old one. ``salt`` keeps two
+    model kinds with the same registry apart.
+    """
+    text = "|".join(
+        f"{name}:{spec.estimator!r}:{spec.parameter_space!r}:{spec.search_iterations}"
+        for name, spec in specs.items()
+    )
+    return hashlib.sha256(f"{salt}{text}".encode()).hexdigest()
+
+
+def search_file(
+    directory: Path, prefix: str, features: pd.DataFrame, labels: pd.Series[Any]
+) -> Path:
+    """Where the search for exactly these features and labels is (or would be) saved."""
+    return directory / f"{prefix}{input_hash(features, labels)[:20]}.joblib"
+
+
+def write_search(saved: object, path: Path) -> Path:
+    """Write a saved search to ``path``, replacing an earlier one for the same data."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(saved, path)
+    return path
+
+
+def read_search[Saved: SavedSearchFile](
+    path: Path,
+    saved_type: type[Saved],
+    *,
+    registry: str,
+    kind: str,
+    label_name: str,
+    allow_version_mismatch: bool = False,
+) -> Saved:
+    """The search saved at ``path``, if it was run under ``registry`` and these library versions.
+
+    Args:
+        path: :func:`search_file` of the data.
+        saved_type: What the file must hold.
+        registry: The current :func:`specs_fingerprint`.
+        kind: The model family as the messages name it, e.g. ``"totals"``.
+        label_name: The labels' plural name in the messages, e.g. ``"margins"``.
+        allow_version_mismatch: Load a search built with other library versions.
+
+    Raises:
+        ModelLoadError: If none was saved for this data, it was run with other families or search
+            spaces, or it was built with other library versions (unless
+            ``allow_version_mismatch``).
+    """
+    if not path.exists():
+        raise ModelLoadError(
+            f"no saved {kind} search for these features and {label_name} ({path.name}); "
+            "run the search once and save it"
+        )
+    saved = load_pickle(path.read_bytes(), saved_type)
+    if saved.registry != registry:
+        raise ModelLoadError(
+            f"the saved {kind} search was run with other model families or search spaces; "
+            "run the search again"
+        )
+    if saved.environment != environment() and not allow_version_mismatch:
+        raise ModelLoadError(
+            f"the saved {kind} search was built with different library versions; "
+            "pass allow_version_mismatch=True to load it anyway"
+        )
+    return saved
 
 
 # ---------------------------------------------------------------------------

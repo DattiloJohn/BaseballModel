@@ -32,7 +32,6 @@ seasons before it for the backtest. Every split is positional, so rows must be i
 
 from __future__ import annotations
 
-import hashlib
 import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
@@ -40,7 +39,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
 
-import joblib
 import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
@@ -65,10 +63,10 @@ from tqdm import tqdm  # type: ignore[import-untyped]  # no stubs installed
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
-from src.core.moved_modules import load_pickle
+from src.modeling import store_common
 from src.modeling.calibration_metrics import PairedBrierComparison, paired_brier_difference
 from src.modeling.model_runs import environment, input_hash
-from src.modeling.model_store import SEARCHES_DIR, ModelLoadError
+from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
     CV_SPLITS,
@@ -748,18 +746,14 @@ def registry_fingerprint(registry: Mapping[str, ModelSpec] | None = None) -> str
     budget runs the search again instead of quietly loading the old one.
     """
     specs = registry if registry is not None else build_total_registry()
-    text = "|".join(
-        f"{name}:{spec.estimator!r}:{spec.parameter_space!r}:{spec.search_iterations}"
-        for name, spec in specs.items()
-    )
-    return hashlib.sha256(text.encode()).hexdigest()
+    return store_common.specs_fingerprint(specs)
 
 
 def total_search_path(
     features: pd.DataFrame, totals: Totals, directory: Path = SEARCHES_DIR
 ) -> Path:
     """Where the totals search for exactly these features and totals is (or would be) saved."""
-    return directory / f"{TOTAL_SEARCH_PREFIX}{input_hash(features, totals)[:20]}.joblib"
+    return store_common.search_file(directory, TOTAL_SEARCH_PREFIX, features, totals)
 
 
 def save_total_search(
@@ -769,19 +763,10 @@ def save_total_search(
     directory: Path = SEARCHES_DIR,
 ) -> Path:
     """Write a whole totals search, replacing an earlier one for the same data."""
-    path = total_search_path(features, totals, directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    joblib.dump(
-        SavedTotalSearch(
-            result,
-            input_hash(features, totals),
-            environment(),
-            datetime.now(),
-            registry_fingerprint(),
-        ),
-        path,
+    saved = SavedTotalSearch(
+        result, input_hash(features, totals), environment(), datetime.now(), registry_fingerprint()
     )
-    return path
+    return store_common.write_search(saved, total_search_path(features, totals, directory))
 
 
 def load_total_search(
@@ -798,23 +783,14 @@ def load_total_search(
             spaces (:func:`registry_fingerprint`), or it was built with other library versions
             (unless ``allow_version_mismatch``).
     """
-    path = total_search_path(features, totals, directory)
-    if not path.exists():
-        raise ModelLoadError(
-            f"no saved totals search for these features and totals ({path.name}); "
-            "run the search once and save it"
-        )
-    saved = load_pickle(path.read_bytes(), SavedTotalSearch)
-    if saved.registry != registry_fingerprint():
-        raise ModelLoadError(
-            "the saved totals search was run with other model families or search spaces; "
-            "run the search again"
-        )
-    if saved.environment != environment() and not allow_version_mismatch:
-        raise ModelLoadError(
-            "the saved totals search was built with different library versions; "
-            "pass allow_version_mismatch=True to load it anyway"
-        )
+    saved = store_common.read_search(
+        total_search_path(features, totals, directory),
+        SavedTotalSearch,
+        registry=registry_fingerprint(),
+        kind="totals",
+        label_name="totals",
+        allow_version_mismatch=allow_version_mismatch,
+    )
     return saved.result
 
 
