@@ -28,10 +28,6 @@ CLI
 
 from __future__ import annotations
 
-import argparse
-import hashlib
-import io
-import json
 import sys
 import uuid
 from collections.abc import Mapping
@@ -40,26 +36,15 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 import duckdb
-import joblib
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import PROJECT_ROOT
-from src.core.duckdb_queries import qualified_table_exists
-from src.core.moved_modules import load_pickle
-from src.modeling.model_runs import (
-    code_state,
-    create_meta_tables,
-    data_versions,
-    environment,
-    input_hash,
-    insert_frame,
-    to_json,
-)
-from src.modeling.model_store import MODELS_DIR, ModelLoadError
-from src.modeling.run_models import SEED
+from src.modeling import store_common
+from src.modeling.model_runs import create_meta_tables, data_versions, to_json
+from src.modeling.model_store import MODELS_DIR
 from src.spreads.spread_models import (
     SpreadMetrics,
     SpreadModel,
@@ -67,7 +52,6 @@ from src.spreads.spread_models import (
     spread_season_table,
     walk_forward_metrics,
 )
-from src.warehouse.warehouse import connect
 
 SPREAD_MODELS_DIR: Final[Path] = MODELS_DIR / "spreads"
 ARTIFACTS_TABLE: Final[str] = "meta.spread_model_artifacts"
@@ -91,6 +75,11 @@ DATA_TABLES: Final[tuple[str, ...]] = (
     "platinum.game_spread_total",
 )
 """The warehouse tables a spread model reads; their builds are recorded with it."""
+
+HOLDOUT_SCORES: Final[tuple[str, ...]] = (
+    "games", "mse", "rmse", "mae", "bias", "log_score", "win_brier",
+)  # fmt: skip
+"""The holdout scores an artifact row keeps, each as ``test_<name>``."""
 
 _METRIC_COLUMNS: Final[str] = (
     "games INTEGER, mse DOUBLE, rmse DOUBLE, mae DOUBLE, bias DOUBLE, log_score DOUBLE, "
@@ -236,44 +225,26 @@ def save_spread_model(
         directory: Where the file goes.
         root: The checkout whose git state is recorded.
     """
-    payload = io.BytesIO()
-    joblib.dump(fitted, payload)
-    content = payload.getvalue()
-    state = code_state(root)
-    artifact_id = uuid.uuid4().hex
+    content = store_common.serialize(fitted)
     artifact = SpreadModelArtifact(
-        artifact_id=artifact_id,
-        saved_at=datetime.now(),
+        **store_common.artifact_stamp(connection, content, DATA_TABLES, root),
         name=name,
-        file_name=f"{artifact_id}.joblib",
-        sha256=hashlib.sha256(content).hexdigest(),
-        size_bytes=len(content),
-        code_version=state.version,
-        dirty=state.dirty,
-        data_versions=to_json(spread_data_versions(connection)),
-        environment=to_json(environment()),
         feature_columns=to_json(list(fitted.feature_columns)),
         training_seasons=training_seasons,
         training_rows=training_rows,
         training_mean=float(training_mean),
         distribution=fitted.model.distribution.model_dump_json(),
-        test_games=None if holdout is None else holdout.games,
-        test_mse=None if holdout is None else holdout.mse,
-        test_rmse=None if holdout is None else holdout.rmse,
-        test_mae=None if holdout is None else holdout.mae,
-        test_bias=None if holdout is None else holdout.bias,
-        test_log_score=None if holdout is None else holdout.log_score,
-        test_win_brier=None if holdout is None else holdout.win_brier,
+        **store_common.holdout_fields(holdout, HOLDOUT_SCORES),
     )
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / artifact.file_name
-    path.write_bytes(content)
-    try:
-        ensure_spread_tables(connection)
-        insert_frame(connection, ARTIFACTS_TABLE, pd.DataFrame([artifact.model_dump()]))
-    except duckdb.Error:
-        path.unlink(missing_ok=True)
-        raise
+    store_common.write_artifact(
+        connection,
+        artifact,
+        content,
+        file_name=artifact.file_name,
+        directory=directory,
+        table=ARTIFACTS_TABLE,
+        ddl=_TABLE_DDL,
+    )
     return artifact
 
 
@@ -290,27 +261,16 @@ def load_spread_model(
         ModelLoadError: If the id is unknown, the file is missing or altered, or it was built
             with other library versions (unless ``allow_version_mismatch``).
     """
-    if not qualified_table_exists(connection, ARTIFACTS_TABLE):
-        raise ModelLoadError(f"no saved spread model with id {artifact_id}")
-    result = connection.execute(
-        f"SELECT * FROM {ARTIFACTS_TABLE} WHERE artifact_id = ?", [artifact_id]
+    artifact, fitted = store_common.read_artifact(
+        connection,
+        artifact_id,
+        table=ARTIFACTS_TABLE,
+        directory=directory,
+        artifact_type=SpreadModelArtifact,
+        fitted_type=FittedSpreadModel,
+        kind="spread",
+        allow_version_mismatch=allow_version_mismatch,
     )
-    row = result.fetchone()
-    if row is None:
-        raise ModelLoadError(f"no saved spread model with id {artifact_id}")
-    columns = [description[0] for description in result.description]
-    artifact = SpreadModelArtifact(**dict(zip(columns, row, strict=True)))
-    path = directory / artifact.file_name
-    if not path.exists():
-        raise ModelLoadError(f"{path} is missing")
-    content = path.read_bytes()
-    if hashlib.sha256(content).hexdigest() != artifact.sha256:
-        raise ModelLoadError(f"{path} does not match the checksum recorded for it")
-    if json.loads(artifact.environment) != environment() and not allow_version_mismatch:
-        raise ModelLoadError(
-            "built with different library versions; pass allow_version_mismatch=True to load it"
-        )
-    fitted = load_pickle(content, FittedSpreadModel)
     return SavedSpreadModel(artifact, fitted)
 
 
@@ -320,20 +280,13 @@ def expected_margins(fitted: FittedSpreadModel, features: pd.DataFrame) -> NDArr
     Raises:
         ValueError: If a feature column the model was fitted on is missing.
     """
-    missing = [column for column in fitted.feature_columns if column not in features.columns]
-    if missing:
-        raise ValueError(
-            f"features are missing {len(missing)} column(s) the model needs, e.g. {missing[:3]}"
-        )
-    filled = features[list(fitted.feature_columns)].fillna(fitted.medians).fillna(0)
+    filled = store_common.filled_features(fitted.feature_columns, fitted.medians, features)
     return fitted.model.predict(filled)
 
 
 def load_spread_artifacts(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Every saved spread model, newest first (empty if none is saved yet)."""
-    if not qualified_table_exists(connection, ARTIFACTS_TABLE):
-        return pd.DataFrame()
-    return connection.execute(f"SELECT * FROM {ARTIFACTS_TABLE} ORDER BY saved_at DESC").df()
+    return store_common.newest_first(connection, ARTIFACTS_TABLE, "saved_at")
 
 
 # ---------------------------------------------------------------------------
@@ -402,29 +355,25 @@ def record_spread_run(
             season has no distribution, or the predictions fail :func:`spread_prediction_rows`.
     """
     games = walk_forward.games
-    if not (margins.index.equals(features.index) and seasons.index.equals(features.index)):
-        raise ValueError("margins and seasons must be indexed exactly like features, in order")
-    if not games.index.isin(features.index).all():
-        raise ValueError("games must be indexed like features")
-    if not np.array_equal(games["label"].to_numpy(), margins.loc[games.index].to_numpy()):
-        raise ValueError("the games' labels are not the margins of the same games")
+    store_common.check_run_inputs(
+        features, margins, seasons, games, label_name="margins", row_name="games"
+    )
     if set(games["season"].astype(int)) - set(walk_forward.distributions):
         raise ValueError("every predicted season needs its distribution")
     run_id = uuid.uuid4().hex
-    state = code_state(root)
     predictions = spread_prediction_rows(run_id, games, game_pks)
     pooled = walk_forward_metrics(games)
     run = SpreadModelRun(
-        run_id=run_id,
-        run_at=datetime.now(),
-        name=name,
-        code_version=state.version,
-        dirty=state.dirty,
-        input_hash=input_hash(features, margins),
-        data_versions=to_json(spread_data_versions(connection)),
-        seed=SEED,
-        config=to_json(config),
-        environment=to_json(environment()),
+        **store_common.run_stamp(
+            connection,
+            run_id,
+            name=name,
+            features=features,
+            labels=margins,
+            data_tables=DATA_TABLES,
+            config=config,
+            root=root,
+        ),
         **pooled.model_dump(),
     )
     season_rows = spread_season_table(games, margins, seasons).reset_index().assign(run_id=run_id)
@@ -432,24 +381,21 @@ def record_spread_run(
         walk_forward.distributions[int(season)].model_dump_json()
         for season in season_rows["season"]
     ]
-    ensure_spread_tables(connection)
-    connection.execute("BEGIN TRANSACTION")
-    try:
-        insert_frame(connection, RUNS_TABLE, pd.DataFrame([run.model_dump()]))
-        insert_frame(connection, RUN_SEASONS_TABLE, season_rows)
-        insert_frame(connection, RUN_PREDICTIONS_TABLE, predictions)
-        connection.execute("COMMIT")
-    except duckdb.Error:
-        connection.execute("ROLLBACK")
-        raise
+    store_common.write_run(
+        connection,
+        _TABLE_DDL,
+        [
+            (RUNS_TABLE, pd.DataFrame([run.model_dump()])),
+            (RUN_SEASONS_TABLE, season_rows),
+            (RUN_PREDICTIONS_TABLE, predictions),
+        ],
+    )
     return run
 
 
 def load_spread_runs(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Every recorded spread run, newest first (empty if none is recorded yet)."""
-    if not qualified_table_exists(connection, RUNS_TABLE):
-        return pd.DataFrame()
-    return connection.execute(f"SELECT * FROM {RUNS_TABLE} ORDER BY run_at DESC").df()
+    return store_common.newest_first(connection, RUNS_TABLE, "run_at")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -457,28 +403,21 @@ def main(argv: list[str] | None = None) -> int:
 
     ``--list`` lists the models, ``--history`` the runs.
     """
-    parser = argparse.ArgumentParser(description="Saved spread models and recorded spread runs")
-    parser.add_argument("--list", action="store_true", help="print the saved spread models")
-    parser.add_argument("--history", action="store_true", help="print the recorded spread runs")
-    args = parser.parse_args(argv)
-    if not args.list and not args.history:
-        parser.error("nothing to do: pass --list or --history")
-    with connect(read_only=True) as connection:
-        artifacts = load_spread_artifacts(connection) if args.list else pd.DataFrame()
-        runs = load_spread_runs(connection) if args.history else pd.DataFrame()
-    if args.list:
-        if artifacts.empty:
-            print("no spread models saved")
-        else:
-            columns = ["saved_at", "name", "file_name", "training_seasons", "test_rmse", "dirty"]
-            print(artifacts[columns].round(4).to_string(index=False))
-    if args.history:
-        if runs.empty:
-            print("no spread runs recorded")
-        else:
-            columns = ["run_at", "name", "games", "rmse", "win_brier", "code_version", "dirty"]
-            print(runs[columns].round(4).to_string(index=False))
-    return 0
+    return store_common.store_cli(
+        argv,
+        kind="spread",
+        load_artifacts=load_spread_artifacts,
+        load_runs=load_spread_runs,
+        artifact_columns=(
+            "saved_at",
+            "name",
+            "file_name",
+            "training_seasons",
+            "test_rmse",
+            "dirty",
+        ),
+        run_columns=("run_at", "name", "games", "rmse", "win_brier", "code_version", "dirty"),
+    )
 
 
 if __name__ == "__main__":
