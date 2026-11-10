@@ -1648,10 +1648,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.suite is None:
         parser.error("--suite is required unless --history is given")
-    with connect(read_only=not args.record) as connection:
+    # the suite only reads; the write lock (which shuts every other process out of the
+    # warehouse) is taken just long enough to record the finished results
+    with connect(read_only=True) as connection:
         results = run_suite(connection, args.suite, args.only)
-        print(format_results(results))
-        if args.record:
+    print(format_results(results))
+    if args.record:
+        with connect(read_only=False) as connection:
             print(f"recorded {record_results(connection, results)} rows in {EXPERIMENTS_TABLE}")
     return 0
 

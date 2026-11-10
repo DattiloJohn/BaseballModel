@@ -19,6 +19,9 @@ CLI
 ---
     python -m src.modeling.datapoint_ablation --model strikeouts --out data/research/matrix.csv
     python -m src.modeling.datapoint_ablation --model home_compact --family game_setting
+
+Tests run in ``--workers`` processes (default ``BASEBALL_N_JOBS``), each giving its models one
+thread; ``--workers 1`` runs them one after another in this process. The scores are the same.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, NamedTuple, Protocol
 
 import duckdb
 import pandas as pd
@@ -45,6 +48,7 @@ from src.features.datapoint_common import (
 from src.features.datapoint_registry import ModelName, load_specs
 from src.modeling import model_experiments as me
 from src.modeling.calibration_metrics import paired_brier_difference
+from src.modeling.parallel_runs import default_workers, map_single_threaded
 from src.spreads import spread_features, spread_models
 from src.strikeouts import strikeout_features, strikeout_models
 from src.totals import total_features, total_models
@@ -350,6 +354,89 @@ def result_row(
     return row
 
 
+MODEL_STYLES: Final[dict[ModelName, Style]] = {
+    "home_compact": "diff",
+    "home_v2": "diff",
+    "totals": "levels",
+    "spread": "diff",
+    "strikeouts": "oriented",
+}
+"""The column style of each model's context, known before the context is loaded."""
+
+
+class PlannedTest(NamedTuple):
+    """One pre-registered test: a model with a set of columns added to its baseline inputs."""
+
+    model: ModelName
+    family: str
+    variant: str
+    columns: tuple[str, ...]
+
+
+def planned_tests(
+    model: ModelName,
+    families: list[str] | None,
+    items: bool,
+    everything: bool,
+    skip_items: frozenset[int] = frozenset(),
+) -> list[PlannedTest]:
+    """The tests of ``model`` in the order they are reported.
+
+    Each chosen family as a whole (without ``skip_items``; a family none of whose items is
+    skipped is left out of a supplementary run), then each of its items alone if ``items``,
+    and last all families together if ``everything``.
+    """
+    specs_by_name = load_specs()
+    style = MODEL_STYLES[model]
+    suffix = f" (without item {', '.join(map(str, sorted(skip_items)))})" if skip_items else ""
+    tests: list[PlannedTest] = []
+    for name, spec in specs_by_name.items():
+        if families and name not in families:
+            continue
+        kept = [item for item in spec.items if item not in skip_items]
+        if kept and (len(kept) < len(spec.items) or not skip_items):
+            tests.append(
+                PlannedTest(model, spec.name, f"family{suffix}", family_columns(spec, kept, style))
+            )
+        if items and not skip_items:
+            tests.extend(
+                PlannedTest(model, spec.name, f"item {item}", family_columns(spec, [item], style))
+                for item in spec.items
+            )
+    if everything:
+        columns = tuple(
+            dict.fromkeys(
+                column
+                for spec in specs_by_name.values()
+                for column in family_columns(
+                    spec, [item for item in spec.items if item not in skip_items], style
+                )
+            )
+        )
+        tests.append(PlannedTest(model, "all families", f"everything{suffix}", columns))
+    return tests
+
+
+_CONTEXTS: Final[dict[ModelName, Context]] = {}
+"""This process's loaded contexts: the frame and the fitted baseline, built on first use."""
+
+
+def score_test(test: PlannedTest) -> tuple[dict[Period, PeriodScore], float]:
+    """The scores of ``test`` and the seconds its walk-forward took.
+
+    The model's context (its frame with every family's columns, and its baseline) is loaded
+    once per process and kept, so a worker process pays for it on its first test only.
+    """
+    if test.model not in _CONTEXTS:
+        with connect(read_only=True) as connection:
+            _CONTEXTS[test.model] = make_context(
+                connection, test.model, list(load_specs().values())
+            )
+    started = time.time()
+    scores = _CONTEXTS[test.model].score(test.columns)
+    return scores, time.time() - started
+
+
 def run(
     model: ModelName,
     families: list[str] | None,
@@ -357,48 +444,35 @@ def run(
     everything: bool,
     out: Path | None,
     skip_items: frozenset[int] = frozenset(),
+    workers: int = 1,
 ) -> pd.DataFrame:
-    """Score the pre-registered tests of ``model`` and write the results to ``out`` as they come."""
-    specs_by_name = load_specs()
-    chosen = [spec for name, spec in specs_by_name.items() if not families or name in families]
-    all_specs = list(specs_by_name.values())
-    with connect(read_only=True) as connection:
-        context = make_context(connection, model, all_specs)
-    rows: list[dict[str, object]] = []
+    """Score the pre-registered tests of ``model`` and write the results to ``out`` as they come.
 
-    def record(family: str, variant: str, columns: tuple[str, ...]) -> None:
-        started = time.time()
-        scores = context.score(columns)
-        rows.append(result_row(model, family, variant, columns, scores, time.time() - started))
+    Args:
+        model: The model configuration.
+        families: Only these families (all of them when empty or None).
+        items: Also score each item alone.
+        everything: Also score all families together.
+        out: A CSV rewritten after every test, so a stopped run keeps what it finished.
+        skip_items: Items left out of the family and everything runs (a supplementary run).
+        workers: Processes to score with (:func:`~src.modeling.parallel_runs.map_single_threaded`);
+            each loads the frame and fits the baseline once. The scores do not depend on it.
+    """
+    tests = planned_tests(model, families, items, everything, skip_items)
+    rows: list[dict[str, object]] = []
+    for test, (scores, seconds) in zip(
+        tests, map_single_threaded(score_test, tests, workers), strict=True
+    ):
+        rows.append(result_row(model, test.family, test.variant, test.columns, scores, seconds))
         logger.info(
             "%s %s %s: %s",
             model,
-            family,
-            variant,
+            test.family,
+            test.variant,
             {p: round(s.mean_difference, 5) for p, s in scores.items()},
         )
         if out is not None:
             pd.DataFrame(rows).to_csv(out, index=False)
-
-    suffix = f" (without item {', '.join(map(str, sorted(skip_items)))})" if skip_items else ""
-    for spec in chosen:
-        kept = [item for item in spec.items if item not in skip_items]
-        if kept and (len(kept) < len(spec.items) or not skip_items):
-            record(spec.name, f"family{suffix}", family_columns(spec, kept, context.style))
-        if items and not skip_items:
-            for item in spec.items:
-                record(spec.name, f"item {item}", family_columns(spec, [item], context.style))
-    if everything:
-        columns = tuple(
-            dict.fromkeys(
-                c
-                for spec in all_specs
-                for c in family_columns(
-                    spec, [i for i in spec.items if i not in skip_items], context.style
-                )
-            )
-        )
-        record("all families", f"everything{suffix}", columns)
     return pd.DataFrame(rows)
 
 
@@ -419,6 +493,12 @@ def main(argv: list[str] | None = None) -> int:
         help="leave this item out of the family and everything runs (a supplementary run)",
     )
     parser.add_argument("--out", type=Path, help="CSV written after every test")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=default_workers(),
+        help="processes to score with, one model thread each (default: BASEBALL_N_JOBS)",
+    )
     arguments = parser.parse_args(argv)
     table = run(
         arguments.model,
@@ -427,6 +507,7 @@ def main(argv: list[str] | None = None) -> int:
         arguments.everything,
         arguments.out,
         frozenset(arguments.skip_item),
+        arguments.workers,
     )
     print(table.to_string())
     return 0
