@@ -22,6 +22,10 @@ Groups (:func:`build_total_feature_set`):
     The ballpark's run effect, the league's scoring level so far this season, the temperature
     and roof at first pitch (``gold.game_weather``), the plate umpire's strike-zone score and the
     month.
+``humidity``
+    The dew point, relative humidity and vapour pressure of the air an hour before the scheduled
+    start (``gold.air_weather``, research item 70): adopted 2026-10-30 after meeting the adoption
+    rule in both periods (README §9 item 29). Empty when that table is not built.
 
 The target is ``home_score + away_score`` of regulation games: a game called before the home
 team had pitched nine innings (rain, and the 2021 seven-inning doubleheaders) is dropped, as
@@ -54,13 +58,21 @@ from src.players import bullpen_availability
 from src.players.lineup_pipeline import BULLPEN_STAT_COLUMNS
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS
 
-TotalGroup: TypeAlias = Literal["levels", "bullpen_levels", "run_rates", "environment"]
+TotalGroup: TypeAlias = Literal["levels", "bullpen_levels", "run_rates", "environment", "humidity"]
 TOTAL_GROUPS: Final[tuple[TotalGroup, ...]] = (
     "levels",
     "bullpen_levels",
     "run_rates",
     "environment",
+    "humidity",
 )
+BASE_GROUPS: Final[tuple[TotalGroup, ...]] = TOTAL_GROUPS[:-1]
+"""The groups before ``humidity`` was adopted (2026-10-30): the baseline the datapoint matrix
+(:mod:`src.modeling.datapoint_ablation`) measures against."""
+HUMIDITY_COLUMNS: Final[tuple[str, ...]] = ("dew_point_f", "humidity_pct", "vapor_pressure_hpa")
+"""Research item 70, from ``gold.air_weather`` (the latest complete airport report at least an hour
+before the scheduled start). Adopted for totals only: it met the adoption rule in both periods
+(squared error -0.064 on 2017-2021, -0.020 on 2022-2026), see README §9 item 29."""
 TOTAL_COLUMN: Final[str] = "total_runs"
 REGULATION_COLUMN: Final[str] = "is_regulation"
 REGULATION_INNINGS: Final[float] = 9.0
@@ -109,7 +121,11 @@ COMPACT_TOTAL_COLUMNS: Final[tuple[str, ...]] = (
 """The compact baseline's inputs: run environment, each side's run rates, its starter's expected
 wOBA allowed, its lineup's projected wOBA and its bullpen's quality."""
 BUILT_COLUMNS: Final[frozenset[str]] = frozenset(
-    {*RUN_RATE_COLUMNS, *(column for column in ENVIRONMENT_COLUMNS if column != "umpire_score")}
+    {
+        *RUN_RATE_COLUMNS,
+        *(column for column in ENVIRONMENT_COLUMNS if column != "umpire_score"),
+        *HUMIDITY_COLUMNS,
+    }
 )
 """Columns built here or joined from ``gold.game_weather``: lag-1 by construction, exempt
 from the ``game_features`` allowlist by name."""
@@ -170,6 +186,9 @@ class TotalInputs(NamedTuple):
     bullpen_stats: pd.DataFrame
     weather: pd.DataFrame
     history: pd.DataFrame
+    air_weather: pd.DataFrame | None = None
+    """``game_pk`` and :data:`HUMIDITY_COLUMNS` from ``gold.air_weather``; ``None`` when that
+    table is not built (the ``humidity`` group is then empty)."""
 
 
 # ---------------------------------------------------------------------------
@@ -247,6 +266,13 @@ def load_total_inputs(connection: duckdb.DuckDBPyConnection) -> TotalInputs:
             "SELECT game_pk, temperature_f, CAST(is_dome AS DOUBLE) AS is_dome FROM gold.game_weather"
         ).df(),
         history=connection.execute(history_sql()).df(),
+        air_weather=(
+            connection.execute(
+                f"SELECT game_pk, {', '.join(HUMIDITY_COLUMNS)} FROM gold.air_weather"
+            ).df()
+            if table_exists(connection, "gold", "air_weather")
+            else None
+        ),
     )
 
 
@@ -524,6 +550,7 @@ def prepare_total_frame(
         inputs.bullpen_stats,
         environment_features(inputs.history, inputs.weather, settings),
         regulation,
+        *([inputs.air_weather] if inputs.air_weather is not None else []),
     ):
         frame = frame.merge(table, on="game_pk", how="left", validate="many_to_one")
     frame.index = index
@@ -581,6 +608,7 @@ def total_group_columns(
         "bullpen_levels": (*BULLPEN_STAT_LEVELS, *BULLPEN_AVAILABILITY_LEVELS),
         "run_rates": RUN_RATE_COLUMNS,
         "environment": ENVIRONMENT_COLUMNS,
+        "humidity": tuple(column for column in HUMIDITY_COLUMNS if column in available),
     }
 
 

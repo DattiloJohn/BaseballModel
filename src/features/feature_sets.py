@@ -34,9 +34,10 @@ from src.pitch_metrics import swing_timing
 from src.players import bullpen_availability, defense, platoon_splits, player_slots
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS
 
-FeatureSetVersion = Literal["v1", "v2", "total", "spread"]
+FeatureSetVersion = Literal["v1", "v2", "total", "spread", "strikeout"]
 """``total`` is the totals model's level set (:mod:`src.totals.total_features`), ``spread`` the
-spread model's set (:mod:`src.spreads.spread_features`)."""
+spread model's set (:mod:`src.spreads.spread_features`), ``strikeout`` the starting-pitcher
+strikeout model's set (:mod:`src.strikeouts.strikeout_features`)."""
 WeatherGroup = Literal["indicators", "power", "favorite"]
 UmpireGroup = Literal["categories", "flag", "border"]
 BullpenGroup = Literal["rest", "roster", "available"]

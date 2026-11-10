@@ -42,6 +42,20 @@ BUILDERS = (
     "src/features/umpire.py",
     "src/features/weather.py",
     "src/warehouse/finished_later.py",
+    "src/strikeouts/strikeout_pitch_inputs.py",
+    "src/strikeouts/strikeout_matchup_inputs.py",
+    "src/strikeouts/strikeout_umpire_inputs.py",
+    "src/strikeouts/strikeout_context_inputs.py",
+    "src/mlb/fetch_schedule_info.py",
+    "src/features/schedule_travel.py",
+    "src/features/game_setting.py",
+    "src/features/team_roles.py",
+    "src/features/park_ball.py",
+    "src/statcast/savant_leaderboards.py",
+    "src/features/lineup_context.py",
+    "src/features/starter_extras.py",
+    "src/features/air_weather.py",
+    "src/weather/iem_asos.py",
 )
 KNOWN_GAPS: dict[str, frozenset[str]] = {
     # listing it would retrain the frozen expected-strike model (README §9 item 23)
