@@ -11,8 +11,8 @@ the repo root. `PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python
 | Dashboard | Command | Time | Artifact |
 |---|---|---|---|
 | Win explainer | `$PY -m dashboards.build_win_explainer_dashboard` | ~45 s | https://claude.ai/artifact/AQL275uzt3JpwuV1aihanG |
-| Betting ROI | `$PY -m dashboards.build_betting_roi_dashboard --report` | ~40 s | https://claude.ai/artifact/1D5YvDFPuyupoFBUURukGq |
-| Feature power | `$PY -m dashboards.build_feature_power_dashboard` | ~2 min | https://claude.ai/artifact/Mts6DLdFHNfAFbeJS1kX9k |
+| Betting ROI | `$PY -m dashboards.build_betting_roi_dashboard --report` | ~10 min (strikeout model refits) | https://claude.ai/artifact/1D5YvDFPuyupoFBUURukGq |
+| Feature power | `$PY -m dashboards.build_feature_power_dashboard` | ~2–9 min (longer when it refreshes its Statcast caches) | https://claude.ai/artifact/Mts6DLdFHNfAFbeJS1kX9k |
 | Stat stability | `$PY -m dashboards.build_stat_stability_dashboard` | ~20 min | https://claude.ai/artifact/DGGQgMudikUo9J4GvTy2v2 |
 | Baseball Analysis | `$PY -m dashboards.build_baseball_analysis_dashboard` | ~2 min | **local only**, never published |
 

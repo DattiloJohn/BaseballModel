@@ -13,6 +13,11 @@ Predictions, all out of sample (each season predicted by models fitted on earlie
 * **Elo-anchored** and **Elo alone**: ``src.modeling.elo_model.walk_forward`` (all months).
 * **Totals model** and **compact totals model**: ``src.totals.total_backtest.out_of_sample_totals``
   with the totals notebook's inputs (June–October regulation games).
+* **Strikeout model** and **compact strikeout model**: the starting pitcher's strikeouts,
+  ``src.strikeouts.strikeout_backtest.out_of_sample_strikeouts`` with the strikeout notebook's
+  inputs, bet against each book's main strikeout prop line. The props were pulled 0-180 minutes
+  before first pitch only, so this market has the hours 3, 2 and 1 and the close
+  (:data:`STRIKEOUT_LEADS`).
 
 The functions below the data section re-implement the page's betting rule in Python. The build
 prints their returns at the page's default settings so the two can be checked against each other.
@@ -33,7 +38,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 import duckdb
 import numpy as np
@@ -53,6 +58,7 @@ from src.modeling import elo_model
 from src.modeling.model_runs import ADOPTED_V2_RUN_ID
 from src.odds.odds_api import close as odds_api_close
 from src.odds.odds_join import MATCH_UNMATCHED
+from src.strikeouts import strikeout_backtest, strikeout_features, strikeout_models
 from src.totals import total_backtest, total_features, total_models
 from src.warehouse.warehouse import connect
 
@@ -61,6 +67,8 @@ FIRST_SEASON: Final[int] = 2024
 """The Odds API per-book prices start in 2024."""
 LEADS: Final[tuple[int, ...]] = (360, 300, 240, 180, 120, 60, 0)
 """Minutes before first pitch, earliest first. 0 is the close (at most 30 minutes before)."""
+STRIKEOUT_LEADS: Final[tuple[int, ...]] = (180, 120, 60, 0)
+"""The leads with strikeout prop prices (the props were pulled 0-180 minutes before first pitch)."""
 BOOK_NAMES: Final[dict[str, str]] = {  # Odds API bookmaker key -> the name the page shows
     "betmgm": "BetMGM",
     "betrivers": "BetRivers",
@@ -90,7 +98,16 @@ WEIGHT_CONVERGENCE: Final[float] = 1e-10
 """The market-weight fit stops once a Newton step is smaller than this."""
 
 PriceGrid = list[list[list[int]]]
-"""Prices as the page stores them: ``[lead][book][game]``, American odds, 0 where missing."""
+"""Prices as the page stores them: ``[lead][book][game]``, American odds, 0 where missing.
+
+For strikeouts the last index is the start (a row of ``page_data["strikeouts"]["starts"]``).
+"""
+OverUnder = Literal["totals", "strikeouts"]
+"""The over/under markets: game totals and pitcher strikeout props."""
+STRIKEOUT_KEYS: Final[list[str]] = [
+    strikeout_features.GAME_ID_COLUMN,
+    strikeout_features.PITCHER_COLUMN,
+]
 
 
 # ---------------------------------------------------------------------------
@@ -212,6 +229,149 @@ def total_predictions(
     return predictions
 
 
+def strikeout_predictions(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """``game_pk, pitcher_id, is_home, strikeouts, k_mean, k_size, kc_mean, kc_size`` per start.
+
+    The strikeout notebook's inputs (every group) and leak guard; every season from
+    ``FIRST_SEASON`` on is predicted by the full model and the compact model fitted on the
+    earlier seasons only.
+    """
+    allowed = feature_sets.load_allowed_feature_columns(connection)
+    inputs = strikeout_features.load_strikeout_inputs(connection)
+    frame = strikeout_features.prepare_strikeout_frame(inputs)
+    feature_set = strikeout_features.build_strikeout_feature_set(
+        strikeout_features.STRIKEOUT_GROUPS
+    )
+    strikeout_features.require_pre_game_strikeout_features(feature_set, allowed)
+    season_column = strikeout_features.SEASON_COLUMN
+    seasons = sorted(
+        int(season) for season in frame[season_column].unique() if season >= FIRST_SEASON
+    )
+    full = pd.concat(
+        [
+            strikeout_backtest.out_of_sample_strikeouts(
+                frame, list(feature_set.columns), season
+            ).predictions
+            for season in seasons
+        ]
+    ).rename(columns={"mean": "k_mean", "size": "k_size"})
+    compact = pd.concat(
+        [
+            strikeout_backtest.out_of_sample_strikeouts(
+                frame,
+                list(strikeout_features.COMPACT_STRIKEOUT_COLUMNS),
+                season,
+                builder=strikeout_models.build_compact_strikeout_model,
+            ).predictions
+            for season in seasons
+        ]
+    ).rename(columns={"mean": "kc_mean", "size": "kc_size"})
+    outcome = frame.loc[
+        frame[season_column] >= FIRST_SEASON,
+        [*STRIKEOUT_KEYS, "is_home", strikeout_features.STRIKEOUT_COLUMN],
+    ]
+    predictions: pd.DataFrame = outcome.merge(
+        full, on=STRIKEOUT_KEYS, how="left", validate="one_to_one"
+    ).merge(compact, on=STRIKEOUT_KEYS, how="left", validate="one_to_one")
+    return predictions
+
+
+def strikeout_lead_lines(
+    connection: duckdb.DuckDBPyConnection, leads: Sequence[int] = STRIKEOUT_LEADS
+) -> pd.DataFrame:
+    """Each book's main strikeout line per start at each lead.
+
+    :func:`src.strikeouts.strikeout_backtest.load_book_lines` at every lead in ``leads``.
+
+    Raises:
+        ValueError: If a (start, lead, book) has more than one line.
+    """
+    players = strikeout_backtest.load_prop_players(connection)
+    lines = pd.concat(
+        [
+            strikeout_backtest.load_book_lines(connection, lead, players).assign(lead=lead)
+            for lead in leads
+        ],
+        ignore_index=True,
+    )
+    duplicated = lines.duplicated([*STRIKEOUT_KEYS, "lead", "bookmaker_key"])
+    if duplicated.any():
+        raise ValueError(f"{int(duplicated.sum())} (start, lead, book) lines are duplicated")
+    return lines
+
+
+def pitcher_names(players: pd.DataFrame) -> pd.DataFrame:
+    """``game_pk, pitcher_id, pitcher``: one book name per matched pitcher (the first in order)."""
+    named = players[players["mlbam_id"].notna()].copy()
+    named[strikeout_features.PITCHER_COLUMN] = named["mlbam_id"].astype(int)
+    first: pd.DataFrame = (
+        named.groupby(STRIKEOUT_KEYS)["player_name"].min().rename("pitcher").reset_index()
+    )
+    return first
+
+
+def strikeout_starts(
+    predictions: pd.DataFrame, lines: pd.DataFrame, game_order: pd.Series[int]
+) -> pd.DataFrame:
+    """The modeled starts with a book line at some lead whose game is on the page, in page order.
+
+    Starts are sorted by the game's position (``game``), the away starter first; ``row`` is the
+    start's position on the page.
+    """
+    priced = lines[STRIKEOUT_KEYS].drop_duplicates()
+    starts = predictions.merge(priced, on=STRIKEOUT_KEYS, how="inner", validate="one_to_one")
+    position = pd.Series(np.arange(len(game_order)), index=game_order.to_numpy())
+    starts = starts[starts["game_pk"].isin(position.index)].copy()
+    starts["game"] = starts["game_pk"].map(position).astype(int)
+    starts = starts.sort_values(["game", "is_home"]).reset_index(drop=True)
+    starts["row"] = np.arange(len(starts))
+    return starts
+
+
+def strikeout_page_data(
+    starts: pd.DataFrame, lines: pd.DataFrame, closes: pd.DataFrame, books: Sequence[str]
+) -> dict[str, Any]:
+    """The page's strikeout block: the starts, both models, the consensus close and price grids."""
+    row_lines = lines.merge(starts[[*STRIKEOUT_KEYS, "row"]], on=STRIKEOUT_KEYS, how="inner")
+    order = starts["row"]
+    close = starts[STRIKEOUT_KEYS].merge(closes, on=STRIKEOUT_KEYS, how="left")
+    strikeouts = starts[strikeout_features.STRIKEOUT_COLUMN]
+
+    def prices(column: str, scale: int = 1) -> PriceGrid:
+        return grid(row_lines, order, books, column, scale, STRIKEOUT_LEADS, key="row")
+
+    return {
+        "leads": list(STRIKEOUT_LEADS),
+        "starts": {
+            "game": [int(game) for game in starts["game"]],
+            "pitcher": starts["pitcher"].fillna("").tolist(),
+            "home": [int(bool(is_home)) for is_home in starts["is_home"]],
+            "strikeouts": [int(count) for count in strikeouts],
+        },
+        "models": [
+            {
+                "key": "strikeout",
+                "name": "Strikeout model",
+                "mean": scaled(starts["k_mean"], TOTAL_SCALE),
+                "size": scaled(starts["k_size"], TOTAL_SCALE),
+            },
+            {
+                "key": "k_compact",
+                "name": "Compact strikeout model",
+                "mean": scaled(starts["kc_mean"], TOTAL_SCALE),
+                "size": scaled(starts["kc_size"], TOTAL_SCALE),
+            },
+        ],
+        "close_line": scaled(close["k_close_line"], 2),
+        "close_over": scaled(close["k_close_over_prob_novig"], PROBABILITY_SCALE),
+        "prices": {
+            "line": prices("line", scale=2),
+            "over": prices("over_price"),
+            "under": prices("under_price"),
+        },
+    }
+
+
 def resumed_games(connection: duckdb.DuckDBPyConnection) -> set[int]:
     """Games finished on a later day than they started (suspended and resumed).
 
@@ -261,10 +421,11 @@ def grid(
     column: str,
     scale: int = 1,
     leads: Sequence[int] = LEADS,
+    key: str = "game_pk",
 ) -> PriceGrid:
-    """``[lead][book]`` arrays of ``column`` aligned to the games in ``order`` (0 where missing)."""
+    """``[lead][book]`` arrays of ``column`` aligned to the ``key`` values in ``order`` (0 where missing)."""
     game_position = pd.Series(np.arange(len(order)), index=order.to_numpy())
-    page_prices = prices[prices["game_pk"].isin(game_position.index)]
+    page_prices = prices[prices[key].isin(game_position.index)]
     price_grid: PriceGrid = []
     for lead in leads:
         at_lead = page_prices[page_prices["lead"] == lead]
@@ -272,7 +433,7 @@ def grid(
         for book in books:
             values = np.zeros(len(order))
             book_prices = at_lead[at_lead["bookmaker_key"] == book]
-            positions = game_position[book_prices["game_pk"]].to_numpy()
+            positions = game_position[book_prices[key]].to_numpy()
             values[positions] = book_prices[column].to_numpy(dtype=np.float64)
             per_book.append(
                 scaled(values, scale) if scale != 1 else [int(value) for value in values]
@@ -293,6 +454,10 @@ def compute() -> DashboardData:
         inputs = total_features.load_total_inputs(connection)
         totals_models = total_predictions(connection, inputs)
         flags = settlement_flags(inputs.history, resumed_games(connection))
+        strikeout_models_frame = strikeout_predictions(connection)
+        strikeout_lines = strikeout_lead_lines(connection)
+        strikeout_closes = strikeout_backtest.load_strikeout_closes(connection)
+        names = pitcher_names(strikeout_backtest.load_prop_players(connection))
     priced = set(moneyline["game_pk"]) | set(totals["game_pk"])
     games = games[games["game_pk"].isin(priced)].reset_index(drop=True)
     games = (
@@ -300,8 +465,15 @@ def compute() -> DashboardData:
         .merge(totals_models, on="game_pk", how="left")
         .merge(flags, on="game_pk", how="left")
     )
-    books = sorted(set(moneyline["bookmaker_key"]) | set(totals["bookmaker_key"]))
+    books = sorted(
+        set(moneyline["bookmaker_key"])
+        | set(totals["bookmaker_key"])
+        | set(strikeout_lines["bookmaker_key"])
+    )
     order = games["game_pk"]
+    starts = strikeout_starts(strikeout_models_frame, strikeout_lines, order).merge(
+        names, on=STRIKEOUT_KEYS, how="left", validate="one_to_one"
+    )
     consensus = lead_consensus(moneyline)
     consensus_grid = []
     for lead in LEADS:
@@ -310,7 +482,8 @@ def compute() -> DashboardData:
     regulation = games["totals_action"].fillna(0).astype(int)
     print(
         f"{len(games):,} games {games.groupby('season').size().to_dict()}; books {books}; "
-        f"moneyline rows {len(moneyline):,}, totals rows {len(totals):,}",
+        f"moneyline rows {len(moneyline):,}, totals rows {len(totals):,}; "
+        f"strikeout starts {len(starts):,}, strikeout rows {len(strikeout_lines):,}",
         flush=True,
     )
     return {
@@ -371,6 +544,7 @@ def compute() -> DashboardData:
                 "under": grid(totals, order, books, "under_price"),
             },
         },
+        "strikeouts": strikeout_page_data(starts, strikeout_lines, strikeout_closes, books),
     }
 
 
@@ -396,7 +570,8 @@ class Bet(NamedTuple):
     """One settled bet of one unit."""
 
     game: int
-    """Position of the game in ``page_data["games"]``."""
+    """Position of the game in ``page_data["games"]`` (for strikeouts, of the start in
+    ``page_data["strikeouts"]["starts"]``)."""
     side: str
     """``home`` or ``away``; ``over`` or ``under``."""
     book: int
@@ -410,7 +585,7 @@ class Bet(NamedTuple):
     staked: float
     """Units staked: 1, or 0 for a void bet."""
     line: float = float("nan")
-    """The total's line (NaN for a moneyline bet)."""
+    """The total's or prop's line (NaN for a moneyline bet)."""
 
 
 def american_to_decimal(price: ArrayLike) -> NDArray[np.float64]:
@@ -433,6 +608,49 @@ def _eligible(page_data: DashboardData, filters: Filters) -> NDArray[np.bool_]:
     if filters.months is not None:
         keep &= np.isin(month, filters.months)
     return keep
+
+
+def _over_under_prices(page_data: DashboardData, market: OverUnder) -> dict[str, PriceGrid]:
+    """The ``line``, ``over`` and ``under`` grids of an over/under market."""
+    prices: dict[str, PriceGrid] = (
+        page_data["prices"]["totals"] if market == "totals" else page_data["strikeouts"]["prices"]
+    )
+    return prices
+
+
+def start_games(page_data: DashboardData) -> NDArray[np.int64]:
+    """Position in ``page_data["games"]`` of each strikeout start's game."""
+    return np.asarray(page_data["strikeouts"]["starts"]["game"], dtype=np.int64)
+
+
+def _row_eligible(
+    page_data: DashboardData, filters: Filters, market: OverUnder
+) -> NDArray[np.bool_]:
+    """The market's rows (games, or strikeout starts) in the seasons and months ``filters`` allows."""
+    eligible = _eligible(page_data, filters)
+    return eligible if market == "totals" else eligible[start_games(page_data)]
+
+
+def _row_seasons(page_data: DashboardData, market: str) -> NDArray[np.int64]:
+    """The season of each row of the market (games, or strikeout starts)."""
+    seasons = np.asarray(page_data["games"]["season"], dtype=np.int64)
+    return seasons[start_games(page_data)] if market == "strikeouts" else seasons
+
+
+def _outcomes(
+    page_data: DashboardData, market: OverUnder
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """Each row's count (runs, or the starter's strikeouts) and whether a bet on it stands.
+
+    A total stands on a regulation game only; every modeled start's prop stands (the starts of
+    games called early are not in the strikeout frame, so their props are not on the page).
+    """
+    if market == "totals":
+        games = page_data["games"]
+        runs = np.asarray(games["home_score"]) + np.asarray(games["away_score"])
+        return runs.astype(np.float64), np.asarray(games["regulation"]) == 1
+    counts = np.asarray(page_data["strikeouts"]["starts"]["strikeouts"], dtype=np.float64)
+    return counts, np.ones(len(counts), dtype=bool)
 
 
 def _books(page_data: DashboardData, filters: Filters) -> tuple[int, ...]:
@@ -483,12 +701,16 @@ def _settle_total(
     decimal: float,
     edge: float,
     line: float,
+    market: OverUnder = "totals",
 ) -> Bet:
-    """A one-unit totals bet on ``side`` of ``line``, settled (void unless a regulation game)."""
-    games = page_data["games"]
-    if games["regulation"][game] != 1:
+    """A one-unit over/under bet on ``side`` of ``line``, settled (void when it does not stand).
+
+    ``game`` is the market's row: a game for totals, a start for strikeouts (:func:`_outcomes`).
+    """
+    counts, stands = _outcomes(page_data, market)
+    if not stands[game]:
         return Bet(game, side, book, decimal, edge, 0.0, 0.0, line)
-    runs = games["home_score"][game] + games["away_score"][game]
+    runs = float(counts[game])
     if runs == line:
         return Bet(game, side, book, decimal, edge, 0.0, 1.0, line)
     won = runs > line if side == "over" else runs < line
@@ -526,15 +748,20 @@ def moneyline_bets(
 
 
 def total_bets(
-    page_data: DashboardData, mean: Sequence[int], size: Sequence[int], filters: Filters
+    page_data: DashboardData,
+    mean: Sequence[int],
+    size: Sequence[int],
+    filters: Filters,
+    market: OverUnder = "totals",
 ) -> list[Bet]:
     """Bets on the (book, line, side) whose push-free chance most exceeds its implied chance.
 
     Chances come from the model's negative binomial (:func:`src.totals.total_models.line_probabilities`)
     at each book's own line. Ties go to the first book, then the over. Games that were not
-    regulation games are void (no stake); a total on the line is a push (stake returned).
+    regulation games are void (no stake); a total on the line is a push (stake returned). With
+    ``market="strikeouts"`` the rows are the starts and the lines each book's main strikeout prop.
     """
-    prices = page_data["prices"]["totals"]
+    prices = _over_under_prices(page_data, market)
     lead = filters.lead_index
     books = _books(page_data, filters)
     if not books:
@@ -562,7 +789,8 @@ def total_bets(
     edges = np.stack([over_edge, under_edge], axis=2).reshape(game_count, 2 * book_count)
     best_column = np.argmax(edges, axis=1)
     best_edge = edges[np.arange(game_count), best_column]
-    eligible = _eligible(page_data, filters) & predicted & (best_edge > filters.min_edge)
+    eligible = _row_eligible(page_data, filters, market) & predicted
+    eligible &= best_edge > filters.min_edge
     bets: list[Bet] = []
     for game in np.flatnonzero(eligible):
         book_column, side_index = divmod(int(best_column[game]), 2)
@@ -571,7 +799,9 @@ def total_bets(
         line = float(lines[game, book_column])
         edge = float(best_edge[game])
         bets.append(
-            _settle_total(page_data, int(game), side, books[book_column], decimal, edge, line)
+            _settle_total(
+                page_data, int(game), side, books[book_column], decimal, edge, line, market
+            )
         )
     return bets
 
@@ -616,10 +846,14 @@ class TotalQuote(NamedTuple):
 
 
 def _total_quotes(
-    page_data: DashboardData, lead_index: int, game: int, books: Sequence[int]
+    page_data: DashboardData,
+    lead_index: int,
+    game: int,
+    books: Sequence[int],
+    market: OverUnder = "totals",
 ) -> list[TotalQuote]:
-    """The books in ``books`` quoting a line with both prices for ``game`` at the lead."""
-    prices = page_data["prices"]["totals"]
+    """The books in ``books`` quoting a line with both prices for row ``game`` at the lead."""
+    prices = _over_under_prices(page_data, market)
     return [
         TotalQuote(
             line=prices["line"][lead_index][book][game] / 2,
@@ -643,7 +877,9 @@ def _most_quoted_line(quotes: Sequence[TotalQuote]) -> float:
     return min(line for line, books in books_per_line.items() if books == most)
 
 
-def no_skill_total_bets(page_data: DashboardData, filters: Filters) -> list[Bet]:
+def no_skill_total_bets(
+    page_data: DashboardData, filters: Filters, market: OverUnder = "totals"
+) -> list[Bet]:
     """One unit on the over and the under of every game at the best prices on the most-quoted line.
 
     The line is the one most of the selected books quote (ties: the lower line); the best price
@@ -652,8 +888,8 @@ def no_skill_total_bets(page_data: DashboardData, filters: Filters) -> list[Bet]
     lead = filters.lead_index
     books = _books(page_data, filters)
     bets: list[Bet] = []
-    for game in np.flatnonzero(_eligible(page_data, filters)):
-        quotes = _total_quotes(page_data, lead, int(game), books)
+    for game in np.flatnonzero(_row_eligible(page_data, filters, market)):
+        quotes = _total_quotes(page_data, lead, int(game), books, market)
         if not quotes:
             continue
         line = _most_quoted_line(quotes)
@@ -666,7 +902,14 @@ def no_skill_total_bets(page_data: DashboardData, filters: Filters) -> list[Bet]
             best = int(np.argmax(decimals))
             bets.append(
                 _settle_total(
-                    page_data, int(game), side, at_line[best].book, decimals[best], np.nan, line
+                    page_data,
+                    int(game),
+                    side,
+                    at_line[best].book,
+                    decimals[best],
+                    np.nan,
+                    line,
+                    market,
                 )
             )
     return bets
@@ -719,7 +962,13 @@ def _no_vig_over(over_price: int, under_price: int) -> float:
     return float((1 / over) / (1 / over + 1 / under))
 
 
-def market_over_chance(page_data: DashboardData, lead_index: int, game: int, line: float) -> float:
+def market_over_chance(
+    page_data: DashboardData,
+    lead_index: int,
+    game: int,
+    line: float,
+    market: OverUnder = "totals",
+) -> float:
     """The median no-vig over chance of every book quoting ``line`` at the lead.
 
     NaN with fewer than ``MIN_CONSENSUS_BOOKS`` such books. Every book counts, not only the ones
@@ -728,15 +977,18 @@ def market_over_chance(page_data: DashboardData, lead_index: int, game: int, lin
     every_book = range(len(page_data["books"]))
     chances = [
         _no_vig_over(quote.over, quote.under)
-        for quote in _total_quotes(page_data, lead_index, game, every_book)
+        for quote in _total_quotes(page_data, lead_index, game, every_book, market)
         if quote.line == line
     ]
     return float(np.median(chances)) if len(chances) >= MIN_CONSENSUS_BOOKS else float("nan")
 
 
-def modal_line(page_data: DashboardData, lead_index: int, game: int) -> float:
+def modal_line(
+    page_data: DashboardData, lead_index: int, game: int, market: OverUnder = "totals"
+) -> float:
     """The line most books quote at the lead (ties: the lower line); NaN if none."""
-    quotes = _total_quotes(page_data, lead_index, game, range(len(page_data["books"])))
+    every_book = range(len(page_data["books"]))
+    quotes = _total_quotes(page_data, lead_index, game, every_book, market)
     return _most_quoted_line(quotes) if quotes else float("nan")
 
 
@@ -757,30 +1009,29 @@ def _moneyline_training(
 
 
 def _totals_training(
-    page_data: DashboardData, mean: Sequence[int], size: Sequence[int], lead_index: int
+    page_data: DashboardData,
+    mean: Sequence[int],
+    size: Sequence[int],
+    lead_index: int,
+    over_under: OverUnder = "totals",
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
-    """``market, model, went_over`` at each game's most-quoted line (regulation, no push)."""
-    games = page_data["games"]
-    game_count = len(games["pk"])
+    """``market, model, went_over`` at each row's most-quoted line (bets that stand, no push)."""
+    runs, stands = _outcomes(page_data, over_under)
+    game_count = len(runs)
     means = np.asarray(mean, dtype=np.float64) / TOTAL_SCALE
     sizes = np.asarray(size, dtype=np.float64) / TOTAL_SCALE
-    lines = np.array([modal_line(page_data, lead_index, game) for game in range(game_count)])
+    lines = np.array(
+        [modal_line(page_data, lead_index, game, over_under) for game in range(game_count)]
+    )
     market = np.array(
         [
-            market_over_chance(page_data, lead_index, game, lines[game])
+            market_over_chance(page_data, lead_index, game, lines[game], over_under)
             if np.isfinite(lines[game])
             else np.nan
             for game in range(game_count)
         ]
     )
-    runs = np.asarray(games["home_score"]) + np.asarray(games["away_score"])
-    keep = (
-        (means > 0)
-        & (sizes > 0)
-        & np.isfinite(market)
-        & (np.asarray(games["regulation"]) == 1)
-        & (runs != lines)
-    )
+    keep = (means > 0) & (sizes > 0) & np.isfinite(market) & stands & (runs != lines)
     chances = total_models.line_probabilities(
         np.where(keep, means, 1.0), np.where(keep, sizes, 1.0), np.where(keep, lines, 0.5)
     )
@@ -816,13 +1067,14 @@ def _season_weights(
 def calibration_weights(page_data: DashboardData) -> dict[str, Any]:
     """Each model's walk-forward weight ``c`` by lead and season (None: too few earlier games).
 
-    ``{"seasons": [...], "moneyline": {key: [[c per season] per lead]}, "totals": {...}}``. The
-    weight for a season is fitted on every earlier season's settled games, all months.
+    ``{"seasons": [...], "moneyline": {key: [[c per season] per lead]}, "totals": {...},
+    "strikeouts": {...}}`` (strikeouts per strikeout lead). The weight for a season is fitted on
+    every earlier season's settled games (or starts), all months.
     """
     game_season = np.asarray(page_data["games"]["season"])
     seasons = sorted({int(season) for season in game_season})
     lead_indexes = range(len(page_data["leads"]))
-    weights: dict[str, Any] = {"seasons": seasons, "moneyline": {}, "totals": {}}
+    weights: dict[str, Any] = {"seasons": seasons, "moneyline": {}, "totals": {}, "strikeouts": {}}
     for model in page_data["models"]["moneyline"]:
         weights["moneyline"][model["key"]] = [
             _season_weights(
@@ -839,6 +1091,18 @@ def calibration_weights(page_data: DashboardData) -> dict[str, Any]:
             )
             for lead_index in lead_indexes
         ]
+    if "strikeouts" not in page_data:  # data saved before the strikeout market
+        return weights
+    start_season = _row_seasons(page_data, "strikeouts")
+    for model in page_data["strikeouts"]["models"]:
+        weights["strikeouts"][model["key"]] = [
+            _season_weights(
+                _totals_training(page_data, model["mean"], model["size"], lead_index, "strikeouts"),
+                start_season,
+                seasons,
+            )
+            for lead_index in range(len(page_data["strikeouts"]["leads"]))
+        ]
     return weights
 
 
@@ -849,7 +1113,8 @@ def _weight(
     if key is None:
         return 0.0
     calibration = page_data["calibration"]
-    season_position = calibration["seasons"].index(page_data["games"]["season"][game])
+    season = int(_row_seasons(page_data, market)[game])
+    season_position = calibration["seasons"].index(season)
     weight: float | None = calibration[market][key][lead_index][season_position]
     return weight
 
@@ -889,16 +1154,17 @@ def total_calibrated(
     size: Sequence[int] | None,
     key: str | None,
     lead_index: int,
+    over_under: OverUnder = "totals",
 ) -> NDArray[np.float64]:
-    """Calibrated expected return of each totals bet, at the market chance on the bet's own line.
+    """Calibrated expected return of each over/under bet, at the market chance on the bet's line.
 
     The push chance is the model's (the market's no-vig price has none); with no model (the
     no-skill baseline) it is 0.
     """
     expected_returns = np.full(len(bets), np.nan)
     for bet_number, bet in enumerate(bets):
-        weight = _weight(page_data, "totals", key, lead_index, bet.game)
-        market = market_over_chance(page_data, lead_index, bet.game, bet.line)
+        weight = _weight(page_data, over_under, key, lead_index, bet.game)
+        market = market_over_chance(page_data, lead_index, bet.game, bet.line, over_under)
         if weight is None or not np.isfinite(market):
             continue
         over_chance, push_chance = market, 0.0
@@ -979,6 +1245,28 @@ def default_report(page_data: DashboardData) -> pd.DataFrame:
             bets = total_bets(page_data, model["mean"], model["size"], filters)
             report_rows.append(report_row("totals", model["name"], bets))
         report_rows.append(report_row("totals", NO_SKILL, no_skill_total_bets(page_data, filters)))
+    strikeouts = page_data.get("strikeouts", {"leads": [], "models": []})
+    for lead_index, lead in enumerate(strikeouts["leads"]):
+        filters = Filters(lead_index=lead_index, months=DEFAULT_MONTHS)
+        for model in strikeouts["models"]:
+            bets = total_bets(page_data, model["mean"], model["size"], filters, "strikeouts")
+            report_rows.append(
+                {
+                    "market": "strikeouts",
+                    "model": model["name"],
+                    "lead": lead,
+                    **summarize(bets)._asdict(),
+                }
+            )
+        no_skill = no_skill_total_bets(page_data, filters, "strikeouts")
+        report_rows.append(
+            {
+                "market": "strikeouts",
+                "model": NO_SKILL,
+                "lead": lead,
+                **summarize(no_skill)._asdict(),
+            }
+        )
     report = pd.DataFrame(report_rows)
     report["roi"] = report["profit"] / report["staked"]
     return report

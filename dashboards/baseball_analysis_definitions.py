@@ -138,6 +138,7 @@ COMMON_COLUMNS: Final[dict[str, str]] = {
     "game_status": "Game status.",
     "level": "Level of play recorded by Retrosheet.",
     "season_x": "Season (the model's season column; the name comes from the box score's original CSV).",
+    "counted": "False for a game finished on a later day (suspended and resumed), which adds nothing to any history; it still gets its own pre-game values.",
     "_built_at": "When this row was written by the warehouse build.",
     "_ingested_at": "When this row was loaded into the warehouse.",
 }
@@ -962,6 +963,246 @@ ODDS_TABLES: Final[frozenset[str]] = frozenset(
 
 
 # ---------------------------------------------------------------------------
+# Defence and framing (src.players.defense)
+# ---------------------------------------------------------------------------
+TAKEN_PITCH = "taken pitch with a location (called strike, ball or blocked ball)"
+merge_tables(
+    "gold.catcher_framing_game",
+    extra={
+        "catcher_id": "MLB (MLBAM) id of the catcher (Statcast fielder_2) who caught these taken pitches.",
+        "taken_pitches": f"Each {TAKEN_PITCH} he caught in this game (the game's own fact).",
+        "called_strikes": "Called strikes among those taken pitches (the game's own fact).",
+        "expected_strikes": f"Called strikes the frozen expected-strike model predicts for those pitches (location, zone height, hands and count; fitted on {FROZEN}).",
+        "league_adjustment": "League mean residual (called minus expected strikes) per taken pitch on earlier dates this season, shrunk toward the previous season's mean by 20,000 pitches; removes league-wide drift.",
+        "adjusted_residual": "Extra strikes he got in this game: called minus expected strikes, minus the league adjustment per pitch (the game's own fact, never a model input).",
+        "is_starter": "Whether he was the side's starting catcher in the posted lineup (a starter who caught no tracked taken pitch still has a row of zeros).",
+        "prior_games": "His earlier games with a row here (caught or started), counted games only.",
+        "prior_taken_pitches": "Taken pitches he caught in his earlier games (unweighted).",
+        "framing_score": "His pre-game framing score: extra strikes per 100 taken pitches over his earlier games, weighted by recency (half-life 60 days) and shrunk toward 0 by 500 pitches. Positive = more strikes than expected. Pitcher and umpire are not separated out.",
+    },
+)
+merge_tables(
+    "gold.fielding_responsibility",
+    extra={
+        "bb_type": "Batted-ball type: ground_ball, line_drive, fly_ball or popup.",
+        "angle_bin": "Lower edge (degrees) of the 5-degree spray-angle bin: -45 is the left-field line, 0 straight away centre, 40 the last bin up to the right-field line; angles beyond the lines fall in the end bins.",
+        "position": "Fielding position that made the out (Statcast hit_location: 1 pitcher, 2 catcher, 3 first base, ... 9 right field).",
+        "share": f"This position's share of the bin's outs ({FROZEN}, frozen); a ball in play's chance and outs above expected are split among positions 3-9 by these shares.",
+        "bin_outs": f"Outs made on balls in play of this type and bin ({FROZEN}); the shares' sample size.",
+        "bin_offset": f"The bin's mean outs above expected (converted minus 1 - xBA) minus its batted-ball type's mean, {FROZEN}: subtracted from every ball in the bin so xBA's misjudged spots are not charged to whoever plays there.",
+    },
+)
+merge_tables(
+    "gold.fielder_defense_game",
+    extra={
+        "fielder_id": "MLB (MLBAM) id of the fielder.",
+        "fielding_pos": "His starting position from the posted lineup (3 first base ... 9 right field); empty when he did not start in the field.",
+        "chances": "Chances he was responsible for in this game: each ball in play split among positions 3-9 by the frozen responsibility shares, summed (the game's own fact).",
+        "outs_above_expected": "Outs above expected credited to him in this game: each ball in play's converted - (1 - xBA), less its bin offset, the league's earlier-date mean for its type and its park's mean, times his share (the game's own fact).",
+        "is_starter": "Whether he started at positions 3-9 in the posted lineup (a starter credited with no ball in play still has a row of zeros).",
+        "prior_games": "His earlier games with a row here, counted games only.",
+        "prior_chances": "Chances he was credited with in his earlier games (unweighted).",
+        "fielder_rating": "His pre-game rating: outs above expected per 100 chances over his earlier games at every position, weighted by recency (half-life 365 days) and shrunk toward 0 by 400 chances.",
+    },
+)
+merge_tables(
+    "gold.defense_game",
+    extra={
+        "team_id": "MLB team id of the fielding team (the side in the field when the other side bats).",
+        "team_score": "The team's own pre-game defence: outs above expected per 100 balls in play over every ball in play it fielded in earlier games (whoever fielded it), weighted by recency (half-life 180 days) and shrunk toward 0 by 2,000 balls.",
+        "prior_balls_in_play": "Balls in play the team fielded in its earlier games (unweighted).",
+        "catcher_id": "MLB (MLBAM) id of the starting catcher in the posted lineup.",
+        "framing_score": "The starting catcher's pre-game framing score (extra strikes per 100 taken pitches; see gold.catcher_framing_game).",
+        "prior_taken_pitches": "Taken pitches the starting catcher caught in his earlier games.",
+        "fielders": "Starting fielders at positions 3-9 in the posted lineup (normally 7).",
+        "rated_fielders": "Of those, the ones with a pre-game rating.",
+        "def_lineup_outs": f"Outs above expected per game from tonight's fielders: the sum over positions 3-9 of the starting fielder's rating / 100 times the league's chances per team-game at that position ({FROZEN}). Before this game.",
+        "def_framing_strikes": f"Extra strikes per game from the starting catcher: his framing score / 100 times the league's taken pitches per team-game ({FROZEN}). Before this game.",
+        "def_team_outs": f"Outs above expected per game from the team's own defence: its team score / 100 times the league's balls in play per team-game ({FROZEN}). Before this game.",
+    },
+)
+
+# ---------------------------------------------------------------------------
+# Platoon splits (src.players.platoon_splits and platoon_corrected)
+# ---------------------------------------------------------------------------
+SAME_OPP = "a switch hitter's 'same' is against left-handers and 'opposite' against right-handers"
+SPLIT_EB = "split difference (opposite minus same) shrunk toward his hand group's league gap"
+merge_tables(
+    "gold.platoon_player_game",
+    extra={
+        "player_id": "MLB (MLBAM) id of the hitter or starter.",
+        "role": "batter (a hitter in the posted lineup) or pitcher (a listed starting pitcher).",
+        "is_home": "True when the player's team is the home team.",
+        "batting_order": "Batting-order slot, 1 to 9 (empty for a pitcher).",
+        "game_date": "Calendar date of the game at the park.",
+        "game_seq": "The game's place in first-pitch order over all seasons (game_start, then game_pk).",
+        "last_seq": "game_seq of his latest earlier game that counts toward histories (empty when he has none): always before this game.",
+        "hand": "His hand as of this game, from earlier plate appearances: a hitter is S (switch) when he batted from each side in at least 10% and 20 of them, else his more common side; a pitcher's is the hand he threw with more often. Empty with no earlier plate appearance.",
+        "hand_group": "Hand and role: RHB, LHB, SHB (hitters) or RHP, LHP (pitchers).",
+        "pa_same": f"Career plate appearances before this game against opponents of his own hand ({SAME_OPP}).",
+        "pa_opp": "Career plate appearances before this game against opponents of the other hand.",
+        "xwoba_same_raw": "Career expected wOBA (allowed, for a pitcher) against same-handed opponents before this game, not shrunk.",
+        "xwoba_opp_raw": "Career expected wOBA (allowed, for a pitcher) against opposite-handed opponents before this game, not shrunk.",
+        "split_raw": "Raw split difference: xwOBA vs opposite minus vs same, career before this game; empty unless he has both.",
+        "split_pa": "Harmonic mean of the two split plate-appearance counts: the weight of his own split (0 when either is 0).",
+        "league_gap": f"His hand group's league split gap (expected wOBA vs opposite minus vs same), fitted on {FROZEN} and frozen.",
+        "split_k": f"His hand group's stabilization constant: split plate appearances worth half the weight (fitted on {FROZEN}; 15,541 for RHB, so their splits barely move off the league gap).",
+        "split_eb": f"His {SPLIT_EB}: (split_pa x split_raw + split_k x league_gap) / (split_pa + split_k). For a hitter positive is the usual platoon advantage; for a pitcher positive means better against same-handed hitters.",
+        "level_eb": "His career expected wOBA (allowed, for a pitcher) before this game, shrunk toward the previous season's league wOBA by 150 plate appearances.",
+        "xwoba_opp_eb": "His shrunk rate against opposite-handed opponents: level_eb + (share of his plate appearances vs same hand) x split_eb.",
+        "xwoba_same_eb": "His shrunk rate against same-handed opponents: level_eb - (share vs opposite hand) x split_eb.",
+        "league_woba": "The previous season's league wOBA (0.317 before the first season).",
+        "platoon_group": "His group by split_eb (margin 0.015): hitters neutral, platoon (+0.015 or more) or reverse; starters neutral, standard (better against same-handed hitters) or reverse.",
+        "better_vs": "A starter's better side: R or L, the hitters' side he is better against (empty for a hitter or a neutral starter).",
+    },
+)
+PL_KNOWN = "among the hitters whose hand is known; empty when the starter's hand is unknown"
+PL_WEIGHTED = "averaged over the lineup weighted by each slot's usual plate appearances (hitters with a known hand)"
+merge_tables(
+    "gold.platoon_game",
+    extra={
+        "game_date": "Calendar date of the game at the park.",
+        "is_home": "True for the home team's lineup (batting side).",
+        "game_seq": "The game's place in first-pitch order over all seasons (game_start, then game_pk).",
+        "opposing_starter": "MLB (MLBAM) id of the starting pitcher this lineup faces.",
+        "opposing_starter_hand": "His throwing hand as of this game (the hand he threw with more often before it); empty with no earlier pitch.",
+        "hitters": "Hitters in the posted lineup (9).",
+        "pl_unknown_hitters": "Hitters whose batting side is unknown (no earlier plate appearance).",
+        "pl_adv_hitters": f"Hitters with the platoon advantage against the starter (the other hand, or a switch hitter), {PL_KNOWN}.",
+        "pl_same_hitters": f"Hitters of the starter's own hand, {PL_KNOWN}.",
+        "pl_adv_share": f"Share of hitters with the platoon advantage, {PL_KNOWN}.",
+        "pl_hitter_xwoba_vs_sp": f"The lineup's projected expected wOBA against tonight's starter: each hitter's career shrunk split rate for the starter's hand ({SAME_OPP}), {PL_WEIGHTED}. Before this game.",
+        "pl_sp_xwoba_vs_lineup": f"The starter's projected expected wOBA allowed to this lineup: his career shrunk split rate against each hitter's side, {PL_WEIGHTED}. Before this game.",
+        "pl_matchup_xwoba": f"Projected expected wOBA of the matchup: hitter's rate + starter's rate - the previous season's league wOBA, {PL_WEIGHTED}. Before this game.",
+        "pl_platoon_adv": f"Hitters in the platoon group (shrunk split +0.015 or more) who have the advantage tonight, {PL_KNOWN}.",
+        "pl_platoon_no_adv": f"Hitters in the platoon group without the advantage tonight, {PL_KNOWN}.",
+        "pl_neutral": "Hitters in the neutral group (shrunk split within 0.015 of 0), whatever the starter's hand.",
+        "pl_reverse_adv": f"Hitters in the reverse group (shrunk split -0.015 or less) who have the usual advantage tonight, {PL_KNOWN}.",
+        "pl_reverse_no_adv": f"Hitters in the reverse group facing a same-handed starter, {PL_KNOWN}.",
+        "pl_sp_neutral": "1 when the opposing starter is in the neutral group, else 0 (empty when his group is unknown).",
+        "pl_sp_standard": "1 when the opposing starter is in the standard group (better against same-handed hitters by 0.015 or more), else 0.",
+        "pl_sp_reverse": "1 when the opposing starter is in the reverse group (better against opposite-handed hitters by 0.015 or more), else 0.",
+        "pl_sp_standard_x_same": "pl_sp_standard times the lineup's share of hitters of the starter's own hand.",
+        "pl_sp_reverse_x_same": "pl_sp_reverse times the lineup's share of hitters of the starter's own hand.",
+    },
+)
+PLATOON_FIX_TARGETS: Final[dict[str, str]] = {
+    "home_lineup_woba_vs_sp": "The home lineup against the away starter, averaged over the slots weighted by their usual plate appearances",
+    "away_lineup_woba_vs_sp": "The away lineup against the home starter, averaged over the slots weighted by their usual plate appearances",
+    "net_matchup_woba": "The home lineup's value against the away starter minus the away lineup's against the home starter",
+    "home_SP_xwoba_allowed_vs_L": "The home starter's expected wOBA allowed to left-handed hitters",
+    "away_SP_xwoba_allowed_vs_L": "The away starter's expected wOBA allowed to left-handed hitters",
+    "SP_xwoba_allowed_vs_L_diff": "Home starter's expected wOBA allowed to left-handed hitters minus the away starter's",
+    "home_SP_xwoba_allowed_vs_R": "The home starter's expected wOBA allowed to right-handed hitters",
+    "away_SP_xwoba_allowed_vs_R": "The away starter's expected wOBA allowed to right-handed hitters",
+    "SP_xwoba_allowed_vs_R_diff": "Home starter's expected wOBA allowed to right-handed hitters minus the away starter's",
+}
+"""What each corrected column measures (the V2 column of the same name, ``pfix_<group>__<name>``)."""
+PLATOON_FIX_GROUPS: Final[dict[str, str]] = {
+    "hand": "each hitter's season-to-date shrunk wOBA split against the starter's hand (woba_vs_L_eb / woba_vs_R_eb), as V2 has it, but with the starter's hand as of this game instead of his full-sample hand; unknown hand: the hitter's overall woba_eb",
+    "offset_lineup": f"each hitter's season-to-date wOBA level (woba_eb; 0.317 without one) moved by his career {SPLIT_EB}: + p_same x split against an opposite-handed starter, - p_opp x split against a same-handed one ({SAME_OPP}); unknown hand: the level alone",
+    "rates_lineup": "each hitter's career shrunk expected-wOBA split rate against the starter's side (gold.platoon_player_game xwoba_opp_eb / xwoba_same_eb); unknown hitter hand: 0.317, unknown starter hand: his career level_eb",
+    "offset_starter": f"his xwoba_allowed_eb level (gold.pitcher_game_stats) moved by his career {SPLIT_EB}: + p_same x split against opposite-handed hitters, - p_opp x split against same-handed ones; unknown hand: the level",
+    "rates_starter": "his career shrunk expected-wOBA-allowed split rate against hitters of that side (gold.platoon_player_game xwoba_same_eb / xwoba_opp_eb); empty when his hand is unknown",
+}
+"""How each correction group builds its values (``src.players.platoon_corrected``)."""
+
+
+def platoon_fix_rule(match: re.Match[str], table: str) -> str | None:
+    """``pfix_<group>__<V2 column>``: a corrected platoon input."""
+    group, target = match.groups()
+    if group not in PLATOON_FIX_GROUPS or target not in PLATOON_FIX_TARGETS:
+        return None
+    return (
+        f"{PLATOON_FIX_TARGETS[target]}, corrected ({group}): {PLATOON_FIX_GROUPS[group]}. "
+        f"Before this game (lag-1 inputs), rounded to 4 places; replaces the V2 column {target} "
+        "in experiments only."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Strikeout model pitch inputs (src.strikeouts.strikeout_pitch_inputs)
+# ---------------------------------------------------------------------------
+K_START = "over his previous 10 starts (across seasons), before this start"
+K_LINEUP = "tonight's opposing lineup, each hitter over his previous 120 games (across seasons) before this game, averaged weighted by the plate appearances each slot gets against a starter"
+K_SHRUNK = "shrunk toward the previous season's league rate by"
+merge_tables(
+    "gold.strikeout_pitch_inputs",
+    extra={
+        "arm_angle_r10": f"His mean Statcast arm angle (degrees) {K_START}; 2021 on.",
+        "arm_angle_change": "His mean arm angle over his previous 3 starts minus his career mean before this start (degrees; negative = dropping).",
+        "lineup_whiff_vs_arm_slot": f"Whiffs per swing against pitchers of the starter's arm slot (low below 30 degrees, mid, high 45 and up, from arm_angle_r10), {K_SHRUNK} 50 swings; {K_LINEUP}.",
+        "axis_deviation_r10": f"Seam-shifted wake: mean absolute gap (degrees) between his measured spin axis and the movement-implied axis on four-seamers, sinkers and changeups, {K_START}; 2020 on.",
+        "release_x_sd_r10": f"Pooled within-start standard deviation (ft) of his four-seamer and sinker horizontal release point, {K_START}.",
+        "release_z_sd_r10": f"Pooled within-start standard deviation (ft) of his four-seamer and sinker release height, {K_START}.",
+        "ff_vaa_high_r10": f"Mean vertical approach angle (degrees at the front of the plate; negative = descending) of his four-seamers in the upper half of the zone, {K_START}.",
+        "mix_entropy_r10": f"Shannon entropy (nats) of his pitch-type mix {K_START}: higher = a more even mix.",
+        "usable_pitches_r10": f"Pitch types making up at least 10% of his pitches {K_START}.",
+        "velo_fade_r10": f"Fastball (four-seamer, sinker) speed from his 61st pitch of a start on, minus over his first 30 (mph), pooled {K_START}.",
+        "tto_k_drop_r30": f"Strikeouts per plate appearance the third time or later through the order minus the first time, each {K_SHRUNK} 50 plate appearances, over his previous 30 starts (negative = fewer strikeouts late).",
+        "tto_xwoba_rise_r30": f"Expected wOBA allowed the third time or later through the order minus the first time, each {K_SHRUNK} 50 plate appearances, over his previous 30 starts.",
+        "edge_called_strike_r10": f"Called strikes per taken pitch in the shadow zone (67-133% of the zone's half-size), {K_SHRUNK} 50 taken pitches, {K_START}.",
+        "ahead_share_r10": f"Share of his pitches thrown ahead in the count (more strikes than balls), {K_START}.",
+        "one_one_strike_r10": f"Share of his 1-1 pitches that were strikes (called, swinging, foul or in play), {K_START}.",
+        "two_strike_top_share_r10": f"Share of his two-strike pitches from his best whiff family (hard, breaking or off-speed, by whiffs per swing with at least 30 swings), {K_START}.",
+        "lineup_two_strike_foul": f"Fouls per two-strike swing, {K_SHRUNK} 50 swings; {K_LINEUP}.",
+        "lineup_two_strike_contact": f"Contact (swings not missed) per two-strike swing, {K_SHRUNK} 50 swings; {K_LINEUP}.",
+        "lineup_bat_speed": f"Mean tracked bat speed (mph; swings of 50 mph or more), shrunk toward the previous season's league mean by 25 swings; {K_LINEUP}. 2023 on.",
+        "lineup_swing_length": f"Mean tracked swing length (ft), shrunk toward the previous season's league mean by 25 swings; {K_LINEUP}. 2023 on.",
+        "lineup_attack_angle": f"Mean tracked attack angle (degrees; positive = swinging upward), shrunk toward the previous season's league mean by 25 swings; {K_LINEUP}. 2023 on.",
+        "lineup_swing_tilt": f"Mean tracked swing-path tilt (degrees), shrunk toward the previous season's league mean by 25 swings; {K_LINEUP}. 2023 on.",
+        "attack_vaa_gap": "The lineup's attack angle plus the starter's high four-seamer approach angle (ff_vaa_high_r10), in degrees: near 0 = the swing plane matches the pitch's descent.",
+        "location_matchup_whiff": f"Hitters' whiffs per swing in each zone quadrant (up/down, inside/outside to the hitter; {K_SHRUNK} 50 swings), weighted by the starter's share of pitches there {K_START}; {K_LINEUP}.",
+        "lineup_chase_breaking_low": f"Swings per breaking ball below the zone, {K_SHRUNK} 50 pitches; {K_LINEUP}.",
+        "run_value_per100_r10": f"Statcast pitcher run value (delta_pitcher_run_exp; positive = runs saved) per 100 pitches, {K_START}.",
+        "team_shift_rate_r20": "Share of pitches with a recorded infield alignment that were an infield shift, for the starter's team in the field over its previous 20 games, before this game.",
+        "hard_hit_allowed_hard_r10": f"Balls in play hit 95 mph or harder per tracked ball in play on his hard pitches (four-seamer, sinker, cutter), {K_SHRUNK} 20 balls in play, {K_START}.",
+        "hard_hit_allowed_breaking_r10": f"Balls in play hit 95 mph or harder per tracked ball in play on his breaking balls (sliders, sweepers, curves), {K_SHRUNK} 20 balls in play, {K_START}.",
+        "hard_hit_allowed_offspeed_r10": f"Balls in play hit 95 mph or harder per tracked ball in play on his off-speed pitches (changeup, splitter, forkball, screwball), {K_SHRUNK} 20 balls in play, {K_START}.",
+        "barrel_allowed_r10": f"Barrels per tracked ball in play allowed, {K_SHRUNK} 20 balls in play, {K_START}.",
+        "xslg_allowed_r10": f"Mean expected slugging on balls in play allowed, {K_SHRUNK} 20 balls in play, {K_START}.",
+    },
+)
+
+# ---------------------------------------------------------------------------
+# Finished-later games and the Odds API pitcher props
+# ---------------------------------------------------------------------------
+merge_tables(
+    "silver.finished_later",
+    extra={
+        "source": "What marks the game as finished on a later day: retrosheet (Retrosheet's game_status 'suspended'), first_pitch (bronze.mlb_first_pitch lists it played on more than one date, 2024 on) or both.",
+    },
+)
+merge_tables(
+    "bronze.odds_api_pitcher_prop_snapshots",
+    extra={
+        "event_id": "The Odds API event id (the one the game's closing moneyline came from, else its run line's or total's).",
+        "offset_minutes": "Minutes before the cutoff the snapshot was asked for: 0 (the close, one second before the cutoff), 30, 60, ... 180.",
+        "cutoff_ts": "The game's cutoff: its actual first pitch, or the scheduled start when the first pitch is missing or suspect.",
+        "requested_ts": "The time the historical snapshot was asked for (the cutoff minus the offset).",
+        "status": "HTTP status of the request: 200 (a snapshot) or 404 (none; its snapshot columns are empty).",
+        "snapshot_ts": "Time of the snapshot the Odds API returned (at or before the requested time).",
+        "previous_ts": "Time of the previous available snapshot.",
+        "next_ts": "Time of the next available snapshot.",
+        "credits_remaining": "Odds API credits left after the request.",
+        "credits_billed": "Credits the request was billed (the x-requests-last header).",
+        "n_bookmakers": "Books quoting pitcher props in the snapshot.",
+    },
+)
+merge_tables(
+    "silver.odds_api_pitcher_prop_players",
+    extra={
+        "player_name": "The pitcher's name as the book spelled it (the prop outcome's description).",
+        "mlbam_id": "MLB (MLBAM) id the name was matched to in this game; empty when ambiguous or unmatched.",
+        "match_method": "How the name matched: pitched_in_game, team_season, team_season_starts (two of that name, settled by starts), the _loose versions (same last name and first initial, or names swapped), league_season, ambiguous or unmatched.",
+        "n_candidates": "Pitchers in the deciding pool the name fitted (1 for a clean match, 0 unmatched).",
+        "team_id": "MLB team id he pitched for in this game (empty when he did not pitch or was not matched).",
+        "started_game": "Whether the matched pitcher was one of the game's two box-score starters (empty when unmatched).",
+    },
+)
+
+
+# ---------------------------------------------------------------------------
 # Grammar rules
 # ---------------------------------------------------------------------------
 PITCHER_TABLES: Final[frozenset[str]] = frozenset(
@@ -1254,6 +1495,7 @@ BASE_FEATURES: Final[dict[str, str]] = {
 
 
 RULES: Final[tuple[tuple[re.Pattern[str], Rule], ...]] = (
+    (re.compile(r"pfix_(\w+?)__(\w+)"), platoon_fix_rule),
     (re.compile(r"(home|away)_batter_(\d)_(.+)"), slot_rule),
     (re.compile(r"(home|away)(SP_|Batting|Pitching)(\w+)"), box_rule),
     (re.compile(r"(home|away)_(.+)"), side_rule),

@@ -38,6 +38,13 @@ decisions, §8 commands and dashboards, §9 known gaps.
   `1 PRECEDING`, and pandas uses `shift(1)` or `closed='left'`.
 - Order games by first-pitch time (`game_start`, then `game_pk`), not by date. Calendar dates
   are Eastern.
+- **First-pitch times have no time zone.** `silver.games.game_date` (and every `game_start` copied
+  from it) is a plain `TIMESTAMP` in Eastern wall-clock time, not UTC, and the DuckDB session
+  zone is `America/New_York`. `pd.to_datetime(..., utc=True)` relabels it as UTC: fine for
+  sorting, wrong as an instant. Never store a relabelled time (keep it naive, as
+  `silver.games` has it), and compare a cutoff against times converted the same way. A
+  time-zone-aware column (`TIMESTAMPTZ`, odds snapshots, cutoffs) must be converted, not
+  relabelled, before it meets a game time.
 - A game finished on a later day (`silver.finished_later`) counts in no history: SQL window
   aggregates take `FILTER (WHERE counted)`, pandas windows mask it; it keeps its own pre-game row.
 - `meta.feature_columns` is an allowlist built from provenance. Call

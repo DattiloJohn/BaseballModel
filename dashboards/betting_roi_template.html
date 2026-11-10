@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Best-Line Model Returns</title>
+<title>Betting Dashboard</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
 <style>
@@ -12,6 +12,7 @@
   --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #6b6a65;
   --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #1f63b8;
   --pos: #1f63b8; --neg: #c8322f; --ref: #898781;
+  --gain: #17803d; --loss: #c8322f;
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #4a3aa7;
   --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
@@ -23,6 +24,7 @@
     --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #8f8d86;
     --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5;
     --pos: #5a9cf0; --neg: #e66767; --ref: #8f8d86;
+    --gain: #4cc27a; --loss: #e66767;
     --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #9085e9;
     color-scheme: dark;
   }
@@ -31,6 +33,7 @@
   --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #8f8d86;
   --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5;
   --pos: #5a9cf0; --neg: #e66767; --ref: #8f8d86;
+  --gain: #4cc27a; --loss: #e66767;
   --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #9085e9;
   color-scheme: dark;
 }
@@ -61,8 +64,8 @@ section { margin-top: 28px; }
 .row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-end; }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .field > .label, .field > label { font: 500 11px/1.2 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
-select { font: 13px var(--body); color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 9px; min-width: 0; }
-select:focus-visible, button:focus-visible, .toggle input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+select, input[type=number] { font: 13px var(--body); color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 9px; min-width: 0; }
+select:focus-visible, input[type=number]:focus-visible, button:focus-visible, .toggle input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .segmented { display: inline-flex; border: 1px solid var(--rule); border-radius: 7px; overflow: hidden; background: var(--surface); }
 .segmented button { all: unset; cursor: pointer; padding: 6px 14px; font: 500 13px var(--body); color: var(--ink-2); }
 .segmented button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
@@ -104,6 +107,11 @@ table.data td.mono { font-family: var(--mono); font-size: 12px; }
 table.data tr.group-start td { border-top: 1px solid var(--rule); }
 table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 .up { color: var(--pos); }
+.gain { color: var(--gain); }
+.loss { color: var(--loss); }
+.kpi.money { border-width: 2px; }
+.kpi.money .value { font-size: 26px; }
+#stake { width: 7.5em; }
 .down { color: var(--neg); }
 .note { font-size: 12.5px; color: var(--muted); margin-top: 8px; max-width: 80ch; }
 .notes p { max-width: 80ch; }
@@ -128,7 +136,7 @@ label.toggle[data-def] span { cursor: help; }
 <header class="masthead">
   <div class="eyebrow">Betting returns · Odds API prices · <span id="built"></span></div>
   <h1>Model returns at the best line, by hour before first pitch</h1>
-  <p>Each model's bets placed 6, 5, 4, 3, 2 or 1 hour before first pitch, or at the close (the last price before first pitch), at the best price among the books you pick. A bet goes on the side where the model's chance beats the price's implied chance by more than the minimum edge, one unit per game, and is settled on the result. Each season's predictions come from models fitted on earlier seasons only. They use the game-time lineups and starting pitchers at every hour, so from one hour to the next only the price changes.</p>
+  <p>Each model's bets placed 6, 5, 4, 3, 2 or 1 hour before first pitch, or at the close (the last price before first pitch), at the best price among the books you pick. A bet goes on the side where the model's chance beats the price's implied chance by more than the minimum edge, one unit per game (for strikeout props, per starting pitcher), and is settled on the result. Strikeout props were pulled from 3 hours before first pitch only, so that market has the hours 3, 2 and 1 and the close. Each season's predictions come from models fitted on earlier seasons only. They use the game-time lineups and starting pitchers at every hour, so from one hour to the next only the price changes.</p>
 </header>
 
 <main>
@@ -141,6 +149,7 @@ label.toggle[data-def] span { cursor: help; }
         <div class="segmented" role="group" aria-labelledby="market-label" id="market">
           <button type="button" data-market="moneyline" aria-pressed="true">Moneyline</button>
           <button type="button" data-market="totals" aria-pressed="false">Totals</button>
+          <button type="button" data-market="strikeouts" aria-pressed="false">Strikeouts</button>
         </div>
       </div>
       <div class="field">
@@ -181,6 +190,10 @@ label.toggle[data-def] span { cursor: help; }
           <option value="jun-sep">June to September</option>
           <option value="all">Whole season</option>
         </select>
+      </div>
+      <div class="field">
+        <label for="stake"><span class="def" data-def="stake" tabindex="0">Stake per bet ($)</span></label>
+        <input id="stake" type="number" min="1" step="1" value="100" inputmode="numeric">
       </div>
     </div>
     <div class="row">
@@ -271,7 +284,8 @@ label.toggle[data-def] span { cursor: help; }
     <p><strong>Price beat the close</strong> (closing-line value) is the bet's decimal odds times the market's no-vig chance of the same side at the close, minus 1. It is the usual sign of a real edge because it needs far fewer bets than profit to show. Compare a model with the no-skill line rather than with 0: betting every side at the best price scores about −2.3% at the close, because the margin is still there. Only the market-consensus reference is positive at the close by construction, since it bets only when a price beats that same consensus. For totals it counts only bets on the closing line.</p>
     <p><strong>Model's expected return</strong> is what the model itself expects from its bets (its chance times the price, minus 1). When it is far above the actual return, the model is overconfident against the market.</p>
     <p><strong>Calibrated expected return</strong> corrects the model's expected return for the winner's curse: picking the games with the largest edge picks the games where the model is most wrong. Each bet is rescored with the chance sigmoid(L(market) + c × (L(model) − L(market))), where L is the log-odds, the market chance is the median no-vig price of every book at that hour (for totals, at the bet's own line, from at least 3 books; the push chance stays the model's), and c is a one-number logistic regression of the results on the model's disagreement with that market chance, fitted on every earlier season and kept between 0 and 1. A negative fit (the disagreement pointing the wrong way) stops at 0, the market itself. The first season has no earlier one, so its bets have no calibrated value, and the tile compares the calibrated return with the actual return on the same bets. The references are scored at the market chance.</p>
-    <p><strong>Models.</strong> V2 ensemble: the recorded walk-forward run <code id="v2-run"></code> (June to September only). Elo-anchored and Elo alone: walk-forward over every month. Market consensus: the median no-vig price of all books at that hour, as a no-model reference that bets only where one book's price beats the others. Totals model and compact totals model: the totals notebook's walk-forward, regulation games from June on. No skill: one unit on both sides of every game at the best price (for totals, on the line most of your books quote); the edge settings do not apply to it. V2 and the totals models cover June to September only, so with the whole season selected they are marked and compared on fewer games. "Most used book" splits a bet evenly among books tied at the best price.</p>
+    <p><strong>Strikeout props.</strong> The bet is on a starting pitcher's strikeouts, over or under his prop line. The props were pulled every 30 minutes from 3 hours before first pitch, so a 1-hour price is 60 to 90 minutes out and there are no 6-, 5- or 4-hour prices. Each book's price at an hour is its last snapshot with both sides, on its main line (a book listing several lines for a pitcher counts only the one priced nearest even), with the same validity rules as the notebook's closing line; the books' pitcher names are matched to MLBAM ids. Every book's main line and price is considered, as for totals, and the chance comes from the model's negative binomial at that line. A prop is settled on the pitcher's strikeouts; on the line it is a push. Only starts in the strikeout model's data are on the page (props on starts of games called early are not). The closing reference for "beat the close" is the line most books close on, at their median no-vig price. These are the starters' props only: a pitcher who did not start is not on the page.</p>
+    <p><strong>Models.</strong> V2 ensemble: the recorded walk-forward run <code id="v2-run"></code> (June to September only). Elo-anchored and Elo alone: walk-forward over every month. Market consensus: the median no-vig price of all books at that hour, as a no-model reference that bets only where one book's price beats the others. Totals model and compact totals model: the totals notebook's walk-forward, regulation games from June on. Strikeout model and compact strikeout model: the strikeout notebook's out-of-sample predictions, each season from a model fitted on earlier seasons only, every month. No skill: one unit on both sides of every game at the best price (for totals and strikeouts, on the line most of your books quote); the edge settings do not apply to it. V2 and the totals models cover June to September only, so with the whole season selected they are marked and compared on fewer games. "Most used book" splits a bet evenly among books tied at the best price.</p>
     <p><strong>Limits.</strong> The predictions use each game's posted lineups and starting pitchers (and the totals models the game-time temperature), which are often not public 6 hours out; the market prices the lineups mostly 4 to 1 hours before first pitch. So the early hours are an optimistic test for the models. In a doubleheader, game 2's prediction already includes game 1's result even before game 1 ends (about 80 games; it does not help the results). These are backtests of quoted prices, at one unit, with no account limits. Off-market prices can be gone within minutes: at the default settings the same book's price was worse 15 minutes later for about 7% (6 hours) to 12% (1 hour) of the models' bets, and for 38% of the bets of this project's outlier-price strategy. 2026 has no Retrosheet file yet, so the totals models' 2026 inputs lack temperature, umpire and park detail. The V2 run was developed on seasons that include 2024 and 2025 and recorded from a working tree with uncommitted changes; the totals models were designed while looking at 2024–2026 backtests. Both flatter the models a little. Probabilities are stored to 4 decimals and expected totals to 3, which moves at most a few bets. With many hours, books, sides and edges to pick from, some setting will look profitable by chance: the 95% label holds for one setting chosen in advance. A return whose interval crosses 0 is consistent with no edge.</p>
   </div>
 </section>
@@ -301,13 +315,15 @@ const DATA = __DATA__;
   const american = dec => dec >= 2 ? "+" + Math.round((dec - 1) * 100) : String(-Math.round(100 / (dec - 1)));
   const pct = (v, digits = 1) => v == null || !isFinite(v) ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v * 100).toFixed(digits) + "%";
   const units = v => !isFinite(v) ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1);
+  // whole dollars, with a sign when asked (+$1,234 / −$567)
+  const dollars = (v, signed) => !isFinite(v) ? "–" : (signed ? (v > 0.5 ? "+" : v < -0.5 ? "−" : "") : "") + "$" + Math.round(Math.abs(v)).toLocaleString();
   const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
   // decoded prices: [lead][book] -> Float64Array (NaN = no price)
-  function decode(grid, fn) {
+  function decode(grid, fn, n = N) {
     return grid.map(perBook => perBook.map(arr => {
-      const out = new Float64Array(N);
-      for (let i = 0; i < N; i++) out[i] = arr[i] ? fn(arr[i]) : NaN;
+      const out = new Float64Array(n);
+      for (let i = 0; i < n; i++) out[i] = arr[i] ? fn(arr[i]) : NaN;
       return out;
     }));
   }
@@ -322,6 +338,27 @@ const DATA = __DATA__;
   const CLOSE_LINE = Float64Array.from(DATA.market.close_line, v => v ? v / 2 : NaN);
   const CLOSE_OVER = Float64Array.from(DATA.market.close_over, v => v ? v / 10000 : NaN);
 
+  // strikeout props: one row per starting pitcher; S.game[i] is the row's game
+  const SK = DATA.strikeouts;
+  const S = SK.starts;
+  const SN = S.game.length;
+  const KQ = {
+    line: decode(SK.prices.line, v => v / 2, SN),
+    over: decode(SK.prices.over, decimal, SN),
+    under: decode(SK.prices.under, decimal, SN),
+  };
+  // the over/under markets: their quotes, rows, results and closes
+  const OU = {
+    totals: { q: TOT, n: N, game: i => i, count: i => G.home_score[i] + G.away_score[i], stands: i => G.regulation[i] === 1,
+      closeLine: CLOSE_LINE, closeOver: CLOSE_OVER },
+    strikeouts: { q: KQ, n: SN, game: i => S.game[i], count: i => S.strikeouts[i], stands: () => true,
+      closeLine: Float64Array.from(SK.close_line, v => v ? v / 2 : NaN), closeOver: Float64Array.from(SK.close_over, v => v ? v / 10000 : NaN) },
+  };
+  const ou = () => OU[state.market];
+  const leadsOf = market => market === "strikeouts" ? SK.leads : LEADS;
+  const leads = () => leadsOf(state.market);
+  const gameOf = i => state.market === "strikeouts" ? S.game[i] : i;
+
   // calibrated chance: sigmoid(L(market) + c * (L(model) - L(market))), c fitted on earlier seasons
   const CAL = DATA.calibration;
   const MIN_CONSENSUS_BOOKS = 3;
@@ -330,15 +367,15 @@ const DATA = __DATA__;
   const calibrated = (market, model, c) => 1 / (1 + Math.exp(-(logit(market) + c * (logit(model) - logit(market)))));
   function weightFor(model, li, i) {
     if (model.kind === "market" || model.kind === "noskill") return 0;
-    const w = CAL[state.market][model.key][li][SEASON_POS[i]];
+    const w = CAL[state.market][model.key][li][SEASON_POS[gameOf(i)]];
     return w == null ? NaN : w;
   }
   // median no-vig over chance of every book quoting the line (not only the picked books)
   function marketOver(li, i, line) {
-    const chances = [];
+    const chances = [], q = ou().q;
     for (let b = 0; b < BOOKS.length; b++) {
-      const o = TOT.over[li][b][i], u = TOT.under[li][b][i];
-      if (TOT.line[li][b][i] === line && o > 1 && u > 1) chances.push((1 / o) / (1 / o + 1 / u));
+      const o = q.over[li][b][i], u = q.under[li][b][i];
+      if (q.line[li][b][i] === line && o > 1 && u > 1) chances.push((1 / o) / (1 / o + 1 / u));
     }
     if (chances.length < MIN_CONSENSUS_BOOKS) return NaN;
     chances.sort((a, b) => a - b);
@@ -347,7 +384,13 @@ const DATA = __DATA__;
   }
 
   const NO_SKILL = { key: "noskill", name: "No skill: every side at the best price", color: "--ink-2", kind: "noskill", dotted: true, early: true };
-  const coversEarly = values => values.some((v, i) => v > 0 && MONTH[i] < 6);
+  const coversEarly = (values, game = i => i) => values.some((v, i) => v > 0 && MONTH[game(i)] < 6);
+  const overUnderModels = (models, game) => models.map((m, k) => ({
+    key: m.key, name: m.name, color: "--s" + (k + 1), kind: "total",
+    mean: Float64Array.from(m.mean, v => v ? Math.max(v / 1000, 0.5) : NaN),
+    size: Float64Array.from(m.size, v => v ? v / 1000 : NaN),
+    cdf: new Array(m.mean.length), pmf: new Array(m.mean.length), early: coversEarly(m.mean, game),
+  })).concat([Object.assign({}, NO_SKILL)]);
   const MODELS = {
     moneyline: DATA.models.moneyline.map((m, k) => ({
       key: m.key, name: m.name, color: "--s" + (k + 1), kind: "model",
@@ -356,12 +399,8 @@ const DATA = __DATA__;
       { key: "market", name: "Market consensus (no model)", color: "--ref", kind: "market", dashed: true, early: true },
       Object.assign({}, NO_SKILL),
     ]),
-    totals: DATA.models.totals.map((m, k) => ({
-      key: m.key, name: m.name, color: "--s" + (k + 1), kind: "total",
-      mean: Float64Array.from(m.mean, v => v ? Math.max(v / 1000, 0.5) : NaN),
-      size: Float64Array.from(m.size, v => v ? v / 1000 : NaN),
-      cdf: new Array(N), pmf: new Array(N), early: coversEarly(m.mean),
-    })).concat([Object.assign({}, NO_SKILL)]),
+    totals: overUnderModels(DATA.models.totals, i => i),
+    strikeouts: overUnderModels(SK.models, i => S.game[i]),
   };
   const displayName = m => m.name + (state.months === "all" && !m.early ? " (June–Sept only)" : "");
 
@@ -392,31 +431,40 @@ const DATA = __DATA__;
 
   // ---------------------------------------------------------------- state
   const state = {
-    market: "moneyline", lead: 60, focus: { moneyline: "v2", totals: "total" },
+    market: "moneyline", lead: 60, focus: { moneyline: "v2", totals: "total", strikeouts: "strikeout" },
     minEdge: 0, maxEdge: 1, band: "all", side: "both", months: "jun-sep",
-    models: { moneyline: new Set(MODELS.moneyline.map(m => m.key)), totals: new Set(MODELS.totals.map(m => m.key)) },
-    seasons: new Set(SEASONS), books: new Set(BOOKS.map((b, k) => k)), showAll: false,
+    models: { moneyline: new Set(MODELS.moneyline.map(m => m.key)), totals: new Set(MODELS.totals.map(m => m.key)),
+      strikeouts: new Set(MODELS.strikeouts.map(m => m.key)) },
+    seasons: new Set(SEASONS), books: new Set(BOOKS.map((b, k) => k)), showAll: false, stake: 100,
   };
   try {
     const saved = JSON.parse(localStorage.getItem("best-line-returns") || "null");
     if (saved) {
-      if (saved.market) state.market = saved.market;
+      if (MODELS[saved.market]) state.market = saved.market;
       if (LEADS.includes(saved.lead)) state.lead = saved.lead;
       if (EDGES.includes(saved.minEdge)) state.minEdge = saved.minEdge;
       if (Array.isArray(saved.books)) state.books = new Set(saved.books.filter(k => k < BOOKS.length));
+      if (saved.stake > 0) state.stake = saved.stake;
     }
   } catch (e) { /* storage unavailable */ }
+  // a market without prices at the chosen hour moves to its nearest hour
+  function snapLead() {
+    const available = leads();
+    if (!available.includes(state.lead)) state.lead = available.reduce((a, b) => Math.abs(b - state.lead) < Math.abs(a - state.lead) ? b : a);
+  }
+  snapLead();
   function remember() {
     try {
       localStorage.setItem("best-line-returns", JSON.stringify({
-        market: state.market, lead: state.lead, minEdge: state.minEdge, books: Array.from(state.books),
+        market: state.market, lead: state.lead, minEdge: state.minEdge, books: Array.from(state.books), stake: state.stake,
       }));
     } catch (e) { /* storage unavailable */ }
   }
 
   // ---------------------------------------------------------------- bets
-  function gameOk(i) {
-    return state.seasons.has(G.season[i]) && (state.months === "all" || (MONTH[i] >= 6 && MONTH[i] <= 9));
+  // g is the game's position (for a strikeout start, its game's)
+  function gameOk(g) {
+    return state.seasons.has(G.season[g]) && (state.months === "all" || (MONTH[g] >= 6 && MONTH[g] <= 9));
   }
   function inBand(p) { return state.band === "all" || (p >= 0.4 && p <= 0.6); }
   const bookOrder = () => BOOKS.map((b, k) => k).filter(k => state.books.has(k));
@@ -461,7 +509,7 @@ const DATA = __DATA__;
     return { home: bh, away: ba, homeBooks: hTie, awayBooks: aTie };
   }
   function settleMoneyline(i, isHome, dec, credit, edge, expected) {
-    const bet = { i, side: isHome ? "home" : "away", book: credit[0], credit, dec, edge, expected, cal: NaN, calEdge: NaN, staked: 1, profit: 0, result: "", clv: NaN };
+    const bet = { i, g: i, side: isHome ? "home" : "away", book: credit[0], credit, dec, edge, expected, cal: NaN, calEdge: NaN, staked: 1, profit: 0, result: "", clv: NaN };
     const ch = CLOSE_HOME[i];
     if (ch > 0) bet.clv = dec * (isHome ? ch : 1 - ch) - 1;
     if (G.tie[i]) { bet.staked = 0; bet.result = "void"; }
@@ -492,11 +540,13 @@ const DATA = __DATA__;
     bet.cal = decided * (1 - push) * bet.dec + push - 1; bet.calEdge = decided - 1 / bet.dec;
   }
   function settleTotal(i, side, line, dec, credit, edge, expected) {
-    const bet = { i, side, line, book: credit[0], credit, dec, edge, expected, cal: NaN, calEdge: NaN, staked: 1, profit: 0, result: "", clv: NaN };
-    if (CLOSE_LINE[i] === line && CLOSE_OVER[i] > 0) bet.clv = dec * (side === "over" ? CLOSE_OVER[i] : 1 - CLOSE_OVER[i]) - 1;
-    if (G.regulation[i] !== 1) { bet.staked = 0; bet.result = "void"; }
+    const o = ou();
+    const bet = { i, g: o.game(i), side, line, book: credit[0], credit, dec, edge, expected, cal: NaN, calEdge: NaN, staked: 1, profit: 0, result: "", clv: NaN };
+    const closeOver = o.closeOver[i];
+    if (o.closeLine[i] === line && closeOver > 0) bet.clv = dec * (side === "over" ? closeOver : 1 - closeOver) - 1;
+    if (!o.stands(i)) { bet.staked = 0; bet.result = "void"; }
     else {
-      const total = G.home_score[i] + G.away_score[i];
+      const total = o.count(i);
       if (total === line) bet.result = "push";
       else {
         const won = side === "over" ? total > line : total < line;
@@ -507,8 +557,9 @@ const DATA = __DATA__;
     return bet;
   }
   function tiedTotalBooks(li, books, i, side, line, dec) {
-    const prices = side === "over" ? TOT.over[li] : TOT.under[li];
-    return books.filter(b => TOT.line[li][b][i] === line && prices[b][i] === dec && TOT.over[li][b][i] > 1 && TOT.under[li][b][i] > 1);
+    const q = ou().q;
+    const prices = side === "over" ? q.over[li] : q.under[li];
+    return books.filter(b => q.line[li][b][i] === line && prices[b][i] === dec && q.over[li][b][i] > 1 && q.under[li][b][i] > 1);
   }
 
   // the no-skill baseline: one unit on both sides of every game at the best price
@@ -532,12 +583,13 @@ const DATA = __DATA__;
       }
       return bets;
     }
-    for (let i = 0; i < N; i++) {
-      if (!gameOk(i)) continue;
+    const o = ou(), q = o.q;
+    for (let i = 0; i < o.n; i++) {
+      if (!gameOk(o.game(i))) continue;
       const counts = new Map();
       for (const b of books) {
-        const line = TOT.line[li][b][i];
-        if (line > 0 && TOT.over[li][b][i] > 1 && TOT.under[li][b][i] > 1) counts.set(line, (counts.get(line) || 0) + 1);
+        const line = q.line[li][b][i];
+        if (line > 0 && q.over[li][b][i] > 1 && q.under[li][b][i] > 1) counts.set(line, (counts.get(line) || 0) + 1);
       }
       if (!counts.size) continue;
       const most = Math.max(...counts.values());
@@ -545,9 +597,9 @@ const DATA = __DATA__;
       for (const side of ["over", "under"]) {
         if (state.side === "over" && side !== "over") continue;
         if (state.side === "under" && side !== "under") continue;
-        const prices = side === "over" ? TOT.over[li] : TOT.under[li];
+        const prices = side === "over" ? q.over[li] : q.under[li];
         let dec = -Infinity;
-        for (const b of books) if (TOT.line[li][b][i] === line && TOT.over[li][b][i] > 1 && TOT.under[li][b][i] > 1 && prices[b][i] > dec) dec = prices[b][i];
+        for (const b of books) if (q.line[li][b][i] === line && q.over[li][b][i] > 1 && q.under[li][b][i] > 1 && prices[b][i] > dec) dec = prices[b][i];
         const bet = settleTotal(i, side, line, dec, tiedTotalBooks(li, books, i, side, line, dec), NaN, NaN);
         calibrateTotal(bet, NO_SKILL, li);
         bets.push(bet);
@@ -558,9 +610,10 @@ const DATA = __DATA__;
 
   function totalBets(model, li, minEdge, books) {
     const bets = [];
-    const lines = TOT.line[li], overs = TOT.over[li], unders = TOT.under[li];
-    for (let i = 0; i < N; i++) {
-      if (!gameOk(i) || !(model.mean[i] > 0) || !(model.size[i] > 0)) continue;
+    const o = ou();
+    const lines = o.q.line[li], overs = o.q.over[li], unders = o.q.under[li];
+    for (let i = 0; i < o.n; i++) {
+      if (!gameOk(o.game(i)) || !(model.mean[i] > 0) || !(model.size[i] > 0)) continue;
       let best = -Infinity, pick = null;
       for (const b of books) {
         const line = lines[b][i], o = overs[b][i], u = unders[b][i];
@@ -625,7 +678,7 @@ const DATA = __DATA__;
     if (withInterval && s.bets >= 10) {
       const days = new Map();
       for (const b of placed) {
-        const d = DAY[b.i];
+        const d = DAY[b.g];
         const v = days.get(d) || [0, 0];
         v[0] += b.profit; v[1] += b.staked;
         days.set(d, v);
@@ -647,22 +700,24 @@ const DATA = __DATA__;
   // ---------------------------------------------------------------- definitions
   // Hover (or focus, or tap) any dotted-underlined term to see what it means.
   const DEFS = {
-    market: "<strong>Moneyline</strong>: a bet on which team wins. <strong>Totals</strong>: a bet on whether the two teams' combined runs go over or under the posted line.",
-    hour: "When the bet is placed: each book's last price at least this long before first pitch (snapshots every 15 minutes, so 1 h is 60 to 75 minutes out). <strong>Close</strong> is the last price at most 30 minutes before first pitch.",
+    market: "<strong>Moneyline</strong>: a bet on which team wins. <strong>Totals</strong>: a bet on whether the two teams' combined runs go over or under the posted line. <strong>Strikeouts</strong>: a bet on whether a starting pitcher's strikeouts go over or under his prop line.",
+    hour: "When the bet is placed: each book's last price at least this long before first pitch (snapshots every 15 minutes, so 1 h is 60 to 75 minutes out; strikeout props every 30 minutes from 3 hours out, so 1 h is 60 to 90 minutes out). <strong>Close</strong> is the last price at most 30 minutes before first pitch.",
     focus: "The model shown in the summary tiles, the shaded 95% band on the return chart and the bet list.",
     "min-edge": "Bet only when the model's chance of a side beats the chance implied by the price (1 ÷ decimal odds) by more than this many percentage points.",
     "max-edge": "Skip bets whose edge is above this. Very large edges are more often a model miss or a stale price than real value.",
-    band: "Keep only games where the model gives the home team (for totals, the over, pushes aside) between a 40% and 60% chance.",
+    band: "Keep only games where the model gives the home team (for totals and strikeouts, the over, pushes aside) between a 40% and 60% chance.",
     side: "Keep only bets on one kind of side. A favourite is the side whose best price is shorter than the other side's.",
     months: "June to September matches the V2 and totals models' coverage. Whole season adds the other months for the models that cover them.",
     models: "Which models appear in the charts and tables. Hover a model's name to see what it is.",
     seasons: "Seasons to include. Each season's predictions come from models fitted on earlier seasons only.",
     books: "The sportsbooks you can bet at. The best line is the highest price on each side among these books.",
-    bets: "Bets that were placed and staked. Void bets (a tie, or a total on a non-regulation game) are left out.",
+    bets: "Bets that were placed and staked. Void bets (a tie, or a total on a non-regulation game) are left out. For strikeouts, one bet at most per starting pitcher.",
     record: "Wins–losses, plus pushes for totals (W–L–P).",
     roi: "Return on stake: units won ÷ units staked. −5% means losing 5 cents for every dollar bet.",
     interval: "The 95% interval for the return, from resampling whole game days 1,000 times. If it crosses 0, the return cannot be told from break-even.",
     units: "Profit in units at one unit per bet: a win at +150 earns 1.5 units, a loss costs 1.",
+    profit: "What the focus model's bets would have won or lost in dollars at the stake per bet you set: units won × stake. Green is a profit, red a loss. A push returns the stake; void bets are left out.",
+    stake: "Dollars on each bet, used by the profit-or-loss card (every bet is the same size).",
     clv: "Closing-line value: the bet's decimal odds × the market's no-vig chance of the same side at the close, − 1. Positive means the price beat the close. Compare with the no-skill line (about −2.3% at the close), not with 0.",
     expected: "What the model expects its bets to return: its chance × decimal odds − 1, averaged over the bets. Far above the actual return means the model is overconfident against the market.",
     "cal-expected": "The bets' expected return if the model's disagreement with the market is trusted only as far as it held up before: chance = sigmoid(L(market) + c × (L(model) − L(market))) on the log-odds scale, × decimal odds − 1. The market chance is the median no-vig price of every book at that hour (for totals, at the bet's line, with at least 3 books). c is fitted on earlier seasons only, so the first season (2024) has none.",
@@ -672,8 +727,8 @@ const DATA = __DATA__;
     "mean-edge": "The bets' average edge: model chance minus the price's implied chance, in percentage points.",
     "avg-price": "The bets' average decimal odds, shown as American odds.",
     "top-book": "The book that had the best price most often. A bet tied between books is split evenly among them.",
-    game: "Final score, away team first.",
-    bet: "The team bet on, or over/under and the line.",
+    game: "Final score, away team first (for strikeouts, then the pitcher's strikeouts).",
+    bet: "The team bet on, or over/under and the line (for strikeouts, the pitcher and his team first).",
     book: "The book with the best price (the first one listed if several tied).",
     price: "The American odds taken at the best book.",
     edge: "The model's chance of the side minus the price's implied chance, in percentage points.",
@@ -683,9 +738,11 @@ const DATA = __DATA__;
     "model-elo_model": "Elo-anchored: a heavily regularized logistic regression on Elo's log-odds plus twelve pre-game home − away differences (lineups, starters, bullpens, rest). Walk-forward over every month.",
     "model-elo": "Elo alone: the Elo team ratings with their starting-pitcher adjustment, nothing else. Walk-forward over every month.",
     "model-market": "Market consensus: the median no-vig price of all books at that hour, used in place of a model. It bets only where one book's price beats the others, so it is a no-model reference.",
-    "model-noskill": "No skill: one unit on both sides of every game at the best price (for totals, on the line most of your books quote). Shows what the margin costs with no skill at all; the edge settings do not apply.",
+    "model-noskill": "No skill: one unit on both sides of every game at the best price (for totals and strikeouts, on the line most of your books quote). Shows what the margin costs with no skill at all; the edge settings do not apply.",
     "model-total": "Totals model: the totals notebook's walk-forward ensemble for expected runs, with a negative binomial spread. Regulation games from June on.",
     "model-compact": "Compact totals model: one Poisson GLM on a few inputs (park, run environment, temperature, run rates, starters, lineups, bullpens), with the same walk-forward and spread.",
+    "model-strikeout": "Strikeout model: the strikeout notebook's walk-forward model for the starting pitcher's expected strikeouts (all input groups: skill, form, workload, opponent lineup, environment, arsenal, lineup plate discipline and pitch detail), with a negative binomial spread. Every month.",
+    "model-k_compact": "Compact strikeout model: one Poisson GLM on 12 inputs (the pitcher's strikeout rates, workload, the opposing lineup, park, league level and umpire), with the same walk-forward and spread.",
   };
   const def = (key, text) => DEFS[key] ? `<span class="def" data-def="${key}" tabindex="0">${text}</span>` : text;
   (function tooltips() {
@@ -726,7 +783,6 @@ const DATA = __DATA__;
   const $ = id => document.getElementById(id);
   $("built").textContent = "Last refreshed " + DATA.refreshed;
   $("v2-run").textContent = DATA.v2_run.slice(0, 8);
-  $("hour").innerHTML = LEADS.map(l => `<option value="${l}">${hourLabel(l)}</option>`).join("");
   const points = e => Math.round(e * 100) + (Math.round(e * 100) === 1 ? " point" : " points");
   $("min-edge").innerHTML = EDGES.map(e => `<option value="${e}">${e === 0 ? "Above 0" : points(e)}</option>`).join("");
   $("seasons").innerHTML = SEASONS.map(s => `<label class="toggle"><input type="checkbox" id="season-${s}" value="${s}"><span>${s}</span></label>`).join("");
@@ -737,11 +793,13 @@ const DATA = __DATA__;
 
   function renderControls() {
     document.querySelectorAll("#market button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.market === state.market)));
+    $("hour").innerHTML = leads().map(l => `<option value="${l}">${hourLabel(l)}</option>`).join("");
     $("hour").value = String(state.lead);
     $("min-edge").value = String(state.minEdge);
     $("max-edge").value = String(state.maxEdge);
     $("band").value = state.band;
     $("months").value = state.months;
+    $("stake").value = String(state.stake);
     const sides = state.market === "moneyline"
       ? [["both", "Both"], ["home", "Home only"], ["away", "Away only"], ["fav", "Favourites"], ["dog", "Underdogs"]]
       : [["both", "Both"], ["over", "Overs only"], ["under", "Unders only"]];
@@ -755,7 +813,7 @@ const DATA = __DATA__;
     BOOKS.forEach((b, k) => { $("book-" + b.key).checked = state.books.has(k); });
   }
 
-  document.querySelectorAll("#market button").forEach(b => b.addEventListener("click", () => { state.market = b.dataset.market; state.showAll = false; update(true); }));
+  document.querySelectorAll("#market button").forEach(b => b.addEventListener("click", () => { state.market = b.dataset.market; snapLead(); state.showAll = false; update(true); }));
   $("hour").addEventListener("change", e => { state.lead = +e.target.value; state.showAll = false; update(); });
   $("focus").addEventListener("change", e => { state.focus[state.market] = e.target.value; state.models[state.market].add(e.target.value); update(true); });
   $("min-edge").addEventListener("change", e => { state.minEdge = +e.target.value; update(); });
@@ -763,6 +821,12 @@ const DATA = __DATA__;
   $("band").addEventListener("change", e => { state.band = e.target.value; update(); });
   $("side").addEventListener("change", e => { state.side = e.target.value; update(); });
   $("months").addEventListener("change", e => { state.months = e.target.value; update(true); });
+  $("stake").addEventListener("change", e => {
+    const v = Math.round(+e.target.value);
+    state.stake = v > 0 ? v : 100;
+    e.target.value = String(state.stake);
+    update();
+  });
   $("models").addEventListener("change", e => {
     const set = state.models[state.market];
     if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
@@ -834,7 +898,7 @@ const DATA = __DATA__;
     const all = models.some(m => m.key === focus.key) ? models : models.concat([focus]);
     results = new Map();
     for (const m of all) {
-      results.set(m.key, LEADS.map((lead, li) => {
+      results.set(m.key, leads().map((lead, li) => {
         const bets = betsFor(m, li, state.minEdge);
         return { bets, summary: summarize(bets, true) };
       }));
@@ -843,7 +907,7 @@ const DATA = __DATA__;
 
   function renderSummary() {
     const m = focusModel();
-    const li = LEADS.indexOf(state.lead);
+    const li = leads().indexOf(state.lead);
     const s = results.get(m.key)[li].summary;
     $("focus-title").textContent = `${displayName(m)}, ${hourWords(state.lead)}`;
     let verdict = "";
@@ -854,7 +918,11 @@ const DATA = __DATA__;
     $("focus-verdict").innerHTML = verdict;
     const tile = (value, label, sub, cls) => `<div class="kpi"><div class="value ${cls || ""}">${value}</div><div class="label">${label}</div>${sub ? `<div class="sub">${sub}</div>` : ""}</div>`;
     const record = `${s.wins}–${s.losses}${s.pushes ? "–" + s.pushes : ""}`;
+    const money = s.profit * state.stake;
+    const moneyClass = !s.bets ? "" : money > 0 ? "gain" : money < 0 ? "loss" : "";
+    const moneySub = s.bets ? `${s.bets.toLocaleString()} bets of ${dollars(state.stake, false)} · ${dollars(s.staked * state.stake, false)} staked` : "no bets";
     $("kpis").innerHTML = [
+      `<div class="kpi money"><div class="value ${moneyClass}">${s.bets ? dollars(money, true) : "–"}</div><div class="label">${def("profit", "Profit or loss")}</div><div class="sub">${moneySub}</div></div>`,
       tile(s.bets.toLocaleString(), def("bets", "Bets"), record + (s.pushes ? " (W–L–P)" : " (W–L)")),
       tile(pct(s.roi), def("roi", "Return on stake"), isFinite(s.lo) ? `${def("interval", "95%")}: ${pct(s.lo)} to ${pct(s.hi)}` : "", s.roi > 0 ? "up" : s.roi < 0 ? "down" : ""),
       tile(units(s.profit), def("units", "Units won"), `${s.staked.toFixed(0)} units staked`),
@@ -869,7 +937,7 @@ const DATA = __DATA__;
     if (!s.calN) return "no fitted weight (first season)";
     const same = `${def("cal-same", "actual")} ${pct(s.calActual)} on ${s.calN.toLocaleString()} bets`;
     if (m.kind === "market" || m.kind === "noskill") return same + "<br>at the market chance";
-    const li = LEADS.indexOf(state.lead);
+    const li = leads().indexOf(state.lead);
     const weights = CAL.seasons.map((season, k) => [season, CAL[state.market][m.key][li][k]]).filter(e => e[1] != null && state.seasons.has(e[0]));
     return same + "<br>" + def("weight", "weight") + " " + weights.map(e => `${e[0]} ${e[1].toFixed(2)}`).join(" · ");
   }
@@ -883,7 +951,7 @@ const DATA = __DATA__;
   function renderCharts() {
     const models = visibleModels();
     const focus = focusModel();
-    const labels = LEADS.map(hourLabel);
+    const labels = leads().map(hourLabel);
     // ROI by hour, with the focus model's interval as a band
     const fs = results.get(focus.key).map(r => r.summary);
     const band = models.some(m => m.key === focus.key) ? [
@@ -912,7 +980,7 @@ const DATA = __DATA__;
     legend("legend-bets", models);
 
     // closing-line value by hour
-    const clvOpts = baseOptions("Beat the close by", v => v + "%");
+    const clvOpts = baseOptions("Beat the close by", v => Number(v).toFixed(2) + "%");
     clvOpts.plugins.tooltip.callbacks.label = item => {
       const m = models[item.datasetIndex];
       const s = results.get(m.key)[item.dataIndex].summary;
@@ -923,10 +991,12 @@ const DATA = __DATA__;
     legend("legend-clv", models);
     $("clv-note").textContent = state.market === "moneyline"
       ? "Against the median no-vig price of all books at the close. Compare with the dotted no-skill line, not with 0."
-      : "Against the closing consensus at the closing line; bets on any other line are not compared. Compare with the dotted no-skill line.";
+      : state.market === "totals"
+        ? "Against the closing consensus at the closing line; bets on any other line are not compared. Compare with the dotted no-skill line."
+        : "Against the closing consensus prop (the line most books close on, at the median no-vig price); bets on any other line are not compared. Compare with the dotted no-skill line.";
 
     // detail hour: ROI by minimum edge, cumulative units
-    const li = LEADS.indexOf(state.lead);
+    const li = leads().indexOf(state.lead);
     $("detail-title").textContent = `Detail ${hourWords(state.lead)}`;
     const edgeOpts = baseOptions("Return on stake", v => v + "%");
     edgeOpts.scales.x.title = { display: true, text: "Minimum edge (points)", color: css("--muted") };
@@ -948,11 +1018,11 @@ const DATA = __DATA__;
     cumOpts.plugins.tooltip.callbacks.title = items => items.length ? DAY_LIST[Math.round(items[0].parsed.x)] : "";
     cumOpts.plugins.tooltip.callbacks.label = item => `${displayName(models[item.datasetIndex])}: ${units(item.parsed.y)} units`;
     let first = Infinity, last = -Infinity;
-    for (const m of models) for (const b of results.get(m.key)[li].bets) if (b.staked > 0) { first = Math.min(first, DAY[b.i]); last = Math.max(last, DAY[b.i]); }
+    for (const m of models) for (const b of results.get(m.key)[li].bets) if (b.staked > 0) { first = Math.min(first, DAY[b.g]); last = Math.max(last, DAY[b.g]); }
     if (isFinite(first)) { cumOpts.scales.x.min = first; cumOpts.scales.x.max = last; }
     draw("chart-cum", { type: "line", data: { datasets: models.map(m => {
       const byDay = new Map();
-      for (const b of results.get(m.key)[li].bets) if (b.staked > 0) byDay.set(DAY[b.i], (byDay.get(DAY[b.i]) || 0) + b.profit);
+      for (const b of results.get(m.key)[li].bets) if (b.staked > 0) byDay.set(DAY[b.g], (byDay.get(DAY[b.g]) || 0) + b.profit);
       let run = 0;
       const pts = Array.from(byDay.keys()).sort((a, b) => a - b).map(d => { run += byDay.get(d); return { x: d, y: run }; });
       return { label: m.name, data: pts, ...lineStyle(m), pointRadius: 0, pointHoverRadius: 4 };
@@ -968,7 +1038,7 @@ const DATA = __DATA__;
   function renderTable() {
     const models = visibleModels();
     const head = `<thead><tr><th>Model</th><th>${def("hour", "Hour")}</th><th class="num">${def("bets", "Bets")}</th><th class="num">${def("record", "Record")}</th><th class="num">${def("units", "Units")}</th><th class="num">${def("roi", "Return")}</th><th class="num">${def("interval", "95% interval")}</th><th class="num">${def("clv", "Beat close")}</th><th class="num">${def("expected", "Model expected")}</th><th class="num">${def("cal-expected", "Calibrated expected")}</th><th class="num">${def("avg-price", "Avg price")}</th><th>${def("top-book", "Most used book")}</th></tr></thead>`;
-    const rows = models.flatMap(m => LEADS.map((lead, li) => {
+    const rows = models.flatMap(m => leads().map((lead, li) => {
       const s = results.get(m.key)[li].summary;
       const cls = !isFinite(s.roi) ? "" : s.roi > 0 ? "up" : "down";
       const sure = s.lo > 0 ? ` <span class="pill pos">above 0</span>` : "";
@@ -982,17 +1052,18 @@ const DATA = __DATA__;
 
   function renderBets() {
     const m = focusModel();
-    const li = LEADS.indexOf(state.lead);
-    const bets = results.get(m.key)[li].bets.slice().sort((a, b) => b.i - a.i);
+    const li = leads().indexOf(state.lead);
+    const bets = results.get(m.key)[li].bets.slice().sort((a, b) => b.g - a.g || b.i - a.i);
     $("bets-title").textContent = `${displayName(m)} bets ${hourWords(state.lead)}`;
     $("bets-note").textContent = bets.length ? `${bets.length.toLocaleString()} bets, newest first.` : "";
-    const totals = state.market === "totals";
+    const totals = state.market !== "moneyline", props = state.market === "strikeouts";
     const head = `<thead><tr><th>Date</th><th>${def("game", "Game")}</th><th>${def("bet", "Bet")}</th><th>${def("book", "Book")}</th><th class="num">${def("price", "Price")}</th><th class="num">${def("edge", "Edge")}</th><th class="num">${def("cal-edge", "Cal. edge")}</th><th>${def("result", "Result")}</th><th class="num">${def("bet-units", "Units")}</th><th class="num">${def("clv", "Beat close")}</th></tr></thead>`;
     const shown = state.showAll ? bets : bets.slice(0, SHOW_BETS);
     const rows = shown.map(b => {
-      const i = b.i;
-      const what = totals ? `${b.side === "over" ? "Over" : "Under"} ${b.line}` : (b.side === "home" ? G.home[i] : G.away[i]);
-      const score = `${G.away[i]} ${G.away_score[i]} @ ${G.home[i]} ${G.home_score[i]}`;
+      const i = b.g;
+      const overUnder = `${b.side === "over" ? "Over" : "Under"} ${b.line}`;
+      const what = props ? `${S.pitcher[b.i]} (${S.home[b.i] ? G.home[i] : G.away[i]}) ${overUnder}` : totals ? overUnder : (b.side === "home" ? G.home[i] : G.away[i]);
+      const score = `${G.away[i]} ${G.away_score[i]} @ ${G.home[i]} ${G.home_score[i]}` + (props ? ` · ${S.strikeouts[b.i]} K` : "");
       const cls = b.profit > 0 ? "up" : b.profit < 0 ? "down" : "";
       return `<tr><td class="mono">${G.date[i]}</td><td>${score}</td><td>${what}</td><td>${BOOKS[b.book].name}</td><td class="num mono">${american(b.dec)}</td>` +
         `<td class="num">${isFinite(b.edge) ? (b.edge * 100).toFixed(1) : "–"}</td><td class="num">${isFinite(b.calEdge) ? (b.calEdge * 100).toFixed(1) : "–"}</td><td>${b.result}</td><td class="num ${cls}">${units(b.profit)}</td><td class="num">${pct(b.clv, 1)}</td></tr>`;
@@ -1019,7 +1090,7 @@ const DATA = __DATA__;
   new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
   update(true);
-  window.__bestLine = { state, betsFor, summarize, MODELS, LEADS, update };
+  window.__bestLine = { state, betsFor, summarize, MODELS, LEADS, leadsOf, update };
 })();
 </script>
 </body>
