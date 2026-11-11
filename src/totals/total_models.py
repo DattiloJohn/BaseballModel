@@ -32,15 +32,12 @@ seasons before it for the backtest. Every split is positional, so rows must be i
 
 from __future__ import annotations
 
-import hashlib
 import time
-import warnings
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
 
-import joblib
 import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
@@ -51,25 +48,28 @@ from scipy import stats
 from scipy.optimize import minimize_scalar
 from sklearn.base import clone
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import PoissonRegressor, Ridge
 from sklearn.model_selection import (
-    GridSearchCV,
-    RandomizedSearchCV,
     TimeSeriesSplit,
-    train_test_split,
 )
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from tqdm import tqdm  # type: ignore[import-untyped]  # no stubs installed
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
-from src.core.moved_modules import load_pickle
-from src.modeling.calibration_metrics import PairedBrierComparison, paired_brier_difference
+from src.modeling import store_common
+from src.modeling.mean_search import (
+    choose_recalibration,
+    fitted_line,
+    search_regressors,
+)
+from src.modeling.mean_search import (
+    paired_squared_error_difference as paired_squared_error_difference,
+)
+from src.modeling.mean_search import squared_error as squared_error
 from src.modeling.model_runs import environment, input_hash
-from src.modeling.model_store import SEARCHES_DIR, ModelLoadError
+from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
     CV_SPLITS,
@@ -80,11 +80,11 @@ from src.modeling.run_models import (
     SHRINKAGE_IDENTITY_THRESHOLD,
     Features,
     ModelSpec,
-    fill_with_training_medians,
-    make_search,
+    concat_folds,
+    fold_slices,
     optimize_ensemble_weights,
     optimize_shrinkage,
-    search_fit_count,
+    season_folds,
     split_for_selection,
 )
 
@@ -103,14 +103,11 @@ class MeanModel(Protocol):
         ...
 
 
-SCORING: Final[str] = "neg_mean_squared_error"
-"""What the hyper-parameter search maximises: minus the squared error of the mean."""
 MINIMUM_MEAN: Final[float] = 0.5
 """Floor on a predicted mean: a linear model can stray toward zero, and the Poisson deviance
 and the negative binomial need a positive mean. No real game is expected to total under 1."""
 SIZE_BOUNDS: Final[tuple[float, float]] = (0.5, 1000.0)
 """Range searched for the negative-binomial size; 1000 is practically a Poisson."""
-RECALIBRATION_METHODS: Final[tuple[str, ...]] = ("identity", "linear")
 TOTAL_SEARCH_PREFIX: Final[str] = "total_search_"
 """File-name prefix of saved totals searches, so they never mix with the home-win searches."""
 
@@ -349,11 +346,8 @@ TotalBuilder: TypeAlias = Callable[[Features, Totals, Features, Totals], TotalRu
 
 def recalibrate(model: MeanModel, x_cal: Features, y_cal: Totals) -> RecalibratedMean:
     """Least-squares straight line from the model's means to the totals of the calibration rows."""
-    raw = np.asarray(model.predict(x_cal), dtype=np.float64)
-    if np.ptp(raw) == 0:
-        return RecalibratedMean(model)
-    slope, intercept = np.polyfit(raw, np.asarray(y_cal, dtype=np.float64), 1)
-    return RecalibratedMean(model, float(intercept), float(slope))
+    line = fitted_line(model.predict(x_cal), y_cal)
+    return RecalibratedMean(model) if line is None else RecalibratedMean(model, *line)
 
 
 # ---------------------------------------------------------------------------
@@ -562,57 +556,6 @@ class TotalSearchResult(BaseModel):
     training_seconds: float
 
 
-def search_total_models(
-    registry: Mapping[str, ModelSpec],
-    x_fit: Features,
-    y_fit: Totals,
-    cv: TimeSeriesSplit,
-    show_progress: bool = False,
-) -> dict[str, GridSearchCV | RandomizedSearchCV]:
-    """Fit every family's hyper-parameter search on the fit slice."""
-    searches: dict[str, GridSearchCV | RandomizedSearchCV] = {}
-    progress = tqdm(registry.items(), total=len(registry), unit="model", disable=not show_progress)
-    for name, spec in progress:
-        progress.set_postfix_str(f"searching {name} ({search_fit_count(spec, cv)} fits)")
-        search = make_search(spec, cv, scoring=SCORING)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=ConvergenceWarning)
-            search.fit(x_fit, y_fit)
-        searches[name] = search
-    return searches
-
-
-def squared_error(totals: ArrayLike, means: ArrayLike) -> float:
-    """Mean squared error of ``means`` as predictions of ``totals``."""
-    return float(
-        np.mean((np.asarray(means, dtype=np.float64) - np.asarray(totals, dtype=np.float64)) ** 2)
-    )
-
-
-def recalibrate_best_estimators(
-    searches: Mapping[str, GridSearchCV | RandomizedSearchCV],
-    x_cal: Features,
-    y_cal: Totals,
-    x_sel: Features,
-    y_sel: Totals,
-) -> tuple[dict[str, RecalibratedMean], dict[str, str]]:
-    """Keep each best estimator's better correction (identity or linear) on the selection slice."""
-    models: dict[str, RecalibratedMean] = {}
-    methods: dict[str, str] = {}
-    for name, search in searches.items():
-        candidates = {
-            "identity": RecalibratedMean(search.best_estimator_),
-            "linear": recalibrate(search.best_estimator_, x_cal, y_cal),
-        }
-        errors = {
-            method: squared_error(y_sel, model.predict(x_sel))
-            for method, model in candidates.items()
-        }
-        chosen = min(RECALIBRATION_METHODS, key=lambda method: errors[method])
-        models[name], methods[name] = candidates[chosen], chosen
-    return models, methods
-
-
 def weighted_booster_mean(
     models: Mapping[str, RecalibratedMean], x_cal: Features, y_cal: Totals
 ) -> MeanEnsemble | None:
@@ -686,15 +629,19 @@ def run_total_models(
     started_at = time.time()
     training_mean = float(np.asarray(y_train, dtype=np.float64).mean())
     splits = split_for_selection(x_train, y_train)
-    searches = search_total_models(
+    searches = search_regressors(
         registry if registry is not None else build_total_registry(),
         splits.x_fit,
         splits.y_fit,
         TimeSeriesSplit(n_splits=CV_SPLITS),
         show_progress=show_progress,
     )
-    recalibrated, methods = recalibrate_best_estimators(
-        searches, splits.x_cal, splits.y_cal, splits.x_sel, splits.y_sel
+    recalibrated, methods = choose_recalibration(
+        searches,
+        RecalibratedMean,
+        lambda estimator: recalibrate(estimator, splits.x_cal, splits.y_cal),
+        splits.x_sel,
+        splits.y_sel,
     )
     models: dict[str, MeanModel] = dict(recalibrated)
     ensemble = weighted_booster_mean(recalibrated, splits.x_cal, splits.y_cal)
@@ -747,18 +694,14 @@ def registry_fingerprint(registry: Mapping[str, ModelSpec] | None = None) -> str
     budget runs the search again instead of quietly loading the old one.
     """
     specs = registry if registry is not None else build_total_registry()
-    text = "|".join(
-        f"{name}:{spec.estimator!r}:{spec.parameter_space!r}:{spec.search_iterations}"
-        for name, spec in specs.items()
-    )
-    return hashlib.sha256(text.encode()).hexdigest()
+    return store_common.specs_fingerprint(specs)
 
 
 def total_search_path(
     features: pd.DataFrame, totals: Totals, directory: Path = SEARCHES_DIR
 ) -> Path:
     """Where the totals search for exactly these features and totals is (or would be) saved."""
-    return directory / f"{TOTAL_SEARCH_PREFIX}{input_hash(features, totals)[:20]}.joblib"
+    return store_common.search_file(directory, TOTAL_SEARCH_PREFIX, features, totals)
 
 
 def save_total_search(
@@ -768,19 +711,10 @@ def save_total_search(
     directory: Path = SEARCHES_DIR,
 ) -> Path:
     """Write a whole totals search, replacing an earlier one for the same data."""
-    path = total_search_path(features, totals, directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    joblib.dump(
-        SavedTotalSearch(
-            result,
-            input_hash(features, totals),
-            environment(),
-            datetime.now(),
-            registry_fingerprint(),
-        ),
-        path,
+    saved = SavedTotalSearch(
+        result, input_hash(features, totals), environment(), datetime.now(), registry_fingerprint()
     )
-    return path
+    return store_common.write_search(saved, total_search_path(features, totals, directory))
 
 
 def load_total_search(
@@ -797,23 +731,14 @@ def load_total_search(
             spaces (:func:`registry_fingerprint`), or it was built with other library versions
             (unless ``allow_version_mismatch``).
     """
-    path = total_search_path(features, totals, directory)
-    if not path.exists():
-        raise ModelLoadError(
-            f"no saved totals search for these features and totals ({path.name}); "
-            "run the search once and save it"
-        )
-    saved = load_pickle(path.read_bytes(), SavedTotalSearch)
-    if saved.registry != registry_fingerprint():
-        raise ModelLoadError(
-            "the saved totals search was run with other model families or search spaces; "
-            "run the search again"
-        )
-    if saved.environment != environment() and not allow_version_mismatch:
-        raise ModelLoadError(
-            "the saved totals search was built with different library versions; "
-            "pass allow_version_mismatch=True to load it anyway"
-        )
+    saved = store_common.read_search(
+        total_search_path(features, totals, directory),
+        SavedTotalSearch,
+        registry=registry_fingerprint(),
+        kind="totals",
+        label_name="totals",
+        allow_version_mismatch=allow_version_mismatch,
+    )
     return saved.result
 
 
@@ -898,22 +823,6 @@ def build_compact_total_model(
     return build_total_ensemble(x_fit, y_fit, x_cal, y_cal, compact_total_estimators())
 
 
-def paired_squared_error_difference(
-    totals: ArrayLike,
-    baseline: ArrayLike,
-    candidate: ArrayLike,
-    dates: ArrayLike,
-    seasons: ArrayLike,
-) -> PairedBrierComparison:
-    """Candidate minus baseline squared error per game, with a calendar-day bootstrap interval.
-
-    :func:`src.modeling.calibration_metrics.paired_brier_difference` applied to expected totals: the
-    Brier score is the squared error of a probability, so the same code compares runs.
-    Negative means the candidate's expected totals are closer.
-    """
-    return paired_brier_difference(totals, baseline, candidate, dates, seasons)
-
-
 class FoldPrediction(NamedTuple):
     """One test season's predicted means and the distribution size of the model behind them."""
 
@@ -928,13 +837,9 @@ def fold_totals(
     calibration_fraction: float = CALIBRATION_FRACTION,
 ) -> FoldPrediction:
     """Fit on ``train`` (time-ordered fit/calibration split) and predict ``x_test``."""
-    x_train, y_train = train
-    x_fit, x_cal, y_fit, y_cal = train_test_split(
-        x_train, y_train, test_size=calibration_fraction, shuffle=False
-    )
-    x_fit, x_cal, x_test_filled = fill_with_training_medians(x_fit, x_cal, x_test)
-    model = builder(x_fit, y_fit, x_cal, y_cal)
-    return FoldPrediction(model.predict(x_test_filled), model.size)
+    slices = fold_slices(train, x_test, calibration_fraction)
+    model = builder(slices.x_fit, slices.y_fit, slices.x_cal, slices.y_cal)
+    return FoldPrediction(model.predict(slices.x_test), model.size)
 
 
 def walk_forward_totals(
@@ -956,37 +861,21 @@ def walk_forward_totals(
     Raises:
         ValueError: If no season has earlier seasons to train on and games to score.
     """
-    labels = pd.Series(np.asarray(totals), index=features.index)
-    season_values = pd.Series(np.asarray(seasons), index=features.index)
     folds: list[pd.DataFrame] = []
-    for test_season in sorted(season_values.unique())[min_train_seasons:]:
-        in_train, in_test = season_values < test_season, season_values == test_season
-        if not in_train.any() or not in_test.any():
-            continue
-        prediction = fold_totals(
-            (
-                features[in_train].reset_index(drop=True),
-                labels[in_train].reset_index(drop=True),
-            ),
-            features[in_test].reset_index(drop=True),
-            builder,
-        )
+    for fold in season_folds(features, totals, seasons, min_train_seasons):
+        prediction = fold_totals(fold.train, fold.x_test, builder)
         folds.append(
             pd.DataFrame(
                 {
-                    "season": test_season,
-                    "label": labels[in_test],
+                    "season": fold.season,
+                    "label": fold.test_labels,
                     "mean": prediction.means,
                     "size": prediction.size,
                 },
-                index=features.index[in_test],
+                index=fold.test_labels.index,
             )
         )
-    if not folds:
-        raise ValueError(
-            f"no season has {min_train_seasons} earlier season(s) to train on and games to score"
-        )
-    return pd.concat(folds)
+    return concat_folds(folds, min_train_seasons)
 
 
 class TotalFold(BaseModel):

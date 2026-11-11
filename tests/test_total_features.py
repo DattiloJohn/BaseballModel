@@ -280,6 +280,38 @@ class TestFrame(unittest.TestCase):
         self.assertNotIn("umpire_score", tf.BUILT_COLUMNS)  # on the allowlist already
         self.assertTrue(set(tf.RUN_RATE_COLUMNS) <= tf.BUILT_COLUMNS)
 
+    def test_the_humidity_group_is_adopted_and_is_empty_without_the_table(self) -> None:
+        self.assertIn("humidity", tf.TOTAL_GROUPS)
+        self.assertEqual(tf.BASE_GROUPS, tf.TOTAL_GROUPS[:-1])
+        self.assertNotIn("humidity", tf.BASE_GROUPS)
+        self.assertEqual(tf.HUMIDITY_COLUMNS, ("dew_point_f", "humidity_pct", "vapor_pressure_hpa"))
+        self.assertTrue(set(tf.HUMIDITY_COLUMNS) <= tf.BUILT_COLUMNS)  # exempt by name, lag-1 table
+        with_columns = tf.total_group_columns(
+            ["x_diff"], ["home_x", "away_x", *tf.HUMIDITY_COLUMNS]
+        )
+        self.assertEqual(with_columns["humidity"], tf.HUMIDITY_COLUMNS)
+        without = tf.total_group_columns(["x_diff"], ["home_x", "away_x"])
+        self.assertEqual(without["humidity"], ())  # no table, no group, no error
+        chosen = tf.build_total_feature_set(["x_diff"], ["home_x", "away_x"], tf.TOTAL_GROUPS)
+        self.assertFalse(set(tf.HUMIDITY_COLUMNS) & set(chosen.columns))
+
+    def test_the_humidity_columns_join_the_frame_when_the_table_is_built(self) -> None:
+        air = pd.DataFrame(
+            {
+                "game_pk": [10, 12],
+                "dew_point_f": [55.0, 60.0],
+                "humidity_pct": [50.0, 70.0],
+                "vapor_pressure_hpa": [14.0, 17.0],
+            }
+        )
+        inputs = self.inputs._replace(air_weather=air)
+        frame = tf.prepare_total_frame(inputs, settings=SETTINGS)
+        self.assertEqual(frame["dew_point_f"].tolist(), [55.0, 60.0])
+        plain = tf.prepare_total_frame(self.inputs, settings=SETTINGS)
+        self.assertNotIn("dew_point_f", plain.columns)
+        guarded = feature_sets.FeatureSet(version="total", columns=tf.HUMIDITY_COLUMNS)
+        tf.require_pre_game_total_features(guarded, frozenset(), tf.exempt_columns(inputs))
+
     def test_the_v2_builder_refuses_the_totals_version(self) -> None:
         with self.assertRaisesRegex(ValueError, "total_features"):
             feature_sets.build_feature_set("total")

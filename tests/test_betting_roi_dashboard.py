@@ -327,5 +327,118 @@ class TestCalibration(unittest.TestCase):
         self.assertAlmostEqual(first, 0.55 * no_skill[0].decimal - 1)
 
 
+def strikeout_page() -> dict[str, Any]:
+    """:func:`page_data` with five starts: two in game 1, one in each other game."""
+    data = page_data()
+    data["strikeouts"] = {
+        "leads": [60, 0],
+        "starts": {
+            "game": [0, 0, 1, 2, 3],
+            "pitcher": ["P1", "P2", "P3", "P4", "P5"],
+            "home": [0, 1, 0, 0, 1],
+            "strikeouts": [6, 4, 5, 7, 3],
+        },
+        "models": [{"key": "k", "name": "K", "mean": [5800, 4200, 5000, 6000, 4000],
+                    "size": [20000] * 5}],
+        "prices": {
+            # lines in half strikeouts: 11 = 5.5, 12 = 6.0
+            "line": [[[11, 9, 10, 13, 7], [12, 9, 0, 13, 7]], [[11, 9, 10, 13, 7], [0] * 5]],
+            "over": [[[-120, 110, -110, 105, -130], [-105, 100, 0, 110, -125]],
+                     [[-120, 110, -110, 105, -130], [0] * 5]],
+            "under": [[[100, -135, -110, -125, 110], [-115, -125, 0, -130, 105]],
+                      [[100, -135, -110, -125, 110], [0] * 5]],
+        },
+    }  # fmt: skip
+    return data
+
+
+class TestStrikeouts(unittest.TestCase):
+    def setUp(self) -> None:
+        self.data = strikeout_page()
+        self.model = self.data["strikeouts"]["models"][0]
+
+    def bets(self, filters: rd.Filters) -> list[rd.Bet]:
+        return rd.total_bets(
+            self.data, self.model["mean"], self.model["size"], filters, "strikeouts"
+        )
+
+    def test_the_best_book_line_and_side_of_each_start(self) -> None:
+        by_start = {bet.game: bet for bet in self.bets(rd.Filters(lead_index=0, min_edge=-1.0))}
+        self.assertEqual(sorted(by_start), [0, 1, 2, 3, 4])
+        prices = self.data["strikeouts"]["prices"]
+        for start, bet in by_start.items():
+            candidates = []
+            for book in (0, 1):
+                line = prices["line"][0][book][start] / 2
+                if not line:
+                    continue
+                chances = tm.line_probabilities([self.model["mean"][start] / 1000], [20.0], [line])
+                decided = float(chances.over_without_push()[0])
+                over, under = rd.american_to_decimal(
+                    [prices["over"][0][book][start], prices["under"][0][book][start]]
+                )
+                candidates += [
+                    (decided - 1 / over, book, "over", line, over),
+                    ((1 - decided) - 1 / under, book, "under", line, under),
+                ]
+            edge, book, side, line, decimal = max(candidates, key=lambda c: c[0])
+            self.assertEqual((bet.book, bet.side, bet.line), (book, side, line))
+            self.assertAlmostEqual(bet.edge, edge)
+            count = self.data["strikeouts"]["starts"]["strikeouts"][start]
+            won = count > line if side == "over" else count < line
+            expected = 0.0 if count == line else decimal - 1 if won else -1.0
+            self.assertAlmostEqual(bet.profit, expected)
+            self.assertEqual(bet.staked, 1.0)
+
+    def test_a_whole_line_hit_exactly_is_a_push(self) -> None:
+        # start 3 (game 2): only book A quotes, 5.0 strikeouts, and he struck out 5
+        bet = next(bet for bet in self.bets(rd.Filters(0, min_edge=-1.0)) if bet.game == 2)
+        self.assertEqual((bet.line, bet.staked, bet.profit), (5.0, 1.0, 0.0))
+
+    def test_seasons_and_months_follow_each_start_s_game(self) -> None:
+        later = self.bets(rd.Filters(0, min_edge=-1.0, seasons=(2025,)))
+        self.assertEqual(sorted(bet.game for bet in later), [3, 4])
+        summer = self.bets(rd.Filters(0, min_edge=-1.0, seasons=(2025,), months=(6, 7, 8, 9)))
+        self.assertEqual([bet.game for bet in summer], [4])  # start 3's game is in May
+
+    def test_the_close_uses_its_own_prices(self) -> None:
+        close = self.bets(rd.Filters(lead_index=1, min_edge=-1.0))
+        self.assertTrue(all(bet.book == 0 for bet in close))  # book B has no close here
+
+    def test_no_skill_bets_the_most_quoted_line(self) -> None:
+        bets = rd.no_skill_total_bets(self.data, rd.Filters(lead_index=0), "strikeouts")
+        start_1 = [bet for bet in bets if bet.game == 0]
+        # one book each at 5.5 and 6.0: the lower line, book A's -120 / +100; 6 strikeouts
+        self.assertEqual([(bet.side, bet.book, bet.line) for bet in start_1],
+                         [("over", 0, 5.5), ("under", 0, 5.5)])  # fmt: skip
+        self.assertAlmostEqual(start_1[0].profit, 100 / 120)
+        self.assertEqual(start_1[1].profit, -1.0)
+        self.assertEqual(len(bets), 10)
+
+    def test_rows_take_their_game_s_season(self) -> None:
+        seasons = rd._row_seasons(self.data, "strikeouts")
+        self.assertEqual(seasons.tolist(), [2024, 2024, 2024, 2025, 2025])
+
+    def test_starts_are_in_page_order_and_only_priced_starts_on_the_page(self) -> None:
+        predictions = pd.DataFrame(
+            {"game_pk": [3, 1, 1, 2, 9], "pitcher_id": [30, 11, 10, 20, 90],
+             "is_home": [True, True, False, False, False], "strikeouts": [1, 2, 3, 4, 5]}
+        )  # fmt: skip
+        lines = pd.DataFrame(
+            {"game_pk": [1, 1, 1, 3, 9], "pitcher_id": [10, 10, 11, 30, 90]}
+        )  # game 2's starter has no line; game 9 is not on the page
+        starts = rd.strikeout_starts(predictions, lines, pd.Series([1, 2, 3]))
+        self.assertEqual(starts["pitcher_id"].tolist(), [10, 11, 30])  # away starter first
+        self.assertEqual(starts["game"].tolist(), [0, 0, 2])
+        self.assertEqual(starts["row"].tolist(), [0, 1, 2])
+
+    def test_grids_can_key_on_the_start_row(self) -> None:
+        prices = pd.DataFrame(
+            {"row": [1, 0], "lead": [0, 0], "bookmaker_key": ["a", "b"], "line": [5.5, 4.5]}
+        )
+        price_grid = rd.grid(prices, pd.Series([0, 1]), ["a", "b"], "line", 2, [0], key="row")
+        self.assertEqual(price_grid, [[[0, 11], [9, 0]]])
+
+
 if __name__ == "__main__":
     unittest.main()

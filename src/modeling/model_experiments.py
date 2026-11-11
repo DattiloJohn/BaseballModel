@@ -81,6 +81,7 @@ import sys
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime
+from functools import partial
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple, TypeAlias, get_args
 
@@ -99,6 +100,8 @@ from sklearn.preprocessing import PolynomialFeatures, SplineTransformer, Standar
 from src.core.config import PROJECT_ROOT
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.features import feature_sets
+from src.features.datapoint_common import load_family_columns
+from src.features.datapoint_registry import load_specs
 from src.modeling import elo_model
 from src.modeling.calibration_metrics import calibration_slope_intercept, paired_brier_difference
 from src.modeling.probability_objectives import BrierLightGBMClassifier, BrierLogisticRegression
@@ -1253,12 +1256,32 @@ DEFENSE_TABLE: Final[FamilyTable] = FamilyTable(
     defense.MODEL_COLUMNS,
     defense.load_game_features,
 )
+
+
+def datapoint_family_tables() -> tuple[FamilyTable, ...]:
+    """A :class:`FamilyTable` for each built datapoint family (research list items 24-100).
+
+    The columns are the family's levels, differences and game columns
+    (:attr:`src.features.datapoint_common.FamilySpec.model_columns`).
+    """
+    return tuple(
+        FamilyTable(
+            spec.table,
+            spec.builder_command,
+            spec.model_columns,
+            partial(load_family_columns, spec=spec),
+        )
+        for spec in load_specs().values()
+    )
+
+
 FAMILY_TABLES: Final[tuple[FamilyTable, ...]] = (
     BULLPEN_TABLE,
     SWING_TABLE,
     PLATOON_TABLE,
     PLATOON_FIX_TABLE,
     DEFENSE_TABLE,
+    *datapoint_family_tables(),
 )
 
 
@@ -1625,10 +1648,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.suite is None:
         parser.error("--suite is required unless --history is given")
-    with connect(read_only=not args.record) as connection:
+    # the suite only reads; the write lock (which shuts every other process out of the
+    # warehouse) is taken just long enough to record the finished results
+    with connect(read_only=True) as connection:
         results = run_suite(connection, args.suite, args.only)
-        print(format_results(results))
-        if args.record:
+    print(format_results(results))
+    if args.record:
+        with connect(read_only=False) as connection:
             print(f"recorded {record_results(connection, results)} rows in {EXPERIMENTS_TABLE}")
     return 0
 

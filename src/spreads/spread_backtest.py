@@ -27,7 +27,14 @@ from src.modeling import backtest
 from src.modeling.backtest import CHOICE_BANDS as CHOICE_BANDS
 from src.modeling.backtest import CHOICE_EDGES as CHOICE_EDGES
 from src.modeling.backtest import MIN_CHOICE_BETS as MIN_CHOICE_BETS
-from src.modeling.backtest import BacktestResultRow, threshold_table
+from src.modeling.backtest import (
+    BacktestResultRow,
+    TwoSidedMarket,
+    in_market_band,
+    settle_two_sided,
+    threshold_table,
+    two_sided_value_bets,
+)
 from src.modeling.backtest import BetSetting as BetSetting
 from src.modeling.backtest import setting_grid as setting_grid
 from src.modeling.run_models import CALIBRATION_FRACTION
@@ -138,19 +145,20 @@ def spread_bettable_games(
     return games
 
 
+MARKET: Final[TwoSidedMarket] = TwoSidedMarket(
+    "p_home_decided", "home", "away", "spread_close_home_dec", "spread_close_away_dec"
+)
+"""The market this backtest bets: its chance column, side labels and closing-odds columns."""
+
+
 def in_home_band(games: pd.DataFrame, settings: SpreadBacktestSettings) -> pd.Series[bool]:
     """Games whose home-cover chance (push set aside) lies in the band."""
-    return (games["p_home_decided"] >= settings.band_low) & (
-        games["p_home_decided"] <= settings.band_high
-    )
+    return in_market_band(games, MARKET, settings.band_low, settings.band_high)
 
 
 def settle(games: pd.DataFrame, side: pd.Series[str], stake: float) -> pd.Series[float]:
     """Profit of each bet: winnings at the side's decimal odds, minus the stake, or 0 on a push."""
-    odds = np.where(side == "home", games["spread_close_home_dec"], games["spread_close_away_dec"])
-    won = games["result"] == side
-    profit = np.where(won, (odds - 1) * stake, -stake)
-    return pd.Series(np.where(games["result"] == "push", 0.0, profit), index=games.index)
+    return settle_two_sided(games, side, stake, MARKET)
 
 
 def spread_value_bets(
@@ -160,29 +168,7 @@ def spread_value_bets(
 
     The record is ``wins-losses`` (pushes are refunded and counted in neither).
     """
-    if band is not None:
-        low, high = band
-        games = games[(games["p_home_decided"] >= low) & (games["p_home_decided"] <= high)]
-    home_edge = games["p_home_decided"] - 1 / games["spread_close_home_dec"]
-    away_edge = (1 - games["p_home_decided"]) - 1 / games["spread_close_away_dec"]
-    bet_home = (home_edge >= away_edge) & (home_edge > min_edge)
-    bet_away = (away_edge > home_edge) & (away_edge > min_edge)
-    chosen = games[bet_home | bet_away]
-    side = pd.Series(np.where(bet_home[bet_home | bet_away], "home", "away"), index=chosen.index)
-    profit = settle(chosen, side, stake)
-    pushes = int((chosen["result"] == "push").sum())
-    wins = int((chosen["result"] == side).sum())
-    losses = len(chosen) - wins - pushes
-    total_profit = float(profit.sum())
-    return BacktestResultRow(
-        min_edge=min_edge,
-        n_bets=len(chosen),
-        record=f"{wins}-{losses}"
-        + (f" ({pushes} push)" if pushes == 1 else f" ({pushes} pushes)" if pushes else ""),
-        win_pct=round(wins / (wins + losses), 3) if wins + losses else 0.0,
-        profit=float(round(total_profit, 0)),
-        roi_pct=float(round(total_profit / (len(chosen) * stake) * 100, 2)) if len(chosen) else 0.0,
-    )
+    return two_sided_value_bets(games, min_edge, stake, band, MARKET)
 
 
 def spread_value_bet_table(

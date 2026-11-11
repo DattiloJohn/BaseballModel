@@ -73,6 +73,8 @@ original plan for the lineup features and is kept for its rationale.
              → BaseballModelTotal.ipynb · data/models/totals/*.joblib · meta.total_model_*
  SPREADS     spread_features → spread_models → spread_backtest / spread_reporting
              → BaseballModelSpread.ipynb · data/models/spreads/*.joblib · meta.spread_model_*
+ STRIKEOUTS  strikeout_features → strikeout_models → strikeout_backtest / strikeout_reporting
+             → BaseballModelStrikeouts.ipynb · data/models/strikeouts/*.joblib · meta.strikeout_model_*
 ```
 
 ### Build order (runbook)
@@ -100,6 +102,20 @@ The build is a DAG spread over several commands. A clean rebuild runs them in th
 | 12a2 | `$PY -m src.players.platoon_splits` | `gold.platoon_game_splits` (plate appearances and expected wOBA by own side and opponent's hand, per game and player), `gold.platoon_player_game` (each lineup hitter's and listed starter's as-of hand, shrunk same/opposite-hand split and group) and `gold.platoon_game` (each batting side's nine against the opposing starter); reads `silver.pitches`, `silver.games`, `silver.lineup_actual`, `silver.game_boxscore`. About 2 seconds |
 | 12a3 | `$PY -m src.players.platoon_corrected` | `gold.platoon_corrected_inputs` (corrected versions of the V2 platoon inputs, one row per game, `pfix_<group>__<column>`); reads `gold.batter_game_stats`, `gold.pitcher_game_stats`, `gold.platoon_player_game`, `silver.lineup_actual`. Under a second |
 | 12a4 | `$PY -m src.players.defense` | `gold.catcher_framing_game` (each catcher's taken pitches, league-adjusted strikes above expected and pre-game framing score, per game and side), `gold.fielding_responsibility` (each position's share of outs per batted-ball type and 5° spray bin, with the bin's xBA offset; frozen on seasons ≤ 2021), `gold.fielder_defense_game` (each fielder's chances, outs above expected and pre-game rating, per game and side) and `gold.defense_game` (per game side: the starting catcher's extra strikes, tonight's fielders' and the team's own outs above expected per game); reads `silver.pitches`, `silver.games`, `silver.lineup_actual`, `silver.game_crosswalk`, `bronze.retro_games`. Refits the umpire module's frozen expected-strike model (the same rows and fit). Experiments only (§9 item 27) |
+| 12a5 | `$PY -m src.strikeouts.strikeout_pitch_inputs` (`--report`: the gates, read-only) | `gold.strikeout_pitch_inputs` (added 2026-10-25): one row per start (48,590), the 32 lag-1 pitch-level inputs of the strikeout model's `pitch_detail` group (arm angle, spin-axis deviation, release spread, four-seam approach angle, mix entropy, velocity fade, times-through-order penalty, edge called strikes, count leverage, two-strike selection, run value, contact quality allowed, team shift rate, and the lineup's two-strike, bat-tracking, location and arm-slot rates). Reads `silver.pitches`, `silver.games`, `silver.game_boxscore`, `silver.lineup_actual` and `silver.finished_later`; about 25 seconds, single-threaded reads (bit-identical rebuilds). Gates: one row per box-score start, no duplicate, mean arm angle, approach angle, entropy, two-strike contact and run value in range |
+| 12a6 | `$PY -m src.strikeouts.strikeout_matchup_inputs` (`--report`: the gates, read-only) | `gold.strikeout_matchup_inputs` (added 2026-10-25): one row per start (48,590), the strikeout model's `matchup` group (research items 33–34): tonight's lineup's strikeout rate against pitchers in the starter's fastball-speed band and against pitchers of his arsenal group, each with its gap from the lineup's overall rate, plus the starter's pre-game fastball speed, band and group (not inputs). Reads `silver.pitches`, `silver.games`, `silver.game_boxscore`, `silver.lineup_actual` and `silver.finished_later`; about 10 seconds, single-threaded reads. Gates: one row per box-score start, no duplicate, banded and grouped shares, mean rates and gap in range |
+| 12a7 | `$PY -m src.strikeouts.strikeout_umpire_inputs` (`--report`: the gates, read-only) | `gold.strikeout_umpire_inputs` (added 2026-10-26): one row per game (24,295), the strikeout model's `umpire` group (research item 89): the plate umpire's strikeouts and walks per plate appearance above expected over his previous 100 plate games (`umpire_k_above_exp`, `umpire_bb_above_exp`), with the game's own counts and expected counts (not inputs). Reads `silver.pitches`, `silver.games`, `gold.batter_game_stats`, `gold.umpire_game` and `silver.finished_later` (after `player_features` and the umpire table); about a second. 2026 has no plate umpires until Retrosheet publishes it. Gates: one row per game, no duplicate, valued share, mean rates above expected and the actual-to-expected strikeout ratio in range |
+| 12a8 | `$PY -m src.strikeouts.strikeout_context_inputs` (`--report`: the gates, read-only) | `gold.strikeout_context_inputs` (added 2026-10-30): one row per start (48,590), the strikeout model's `game_context` and `hook` groups (research items 45/93, 47, 57, 64 and 92): `no_dh_game` (pitchers bat for both sides, read from the posted lineups), `is_night`, `local_start_hour` and `twilight_start` (the Eastern first-pitch time converted to the park's time zone), `era_pitch_clock`, `era_abs`, and the team's starters' mean pitches, mean batters faced and third-time-through-the-order share over its previous 20 games (`team_starter_pitches_r20`, `team_starter_bf_r20`, `team_tto3_share_r20`; a team-level proxy for the manager's hook, since no managers are held). Reads `silver.games`, `silver.game_boxscore`, `silver.game_crosswalk`, `silver.lineup_actual`, `bronze.retro_games`, `gold.pitcher_appearance` and `silver.finished_later`; about a second. Gates: one row per start, no duplicate, every start has a time zone, no pitcher bats from 2022, the no-DH share before 2022, night share and its agreement with Retrosheet's day/night flag, twilight share, hook coverage and level. |
+| 12c | `$PY -m src.mlb.fetch_schedule_info` (`--refresh`: download again; `--report`: gates) | `bronze.mlb_schedule_info` (added 2026-10-30): one row per regular-season game (24,302, 2016-2026 without 2020) from the MLB schedule: the venue (id, coordinates, **its own time zone**, elevation, field azimuth, wall distances, capacity, roof), the series (game number, length), MLB's day/night label, the doubleheader flag, attendance, duration and first pitch. Ten requests, cached under `data/raw/mlb_schedule_info/`. Run **before** step 12a8 (the time zone). Gates: every `silver.games` game present on its own date, a venue and a zone on every row, durations present. |
+| 12d | `$PY -m src.statcast.savant_leaderboards` (`--refresh`, `--report`) | `bronze.savant_sprint_speed` (5,643) and `bronze.savant_pop_time` (801): Baseball Savant's season leaderboards for 2015-2019 and 2021-2025 (20 small CSV files cached under `data/raw/savant_leaderboards/`). A game season reads the previous completed season's board (2021 reads 2019). |
+| 12e | `$PY -m src.weather.iem_asos` (`--refresh`, `--report`) | `bronze.asos_observations` (3.6 million rows): hourly airport weather (temperature, dew point, humidity, altimeter setting, sea-level pressure) from Iowa Environmental Mesonet for 35 stations near the ballparks, 2016-2026 without 2020 (35 requests, 264 MB cached under `data/raw/iem_asos/`). Gates: every ballpark within 40 km of its station, no 2020 row. |
+| 12f | `$PY -m src.features.schedule_travel` (`--report`) | `gold.schedule_travel` (24,295; added 2026-10-30), research items 50, 52-54, 58-63 and 67: trip length, time zones crossed (wrapped to the short way round), travel distance, getaway day, series position, doubleheader, interleague and division flags, standings pressure (end of the previous day), previous result, one-run and Pythagorean records. After 12c. |
+| 12g | `$PY -m src.features.game_setting` (`--report`) | `gold.game_setting` (24,295), items 45/93, 57, 64, 66, 68 and 92 for all models: no-DH, night, local start hour, twilight, rule eras, the teams' recent pace and the home crowd (zero attendance treated as missing). After 12a8 and 12c. |
+| 12h | `$PY -m src.features.team_roles` (`--report`) | `gold.team_roles` (24,295), items 30, 47, 48, 49 and 55: bullpen K% and whiff, defensive efficiency, position players pitching (a fielding start on record, so submariners and knuckleballers are not flagged), closer rest and the manager-hook proxy. |
+| 12i | `$PY -m src.features.park_ball` (`--report`) | `gold.park_ball` (24,295), items 44, 71, 74, 75 and 76: wall distances, elevation, field azimuth, sun elevation and the sun in the fielders' eyes, league and park ball carry (baseline frozen on seasons up to 2021), park home-run factors by batter hand, lineup pull-air x short porch. |
+| 12j | `$PY -m src.features.lineup_context` (`--report`) | `gold.lineup_context` (24,295), items 36-43, 46 and 97: lineup sprint speed, steal attempts and catcher pop time, bench, regulars resting, rookies, hot/cold, handedness, leadoff OBP, age, backup catcher. After 12d. |
+| 12k | `$PY -m src.features.starter_extras` (`--report`) | `gold.starter_extras` (24,295), items 35, 56 and 100: shrunk hitter-vs-pitcher and battery strikeout history, spring-training fastball speed (only spring rows dated before the pitcher's first game; held for 2019 and 2021-2026). After 12j. |
+| 12l | `$PY -m src.features.air_weather` (`--report`) | `gold.air_weather` (24,295), items 69 and 70: temperature, dew point, humidity, vapour pressure, ballpark-level pressure and air density from the latest complete station report at least 60 minutes before the scheduled start. After 12e. Dodger Stadium's station stops reporting in 2024, so its 2024-2026 games are empty. |
 | 12b | `$PY -m src.pitch_metrics.swing_timing` | `gold.timing_windows` (the contact-depth window of each timing context, fitted on 2023–2024), `gold.batter_swing_game` (39 swing-timing and contact rates per batter-game, rolled lag-1), `gold.starter_pitch_mix` (each starter's pitch-family and fastball-band mix over his previous starts) `gold.team_timing` (each team's lag-1 share of well-timed swings and its timing level) and `gold.lineup_swing_matchup` (lineup aggregates, starter matchups, per-slot columns and the timing flags and level shares per game); reads `silver.pitches`, `silver.games`, `silver.game_boxscore`, `silver.lineup_actual`. About 20 seconds. Nothing downstream reads it except the `swing_*` experiment suites (not adopted, §9 items 21 and 22) |
 | 13 | `$PY -m src.pitch_metrics.pitch_tunnel` | tunneling (0–100 scale frozen on seasons ≤ 2021) |
 | 14 | `$PY -m src.pitch_metrics.swing_decision` (or `--rolling-only`) | Swing Decision+ (a full run retrains the frozen models; reproducible, see §7) |
@@ -268,6 +284,7 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 | `modeling/` | The home-win models, experiments, saved runs and models, backtest and reports |
 | `totals/` | The total-runs model |
 | `spreads/` | The run-margin (spread) model |
+| `strikeouts/` | The starting-pitcher strikeouts model |
 | `analysis/` | Read-only studies: stat stability, the win explainer, the per-season xERA anchors |
 | `notebooks/` | The notebooks (thin; all logic lives in the folders above) |
 
@@ -278,13 +295,14 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 | `src/notebooks/BaseballModel.ipynb` | The home-win model notebook for both feature sets: set `FEATURE_SET_VERSION` (`"v1"` or `"v2"`, default `"v2"`) in its parameters cell (tagged `parameters`). `v2` adds the lineup block, the team-strength columns, the bullpen-availability groups and the chosen player groups, and drops the starter tunneling scores; `v1` is the original set. The rest is shared: model search on a 60/40 time split (`test_size=0.4`) (loaded from the saved search when one exists), calibration, the saved winner, walk-forward (`RECORD_RUN`), optional feature importance (`RUN_FEATURE_IMPORTANCE`), 2024 and 2025 out-of-sample predictions and backtests, and the Elo-anchored model (`elo_model.py`) with its own walk-forward and backtest. Merged from `BaseballModel.ipynb` (v1) and `BaseballModelV2.ipynb` on 2026-10-18; both modes reproduce their old notebook's feature columns, model frame and walk-forward exactly. Thin: all logic lives in `src/`. |
 | `src/notebooks/BaseballModelTotal.ipynb` | The same notebook for the **total runs** of a game (home + away; added 2026-10-14): level inputs of both sides plus the run environment (`total_features.py`), a regression model search scored by squared error with a negative-binomial distribution around each expected total (`total_models.py`), over/under calibration at 7.5/8.5/9.5 and against the closing total, the saved winner (`total_store.py`), walk-forward, permutation importance, 2024–2026 out-of-sample over/under backtests against the consensus closing total (`total_backtest.py`), and a compact Poisson GLM as the simpler baseline. See "Totals model". |
 | `src/notebooks/BaseballModelSpread.ipynb` | The same notebook for the home team's **run margin** (home − away; added 2026-10-24): the adopted V2 home-win inputs plus run-rate differences and the run environment (`spread_features.py`), a regression model search scored by squared error with an ordered-logit margin distribution around each expected margin (`spread_models.py`), run-line calibration at home −1.5 / −0.5 (the home win) / +1.5 and against the closing run line, the saved winner (`spread_store.py`), walk-forward (with the home-win Brier the margin distribution implies), permutation importance, 2024–2026 out-of-sample run-line backtests against the consensus closing run line (`spread_backtest.py`), and a compact ridge on the Elo-anchored model's fourteen inputs as the simpler baseline. See "Spread model". |
+| `src/notebooks/BaseballModelStrikeouts.ipynb` | The same notebook for a **starting pitcher's strikeouts** (one row per starter per game; added 2026-10-24): 111 inputs in seven groups — the pitcher's existing lag-1 skill columns, his form and workload over his last 3/5/10 starts (strikeouts per batter, whiff, CSW, chase, pitches and batters per start, opener role), tonight's lineup (slot-weighted K%, platoon share, a log5 matchup), the park, league, umpire and catcher (`strikeout_features.py`), his arsenal (spin, movement, velocity gap, extension, contact allowed, whiff/K%/put-away by pitch family) and the hitters' plate discipline (zone share seen, contact in and out of the zone, whiff by pitch family, the mix matchup; `strikeout_arsenal.py`) — a regression search scored by squared error with a negative-binomial distribution around each expected count (`strikeout_models.py`, on the totals machinery), over/under calibration at 3.5–6.5 and against the closing strikeout prop line, the saved winner (`strikeout_store.py`), walk-forward with a decile check, permutation importance, 2024–2026 out-of-sample over/under backtests against the consensus closing prop line built from the Odds API pitcher props (`strikeout_backtest.py`), a compact twelve-input Poisson GLM, the choose-then-bet backtest, and the input-group ablation behind the inputs. Section 11 fits the PyMC model of `strikeout_bayes.py` against the compact GLM, and the same levels on top of the preset's prediction (both off by default: about 30 minutes each). Section 12 runs the two-part model (batters faced times strikeouts per batter, `strikeout_twopart.py`) against the one-part models. See "Strikeout model". |
 | `src/notebooks/TuneWindows.ipynb` | Window-length sweep (`src.modeling.tune_windows`) with plots. |
 | `src/notebooks/PitchTunnelViz.ipynb` | Six interactive Plotly views validating the tunneling metric; exports `docs/html/pitch_tunnel_viz.html`. |
 | `src/notebooks/StatStability.ipynb` | Stat stabilization and predictive power (`src.analysis.stat_stability`): FanGraphs-style reliability curves (Cronbach's alpha and split-half), first-K-games → next-N-games and season → next-season correlations for the same players and stats as the reliability section (`PREDICT_ENTITY`, `PREDICT_STATS`). Thin: parameters and charts only. |
 | `dashboards/` | Every builder shares `page_builder.py`: its three files (`dashboard_files(name)`: template, page, saved data), JSON cleaning (`json_safe`, `json_records`), the refresh time (`refresh_time`, stored as the data's `built`; each page's header shows it as "Last refreshed 10/17/2026 8:05 PM EDT", or the date alone for data saved before 2026-10-17), the page write (the template's `__DATA__` replaced by the data) and the `--reuse` command line (`run_builder`). `build_stat_stability_dashboard.py` computes every stat's reliability curves and predictive power through `src.analysis.stat_stability` and writes `stat_stability_dashboard.html` from `stat_stability_template.html`: one self-contained interactive page (pick players, unit and up to seven stats; the next-games and next-season cards and the all-stats predictive-power table follow the selection, and the next-season card predicts any stat chosen from a dropdown, from a season-pair matrix the build checks against `season_to_season`). `python -m dashboards.build_stat_stability_dashboard` (about 20 minutes; `--reuse` rebuilds the page from the saved `stat_stability_data.json`). Published as a private artifact: https://claude.ai/artifact/DGGQgMudikUo9J4GvTy2v2. |
 | `dashboards/build_feature_power_dashboard.py` | Predictive power of the win model's V2 inputs, as a separate dashboard (`feature_power_dashboard.html`, data in `feature_power_data.json`, page from `feature_power_template.html`). Computes, from the warehouse and the saved model: each input's game-level correlation with the home-win label (with season-by-season values and AUC); team-view reliability (block reliability, split-half with Spearman–Brown, season-to-season) and prediction (first K games to the next 40, season to next season) for 120 team-perspective series; drift and missing share by season; redundant input pairs; the recorded walk-forward calibration and per-season Brier; the saved model's permutation importance on its holdout; the model card; and the experiment and run registries. Definitions and caveats are in the section "Model-input predictive power dashboard" below. `python -m dashboards.build_feature_power_dashboard [--reuse]`. Published as a private artifact: https://claude.ai/artifact/Mts6DLdFHNfAFbeJS1kX9k. |
 | `dashboards/build_win_explainer_dashboard.py` | The win explainer as a dashboard (`win_explainer_dashboard.html`, data in `win_explainer_data.json`, page from `win_explainer_template.html`): a game picker that shows any game's largest pieces from the winner's side, the share of the margin each piece carries, the improvement finder against both input sets (the V2 baseline and V2 plus the player groups), and the pieces behind the recorded run's misses. Definitions, results and limits are in the section "Win explainer" below. `python -m dashboards.build_win_explainer_dashboard [--reuse]` (about 45 seconds). Published as a private artifact: https://claude.ai/artifact/AQL275uzt3JpwuV1aihanG. |
-| `dashboards/build_betting_roi_dashboard.py` | What each model's bets would have returned at the best sportsbook price, by hour before first pitch (`betting_roi_dashboard.html`, data in `betting_roi_data.json`, page from `betting_roi_template.html`; added 2026-10-16). It stores every book's Odds API moneyline and total at 6, 5, 4, 3, 2 and 1 hours before first pitch and at the close (`odds_api.close.market_closes` on cutoffs moved earlier by the hour, so the same validity and outlier rules as the close), the out-of-sample predictions of V2 (the pinned recorded run, `model_runs.ADOPTED_V2_RUN_ID`: `b4a5d9d7` since 2026-10-18, `cdbae570` before), the Elo-anchored model, Elo, the totals model and the compact totals model (`total_backtest.out_of_sample_totals`), and two references: the market consensus at that hour and a no-skill baseline that bets both sides of every game at the best price. The page picks bets with the backtests' edge rule (model chance minus 1 ÷ decimal price, side with the larger edge, above the minimum edge) for the books, seasons, months, side, chance band and edge range the viewer chooses, and shows the return with a day-bootstrap interval, closing-line value, the model's own expected return, units over time and every bet. Totals are void on games that were not regulation games or were suspended and finished another day (`bronze.mlb_first_pitch`). The builder repeats the betting rule in Python (`moneyline_bets`, `total_bets`, `no_skill_*`); `--report` prints the defaults, and the page agreed with it bet for bet on 152 setting combinations. Results are in §9 gap 17. `python -m dashboards.build_betting_roi_dashboard [--reuse] [--report]` (about 40 seconds). Published as a private artifact: https://claude.ai/artifact/1D5YvDFPuyupoFBUURukGq (it embeds per-book Odds API prices, which their terms allow storing but not redistributing). |
+| `dashboards/build_betting_roi_dashboard.py` | What each model's bets would have returned at the best sportsbook price, by hour before first pitch (`betting_roi_dashboard.html`, data in `betting_roi_data.json`, page from `betting_roi_template.html`; added 2026-10-16). It stores every book's Odds API moneyline and total at 6, 5, 4, 3, 2 and 1 hours before first pitch and at the close (`odds_api.close.market_closes` on cutoffs moved earlier by the hour, so the same validity and outlier rules as the close), the out-of-sample predictions of V2 (the pinned recorded run, `model_runs.ADOPTED_V2_RUN_ID`: `b4a5d9d7` since 2026-10-18, `cdbae570` before), the Elo-anchored model, Elo, the totals model and the compact totals model (`total_backtest.out_of_sample_totals`), and two references: the market consensus at that hour and a no-skill baseline that bets both sides of every game at the best price. The page picks bets with the backtests' edge rule (model chance minus 1 ÷ decimal price, side with the larger edge, above the minimum edge) for the books, seasons, months, side, chance band and edge range the viewer chooses, and shows the return with a day-bootstrap interval, closing-line value, the model's own expected return, units over time and every bet. Totals are void on games that were not regulation games or were suspended and finished another day (`bronze.mlb_first_pitch`). **Strikeout props** (a third market, added 2026-10-25): the starting pitchers' strikeout over/unders from `silver.odds_api_pitcher_prop_prices` at 3, 2 and 1 hours before first pitch and at the close (the props were pulled 0–180 minutes out, so there are no 6-, 5- or 4-hour prices; `STRIKEOUT_LEADS`). Each book's price at an hour is its main line from `strikeout_backtest.load_book_lines` (`book_quotes_sql(lead_minutes=…)`, the closing-line rules with the cutoff moved earlier; lead 0 reproduces the 14,213 closes exactly). The page holds one row per modeled start with a line (`strikeouts.starts`: the game's position, the book's pitcher name, home or away, the strikeouts), the strikeout model's and the compact strikeout model's out-of-sample mean and negative-binomial size (`strikeout_backtest.out_of_sample_strikeouts`, the notebook's inputs and leak guard), and the consensus close for closing-line value. The bet rule is the totals rule on each book's own prop line (`total_bets(..., market="strikeouts")`); every modeled start's prop stands, and the calibration weights are fitted per strikeout hour the same way. The builder repeats the betting rule in Python (`moneyline_bets`, `total_bets`, `no_skill_*`); `--report` prints the defaults, and the page agreed with it bet for bet on 152 setting combinations (strikeouts: 288 more, 2026-10-25). Results are in §9 gap 17. `python -m dashboards.build_betting_roi_dashboard [--reuse] [--report]` (about 40 seconds before the strikeout market; the two strikeout models' refits now add several minutes). Published as a private artifact: https://claude.ai/artifact/1D5YvDFPuyupoFBUURukGq (it embeds per-book Odds API prices, which their terms allow storing but not redistributing). |
 | `dashboards/build_baseball_analysis_dashboard.py` | Baseball Analysis, a free-form explorer (added 2026-10-18; `baseball_analysis_dashboard.html`, manifest in `baseball_analysis_data.json`, page from `baseball_analysis_template.html`). The builder exports every table of the bronze, silver, gold and platinum schemas to one zstd Parquet file each in `dashboards/baseball_analysis_parquet/` (gitignored, about 320 MB) and embeds a manifest (row counts, columns, DuckDB types, a numeric/date/text role per column). Left out: tables over 1M rows (`bronze.statcast_pitches`, `silver.pitches`, `bronze.retro_events`, the two `silver.odds_api_*_prices` tables), views, the raw JSON `snapshot` column of the two `bronze.odds_api_*snapshots` tables, and the `meta`, `archive` and `isolated` schemas. HUGEINT and unsigned 64-bit columns are exported as DOUBLE; the build checks each file's row count against the warehouse. The page picks a table, a chart (histogram, scatter with a least-squares line and r, trend by value/day/week/month/year, bars, box plot, correlation matrix, rows), its columns, a split-by column (8 most common values) and up to four filters; it reads only the columns a chart needs with hyparquet (fzstd for zstd), aggregates in JavaScript, summarises the columns in use and shows the DuckDB query that gives the same numbers. A SQL editor runs DuckDB SQL on the snapshot in the browser (DuckDB-WASM 1.32.0 from jsDelivr, loaded on the first run, so that run needs an internet connection; it loads only the `schema.table` names the query mentions; Cmd/Ctrl+Enter runs). Bars, Trend and Box plot draw the 95% interval of each mean (Student's t, exact quantiles below 11 degrees of freedom; Wilson for a 0/1 column; checked against SciPy and statsmodels), groups with fewer than 30 values are drawn lighter, and every hover shows n (non-missing values). Split by takes up to 3 columns, one series per combination. Rows shows every column and every row by default (or the first 1,000 / 100) in a grid that draws only the cells in view; column pickers have Select all / Clear. Timestamps with a time zone are read in Eastern time, matching the warehouse's DuckDB TimeZone. Results show as a table and can be charted like a table (`query.result`, up to 1,000,000 rows; a column that comes from a snapshot table keeps its definition). Checked against native DuckDB on a CTE-plus-join query and a 500,303-row result. Every column has a plain-English definition (`dashboards/baseball_analysis_definitions.py`, written from the code that builds each table), shown under each column picker, in the picker's preview as you hover or arrow through its searchable list (it searches names and definitions), and on hover over column names; the build stops when a column has none, and when `platinum.game_features` was built with other windows than `DEFAULT_FEATURE_WINDOWS`, whose team and starter windows the definitions quote. Checked against DuckDB on `bronze.retro_games`, `platinum.game_features`, `gold.batter_game_stats` and `gold.batter_swing_game` (means, counts, filters and r agree). **Local only**: artifacts do not serve Parquet files, so it is not published. Open it through the `dashboards` launch configuration (or `python -m http.server 8765 --directory dashboards`) at http://localhost:8765/baseball_analysis_dashboard.html. `python -m dashboards.build_baseball_analysis_dashboard [--reuse]` (about 2 minutes). |
 | `pyproject.toml` | Tool configuration only: pytest, mypy (strict + pydantic plugin), ruff. |
 | `requirements.txt` | All pinned dependencies (runtime + tests/type-checking/linting), pinned to the verified environment. |
@@ -309,7 +327,7 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 | Module | Purpose |
 |---|---|
 | `warehouse.py` | Connection helper, bootstrap (schemas, macros, `meta`), one builder per silver/gold/platinum table, the pre-first-pitch feature allowlist (`feature_columns`), serving views, table contracts and the CLI (`--layers`, `--check`, `--auto`, `--validate`, `--list`, `--replace-statcast`). Statcast landing files are appended (unseen `game_pk`s only); a full replace needs `--replace-statcast`. |
-| `warehouse_meta.py` | Build provenance (`TableBuild`, `record_build`, `materialize_table`), freshness evaluation, ingest log and data-quality gates. `restamp_moved_sources` points build records at moved source files without a rebuild (see "Freshness semantics"). |
+| `warehouse_meta.py` | Build provenance (`TableBuild`, `record_build`, `materialize_table`), freshness evaluation, ingest log and data-quality gates. `restamp_moved_sources` points build records at moved source files without a rebuild (see "Freshness semantics"). Since 2026-11-10 `record_build` also writes `meta.build_state.build_seconds`: the time the process worked since it started or last recorded a build (empty for tables built earlier and for adopted tables); `python -m src.warehouse.warehouse_meta --timings` lists every table's last build, slowest first. The module is not a fingerprinted source, so editing it makes no table stale. |
 | `restamp_moved_sources.py` | One-off, after the folder move: `python -m src.warehouse.restamp_moved_sources --from-commit 5012f6f` reads every recorded source file as it was at the last commit before the move (`git show`) and points each build record at the new paths, in one transaction, with `warehouse_meta.restamp_moved_sources`. A second run changes nothing. Run on the live warehouse on 2026-10-17 (backup `data/warehouse_backup_pre_src_folders_2026-10-17.duckdb`). |
 | `finished_later.py` | `silver.finished_later` (one row per game finished on a later day, with its `source`: `retrosheet`, `first_pitch` or `both`; added 2026-10-19). Statcast files a resumed game's every pitch under the day it started, so a history ordered by first pitch would let the games played before the resumption see innings and a result that had not happened. The rule: such a game adds nothing to any history (rolling, cumulative, career, earlier-season, league, park, rating) and still gets its own pre-game values. SQL builders add a `counted` column to their per-game rows (`counted_condition(connection)`, passed to the pure `*_sql()` generators, default every game) and put `COUNTED_FILTER` (`FILTER (WHERE counted)`, in `core/sql_helpers.py`) before each window aggregate, so the game keeps its slot in an N-game window and adds nothing; pandas builders mask it with `load_finished_later(connection)`. Gate: 30–40 games, no duplicates. `python -m src.warehouse.finished_later`. |
 | `isolated_seasons.py` | Seasons stored for analysis and kept out of every model (2020): builds them in a scratch warehouse with the ordinary ingest steps and copies them into the schema `isolated`, with `*_all` views over modeled and isolated seasons; `check_isolation` fails if one reaches a modeled table. `python -m src.warehouse.isolated_seasons --build | --check`. See "Isolated seasons". |
@@ -408,14 +426,14 @@ three folders.
 
 | Module | Purpose |
 |---|---|
-| `run_models.py` | `ModelSpec` registry (LDA, Logistic, XGBoost, LightGBM, CatBoost, RF, GBM, HGB, AdaBoost, MLP), `run_all_models → ModelSearchResult` (search → calibrate → Brier-weighted booster ensemble → shrinkage → selection-slice pick; one calibration point, `calibrate_prefit`), `walk_forward_validation`, per-game `walk_forward_predictions`, `season_table` (its season metrics), `build_calibrated_ensemble` with `default_ensemble_estimators(capacity)` (`stumps` = depth-1 trees, default since 2026-09-27; `shallow` and `deep` = earlier presets; `BoosterCapacity` sizes the regularised boosters). |
+| `run_models.py` | `ModelSpec` registry (LDA, Logistic, XGBoost, LightGBM, CatBoost, RF, GBM, HGB, AdaBoost, MLP), `run_all_models → ModelSearchResult` (search → calibrate → Brier-weighted booster ensemble → shrinkage → selection-slice pick; one calibration point, `calibrate_prefit`), `walk_forward_validation`, per-game `walk_forward_predictions`, `season_table` (its season metrics), `build_calibrated_ensemble` with `default_ensemble_estimators(capacity)` (`stumps` = depth-1 trees, default since 2026-09-27; `shallow` and `deep` = earlier presets; `BoosterCapacity` sizes the regularised boosters). `season_folds`, `fold_slices` and `concat_folds` (2026-11-10) are the expanding-window folds and the fit/calibration split that the home-win, totals and spread walk-forwards share. |
 | `calibration_metrics.py` | Reliability tables with counts and binomial SEs; Brier decomposition, ECE and MCE; `paired_brier_difference` (game-by-game comparison of two models on identical games, bootstrap by date, pre-registered adoption rule); `calibration_slope_intercept` (logistic calibration line). |
 | `elo_model.py` | Elo-anchored compact model: an L2 logistic regression (C = 0.01, chosen on 2017–2021) on Elo's log-odds plus thirteen pre-game differences (blended run differential, lineup wOBA/xwOBA and matchup, starters' shrunk xwOBA allowed, K−BB% and career Stuff+, innings, bullpen FIP, rest, and since 2026-10-19 tonight's fielders' outs above expected, `def_lineup_outs_diff` from `gold.defense_game`, §9 item 27). Walk-forward by season (fit on all months of earlier seasons), scored June–September; inputs from `platinum.game_features` are checked against the pre-game allowlist. `python -m src.modeling.elo_model` prints the evaluation. `MarketPriorLogistic` uses the no-vig opening line as a fixed offset (tested 2026-09-27: does not beat the opening line alone; not adopted). |
-| `model_experiments.py` | Pre-registered experiments with tracking: Pydantic `ExperimentSpec`/`ValidationProtocol`/`ExperimentResult`, the `compact` (Elo-anchored model variants), `v2` (booster presets, leaf sizes, all-months training) `market` (opening line alone / as a feature / as a prior, scored 2022–2025) and the feature-family suites (`FeatureFamily`: the same model with and without a block of optional columns) `weather_compact` / `weather_v2` (weather categories alone, + power interactions, + Elo interactions, + both) and `umpire_compact` / `umpire_v2` (umpire categories, the pitcher-friendly flag, border-pitcher terms, categories + border) catalogs, walk-forward scoring on June–September (choose on 2017–2021, confirm on 2022–2026 (`CONFIRMATION_LAST_SEASON`; the suites recorded before the 2026 season was ingested on 2026-10-09 were confirmed on 2022–2025), adoption rule in both), results in `meta.model_experiments`. `python -m src.modeling.model_experiments --suite compact|v2|market|weather_compact|weather_v2|umpire_compact|umpire_v2 [--only NAME …] [--record]`, `--history`. Suite `player_v2` (added 2026-10-11): ten pre-registered variants of the V2 ensemble that add batting-slot groups, the platoon matchup and the starter extension to the pinned baseline (`python -m src.modeling.model_experiments --suite player_v2`). Added 2026-10-19: the suites `platoon_compact` / `platoon_v2` (same/opposite-hand splits and platoon groups from `gold.platoon_game`, joined like the bullpen columns; §9 item 25). Also 2026-10-19: replacement families (`FeatureFamily.replaces`): a kept group's columns are copied over the model columns they replace (same name and position) and dropped, so the candidate sees the baseline's layout with new values; suites `platoon_fix_compact` / `platoon_fix_v2` (corrected platoon inputs from `gold.platoon_corrected_inputs`; §9 item 26). Added 2026-10-13: `ridge linear model` in the `v2` suite (a standardised ridge regression of the 0/1 label on the 139 inputs, strength chosen by leave-one-out inside each training fold, output kept inside 0.01–0.99; `--suite v2 --only "ridge linear model"`), and the suites `bullpen_compact` / `bullpen_v2` (bullpen rest, roster quality, available quality, and all three, added to the Elo-anchored model and to the V2 ensemble). The bullpen columns come from their own table: `with_bullpen_availability` joins them by `game_pk`, accepts only that table's model columns, and `v2_data` / `compact_data` keep every other extra column on the `meta.feature_columns` allowlist. |
+| `model_experiments.py` | Pre-registered experiments with tracking: Pydantic `ExperimentSpec`/`ValidationProtocol`/`ExperimentResult`, the `compact` (Elo-anchored model variants), `v2` (booster presets, leaf sizes, all-months training) `market` (opening line alone / as a feature / as a prior, scored 2022–2025) and the feature-family suites (`FeatureFamily`: the same model with and without a block of optional columns) `weather_compact` / `weather_v2` (weather categories alone, + power interactions, + Elo interactions, + both) and `umpire_compact` / `umpire_v2` (umpire categories, the pitcher-friendly flag, border-pitcher terms, categories + border) catalogs, walk-forward scoring on June–September (choose on 2017–2021, confirm on 2022–2026 (`CONFIRMATION_LAST_SEASON`; the suites recorded before the 2026 season was ingested on 2026-10-09 were confirmed on 2022–2025), adoption rule in both), results in `meta.model_experiments`. `python -m src.modeling.model_experiments --suite compact|v2|market|weather_compact|weather_v2|umpire_compact|umpire_v2 [--only NAME …] [--record]`, `--history`. Suite `player_v2` (added 2026-10-11): ten pre-registered variants of the V2 ensemble that add batting-slot groups, the platoon matchup and the starter extension to the pinned baseline (`python -m src.modeling.model_experiments --suite player_v2`). Added 2026-10-19: the suites `platoon_compact` / `platoon_v2` (same/opposite-hand splits and platoon groups from `gold.platoon_game`, joined like the bullpen columns; §9 item 25). Also 2026-10-19: replacement families (`FeatureFamily.replaces`): a kept group's columns are copied over the model columns they replace (same name and position) and dropped, so the candidate sees the baseline's layout with new values; suites `platoon_fix_compact` / `platoon_fix_v2` (corrected platoon inputs from `gold.platoon_corrected_inputs`; §9 item 26). Added 2026-10-13: `ridge linear model` in the `v2` suite (a standardised ridge regression of the 0/1 label on the 139 inputs, strength chosen by leave-one-out inside each training fold, output kept inside 0.01–0.99; `--suite v2 --only "ridge linear model"`), and the suites `bullpen_compact` / `bullpen_v2` (bullpen rest, roster quality, available quality, and all three, added to the Elo-anchored model and to the V2 ensemble). The bullpen columns come from their own table: `with_bullpen_availability` joins them by `game_pk`, accepts only that table's model columns, and `v2_data` / `compact_data` keep every other extra column on the `meta.feature_columns` allowlist. Since 2026-11-10 the CLI reads the suite on a read-only connection and opens the warehouse for writing only to record the finished results, so a running suite no longer locks other processes out. |
 | `model_runs.py` | Saved model runs: `record_run` writes one walk-forward run in a single transaction to `meta.model_runs` (pooled Brier, log loss, AUC and accuracy; the configuration and environment as JSON; `input_hash`, a SHA-256 of the training matrix in row order; the git commit, with a digest of the uncommitted changes when the tree is dirty; the build of each data table read), `meta.model_run_seasons` (season-by-season folds) and `meta.model_run_predictions` (every out-of-sample probability by `game_pk`). Opt-in only: the model notebook's `RECORD_RUN` flag (off by default). Fitted models are saved by `model_store.py`; a run is reproduced from its commit, seed and `input_hash`. `python -m src.modeling.model_runs --history`. |
 | `model_store.py` | Saved fitted models: `save_model(connection, FittedModel(estimator, feature_columns, medians), …)` writes the estimator with the feature columns in fit order and the training medians to `data/models/<artifact_id>.joblib` (gitignored) and indexes it in `meta.model_artifacts`: the file's SHA-256 and size, the library versions, the code version and data builds, the training seasons and rows, the base rate and the holdout scores (`holdout_metrics`: games, Brier, log loss, AUC and accuracy, the metrics a recorded run stores). `load_model` checks the SHA-256 and the library versions before unpickling (refuses a mismatch unless `allow_version_mismatch=True`); `home_win_probabilities` fills, orders and scores raw feature rows as the notebook does and raises on a missing column. Saved on every run of the model notebook (`SAVE_MODEL`, on by default). The adopted V2 model is pinned as `ADOPTED_V2_ARTIFACT_ID` (`8dbfb0bb…`, the MLP search winner, since 2026-10-18). `python -m src.modeling.model_store --list`. |
 | `probability_objectives.py` | Brier-score training objectives: `BrierLogisticRegression`, the LightGBM custom objective and `BrierLightGBMClassifier` (tested 2026-09-27: no gain over log loss). |
-| `backtest.py` | Season out-of-sample predictions and the value-bet backtest against the consensus closing line. Also the shared choose-then-bet backtest (added 2026-10-24), used by the spread and totals notebooks with their own betting rule (`BetsAtEdge`): `BetSetting` (band and minimum edge), `setting_grid` (`CHOICE_BANDS` × `CHOICE_EDGES`, fixed in advance), `grid_results`, `choose_setting` (best ROI among settings with at least `MIN_CHOICE_BETS` = 100 bets; none if nothing made money) and `choose_then_bet` (the setting chosen on season N−1, predicted by a model trained up to N−2, applied untouched to season N, predicted by a model refitted up to N−1). |
+| `backtest.py` | Season out-of-sample predictions and the value-bet backtest against the consensus closing line. Also the shared choose-then-bet backtest (added 2026-10-24), used by the spread and totals notebooks with their own betting rule (`BetsAtEdge`): `BetSetting` (band and minimum edge), `setting_grid` (`CHOICE_BANDS` × `CHOICE_EDGES`, fixed in advance), `grid_results`, `choose_setting` (best ROI among settings with at least `MIN_CHOICE_BETS` = 100 bets; none if nothing made money) and `choose_then_bet` (the setting chosen on season N−1, predicted by a model trained up to N−2, applied untouched to season N, predicted by a model refitted up to N−1). `TwoSidedMarket`, `in_market_band`, `settle_two_sided` and `two_sided_value_bets` (2026-11-10) are the settlement and value-bet rule of a market with two sides and a push; the totals, spread and strikeout backtests each name their columns in a `MARKET` constant and call them. |
 | `reporting.py` | All console reports and plots: leaderboard, ROC/reliability curves, calibration, walk-forward, feature importance, backtest, window sweep. |
 | `tune_windows.py` | Window sweep scored by walk-forward Brier on the prepared model frame and curated feature set. |
 
@@ -427,6 +445,8 @@ three folders.
 | `total_models.py` | The totals models: the negative-binomial run distribution (`fit_dispersion`, `line_probabilities` with pushes on whole-number lines), `total_metrics` (MSE, RMSE, MAE, bias, Poisson deviance, log score), the wrappers (`RecalibratedMean`, `MeanEnsemble`, `ShrunkMean`, `TotalRunsModel`), the regressor registry and `run_total_models` (the totals twin of `run_all_models`), the booster blend's weights fitted on the calibration slice (so the selection slice only chooses), saved totals searches (`save_total_search` / `load_total_search`, files `searches/total_search_*.joblib`, reused only under the same `registry_fingerprint`: changing a search space or budget runs the search again), `walk_forward_totals` / `total_season_table` with the fixed preset `build_total_ensemble`, the compact baseline `build_compact_total_model`, and `paired_squared_error_difference`. |
 | `total_backtest.py` | Over/under backtest: `out_of_sample_totals` (a season predicted from the seasons before it), `load_game_totals` (`platinum.game_spread_total`), `total_bettable_games` (outcome over/under/push and the model's chances at the closing line), `total_value_bets` / `total_value_bet_table` (edge over the vig-included implied probability with the push set aside, flat stake, pushes refunded), `bet_every_side_roi_pct`., and the choose-then-bet backtest with the over/under rule (`grid_results`, `choose_setting`, `choose_then_bet`: `src.modeling.backtest`'s, with `total_value_bets`; the band is on the over chance) |
 | `total_reporting.py` | The totals notebook's reports: the leaderboard by holdout squared error (with each model's gain over the training mean on train and test, since a raw train−test gap mostly measures how variable the seasons are), predicted-vs-actual deciles, over/under calibration at 7.5/8.5/9.5, the comparison with the closing total, walk-forward, permutation importance and the backtest. |
+| `store_common.py` (in `src/modeling/`) | What the totals, spread and strikeout stores and searches share (2026-11-10): the saved-model stamp and file write (`serialize`, `artifact_stamp`, `write_artifact`), the checked load (`read_artifact`: checksum and library versions), `filled_features`, the run stamp and one-transaction write (`check_run_inputs`, `run_stamp`, `write_run`), the saved-search mechanics (`specs_fingerprint`, `search_file`, `write_search`, `read_search`) and the `--list`/`--history` command line (`store_cli`). Each store keeps its own tables, schemas, scores and public functions; registry fingerprints are unchanged, so earlier saved searches and models load as before. |
+| `mean_search.py` (in `src/modeling/`) | What the totals search (which the strikeout model also runs) and the spread search share (2026-11-10): `search_regressors` (every family's hyper-parameter search, scored by squared error), `squared_error`, `paired_squared_error_difference`, `fitted_line` and `choose_recalibration` (each best estimator's identity or straight-line correction, chosen on the selection slice). The registries, the mean wrappers (totals floor a mean, margins do not) and the fitted distributions stay in `total_models.py` and `spread_models.py`, which re-export the two scores under their old names. |
 | `total_store.py` | Saved totals models (`save_total_model`, `load_total_model`, `expected_totals`; files in `data/models/totals/`, indexed in `meta.total_model_artifacts`) and recorded totals walk-forward runs (`record_total_run`: `meta.total_model_runs`, `meta.total_model_run_seasons`, `meta.total_model_run_predictions`). Separate from the home-win tables, which the dashboards read. CLI `--list`, `--history`. |
 
 ### Spreads (`src/spreads/`)
@@ -438,6 +458,31 @@ three folders.
 | `spread_backtest.py` | Run-line backtest: `out_of_sample_spreads` (a season predicted from the seasons before it, with its distribution), `load_game_spreads` (`platinum.game_spread_total`), `spread_bettable_games` (outcome home/away/push and the model's chances at the closing run line), `spread_value_bets` / `spread_value_bet_table` (edge over the vig-included implied probability, flat stake, pushes refunded), `bet_every_side_roi_pct` (home, away, favourite or underdog), and the choose-then-bet backtest with the run-line rule (`grid_results`, `choose_setting`, `choose_then_bet`: `src.modeling.backtest`'s, with `spread_value_bets`). |
 | `spread_reporting.py` | The spread notebook's reports: the leaderboard by holdout squared error (with each model's gain over the training mean, the home-win Brier and the distribution's slope), predicted-vs-actual deciles with a 95% noise band and each model's bias and slope (`margin_bins`, `margin_calibration`, `plot_margin_calibration`, `plot_walk_forward_calibration` for the walk-forward games), cover calibration at home −1.5/−0.5/+1.5, the comparison with the closing run line, walk-forward, permutation importance and the backtest. |
 | `spread_store.py` | Saved spread models (`save_spread_model`, `load_spread_model`, `expected_margins`; files in `data/models/spreads/`, indexed in `meta.spread_model_artifacts` with the distribution as JSON) and recorded spread walk-forward runs (`record_spread_run`: `meta.spread_model_runs`, `meta.spread_model_run_seasons` with each season's distribution, `meta.spread_model_run_predictions`). Separate from the home-win and totals tables. CLI `--list`, `--history`. |
+
+### Strikeouts (`src/strikeouts/`)
+
+| Module | Purpose |
+|---|---|
+| `strikeout_features.py` | The strikeout target and inputs, one row per starting pitcher per game: `load_strikeout_inputs` (read-only; pure SQL generators `start_lines_sql` — each start's box-score strikeouts, pitches and outs with Statcast's batters faced, swings, whiffs, called strikes, zone and chase counts, first pitches, two-strike batters and fastball speed — `pitcher_hands_sql`, `team_hand_lines_sql`, `pitcher_side_lines_sql`, `appearances_sql`, `lineup_sql` and `lineup_batters_sql` over the posted lineup, `pitcher_tables_sql` over the lag-1 pitcher tables, `game_context_sql`), the built lag-1 inputs (`lagged_window_sums`, `pitcher_history_features` over the last 3/5/10 starts across seasons and the season, `days_since_last_start`, `relief_shares`, `team_starter_pitches`, `team_k_rates_by_hand`, `pitcher_side_rates`, `log5_strikeout_chance` / `lineup_log5`, `strikeout_environment` with the totals' park and league machinery applied to strikeouts per game), `prepare_strikeout_frame` (starts of regulation games, every month, first-pitch order), `SLOT_WEIGHTS` (plate appearances per game against the starter by batting slot, 2016–2021), the five groups (`build_strikeout_feature_set`), `COMPACT_STRIKEOUT_COLUMNS`, and the guard `require_pre_game_strikeout_features` (every input built here, read from a named lag-1 table, or from `platinum.game_features` on the allowlist; the start's own counts, the target and every market column refused). |
+| `strikeout_arsenal.py` | The `arsenal` and `lineup_discipline` groups (added 2026-10-24): pure SQL `pitcher_arsenal_lines_sql` (per start: spin of the fastballs and breaking balls, the four-seamer's induced vertical break, the fastballs' run and the breaking balls' total break in inches, fastball and slower-pitch speeds, extension, contact on swings out of and in the zone, and per pitch family — `FAMILIES`: hard FF/SI/FC, breaking SL/ST/SV/CU/KC/CS, off-speed CH/FS/FO/SC — swings, whiffs, plate appearances ending, strikeouts and two-strike pitches) and `batter_discipline_lines_sql` (per hitter and game: located and in-zone pitches, swings, contact in and out of the zone, swings and whiffs by family); `previous_season_rates` (league rates of the previous season present, `ArsenalSettings.first_season_rates` for 2016); `pitcher_arsenal_features` (last 10 starts across seasons; family rates shrunk by 40 plate appearances or 50 swings); `batter_discipline_rates` (last 120 games, shrunk by 200 pitches, 100 or 50 swings); `lineup_discipline` (slot-weighted, and `matchup_whiff`: the family whiff rates weighted by the starter's pitch mix). |
+| `strikeout_windows.py` | `lagged_window_sums` (the lag-1 window and all-history sums every strikeout builder uses: shift before summing, so a row's own value never enters) and `SLOT_WEIGHTS`. |
+| `strikeout_pitch_inputs.py` | Builds `gold.strikeout_pitch_inputs` (runbook step 12a5), the `pitch_detail` group: the 20 pitch-level items of `data/research/reports/100 potential datapoints 2026-10-25.md` as 32 lag-1 columns per start. Pure SQL `start_lines_sql` (the starter's own pitches, numbered in order: arm angle, the Stuff+ spin-axis deviation from 2020, fastball release spread, the four-seam approach angle at the front of the plate on high pitches, early and late fastball speed, plate appearances and expected wOBA by time through the order, taken and called shadow-zone pitches as the umpire model draws the shadow, count leverage, run value, contact quality, pitch-type and location counts), `batter_lines_sql`, `team_alignment_sql` and `lineup_sql`; `pitcher_features` (last 10 starts; the arm-angle change over 3 starts against the career; times through the order over 30), `batter_rates` (last 120 games), `lineup_features` (slot weights, the arm-slot and location matchups), `team_shift_rates` (last 20 games), `league_rates` (previous season), `build_frame`, `materialize`, the gates (`quality_report`, `enforce`). The shadow bounds and the first measured spin-axis season are copied from `features/umpire.py` and `pitch_metrics/pitch_plus.py` (tested equal) so the table does not depend on those builders. |
+| `strikeout_matchup_inputs.py` | Builds `gold.strikeout_matchup_inputs` (runbook step 12a6), the `matchup` group: research items 33 (lineup K% against the starter's fastball-speed band: under 92, 92–94, 94–96, 96 and up; his band from his last 5 games before tonight, rounded to 6 decimals first so a mean of exactly 94 does not fall below by float noise) and 34 (lineup K% against similar pitchers: k-means arsenal groups, 6 per throwing hand, on four-seam, sinker, cutter, slider, curve and off-speed shares with fastball speed, fitted on 2016–2021 pitcher-seasons of 500+ pitches and frozen like the graders; a pitcher's group in a game from his pitches this season and last, through that game for past opponents and before it for tonight's starter, 100+ pitches). SQL `pitcher_games_sql`, `plate_appearances_sql`, `pitcher_hands_sql`, `starts_sql`, `lineup_sql`; `profile_counts`, `profiles`, `fit_groups`, `assign_groups`, `velo_band`, `label_games`, `starter_matching`, `batter_rates` (last 120 games; overall K% shrunk to the previous season's league rate, each band and group to his own overall rate, 60 plate appearances each), `lineup_matchups` (slot weights), `build_frame`, `materialize`, the gates. Validated 2026-10-25: every value equals an independent loop recomputation from raw pitches (to 4e-13), a scramble of everything after July 2023 moves no earlier value, a start's own game moves its own values only through the frozen 2016–2021 fit (none with the fit held fixed). |
+| `strikeout_umpire_inputs.py` | Builds `gold.strikeout_umpire_inputs` (runbook step 12a7), the `umpire` group: research item 89. `game_lines_sql` (per game, plate appearances as the batter table counts them, `woba_denom > 0`, strikeouts with the double play, unintentional walks, and the sum of each batter's pre-game `k_pct_eb` / `bb_pct_eb` from `gold.batter_game_stats`), `league_rates` (previous season, for plate appearances without a batter rate), `expected_counts`, `umpire_rates` (his previous 100 plate games, lag-1, a game finished later keeping its slot and adding nothing; (K − expected) / (PA + 2,000), likewise walks, shrunk toward 0), `build_frame`, `materialize`, the gates. Pitchers are not controlled for (umpires rotate). Strikeouts run 1.3% above the batters' expected rates overall (league K% rose), so the mean is +0.002 rather than 0, the same for every umpire. |
+| `strikeout_context_inputs.py` | Builds `gold.strikeout_context_inputs` (runbook step 12a8), the `game_context` and `hook` groups: research items 45/93, 47, 57, 64 and 92. `starts_sql` (box-score starters with their team), `games_sql` (home club, Retrosheet park and day/night flag, and whether pitchers bat: a position-1 slot in **both** lineups, since under the two-way player rule Shohei Ohtani's 2021 starts put one in his own lineup only), `team_starts_sql` (each team's starter per game from `gold.pitcher_appearance`, with the finished-later mask); `park_zones` (Retrosheet's park, else the home club's own park; `PARK_TIME_ZONES` covers all 48 Retrosheet parks, `TEAM_TIME_ZONES` the clubs), `local_start_hours` (Eastern wall-clock converted, not relabelled, to the park's zone), `game_context`, `team_hook` (previous 20 games, lag-1, a game finished later keeping its slot and adding nothing, at least 5 counted starts), `build_frame`, `materialize`, the gates. Night is a local first pitch from 17:00 (99.5% agreement with Retrosheet's day/night flag; the 110 disagreements are starts at 16:05-16:15), twilight 16:00-18:59. A 2026 neutral-site game would be read in its home club's zone (Retrosheet has no 2026 parks). |
+| `datapoint_common.py` | The shared contract of the datapoint families: `FamilySpec` (table, items, side and game columns), `side_names`, `pivot_sides` (team-game rows to `home_`/`away_`/`_diff`), `load_family_columns` (only model columns), `orient_for_start` (own/opponent for a starter). |
+| `datapoint_registry.py` | The 100-datapoint list as data: `FAMILY_ITEMS` (46 items in eight families), `NOT_BUILT` (every other item with its reason), `UNBUILT` (registered, not built: 51, 72, 73, 94), `DONE_BEFORE`, and `PREREGISTERED`, the test matrix fixed before any family existed (5 models x 8 families, choose 2017-2021 / confirm 2022-2026). `load_specs` returns the built families. |
+| `schedule_travel.py`, `game_setting.py`, `team_roles.py`, `park_ball.py`, `lineup_context.py`, `starter_extras.py`, `air_weather.py` | The seven built datapoint families (runbook 12f-12l), each a pure-SQL/pandas builder with settings, gates and a `SPEC`. Definitions are in each module's docstring. Every one was recomputed independently from raw tables by a validator that did not read the builder (0 mismatches), with planted errors caught, as-of rebuilds identical and mutation/unit tests. |
+| `fetch_schedule_info.py`, `savant_leaderboards.py`, `iem_asos.py` | The three free downloads behind them (runbook 12c-12e), cached as raw files and loaded to bronze once. |
+| `datapoint_ablation.py` | The harness that scores a family on a model against the same model without it, with the project's paired test and adoption rule (`python -m src.modeling.datapoint_ablation --model M [--family F] [--items] [--everything] --out CSV`). Home-win models reuse `model_experiments` (the new family tables are in `FAMILY_TABLES`); totals, spread and strikeouts follow their notebooks' calls. Since 2026-11-10 the tests are planned up front (`planned_tests`) and scored in `--workers` processes (default `BASEBALL_N_JOBS`; `--workers 1` runs them in one process), each worker loading the frame and fitting the baseline once; the scores do not depend on the worker count. |
+| `parallel_runs.py` | `map_single_threaded(function, tasks, workers)`: independent fits in up to `BASEBALL_N_JOBS` freshly started processes, each with one model thread and one thread per maths library (`BASEBALL_N_JOBS`, `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS`, `MKL_NUM_THREADS` set to 1 for the workers), so the CPU cap holds; results come back in task order as they finish, and a worker that did not start single-threaded raises. Checked 2026-11-10: the totals, spread and strikeout walk-forwards are bit-identical with one thread and with four, and an 11-test totals ablation gave identical scores serially (2 min 21 s) and in four workers (1 min 41 s); a test takes about twice as long in a worker (23 s against 11.5 s), so the gain approaches 2× on long runs. Used by `datapoint_ablation.py`. |
+| `strikeout_usage.py` | The `usage` group of the strikeout model (added 2026-10-25, trimmed the same day to item 21, `USAGE_MODEL_COLUMNS` = `pitches_7d`, `pitches_14d`; the other 13 columns are still built and verified, for experiments): items 21–29 of `data/research/reports/100 potential datapoints 2026-10-25.md` (starter usage, workload and health) that the warehouse can build, as 15 columns per start, built in pandas when the frame is prepared (no table of its own). Reads every appearance from `gold.pitcher_appearance` (`usage_appearances_sql`: starts and relief, Statcast pitches and batters faced) and birth dates from `bronze.chadwick_register` (`birth_dates_sql`: text fields cast, a missing month or day taken as July 1, a player whose rows disagree left without a date). `recent_pitches` (pitches in the 7 and 14 days before the game, all appearances), `layoff_features` (days since his last appearance; starts since a gap of 30 days or more within the season, a proxy for the injured list, which the warehouse does not hold), `season_workload` (batters faced this season, against his most in an earlier season since 2016, last season's batters and its jump over his earlier high; missing where the season before is 2015 or 2020), `start_leash` (season-high pitches, the share of his last 10 starts of 100 or more pitches, rest minus the median of his last 10 in-season gaps, his team's share of starts under 50 pitches over its last 20), `bulk_relief_shares` (relief of 50 or more pitches in his last 10 appearances) and age on game day (and its square around 28). Three unbounded values are capped at fixed limits (`UsageSettings`): days since the last appearance at 60, rest against his usual at −10 to +30 and the season-to-high ratio at 2; uncapped, gaps of 300–2,400 days that the 2017 fold's model (trained on 2016 alone, with no 2015 to show an off-season) had never seen sent its GLM to predictions of hundreds of strikeouts. Items 24 (rehab starts), 31 (minor-league rates) and 32 (projections) need data the warehouse does not have; 30 is a totals idea. |
+| `strikeout_models.py` | The strikeout models on the totals machinery (`total_models`: negative-binomial distribution, metrics, recalibration, blend, shrinkage, walk-forward): `build_strikeout_registry` (the totals' families with smaller budgets), `run_strikeout_models`, saved strikeout searches (`save_strikeout_search` / `load_strikeout_search`, files `searches/strikeout_search_*.joblib`, keyed by input hash and the strikeout `registry_fingerprint`), the walk-forward preset `build_strikeout_ensemble` (Poisson GLM alpha 0.001 and the three boosters at depth 3, chosen on the 2017–2021 folds), the compact `build_compact_strikeout_model` (Poisson GLM, alpha 3), `walk_forward_strikeouts` / `strikeout_season_table`, `paired_squared_error_difference`, and `group_ablation` (walk-forward with each input group left out and grown group by group; choosing folds fitted on a frame cut at 2021). |
+| `strikeout_backtest.py` | Closing strikeout prop lines built from `silver.odds_api_pitcher_prop_prices` (`book_quotes_sql`, `priced_quotes`, `book_closes`, `consensus_closes`, `load_strikeout_closes`: each book's last valid quote within 30 minutes of the cutoff, its main line nearest even, the most-quoted line across books with median prices, names matched to MLBAM ids by `silver.odds_api_pitcher_prop_players`), `out_of_sample_strikeouts`, `strikeout_bettable_starts`, `strikeout_value_bets` / `strikeout_value_bet_table`, `bet_every_side_roi_pct`, and the choose-then-bet backtest (`grid_results`, `choose_then_bet`: `src.modeling.backtest`'s with `strikeout_value_bets`). |
+| `strikeout_reporting.py` | The strikeout notebook's reports: the totals' leaderboard, `mean_calibration_table` (expected against actual strikeouts by decile, with z-scores) and its plot, over/under calibration at 3.5/4.5/5.5/6.5, the comparison with the closing prop line, walk-forward, the backtest, permutation importance and the group ablation. |
+| `strikeout_store.py` | Saved strikeout models (`save_strikeout_model`, `load_strikeout_model`, `expected_strikeouts`; files in `data/models/strikeouts/`, indexed in `meta.strikeout_model_artifacts`) and recorded strikeout walk-forward runs (`record_strikeout_run`: `meta.strikeout_model_runs`, `meta.strikeout_model_run_seasons`, `meta.strikeout_model_run_predictions` keyed by run, game and pitcher). Separate from the home-win, totals and spread tables. CLI `--list`, `--history`. |
+| `strikeout_bayes.py` | A Bayesian hierarchical strikeout model fitted with PyMC (added 2026-11-02; an experiment, nothing in the adopted model, the saved runs or the dashboards uses it): a negative-binomial regression on the twelve compact inputs with a pooled level for each pitcher and each opposing team (`BayesStrikeoutSettings`, `strikeout_bayes_model`, `fit_bayes_strikeouts`). The posterior is kept as `BayesMean`: its expected count is the mean over draws of `exp(mean + variance / 2)`, so a pitcher never fitted is drawn around zero and not under-predicted by the log link, and `line_probabilities` mixes the negative binomial of every kept draw. `BayesStrikeoutBuilder` is a `TotalBuilder` (it fits the fit and calibration slices together and keeps each fit's `FitDiagnostics`: r-hat, effective sample size, divergences, seconds); `walk_forward_bayes`, `walk_forward_offset` (the levels on top of another model's prediction), `season_comparison`, `paired_periods` and `over_brier` compare it with another walk-forward. `effect_form="walk"` and `season_noise` keep the variants that lost (see "Bayesian strikeout model"). Samples with nutpie, four chains, capped at `BASEBALL_N_JOBS`. Used by notebook section 11. |
+| `strikeout_twopart.py` | The strikeout model as **batters faced times strikeouts per batter** (added 2026-11-03; tested, not yet adopted): the two are uncorrelated (0.001), so the expected count is their product. `TwoPartBuilder` (a `TotalBuilder`) fits the batters-faced count with the totals recipe (`build_total_ensemble` on the `batters` column, `default_batters_estimators`), fits each rate member to strikeouts per batter weighted by batters faced (`fit_rate_member`, a Poisson fit with batters faced as the exposure; `default_rate_estimators`), recalibrates and blends the products (`ProductMean`) on the calibration slice and fits the negative-binomial size around the blend. The start's own batters faced is in the features (`twopart_inputs`) only as a target and a weight; the model reads just the numeric inputs, and a test scrambles it. `walk_forward_twopart`, `batters_walk_forward` (the first part alone), `compact_estimators` (a GLM for each part on the twelve compact inputs). Used by notebook section 12. |
 
 ### Analysis (`src/analysis/`)
 
@@ -940,7 +985,340 @@ line; slight home favourites (50–55% on the moneyline) often take +1.5, never 
 **Limits.** As the totals: 2026 has no Retrosheet file yet (temperature and umpire filled with
 training medians). Closing run lines exist only for 2024–2026. Thirteen games closed at ±2.5.
 
-### Tests (`tests/`, 1,214 tests)
+### Strikeout model (`BaseballModelStrikeouts.ipynb`, `src/strikeouts/`)
+
+Predicts how many batters a **starting pitcher strikes out**, the way the totals notebook predicts
+a game's runs, and backtests it against the closing strikeout prop line. Built 2026-10-24; full
+run with the 143 inputs `data/runs/BaseballModelStrikeouts_20261025_143inputs.ipynb` (40 minutes,
+27 of them the search, which is saved and reloads on a fresh build; the 111-input run of
+2026-10-24 is `..._20261024_111inputs.ipynb`).
+
+**Target and rows.** The starter's strikeouts in the box score, one row per starter of every
+regulation game (the totals' rule: books void pitcher props on games called early), every month,
+2016–2026 without 2020: 48,180 starts. Mean about 4.8, variance about 6.5. The count agrees with
+Statcast on every start and with Retrosheet's play-by-play on all 43,320 starts it covers (2026
+has no file yet); in 8 games Retrosheet names the announced starter after a late swap, and the
+box score's pitcher threw the first pitch in each.
+
+**Inputs (143, eight groups; `strikeout_features.py`, `strikeout_arsenal.py`, `strikeout_pitch_inputs.py`).** `pitcher_skill` (21): the lag-1 pitcher
+columns already in the warehouse (season and empirical-Bayes K%, BB%, CSW%, strike%, xwOBA,
+career innings, Stuff+/Location+, pitch mix and fastball bands, throwing hand). `pitcher_form`
+(19): strikeouts per batter over his last 3/5/10 starts (windows run across seasons) and this
+season, raw and shrunk toward the previous season's league rate by 70 batters, strikeouts per
+start, whiff, swinging-strike, CSW, chase, zone, first-pitch-strike and two-strike put-away rates,
+walk rate, fastball speed over his last three starts and against his career. `workload` (21):
+pitches per start over his last 3/5/10 starts and the season, his last start's pitches, the most
+in his last five, batters and outs per start, pitches per batter, the share of starts under 50
+pitches, starts this season and in his career, days of rest, his role (pitched within 4 days,
+share of his last 10 appearances in relief, days since his last start), his team's starters'
+mean pitches over their last 20 starts, the bullpen's rest and pitches over three days, and his
+team's Elo win chance. `opponent` (14): tonight's lineup weighted by how often each slot faces a
+starter (`SLOT_WEIGHTS`, 2.93 plate appearances for the leadoff hitter to 1.87 for the ninth,
+measured on 2016–2021): K%, 30-game K%, whiff, chase, swing, in-zone swing and walk rates, the
+platoon-edge share, the known hitters, a log5 matchup (each hitter against the pitcher's K% versus
+his side, shrunk by 150 batters), the opposing team's K% this season against the pitcher's hand,
+and its rolling whiff, chase and CSW rates. `environment` (9): the park's strikeout effect and the
+league's strikeouts per game (the totals' park and league machinery on strikeouts), the umpire,
+the starting catcher's framing and the defence's framed strikes, temperature, roof, month and
+home. `arsenal` (19, his last ten starts): fastball (four-seam and sinker) and breaking-ball spin,
+the four-seamer's induced vertical break, the fastballs' run, the breaking balls' total break,
+the speed gap between his fastballs and his breaking and off-speed pitches, extension, CSW%,
+contact allowed on swings out of and in the zone, and for his hard, breaking and off-speed
+pitches the whiff rate per swing, the strikeout rate per plate appearance ending on that family
+(Savant's arsenal K%) and the put-away rate per two-strike pitch, shrunk toward the previous
+season's starters. `lineup_discipline` (8, each hitter's last 120 games, slot-weighted): the share
+of pitches he sees in the zone, contact on swings out of the zone, in it and overall, whiff rates
+against each family, and `matchup_whiff`, those rates weighted by the starter's pitch mix.
+`pitch_detail` (32, stored in `gold.strikeout_pitch_inputs`, runbook step 12a5): the 20 pitch-level
+items of `data/research/reports/100 potential datapoints 2026-10-25.md`, listed column by column
+in that report and in the module docstring.
+
+**Which inputs help** (notebook section 10; walk-forward preset, mean squared error over the
+2017–2021 folds with the frame cut at 2021 / over 2022–2026): the warehouse's existing pitcher
+columns alone 5.651 / 5.312; all seven groups 5.155 / 4.742. Leaving out the workload costs
++0.149 / +0.115, the environment +0.051 / +0.045, the form +0.033 / +0.022, the arsenal +0.022 /
++0.006, the lineup discipline +0.010 / +0.018, the skill columns +0.009 / +0.016 and the opponent
+group +0.008 / +0.037 (much less than before the discipline group, which overlaps it: +0.135 /
++0.178 without it): every group helps in both periods. Tested and adopted before
+section 10 was run: the role columns (5.229 → 5.183; openers and bulk-day starters had been
+predicted at 3.0 strikeouts against 2.1 actual), and the log5 matchup with catcher framing
+together (−0.013, 95% interval −0.027 to +0.001, 3 of 4 seasons better, −0.020 on 2022–2026:
+close to noise). Tested and not adopted: the opposing lineup's Swing Decision+ (−0.001 both
+periods). Tested and adopted on 2026-10-24, after the first full run: `arsenal` and
+`lineup_discipline` together, −0.0137 (95% interval −0.0255 to −0.0016, 4 of 4 seasons better) and
+−0.0217 on 2022–2026 (−0.0298 to −0.0130, 5 of 5). Neither passes alone: the arsenal −0.0069
+(interval −0.0165 to +0.0026) / −0.0037; the discipline +0.0116 (worse) / −0.0159; within the
+arsenal, spin and movement −0.0063 / −0.0025, CSW and contact allowed −0.0065 / −0.0015, the
+pitch-type rates +0.0024 / +0.0019; and the pair without the pitch-type rates only −0.0053 (−0.0176
+to +0.0074) / −0.0188. Hitters' zone share seen has no correlation with strikeouts by itself (0.00).
+Added on 2026-10-25 at the user's request, whatever the result: `pitch_detail`, the 20
+pitch-level items. Together +0.0010 on 2017–2021 (95% interval −0.0111 to +0.0129) and −0.0023 on
+2022–2026 (−0.0076 to +0.0027): within noise. Items added one at a time range from −0.0029 (the
+times-through-order penalty) to +0.0112 (the team shift rate) on 2017–2021 and from −0.0017 to
++0.0029 on 2022–2026 (per item in the research report). That spread is mostly the walk-forward
+boosters' random column sampling: items empty before 2021 or 2023 (arm angle, spin axis, bat
+tracking) score +0.002 to +0.004 on 2017–2021, where they carry no information, and pairs of them
+score identically.
+
+Added on 2026-10-25 at the user's request: `usage` (`strikeout_usage.py`, research items
+21–23 and 25–29, 15 columns). Together +0.0275 on 2017–2021 (95% interval +0.016 to +0.039, 0 of
+4 seasons better) and −0.0058 on 2022–2026 (4 of 5): worse where choices are made (158-input run
+`..._20261025_158inputs.ipynb`, walk-forward 4.934). Only item 21 (pitches in the last 7/14 days)
+helped in both periods (−0.0088, interval below 0 / −0.0037), so the user kept item 21 alone; the
+other 13 columns are built but left out. Then `tunneling` (2 columns, the starter's overall
+tunneling score over his last 10 starts and career, `gold.pitch_tunnel_rolling`, lag-1, windows
+reset each season except the career): −0.0005 on 2017–2021 (−0.0058 to +0.0045, 2 of 4) and
+−0.0031 on 2022–2026 (−0.0060 to −0.0001, 4 of 5); added at the user's request (147 inputs). Full run with the
+147 inputs `data/runs/BaseballModelStrikeouts_20261025_147inputs.ipynb` (38 minutes): walk-forward
+preset 4.917 (4.925 with 143, 4.934 with 158), 9 of 9 seasons better than the baseline; search
+winner Poisson GLM again, test squared error 4.878 (XGBoost best on the test set, 4.785); compact
+model +0.302 worse; still no betting edge (band over Brier 0.250–0.252 against the market's
+0.247–0.250; choose-then-bet +2.0% in 2025 on 243 bets, −2.8% in 2026 on 671).
+
+Then `matchup` (4 columns, `gold.strikeout_matchup_inputs`, research items 33–34): −0.0052 on
+2017–2021 (95% interval −0.013 to +0.002, 3 of 4 seasons better) and −0.0012 on 2022–2026 (2 of
+5), within noise (item 33 −0.0045 / −0.0016, item 34 +0.0020 / −0.0008); added at the user's
+request. Full run with the 151 inputs `data/runs/BaseballModelStrikeouts_20261025_151inputs.ipynb`
+(46 minutes): walk-forward preset 4.914 (4.917 with 147), 9 of 9 seasons better than the baseline;
+search winner Poisson GLM, test squared error 4.869 (XGBoost best on the test set, 4.786); compact
+model +0.305 worse; no betting edge (choose-then-bet −3.4% in 2025 on 562 bets).
+
+Then `umpire` (2 columns, `gold.strikeout_umpire_inputs`, research item 89, 2026-10-26): +0.0022 on
+2017–2021 (95% interval −0.004 to +0.009, 1 of 4 seasons better) and −0.0002 on 2022–2026 (3 of
+5): no measurable gain (the model already has `umpire_score`); added at the user's request and
+validated independently (every value recomputed by separate code, 0 mismatches). Full run with the
+153 inputs `data/runs/BaseballModelStrikeouts_20261026_153inputs.ipynb`: walk-forward preset 4.915
+(4.914 with 151), 9 of 9 seasons better than the baseline; search winner Poisson GLM, test squared
+error 4.872 (XGBoost best on the test set, 4.782); compact model +0.305 worse; no betting edge
+(choose-then-bet −2.6% in 2025 on 546 bets).
+
+Then `game_context` (6 columns) and `hook` (3), `gold.strikeout_context_inputs`, research items
+45/93, 47, 57, 64 and 92, 2026-10-30, **not adopted** (columns built and verified, in the frame,
+not model inputs: `strikeout_features.EXPERIMENT_GROUPS`). Walk-forward squared error added to the
+153 inputs (base 5.146 on 2017–2021, 4.732 on 2022–2026), 2017–2021 / 2022–2026, 95% paired
+bootstrap interval, seasons better: both groups −0.0069 (−0.0137 to −0.0005, 4 of 4) / +0.0010
+(−0.0030 to +0.0052, 1 of 5); `game_context` −0.0030 (2 of 4) / −0.0023 (3 of 5); `hook` −0.0045
+(3 of 4) / +0.0004 (1 of 5); item 45/93 no-DH −0.0029 / −0.0010; item 57 night +0.0002 / −0.0000;
+item 64 local hour and twilight +0.0051 / −0.0006; item 92 eras +0.0003 / +0.0008. Nothing helps in
+both periods, so none was added. The no-DH flag matches the home club's league on all 12,143
+pre-2022 games with a Retrosheet league (it needs a pitcher in both lineups: Shohei Ohtani's 2021
+starts put one in his own lineup only). Validated: every value of all 48,590 starts recomputed by
+separate code (0 mismatches, 6 of 6 planted errors caught), a rebuild bit-identical, scrambling
+every game from three cutoffs on moved no earlier hook value, 14 of 14 code mutations caught by
+the tests.
+
+**Validated 2026-10-25 (151 inputs, eleven groups with `matchup`).** Every one of the 151 inputs
+equals an independent recomputation (own SQL from raw tables, plain-Python windows) or a fresh
+join of its lag-1 table, nulls included, to float rounding (largest 5e-13); the 170 numeric
+columns shared with the earlier validated 143-input frame are bit-identical. A scramble of every
+pandas-built source after eight cutoffs (2017–2026) moves no earlier input (the start's own line
+included); the matchup table moves a start's own values only through its frozen 2016–2021 k-means
+fit. The target and row set agree with Retrosheet; the closing lines rebuild from raw prices; the
+model math (season scores, a hand-built 2024 fold, the over/under chances, the backtest predictions
+equal to the walk-forward ones, 36 bet settings settled by hand, choose-then-bet) checks out.
+
+**Model (`strikeout_models.py`).** The totals machinery on starts: the totals' eight families
+with smaller search budgets, recalibration, the booster blend, shrinkage and a negative-binomial
+distribution around each expected count (its size reaches the Poisson limit). Walk-forward and
+the backtest use a fixed preset, `build_strikeout_ensemble`: a Poisson GLM (alpha 0.001) and the
+three boosters at depth 3 (unlike the totals' stumps: a rate times a workload interacts); the
+compact model is a Poisson GLM (alpha 3) on twelve inputs. Each was chosen on the 2017–2021 folds
+(grids in the constants' docstrings).
+
+**Results (run of 2026-10-25, 143 inputs; the 111-input run in brackets).**
+
+| | Squared error | Over-chance Brier at the closing line |
+|---|---|---|
+| Search winner (Poisson GLM, alpha 0.1, chosen on the selection slice; MLP before), 19,272 test starts | 4.855 (4.798) | |
+| Best on the test set (XGBoost, not chosen) | 4.791 (4.781) | |
+| Every start at the training mean, same starts | 6.242 | |
+| Walk-forward preset, mean of 9 seasons | 4.925 (4.926) | |
+| Earlier seasons' mean, same starts | 6.529 | |
+| Compact GLM, mean of 9 seasons | 5.219 | |
+| Winner on the 13,952 test starts with a closing line | 4.902 (4.830) | 0.2522 (0.2507) |
+| The closing line itself, same starts | 4.807 | 0.2465 |
+
+- The walk-forward preset beats the earlier seasons' mean in all 9 seasons (−25%); the 32
+  pitch-detail columns leave it unchanged (4.925 against 4.926). The search winner is worse on
+  the test set than the 111-input winner (4.855 against 4.798): the selection slice chose the GLM,
+  whose bias is +0.27 strikeouts on the test seasons. The compact model is worse in every season
+  (+0.295, 95% interval +0.268 to +0.320).
+- The strongest inputs by permutation of the winner are the log5 matchup, career starts and
+  innings, short rest and the lineup's whiff rates against hard and breaking pitches; 28 of 143
+  do not help it.
+- Walk-forward deciles: the lowest (openers) is predicted 0.13 strikeouts high (z = −4.5), the
+  eighth 0.10 low (z = +2.8); the rest within ±2.
+- **No betting edge.** The closing line is still more accurate (squared error and over Brier).
+  2024–2026 inside the band (over chance 0.40–0.60), thresholds 0–0.10 return −6.9% to +0.7%
+  (295 to 5,390 bets): 2025 alone made +1.5% to +8.9%, 2024 lost −4.3% to −23.9% and 2026 −1.6%
+  to −13.7%. Betting every over or every under loses −7.2% and −5.7%. Choose-then-bet: chosen on
+  2024 (no band, edge 0.08: +2.5% on 797 bets), 2025 lost −0.4% (841 bets); chosen on 2025 (band
+  0.40–0.60, edge 0.04: +8.9% on 766 bets), 2026 lost −1.6% (689 bets). (111 inputs: no bets in
+  2025, −2.9% in 2026.)
+
+**The distribution (tested 2026-10-24).** The negative binomial's shape is not quite right for
+starter strikeouts: out of sample it gives 1.6% of starts no strikeout against 2.4% actual
+(early knockouts) and puts slightly too much weight on 3–4. An ordered logit over the counts 0–15
+(free cut points, the expected count or its log as location) and the same re-centred to keep each
+start's expected count both scored a worse log score in both periods (2017–2021 / 2022–2026: NB
+2.2188 / 2.1700, re-centred logit 2.2235 / 2.1720) and a worse over-chance Brier on 2022–2026, so
+the negative binomial is kept. The over chances' period bias (about −2.5 points at 4.5 in
+2017–2021, about 0 in 2022–2026) comes from the expected count following the league's strikeout
+level a season late (−0.06 a start while strikeouts rose to 2021, +0.05 since), which no
+distribution corrects.
+
+**Checks (2026-10-24).** All 111 inputs recomputed from raw tables by independent loops (every
+start, values and NULLs identical; the checkers caught 25/25, 16/16 and 12/12 planted errors); four
+upstream lag-1 inputs rebuilt from earlier starts only; the row set rebuilt from the regulation
+rule; a scramble of every result at eight first-pitch cutoffs moved no earlier input; the 14,213
+closing lines rebuilt from the raw prices (identical; the 261 not on a modeled start are 199
+postseason or All-Star games, 37 games called early and 25 priced pitchers who did not start);
+a 2024 fold rebuilt by hand (identical), the scores against scikit-learn and the written-out
+negative binomial, every bet of 36 settings settled by hand, and the choose-then-bet choice by
+hand. One bug was found and fixed: the outs per start read the box score's decimal innings
+(5.6667) as baseball notation (5.2). A second was fixed in the definitions: automatic balls and
+strikes (no-pitch intentional walks' balls and pitch-clock violations, 0.3–0.5% of rows, without a
+type or zone) counted as pitches; they are now left out (`THROWN`), as Baseball Savant counts
+pitches, so CSW% and zone% equal Savant's definitions exactly on all 128 starters with 1,500+
+pitches in 2024. Swing-based rates (whiff, chase, contact) differ from Savant's by 0.1 point on
+average (at most 0.7) because the project's swing set leaves out foul bunts and swings at pitchouts
+(`src.core.functions.SWING_DESCRIPTIONS`), as every other model input does; that convention is
+kept. Pitches outside the three families (0.85%: untyped, knuckleballs, generic `FA` fastballs,
+eephus, intentional balls, pitchouts) join no family. `load_strikeout_inputs` runs its queries on one DuckDB
+thread (and restores the setting): in parallel, float sums added in a varying order moved the
+fastball-speed and lineup inputs by up to 4e-14 between builds, which changed the input hash and
+kept the saved search from ever being reused; every build is now bit-identical. 20 of 21 mutations of the new code are caught by the tests;
+the survivor is equivalent.
+
+**Limits.** 2026 has no Retrosheet file yet (temperature and umpire filled with training
+medians). Closing prop lines exist only for 2024–2026. From 2026 Statcast's `zone` compares the
+middle of the plate with the batter's ABS zone (§9, gap 19): the share of pitches in the zone falls
+from 50.6% (2025) to 47.5% and chase rises from 28.1% to 30.3%, so every zone-based input (zone
+share, chase, contact in and out of the zone) reads differently in 2026, and early-2026 windows mix
+both definitions; as for the other models, the 2026 zones are not restated. Openers on short rest are still predicted
+a little high (2.3 against 2.0 strikeouts on 2022–2026).
+
+#### Bayesian strikeout model (PyMC; `strikeout_bayes.py`, notebook section 11)
+
+An experiment added 2026-11-02 at the user's request; **not adopted**, and nothing in the adopted
+model, the saved runs or the dashboards uses it. A negative-binomial regression on the twelve
+compact inputs (standardised, normal(0, 0.5) priors) plus one pooled level for each pitcher and
+each opposing team (non-centred normals, half-normal(0.2) spreads, size ~ gamma(2, 0.1)). It is
+fitted on all earlier seasons at once (the fit and calibration slices together, no
+recalibration) and predicts the posterior mean, draw by draw. Four chains of 500 tuning and 500
+draws with nutpie. Because the inputs are the compact model's, the comparison with the compact
+Poisson GLM isolates the model. PyMC 6.3.2, PyTensor 3.3.7, ArviZ 1.3.0 and nutpie 0.16.11 are
+pinned in `requirements.txt`: the latest PyMC (6.4.0) would have raised scipy from the pinned
+1.16.3 to 1.18.1, so scipy is held and pip picks 6.3.2; nothing else pinned moved (only
+`cachetools` 7.1.4 → 6.2.6, needed by PyMC and Streamlit alone).
+
+| Walk-forward, 9 seasons | Mean squared error | Change against the compact GLM, 2017–2021 | 2022–2026 | Over Brier at the close (13,952 starts) |
+|---|---|---|---|---|
+| Compact Poisson GLM (alpha 3, recalibrated) | 5.2197 | | | 0.2561 |
+| Bayesian, no pooled levels | 5.2132 | +0.0144 (−0.0003 to +0.0294), 3 of 4 seasons better | −0.0228 (−0.0314 to −0.0138), 5 of 5 | 0.2554 |
+| Bayesian, pitcher and team levels | 5.2384 | +0.0705 (+0.0276 to +0.1129), 1 of 4 | −0.0222 (−0.0512 to +0.0088), 4 of 5 | 0.2573 |
+| The closing line | | | | 0.2465 |
+
+- **The pooled levels add nothing.** Against the same model without them: +0.0561 on 2017–2021
+  (+0.0146 to +0.0959, 1 of 4 seasons better) and +0.0006 on 2022–2026 (−0.0278 to +0.0300). The
+  12 inputs already carry what the pitcher's identity would add; the levels have a spread of
+  about 0.15 on the log scale (the opposing team's 0.02) and mainly absorb overdispersion (the
+  negative-binomial size rises from 45 to 80). The first fold trains on one season (4,840
+  starts), where the levels overfit most (2017: +0.109).
+- **A level that follows the seasons does worse.** On the 2019 fold (no levels 5.5455): a
+  static pitcher level 5.5001, the opposing team's alone 5.5462, a random walk over each
+  pitcher's seasons (`effect_form="walk"`) 5.5970, with the team's as well 5.5771, and with a
+  one-season deviation on top (`season_noise`) 5.6663. A level fitted to a whole season, later
+  starts included, knows more about that season than the lagged inputs can, so the fit leans on
+  it and discounts them (the coefficients on `k_pct_eb` and `k_rate_shrunk_r10` fall from 0.012
+  and 0.097 to −0.005 and 0.037); the next season's inputs are then under-weighted against a
+  stale level. The carried levels do carry signal (their next-season slope was 1.30 ± 0.04 in the
+  walk fit with a one-season deviation, pitcher only), but not enough to repay the discounted inputs. The static level is the default.
+- **The Bayesian regression itself matches the GLM.** With no levels it reproduces the
+  unpenalised Poisson GLM to 4 decimals (2025: 5.0634 against 5.0638; 2019: 5.5457 against
+  5.5458), which checks the PyMC setup. Its edge over the compact GLM on 2022–2026 is the
+  compact GLM's penalty and recalibration, not Bayes: that GLM's alpha 3 was chosen on the
+  2017–2021 folds and costs about 0.02 on the later, larger fits (2025 unpenalised 5.0638,
+  alpha 3 with no recalibration 5.1200, as run 5.0799).
+- **Sampling.** No-levels fits are healthy in 9 of 9 (r-hat 1.004–1.010, effective sample size of
+  the global parameters 752–1,211). The fits with levels are healthy in 0 of 9: no divergences,
+  but r-hat 1.010–1.025 and effective sample size 163–322 against the gate of 400 (the spreads
+  mix slowly). Point predictions barely depend on it; the spreads are less precise than they
+  look. Not fixed (a low-rank mass matrix, a centred level for pitchers with many starts, more
+  draws). One fit takes 47 s (4,840 starts) to 340 s (43,328); the nine take 28.7 minutes with
+  levels and 19 without, against about a second for the GLM.
+- **Verified.** A plain-loop recomputation of the 2019 fold from the raw posterior draws equals
+  the model's predictions to 1.5e-14 on all 4,830 starts (712 with a pitcher never fitted), the
+  fit holds no season after 2018, a pitcher's carried level equals the mean of his last fitted
+  draws, and re-running the fold through the walk-forward path reproduces the stored fold
+  exactly (difference 0). 14 planted bugs in the prediction logic are all caught by the tests;
+  an unseen pitcher is drawn around zero and the expectation adds half the variance, because a
+  flat zero would under-predict him by about 1% through the log link (exp of half the fitted variance).
+- **Levels on top of the 153-input preset (tested 2026-11-02, `walk_forward_offset`).** The log of
+  the preset's own walk-forward mean (out of sample for every start, so no look-ahead) is the one
+  numeric input; a slope, an intercept and the static pitcher and team levels correct it. Eight
+  folds, 2018–2026 (the preset's 2017 is training-only). Mean squared error: preset 4.8962, slope
+  and intercept alone 4.9034, with the levels 4.9094. Against the preset, alone: +0.0115 (+0.0013
+  to +0.0220) on 2018–2021 and +0.0041 (+0.0006 to +0.0075) on 2022–2026; with the levels:
+  +0.0178 (−0.0042 to +0.0394, 1 of 3 seasons better) and +0.0093 (−0.0024 to +0.0205, 2 of 5).
+  The levels' own effect over the recalibrated base is −0.0062 (−0.0238 to +0.0111) and −0.0051
+  (−0.0158 to +0.0057): too small to tell from noise. Over Brier at the close 0.2497 (preset),
+  0.2495 and 0.2496, against 0.2465. The preset is already calibrated and the levels carry
+  nothing it lacks. Sampling: 8 of 8 healthy without levels, 0 of 8 with (r-hat 1.010–1.019,
+  effective sample size 190–499); 6 and 30 minutes.
+- **Not tried.** The hierarchy on the spread or totals models; a differently built pitcher
+  effect (for example one fitted to the lagged inputs' residuals, not to the outcomes).
+
+#### Two-part strikeout model (batters faced × strikeouts per batter; `strikeout_twopart.py`, notebook section 12)
+
+Tested 2026-11-03 at the user's request, as the follow-up to the Bayesian experiment. **It beats
+the one-part model in both periods with the same learners and inputs**; it is not yet adopted
+(adopting means moving the notebook's walk-forward, backtest and saved runs to it and republishing
+the betting dashboard). A starter's strikeouts are his batters faced (workload: openers, leashes)
+times his strikeouts per batter (skill against the lineup). Across the 48,180 starts the two are
+uncorrelated (0.001) and batters faced alone is 17% of the strikeouts' variance, so
+`E[strikeouts] = E[batters faced] × E[strikeouts per batter]`. The batters-faced part is the
+totals recipe on the `batters` count; each rate member is a Poisson fit of strikeouts per batter
+weighted by batters faced (batters faced as the exposure, so a start that ended after three
+batters is three batters of evidence); the products are recalibrated and blended on the
+calibration slice, with the negative-binomial size fitted around the blend.
+
+| Walk-forward, 9 seasons | One-part | Two-part | Change, 2017–2021 | Change, 2022–2026 | Over Brier at the close (13,952 starts) |
+|---|---|---|---|---|---|
+| Compact: a Poisson GLM per part, the 12 inputs | 5.2197 | **5.2023** | −0.0191 (−0.0342 to −0.0035), 3 of 4 seasons better | −0.0164 (−0.0231 to −0.0096), 5 of 5 | 0.2561 → 0.2561 |
+| Preset: the four members per part, 153 inputs | 4.9148 | **4.8900** | −0.0404 (−0.0581 to −0.0227), 3 of 4 | −0.0124 (−0.0215 to −0.0038), 5 of 5 | 0.2497 → 0.2490 |
+
+The closing line scores 0.2465. Log score 2.2232 → 2.2208 (compact) and 2.1894 → 2.1850 (preset).
+
+- **Where the gain is.** In the short starts: by the start's actual batters faced (a diagnostic,
+  not an input), the 2,013 starts under 12 batters fall from 6.676 to 6.079 (preset) and the
+  12–17 group from 5.750 to 5.732; 18–22 is unchanged (4.377) and 23+ is a hair worse (4.996 →
+  5.004). The one-part model still over-predicts short starts (+1.6 strikeouts after, +1.9
+  before, conditioning on the outcome). Season by season (preset): 2017 +0.054 (one training
+  season), 2018 −0.025, 2019 −0.157, 2021 −0.034, then −0.001, −0.008, −0.006, −0.020, −0.028 on
+  2022–2026: the choosing period's gain leans on 2019, and the confirming seasons' is about 0.25%
+  of the error, better in all five.
+- **The split alone does it.** The compact model uses a Poisson GLM on both sides, the same
+  learner and inputs as the one-part compact GLM, and gains 0.017–0.019 in both periods: the
+  exposure weighting (rate learned without workload noise) and a penalty for each part, not
+  more flexible learners.
+- **Batters faced is well predicted** (out-of-sample squared error 14.24 against 24.18 for the
+  training mean, 41% lower with the 153 inputs; 18.36, 24% lower, with the compact twelve).
+- **Penalties.** The compact GLMs' strengths were chosen on the 2017–2021 folds with the frame
+  cut at 2021 (grid in `COMPACT_BATTERS_ALPHA`'s docstring: batters faced hardly matters, the
+  rate wants 0.03). The preset-sized GLM members take the preset's 0.001 scaled by the
+  information ratio (4.8 strikeouts and 22.3 batters per start), and the batters-faced boosters'
+  leaf weight is scaled by the same ratio; nothing else was tuned.
+- **Verified.** Scrambling the batters faced of the test season and every later one (8,932 starts
+  changed) leaves every fold-2025 prediction and size bit-identical for both models; a by-hand
+  rebuild of the compact folds 2019 and 2025 (two sklearn GLMs, two straight lines) equals the
+  module's predictions exactly; 14 planted bugs are caught by the 11 tests.
+- **Not tried.** A compound distribution (batters faced as a negative binomial, strikeouts
+  binomial or beta-binomial given them) in place of one negative binomial around the product; a
+  PyMC version of the two parts; separate input sets per part; tuning the boosters of each part
+  apart.
+
+### Tests (`tests/`, 1,618 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -985,6 +1363,18 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_total_backtest.py` | Over/under outcomes and chances, unmatched and unpriced games dropped, settlement with pushes refunded, edge thresholds and the band, betting every over or under, out-of-sample predictions that never see their season, and the totals store (save/load round trip, altered files refused, a recorded run in three tables, bad predictions refused before any write, misaligned totals or labels refused).; and the choose-then-bet rule with the over/under rule plugged in (pushes refunded, the band on the over chance) |
 | `test_spread_models.py` | The margin distribution (categories skip 0 and lump the ends, chances add up and follow the cut points, `at_least` against summed chances, half, whole and pick'em lines, the exact gradient, the parameters recovered from simulated margins, the log chance), the metrics against their formulas, the wrappers with negative margins, recalibration, a small search (every model deployed, the signal and the slope found, saved searches refused for other data or registries), and walk-forward (each fold trains on earlier seasons only, a later season never moves an earlier prediction, the presets). |
 | `test_spread_features.py` | The frame (regulation summer games and their margins, the built and joined columns, the V2 index kept), run-rate differences counted by hand from earlier regulation games, a game's own result never moving its inputs, the groups and feature set, the guard refusing results and market columns even when exempt, the exemptions, and the V2 builder refusing the spread version. |
+| `test_strikeout_features.py` | Lag-1 window sums (the row never in its own window, all-history sums from zero, a row's own value never in its sum bit for bit); a pitcher's history on hand-made starts (windows skip a start finished later, season windows reset while the last-N windows run across seasons, the last start and days since skip it too, short starts, the team's hook, shrinkage toward the previous season, a start's own result never moving its inputs); relief shares; side rates from strictly earlier appearances (a side not faced in a game carries the earlier rate); log5 against its formula; the lineup log5 (a switch hitter bats opposite the pitcher, an unknown side takes the overall rate, a hitter without a K% left out, slot weights); a team's K% against each hand (earlier games of the season, the previous season's rate against that hand); the SQL in DuckDB (batters without the truncated appearance, strikeouts, swings and whiffs with the foul tip, called strikes, zone and chase, first pitches, two-strike batters, fastball speed, outs from 5⅔ innings stored as a true decimal, team and side lines, hands, the lineup weights and platoon share); the feature set (every default input accounted for, groups left out, results, markets, unknown and off-allowlist columns refused); loading on one DuckDB thread with the connection's setting restored. 20 of 21 mutations of the new code are caught; the survivor is equivalent. |
+| `test_strikeout_arsenal.py` | The arsenal and discipline SQL in DuckDB on hand-made pitches (spin of fastballs only, a breaking ball without spin, rise and run in inches, total break, slower speeds, extension, family swings, whiffs, plate appearances, strikeouts and two-strike pitches with a cutter thrown on one strike, contact in and out of the zone, a pitch without a zone not located); pitcher windows (earlier counted starts only, a start finished later keeping its slot, CSW and contact allowed, family K% shrunk toward the previous season's counted league rate, a start's own counts never moving its inputs); a hitter's zone share; the slot-weighted lineup and the mix matchup (a hitter without rates left out, no mix giving no matchup); previous-season rates across the 2020 gap. 13 of 14 mutations are caught; the survivor is equivalent. |
+| `test_strikeout_pitch_inputs.py` | The copied constants equal the umpire model's shadow region and the grader's first measured spin-axis season; the per-start SQL in DuckDB on hand-made pitches (an automatic ball not a pitch, pitch-type and location counts with inside and outside by batter side, the high four-seamer's descending approach angle, early fastballs, times through the order, 1-1 strikes, pitches ahead, a 101 mph barrel hard hit and a 92 mph ball in play not, a shadow-zone take, run value), the team alignment (a shade is not a shift) and hitter lines; pitcher windows (a debut start without any value, entropy included; a start finished later keeping its slot; the pooled release spread and the mix entropy by formula; the best whiff family needing 30 swings; a start's own counts never moving its inputs); previous-season league rates across 2020; the slot-weighted lineup, arm-slot and location matchups and the attack-angle gap; the team shift rate from earlier games. 10 of 10 mutations are caught. |
+| `test_strikeout_usage.py` | The `usage` inputs on a hand-made history of two pitchers, 2017–2021 without 2020, every value worked out by hand: an ordinary start (the 7- and 14-day windows, an appearance exactly 7 days back included, this season's batters against the 2017 high, the season-high and 100-pitch share, rest against his usual, the team's opener share, age), the start back from a 50-day layoff, a start after a game finished on a later day (it keeps its slot and adds nothing), season totals from earlier seasons only (last season missing for 2021), bulk relief; no value using the game itself or a later one; a missing birth date; the register's text fields, missing parts and conflicting dates; the three caps; the group registered (item 21 only) and passing the leak guard; the `tunneling` group read lag-1 from `gold.pitch_tunnel_rolling`. 12 of 12 mutations are caught. |
+| `test_strikeout_matchup_inputs.py` | The matchup inputs on hand-made pitches and games: the SQL in DuckDB (automatic balls and knuckleballs in no class, a speedless four-seamer, truncated plate appearances left out); band edges with a 93.99999999999999 mean; profiles over this season and last with a game finished later adding nothing and the minimum pitches; the k-means fit unchanged by later seasons and its groups ordered by speed; nearest-centre assignment with the right-handers' offset; shrunk hitter rates by hand; slot-weighted lineup means and gaps, a start without a band; the starter's speed and group from earlier games only. 15 of 15 mutations are caught. |
+| `test_strikeout_umpire_inputs.py` | The umpire inputs on hand-made games: the SQL in DuckDB (an intentional walk and a sacrifice bunt not plate appearances, the double-play strikeout, the batter rates summed, the umpire joined); the previous season's league rate across 2020; unrated plate appearances at the league rate; the window with a game finished later and a game without an umpire, the shrinkage by hand; a doubleheader ordered by first pitch, not game_pk; the stored time equal to silver.games (no time zone); the SQL with a game finished later and one without an umpire row; a game's own counts never moving its values. 8 of 8 mutations are caught. |
+| `test_strikeout_context_inputs.py` | The context inputs on hand-made games: every zone name valid; Retrosheet's park beating the home club's zone; Eastern times converted (not relabelled) to Pacific, Central, Phoenix (across the November clock change), Tokyo and London; night, twilight and era edges to the minute; the SQL in DuckDB (a pitcher in both lineups only, a two-way player's one-sided lineup not a no-DH game, each starter joined to his own team, starters only); the hook window by hand (previous games only, oldest dropped, other teams excluded, a finished-later game keeping its slot and adding nothing, a missing pitch count adding nothing, 19 batters as the third time through, the minimum of 5 counted starts); a game's own and later values never moving an earlier one. 14 of 14 mutations are caught. |
+| `test_datapoint_common.py`, `test_schedule_travel.py`, `test_game_setting.py`, `test_team_roles.py`, `test_park_ball.py`, `test_lineup_context.py`, `test_starter_extras.py`, `test_air_weather.py`, `test_fetch_schedule_info.py`, `test_savant_leaderboards.py`, `test_iem_asos.py` | The datapoint families on hand-made games: every definition worked by hand (windows, ties, finished-later games, season resets, doubleheaders, daylight-saving offsets, sun position against analytic cases, air density against the standard atmosphere), the SQL in DuckDB, the downloaders with fake responses (cache, retries, 2020 never asked for), and the registry (every one of the 100 items accounted for exactly once). |
+| `test_strikeout_models.py` | The registry and its budgets, the fingerprint following the search spaces and differing from the totals'; a small search finding the signal, its save and load, refusal under another registry or for other data; walk-forward from earlier seasons only (a later season never moves an earlier prediction, the baseline), the preset's four members, and the group ablation's rows and signs. |
+| `test_strikeout_bayes.py` | The random-walk layout (sorted rows, starts, gaps, a skipped season lengthening a step but the missing 2020 not); the lookup of a pitcher's latest fitted season (input order kept, unseen before his first season); expected counts against the closed form written out draw by draw (a seen, a long-absent and an unseen pitcher), the log-link variance for an unseen one, sampled means averaging to the expectation, the mixed over/under chances equal to one negative binomial when nothing is uncertain and to the average of each draw's own size otherwise; the settings strict, the health gate, `global_names` per configuration; the season table and paired periods on walk-forwards with known errors; the over-chance Brier on starts worked out by hand; and short real fits on simulated starts (coefficients and pitcher effects recovered, the walk form and a no-effects fit, the builder inside the real walk-forward); the offset inputs (the preset's log means, the first season training-only, row order irrelevant). 14 planted bugs in the prediction logic are all caught. |
+| `test_strikeout_twopart.py` | The rate fit on starts with unequal exposures worked out by hand (one start of 100 batters and 100 of one: the pooled rate is total strikeouts over total batters, 0.6, not the 0.99 mean of the rates), through a pipeline and a bare estimator, a start that faced nobody weightless, the original estimator left unfitted; the product of stand-in parts that raise if given the batters column; the batters column refused as an input and placed last; simulated starts (both parts learned, the size fitted on the calibration slice, the mean prediction there equal to the mean outcome, the walk-forward scoring every season after the first) and a test start's own batters faced scrambled or overwritten with 999 without moving a prediction. 14 planted bugs are all caught. |
+| `test_strikeout_backtest.py` | Prop quotes (invalid pairs dropped: a placeholder, a non-American price, a side listed twice, an arbitrage), each book's close (latest snapshot, main line nearest even, ties to the lower line), the consensus (most-quoted line, ties to the nearest even then the lower, medians, names without an id dropped, two names for one pitcher refused), the quote SQL (only paired first copies before the cutoff, within 30 minutes, not updated late; with a lead, only the snapshot 30–60 minutes out not updated after that mark); bettable starts joined on game and pitcher with the negative-binomial chances; value bets with pushes refunded and the band; betting every over; choose-then-bet; out-of-sample predictions from earlier seasons only; the store (round trip, altered file refused, a run in three tables keyed by game and pitcher, bad runs refused before anything is written). |
 | `test_spread_backtest.py` | Run-line outcomes and chances (cover, miss and a whole-line push), unmatched and unpriced games dropped, settlement with pushes refunded, edge thresholds and the band, betting every home, away, favourite or underdog side, out-of-sample prediction from earlier seasons only, the choose-then-bet rule (the setting comes from the season before only, no bets when nothing made money, too few bets cannot be chosen, the grid and labels); the store: a model round trip with its distribution, an altered file refused, a run recorded in three tables with each season's distribution, and bad runs refused before anything is written. |
 | `test_win_explainer.py`, `win_simulation.py` | The win explainer on whole simulated games (strikeouts, walks, hits, double plays, steals, a starter and a bullpen, walk-offs, extra innings): every game adds up to its margin and a changed piece is refused; runs are the starting expectancy plus every piece; run expectancy and event values have the usual shape; sequencing and results cancel over a season; batters split between starter and bullpen; only a walk-off has a game-ending play; steals are baserunning; runs missing from the pitch data are untracked; pieces are measured against the league rate per batter; an away win swaps hitters with pitching; top reasons keep the total; lag-1 histories never see their own game and restart each season; walk-forward predictions never see later seasons; R², the day-block interval, margin shares and model-surprise shares. |
 | `test_xera_anchors.py` | The per-season xERA anchors' arithmetic: the within-season slope ignores season levels, and runs per wOBA point equal plate appearances per nine × the earned share ÷ the wOBA scale. |
@@ -993,7 +1383,7 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_platoon_corrected.py` | The corrected platoon inputs on a hand-made game: each group's value for a left-handed nine against a left- and a right-hander, a switch hitter's "same" rate against a left-hander, unknown hands falling back to the level, a hitter without stats at the league prior with slot weights, the starter's vs L / vs R for each hand and NULL rates for an unknown hand; the gates on a clean build and planted faults; the replacement wiring (targets are model columns, no default set reads the new columns, every variant keeps the baseline's layout and swaps exactly its targets at fit and predict, the suites' baselines). |
 | `test_defense.py` | Framing and defence on hand-made data: pre-game scores from earlier rows only (a doubleheader's first game counts in the second, keys start fresh, older games decay), earlier-dates league means with the previous season as prior, park keys (Retrosheet, game and season overrides equal to the totals model's, latest park), starters without a row getting zeros, responsibility shares from training outs only and the bin offsets, a ball split among fielders by share (pitcher and catcher not credited), the taken-pitch and ball-in-play SQL (fielding side, conversion, exclusions, clipped bins), team sides, league rates from training seasons, the park adjustment's sign, the per-game amounts; the gates on a clean build and planted faults; the family wiring (groups = model columns, no default set, suites, the leak guard, a missing table). |
 | `test_swing_timing.py` | Swing timing on hand-made pitches: every rate's numerator and denominator for one game worked out by hand (velocity-band boundaries at 93.0 and 96.0, a missing speed in no band, a foul tip as a whiff, the sweeper as a slider, an untyped pitch in no family, bunts and sacrifices out of the batted-ball and direction samples, the pull side flipped for a lefty, bat-tracking means, contact points and squared up); the windows (lag-1, season reset with the career continuing, a doubleheader in first-pitch order against its game pks, shrinkage toward the previous season's league rate and the first season's own, no bat tracking before its first measured game); the starter mix (previous starts only, the window, the debut, the previous season's league target, fastball bands, shares adding to 1); the lineup table (home hitters facing the away starter, slots kept by side, a missing hitter left missing, the minimum number of hitters); the gates on a clean build and on planted faults; the registry; the experiment wiring (suites, the join, the leak guard). Timing: contexts (class, location toward the batter, no context without a type, a location or a side), the window fit (quartiles of well-hit depths in the fit seasons only), well-timed swings (window edges included, whiffs counted, slow swings, bunts and unclassed pitches left out), the five levels and their edges, cut points from the previous season, the team share (previous games only, the batting side, the season reset, the previous season's league target, nothing before tracking), lineup level shares (seven hitters needed) and one-hot team flags. 21 of 22 mutations of the first build and 15 of 15 of the timing code are caught; the survivor is equivalent. |
-| `test_betting_roi_dashboard.py` | The best-line returns dashboard on hand-made games: American to decimal odds, prices aligned to the game order with missing ones as 0, the consensus needing three books; the best price and the first book on a tie; moneyline edges, the strict minimum edge, home winning equal edges, book, season and month filters, a tie void; totals picking the best line and side across books (checked against `line_probabilities` by hand), pushes counted as staked, non-regulation games void; the no-skill baseline on both markets; an empty book selection placing no bets; settlement flags voiding resumed and non-regulation games. |
+| `test_betting_roi_dashboard.py` | The best-line returns dashboard on hand-made games: American to decimal odds, prices aligned to the game order with missing ones as 0, the consensus needing three books; the best price and the first book on a tie; moneyline edges, the strict minimum edge, home winning equal edges, book, season and month filters, a tie void; totals picking the best line and side across books (checked against `line_probabilities` by hand), pushes counted as staked, non-regulation games void; the no-skill baseline on both markets; an empty book selection placing no bets; settlement flags voiding resumed and non-regulation games; strikeout props: the best book, line and side of each start (by hand), a whole line hit exactly as a push, seasons and months taken from each start's game, the close using its own prices, the no-skill baseline on the most-quoted line, starts in page order with only priced starts of the page's games, grids keyed on the start row. |
 | `test_win_explainer_dashboard.py` | The win-explainer dashboard's functions on simulated games: every piece names its counterpart; games are stored column by column and the page's script can rebuild the winner's side from them; one input set is scored against every piece and both periods of the win screen; predictions outside 0–1 are pulled in; the importance, model-miss and reference tables. |
 | `test_baseball_analysis_dashboard.py` | The Baseball Analysis builder: each DuckDB type's role on the page; HUGEINT, unsigned 64-bit, TIME and INTERVAL columns cast for the browser; dropped columns left out of the export query and identifiers quoted; a table written to one Parquet file whose rows equal the table's exactly (EXCEPT ALL both ways); an empty table; the `meta`, `archive` and `isolated` schemas never exported; every column of the saved manifest has a definition; side, difference, batting-slot and window parts compose correctly (pitcher tables in starts, hitters in games); an unknown column stops the build, as does a `game_features` table built with other windows. |
 | `test_model_store.py` | Saved models: a logistic and a boosted model score identically after a save and load (training medians fill gaps, then zeros); the index row matches the file's SHA-256 and size and the feature order; the holdout metrics match scikit-learn and the 0.534 decision threshold, and are stored and read back; a model without a holdout stores nulls; an older index table gains the new columns; a changed or missing file, a library-version change (unless allowed), an unknown id and a missing feature column are each refused; the listing is empty before the first save. |
@@ -1010,12 +1400,12 @@ the allowlist size were rechecked on 2026-10-18.
 
 | Layer | Table (rows) |
 |---|---|
-| **bronze** | `statcast_pitches` (7,567,911) · `mlb_boxscore` (24,295) · `mlb_lineups` (437,310) · `chadwick_register` (526,894) · `retro_games` / `retro_game_info` / `retro_weather` (25,193) · `retro_batting` / `retro_fielding` / `retro_pitching` (50,386) · `retro_lineups` (453,474) · `retro_umpires` (151,158) · `retro_parks` (48) · `retro_events` (2,292,073) · `retro_event_starts` (489,262) · `retro_substitutions` (291,666) · `odds_api_pitcher_prop_snapshots` (51,744) |
+| **bronze** | `statcast_pitches` (7,567,911) · `mlb_boxscore` (24,295) · `mlb_lineups` (437,310) · `chadwick_register` (526,894) · `retro_games` / `retro_game_info` / `retro_weather` (25,193) · `retro_batting` / `retro_fielding` / `retro_pitching` (50,386) · `retro_lineups` (453,474) · `retro_umpires` (151,158) · `retro_parks` (48) · `retro_events` (2,292,073) · `retro_event_starts` (489,262) · `retro_substitutions` (291,666) · `odds_api_pitcher_prop_snapshots` (51,744) · `mlb_schedule_info` (24,302) · `savant_sprint_speed` (5,643) · `savant_pop_time` (801) · `asos_observations` (3.6 million) |
 | **silver** | `games` (24,295, spine) · `finished_later` (30: games finished on a later day, §9 item 28) · `teams` (32: 31 franchise names, plus the Athletics' 2025 name "Athletics" under the same team id) · `team_game` (48,590) · `game_boxscore` (24,295) · `pitches` (7,184,424) · `game_crosswalk` (25,193) · `player_xwalk` (23,696) · `lineup_actual` (437,310) · `odds_book_lines` (82,653; SBR, legacy) · `odds_api_h2h_prices` (10,053,858) · `odds_api_spread_total_prices` (19,828,156) · `odds_api_event_games` (7,574) · `odds_api_close_h2h` / `_spreads` / `_totals` (about 49,000 each: one row per game and book) · `odds_api_pitcher_prop_prices` (4,394,591; 2024–2026, 7,381 games) · `odds_api_pitcher_prop_players` (14,519: one per game and book pitcher name, with the MLBAM id) |
-| **gold** | `team_game_statcast` / `team_batting_statcast` / `sp_game_statcast` (48,590) · `sp_platoon` (95,843) · `batter_game_stats` (500,303) · `pitcher_game_stats` / `bullpen_game_stats` (48,590) · `pitcher_game_plus` / `pitcher_rolling_plus_metrics` (48,590) · `pitch_tunnel_game` / `pitch_tunnel_rolling` (48,412) · `swing_decision_game` / `swing_decision_rolling` (500,971) · `swing_decision_lineup` (48,590) · `odds_by_game` (15,743; SBR, legacy) · `odds_api_close_by_game` (7,392) · `team_strength` / `game_weather` / `umpire_game` (24,295) · `starter_edge_share` (48,590) · `pitcher_appearance` (208,708) · `reliever_rest_effect` (10) · `reliever_availability` (492,336) · `bullpen_availability` (48,590) · `timing_windows` (9) · `batter_swing_game` (501,736) · `starter_pitch_mix` / `team_timing` (48,590) · `lineup_swing_matchup` (24,295) · `platoon_game_splits` (1,095,384) · `platoon_player_game` (485,900) · `platoon_game` (48,590) · `platoon_corrected_inputs` (24,295) · `catcher_framing_game` (54,821) · `fielding_responsibility` (431) · `fielder_defense_game` (377,828) · `defense_game` (48,590) |
+| **gold** | `team_game_statcast` / `team_batting_statcast` / `sp_game_statcast` (48,590) · `sp_platoon` (95,843) · `batter_game_stats` (500,303) · `pitcher_game_stats` / `bullpen_game_stats` (48,590) · `pitcher_game_plus` / `pitcher_rolling_plus_metrics` (48,590) · `pitch_tunnel_game` / `pitch_tunnel_rolling` (48,412) · `swing_decision_game` / `swing_decision_rolling` (500,971) · `swing_decision_lineup` (48,590) · `strikeout_pitch_inputs` (48,590: the strikeout model's 32 pitch-level inputs per start, 2026-10-25) · `strikeout_matchup_inputs` (48,590: the strikeout model's 4 matchup inputs per start, items 33–34, 2026-10-25) · `strikeout_umpire_inputs` (24,295: the plate umpire's strikeout and walk rates above expected per game, item 89, 2026-10-26) · `strikeout_context_inputs` (48,590: the strikeout model's 9 game-setting and hook inputs per start, items 45/93, 47, 57, 64 and 92, 2026-10-30) · `schedule_travel` · `game_setting` · `team_roles` · `park_ball` · `lineup_context` · `starter_extras` · `air_weather` (each 24,295 games, the datapoint families of 2026-10-30) · `odds_by_game` (15,743; SBR, legacy) · `odds_api_close_by_game` (7,392) · `team_strength` / `game_weather` / `umpire_game` (24,295) · `starter_edge_share` (48,590) · `pitcher_appearance` (208,708) · `reliever_rest_effect` (10) · `reliever_availability` (492,336) · `bullpen_availability` (48,590) · `timing_windows` (9) · `batter_swing_game` (501,736) · `starter_pitch_mix` / `team_timing` (48,590) · `lineup_swing_matchup` (24,295) · `platoon_game_splits` (1,095,384) · `platoon_player_game` (485,900) · `platoon_game` (48,590) · `platoon_corrected_inputs` (24,295) · `catcher_framing_game` (54,821) · `fielding_responsibility` (431) · `fielder_defense_game` (377,828) · `defense_game` (48,590) |
 | **platinum** | `game_features` (24,295 × 478: 477 pipeline columns, incl. 40 weather and 11 umpire columns, + `_built_at`; 555 before the legacy box-score columns were dropped and the windows changed on 2026-10-18) · `lineup_features` (24,295 × 419: 65 lineup columns, 324 batting-slot and 30 starter-extension columns) · `game_odds` (24,295 × 25: the Odds API closing moneyline consensus for 7,288 games of 2024–2026; the 19 old columns with the opening-line ones empty, then the close time, first pitch, cutoff, lead, source and a suspect-first-pitch flag) · `game_spread_total` (24,295 × 39: the closing run line and total, same layout) · views `training_features` / `training_labels` / `training_set` (16,046) · `inference_set` (empty) · `training_set_lineup` / `inference_set_lineup` |
 | **isolated** | `statcast_pitches` · `mlb_boxscore` · `mlb_lineups` · `games` · `team_game` · `game_boxscore` · `pitches` (2020 only; outside the freshness report and the contracts) · views `games_all` · `team_game_all` · `game_boxscore_all` · `pitches_all` |
-| **meta** | `build_state` · `pipeline_run` · `ingest_log` · `dq_results` · `feature_columns` (429-column allowlist) · `model_experiments` (experiment tracking, one row per experiment and period) · `model_runs` · `model_run_seasons` · `model_run_predictions` (saved walk-forward runs, opt-in) · `model_artifacts` (saved fitted models, one row each; the model notebook saves its winner on every run) · `total_model_artifacts` / `total_model_runs` / `total_model_run_seasons` / `total_model_run_predictions` (the totals model's own, created on its first save; never mixed with the home-win tables) · `spread_model_artifacts` / `spread_model_runs` / `spread_model_run_seasons` / `spread_model_run_predictions` (the spread model's own, likewise) |
+| **meta** | `build_state` · `pipeline_run` · `ingest_log` · `dq_results` · `feature_columns` (429-column allowlist) · `model_experiments` (experiment tracking, one row per experiment and period) · `model_runs` · `model_run_seasons` · `model_run_predictions` (saved walk-forward runs, opt-in) · `model_artifacts` (saved fitted models, one row each; the model notebook saves its winner on every run) · `total_model_artifacts` / `total_model_runs` / `total_model_run_seasons` / `total_model_run_predictions` (the totals model's own, created on its first save; never mixed with the home-win tables) · `spread_model_artifacts` / `spread_model_runs` / `spread_model_run_seasons` / `spread_model_run_predictions` (the spread model's own, likewise) · `strikeout_model_artifacts` / `strikeout_model_runs` / `strikeout_model_run_seasons` / `strikeout_model_run_predictions` (the strikeout model's own, likewise; predictions keyed by game and pitcher) |
 
 Every documented table's existence, binding, grain and game keys are checked by
 `$PY -m src.warehouse.warehouse --validate`, which also reports undocumented tables.
@@ -1088,6 +1478,20 @@ Every documented table's existence, binding, grain and game keys are checked by
   the margin and every market column (`spread_close*`, `spread_open*` included) are refused as
   inputs even when exempted. The closing run line is the threshold and the price of a bet,
   never an input.
+- **Strikeouts.** Every built strikeout input comes from the pitcher's, team's, park's or
+  league's starts and games that began earlier (`game_start`, then `game_pk`; a game finished
+  later keeps its slot and adds nothing; all-history sums shift before summing, so a start's
+  own counts never enter, not even in the last bit). Two pre-game facts are not lag-1: the
+  posted lineup and the pitcher's throwing hand. `require_pre_game_strikeout_features` accepts
+  only columns built here, read from a named lag-1 table, or read from `platinum.game_features`
+  with every source column on the allowlist; the start's own counts (pitches, batters,
+  strikeouts…), the score and every market column (`k_close*`, `prop_*` included) are refused.
+  Checked on 2026-10-24: all 111 inputs recomputed from raw tables by independent loops (every
+  start, values and NULLs identical; the checkers caught 25/25, 16/16 and 12/12 planted errors),
+  four upstream lag-1 inputs (`starts_std`, `k_pct_std`, `rolling_stuff_plus_5`,
+  `share_four_seam`) rebuilt from earlier starts only, and a scramble of every result at eight
+  first-pitch cutoffs (2017–2026) moved no input of a start at or before the cutoff. The closing prop line is the threshold and the
+  price of a bet, never an input.
 - **Market data.** Only the opening line (`open_home_prob_novig`, posted before the game)
   may be a model input, and only in the opt-in `market` experiments; closing lines are
   benchmarks and backtest prices, never inputs. Since 2026-10-12 `platinum.game_odds` carries no
@@ -1211,6 +1615,7 @@ separate files.
 PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3
 
 $PY -m src.warehouse.warehouse --check             # per-table freshness with rebuild commands
+$PY -m src.warehouse.warehouse_meta --timings      # how long each table's last build took, slowest first
 $PY -m src.warehouse.finished_later                 # the games finished on a later day (runbook step 6b)
 $PY -m src.warehouse.warehouse --validate          # contracts: existence, grain, game keys
 $PY -m src.warehouse.warehouse --list              # tables and row counts
@@ -1237,13 +1642,14 @@ $PY -m src.modeling.model_runs --history         # every saved walk-forward run
 $PY -m src.modeling.model_store --list           # every saved fitted model
 $PY -m src.totals.total_store --list           # every saved totals model (--history: recorded totals runs)
 $PY -m src.spreads.spread_store --list         # every saved spread model (--history: recorded spread runs)
+$PY -m src.strikeouts.strikeout_store --list   # every saved strikeout model (--history: recorded strikeout runs)
 $PY -m src.warehouse.isolated_seasons --check     # 2020 is in isolated.* and in no modeled table
 $PY -m dashboards.build_feature_power_dashboard   # predictive-power dashboard (about two minutes)
 $PY -m dashboards.build_feature_power_dashboard --reuse   # rebuild the page from its saved data
 $PY -m src.analysis.win_explainer --game 745804 --top 6   # why one game was won (--summary: all games)
 $PY -m src.analysis.xera_anchors                 # per-season xERA anchors (writes data/research/xera_anchors.csv)
 $PY -m dashboards.build_win_explainer_dashboard   # win-explainer dashboard (about 45 seconds)
-$PY -m dashboards.build_betting_roi_dashboard --report   # best-line returns by hour (about 40 seconds)
+$PY -m dashboards.build_betting_roi_dashboard --report   # best-line returns by hour (about 10 minutes: refits the strikeout models)
 $PY -m dashboards.build_baseball_analysis_dashboard   # Parquet snapshot + Baseball Analysis page (local only, about 2 minutes)
 $PY -m src.pitch_metrics.tunnel_gate                   # pitch-level tunneling gate (read-only)
 $PY -m pytest -q                         # 1,214 tests
@@ -1264,7 +1670,7 @@ is not recomputed.
 
 ```bash
 /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m dashboards.build_win_explainer_dashboard        # about 45 seconds
-/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m dashboards.build_betting_roi_dashboard --report  # about 40 seconds
+/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m dashboards.build_betting_roi_dashboard --report  # about 10 minutes
 /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m dashboards.build_feature_power_dashboard        # about two minutes
 /Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m dashboards.build_stat_stability_dashboard       # about 20 minutes
 ```
@@ -2406,4 +2812,137 @@ is not recomputed.
     held equal, **no row of any other game changed in any gold or platinum table**, and the only
     differences are those games' own post-game rows. 1,168 tests (a test per source of the rule,
     one per builder family).
+
+29. **The rest of the 100-datapoint list was built, validated and tested on all four models
+    (2026-10-30/31): one input adopted, for totals only.** Seven families of 46 research-list items
+    (`src/features/{schedule_travel,game_setting,team_roles,park_ball,lineup_context,
+    starter_extras,air_weather}.py`, runbook 12f-12l, with three free downloads behind them,
+    12c-12e) were built from held data plus the MLB schedule (ten requests), Baseball Savant's
+    sprint-speed and pop-time boards (20 files) and Iowa Environmental Mesonet airport weather
+    (35 requests). Scope was held data plus free downloads, market items 79-88 ignored (the user's
+    choice). Not built: 24, 31 (per-player scraping breaks the MLB API's non-bulk terms), 32 (paid),
+    65 (a delay before first pitch is known only after it), 77, 78, 90, 91, 95, 96, 98, 99, and,
+    registered but unbuilt, 51 and 94 (transactions) and 72 and 73 (forecasts: about 1 GB of MOS
+    downloads for a B-priority idea). `datapoint_registry.NOT_BUILT` / `UNBUILT` give each reason.
+
+    *Validation.* Every family was recomputed from the raw tables by a validator subagent that did
+    not read the builder (0 mismatches in every column of every family), with 6-18 planted errors
+    caught, as-of rebuilds from truncated raw data identical at three cutoffs, and the module
+    mutation-tested. The validators found, and these were fixed: 7 games mis-zoned in the earlier
+    `strikeout_context_inputs` (3 in 2017, 1 in 2022, 3 in 2026, found by cross-checking the venue
+    time zone the schedule lists: the club fallback read two Diamondbacks games in Mexico City as
+    Phoenix); a position-player-pitching rule that flagged real relievers (Tyler Rogers alone made
+    289 of 2,273 slow outings; it now needs a prior fielding start); an exact-tie rounding at 80.0 and
+    85.0 mph; a constant batter-glare flag (now the sun in the fielders' eyes, 21% of games); zero
+    attendance (a recording glitch at big-market parks, now missing); the Ohtani two-way rule in the
+    no-DH flag; a small look-ahead in the lineup left-handed share (the hitter set depended on who
+    batted that day); and spring-training rows dated on or after the games that read them. Known
+    limits: Dodger Stadium's weather station stops reporting in 2024 (its 2024-26 games have no
+    weather values); spring Statcast is held for 2019 and 2021-26 only; 2026 neutral-site games
+    outside the schedule table would be mis-zoned (none found).
+
+    *Re-validation against raw data (2026-10-31).* After the full runs every family was
+    recomputed again by the same independent validators, this time on the live warehouse (0
+    mismatches in every column of all seven families and `gold.strikeout_context_inputs`; the sun
+    columns agree within 0.01 degrees of elevation and 0.06 of azimuth between two solar formulas,
+    with the derived flag identical), the three downloads were parsed again from their raw files
+    (`data/raw/`) with separate code and compared with bronze, and the columns each model received
+    from `datapoint_inputs.add_datapoints` were compared with the gold tables (caps and
+    own/opponent orientation included; 0 mismatches). The raw comparison found one fault the
+    family validators could not see, because they read bronze the same way the builders do:
+    `fetch_schedule_info` kept the *first* listing of a game, and a postponed game is listed twice
+    (the postponement, with its original start, venue and series position, and the game as
+    played). 402 rows held the postponement: two 2021 Blue Jays make-ups sat in Dunedin and
+    Buffalo instead of Anaheim and Toronto (one with the wrong time zone, three hours off), and 275
+    make-ups had their original series position. The loader now keeps the first *played* listing
+    (`one_listing_per_game`; a suspended game keeps where it started). Rebuilt into a copy,
+    re-validated (schedule = raw files in all 31 columns of 24,302 games; families 0 mismatches),
+    then applied live: `bronze.mlb_schedule_info` (402 rows), `gold.schedule_travel` (308 games,
+    mostly series fields), `gold.park_ball` (488, the venue histories behind park carry and park
+    HR factors), `gold.game_setting` (22 attendance windows, one clock), `gold.air_weather` (2) and
+    `gold.strikeout_context_inputs` (4 starts). Backup of the previous tables:
+    `data/backup_schedule_listing_fix_2026-10-31.duckdb`. The test matrix and the full runs above
+    used the previous values; about 1% of games moved, almost all in series fields, so the
+    results were not rerun. The weather download equals its raw files once the 2020 rows are
+    dropped (by design); the Savant boards equal theirs exactly.
+
+    *Tests* (`src/modeling/datapoint_ablation.py`, results in `data/research/datapoint_matrix/`).
+    Each family was fitted walk-forward with and without its columns on the home-win compact and V2
+    models, totals, spread and strikeouts, and compared on identical games with the project's
+    paired test and rule (choose 2017-2021, confirm 2022-2026; Brier difference for the home-win
+    models, squared error of the expected count or margin for the rest). 84 tests were run: 40
+    pre-registered (7 families + everything, 5 models), 10 supplementary (starter extras and
+    everything without item 100) and 34 item-level (only for families that showed a signal in either
+    period). The rule held in the choosing period for 7, in the confirming period for 16, and in
+    **both for one**. Family-level (difference in choosing / confirming period; negative is better;
+    [S] / [C]: the rule held in that period):
+
+    | family | home compact | home V2 | totals | spread | strikeouts |
+    |---|---|---|---|---|---|
+    | schedule_travel | +0.0011 / +0.0001 | -0.0001 / +0.0002 | -0.0656 / +0.0078 [S] | +0.0177 / -0.0011 | +0.0146 / +0.0048 |
+    | game_setting | +0.0007 / +0.0001 | +0.0000 / +0.0001 | +0.0206 / +0.0021 | +0.0141 / +0.0014 | +0.0060 / -0.0003 |
+    | air_weather | +0.0002 / +0.0001 | +0.0001 / +0.0000 | -0.0249 / -0.0326 [C] | +0.0096 / -0.0030 | -0.0043 / -0.0011 |
+    | park_ball | +0.0010 / +0.0001 | +0.0001 / +0.0000 | +0.0394 / +0.0006 | +0.0085 / -0.0126 | +0.0079 / -0.0001 |
+    | lineup_context | +0.0007 / -0.0003 | +0.0002 / +0.0000 | +0.0057 / +0.0341 | +0.0150 / -0.0361 [C] | +0.0064 / +0.0054 |
+    | team_roles | +0.0004 / +0.0002 | +0.0000 / +0.0001 | -0.0427 / +0.0050 [S] | +0.0065 / -0.0007 | +0.0016 / -0.0018 |
+    | starter_extras | +0.0002 / -0.0001 | -0.0002 / -0.0001 | -0.0386 / -0.0099 [S] | -0.0071 / -0.0188 | unstable (below) |
+    | all families | +0.0044 / +0.0003 | +0.0000 / -0.0001 | +0.1339 / +0.0387 | +0.0236 / -0.0474 [C] | unstable (below) |
+
+    The home-win models gain nothing from any family (every difference within 0.0005 Brier or
+    worse). Spread's confirming-period gains (lineup context, everything) come with worse
+    choosing-period errors. *First run and the caps.* The first run's strikeout rows for
+    `starter_extras` and everything showed squared-error differences of +102 and +2,156. Two
+    plate-appearance counts that keep growing with the history were then capped at fixed limits
+    (`FamilySpec.caps`: 150 and 400; added after seeing the blow-up, round numbers near the
+    columns' range, not tuned) and the matrix was rerun; the first run is kept in
+    `datapoint_matrix/first_run/`. The blow-up remained and item-level runs located it in **item
+    100** (spring training): spring data exists from 2019, so the 2017-2018 folds see those
+    columns almost empty and the model extrapolates when 2019 brings values. That is a statement
+    about what can be learned, not about spring velocity. Without item 100 the strikeout rows are
+    +0.0011 / +0.0003 (starter extras) and +0.0212 / +0.0016 (everything); items 35 and 56 alone
+    were -0.0015 / +0.0020 and -0.0024 / -0.0029, within noise.
+
+    *The one adoption.* Totals item 70 (`dew_point_f`, `humidity_pct`, `vapor_pressure_hpa` of
+    `gold.air_weather`) meets the rule in both periods: -0.0642 (interval to -0.0171) on 2017-2021
+    and -0.0203 (to -0.0025) on 2022-2026, with 4 of 5 confirming seasons better. It was found at
+    item level inside a family whose confirming period had passed, among 84 tests, so a placebo was
+    run: shuffling the three columns across games within each season, 40 times, met the rule in the
+    choosing period once, in the confirming period never and in both never, and the real effects lie 4.2
+    and 5.1 standard deviations from the placebo distribution. Caveats: the choosing-period gain is
+    nearly all one season (2018: -0.30 against +0.02, +0.03 and -0.01 in 2017, 2019 and 2021) and
+    the confirming gain is about 0.1% of the error (squared error about 19.6). The same item is not
+    adopted anywhere else (home win, spread, strikeouts show nothing), and item 69 (pressure, air
+    density) does not help. `total_features.TOTAL_GROUPS` now has a `humidity` group (191 inputs;
+    `BASE_GROUPS` keeps the previous 188 as the matrix baseline) and the totals notebook lists it.
+    Removing `"humidity"` from the tuple reverts it. **Not done:** the totals notebook's model
+    search and saved model have not been rerun with the new inputs (hours; the recording wants a
+    clean commit), and the betting dashboard, which builds totals predictions from the default
+    groups, has not been rebuilt and republished. Both are needed before the stored totals model
+    and the dashboards agree with the code.
+
+    *Full notebook runs with every datapoint (2026-10-31).* After the matrix, the four model
+    notebooks were run end to end on copies that add every datapoint column of the seven families
+    (`src/modeling/datapoint_inputs.py`, `add_datapoints`; the copies are generated by
+    `data/runs/make_all_datapoints_notebooks.py`, so no notebook default changed). Each ran its own
+    search, saved its winner as a new artifact and recorded a walk-forward run named "+ all
+    datapoints" (flagged dirty: nothing was committed). Against each model's previous walk-forward
+    run, season by season:
+
+    | model | inputs (added) | previous run | all datapoints | seasons better |
+    |---|---|---|---|---|
+    | home-win V2 (Brier) | 232 (82) | 0.24132 (10-20) | 0.24124 | 4 of 9 |
+    | totals (squared error) | 317 (126) | 20.194 (10-20, before `humidity`) | 20.266 | 2 of 9 |
+    | spread (squared error) | 240 (82) | 19.845 (10-24) | 19.829 | 5 of 9 |
+    | strikeouts, no item 100 | 314 (161) | 4.915 (153 inputs, 10-26) | 4.925 | 2 of 9 |
+
+    Nothing is adopted from these runs. The spread gain is the matrix pattern again: all four
+    choosing-period seasons (2017-2021) slightly worse (+0.007 to +0.049), all five confirming
+    seasons better (-0.006 to -0.076), so it fails the rule. The totals baseline predates the
+    adopted `humidity` group, so part of its gap is not the new columns. The first strikeout run,
+    which included item 100, is recorded (`bbf0fe3a`) with a 2021 fold of 14,093 (the Poisson model
+    extrapolating on spring columns that are empty in the earlier folds; the recorded mean of 1,496
+    is meaningless); the rerun without item 100 replaced it as the reference (`e7ec3bdc`, 2021 fold
+    5.02). Holdout winners changed (strikeouts: the ensemble, 4.778 against 4.872 for the Poisson
+    model; spread: Random Forest), but the season-by-season walk-forward, which is the comparison
+    the rule uses, shows no gain. Adding every datapoint together improves no model.
 

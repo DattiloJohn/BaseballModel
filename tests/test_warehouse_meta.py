@@ -63,6 +63,55 @@ class _FreshnessTestCase(unittest.TestCase):
         return {verdict.table: verdict.status for verdict in freshness_report(self.connection)}
 
 
+class TestBuildSeconds(_FreshnessTestCase):
+    def seconds(self, table: str) -> float | None:
+        return warehouse_meta.read_build_state(self.connection)[table].build_seconds
+
+    def test_a_build_records_the_time_since_the_previous_one(self) -> None:
+        with (
+            mock.patch.object(warehouse_meta, "_last_build_recorded", 90.0),
+            mock.patch("src.warehouse.warehouse_meta.time.monotonic", side_effect=[100.0, 112.5]),
+        ):
+            self.record("silver.upstream", "silver", "upstream.py")
+            self.record("gold.downstream", "gold", "downstream.py", ("silver.upstream",))
+        self.assertEqual(self.seconds("silver.upstream"), 10.0)
+        self.assertEqual(self.seconds("gold.downstream"), 12.5)
+
+    def test_an_adopted_table_has_no_build_time(self) -> None:
+        build = TableBuild(
+            table="bronze.raw", layer="bronze", sources=("src/loader.py",), builder="python -m x"
+        )
+        self.assertTrue(warehouse_meta.adopt_existing_table(self.connection, build))
+        self.assertIsNone(self.seconds("bronze.raw"))
+
+    def test_a_warehouse_from_before_the_column_reads_as_untimed_and_gains_it(self) -> None:
+        self.record("silver.upstream", "silver", "upstream.py")
+        self.connection.execute("ALTER TABLE meta.build_state DROP COLUMN build_seconds")
+        self.assertIsNone(self.seconds("silver.upstream"))
+        self.record("gold.downstream", "gold", "downstream.py")
+        self.assertIsNone(self.seconds("silver.upstream"))
+        self.assertIsNotNone(self.seconds("gold.downstream"))
+
+    def test_timings_list_the_slowest_first_and_untimed_tables_last(self) -> None:
+        with mock.patch(
+            "src.warehouse.warehouse_meta.time.monotonic", side_effect=[10.0, 13.0, 43.0]
+        ):
+            self.record("bronze.raw", "bronze", "loader.py")
+            self.record("silver.upstream", "silver", "upstream.py")
+            self.record("gold.downstream", "gold", "downstream.py")
+        self.connection.execute(
+            "UPDATE meta.build_state SET build_seconds = NULL WHERE table_name = 'bronze.raw'"
+        )
+        timings = warehouse_meta.build_timings(self.connection)
+        self.assertEqual(
+            timings["table"].tolist(), ["gold.downstream", "silver.upstream", "bronze.raw"]
+        )
+        self.assertEqual(timings["build_seconds"].tolist()[:2], [30.0, 3.0])
+
+    def test_timings_of_an_untracked_warehouse_are_empty(self) -> None:
+        self.assertTrue(warehouse_meta.build_timings(self.connection).empty)
+
+
 class TestFreshness(_FreshnessTestCase):
     def test_everything_ok_right_after_building_in_order(self) -> None:
         self.record("silver.upstream", "silver", "upstream.py")

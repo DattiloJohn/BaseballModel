@@ -27,15 +27,12 @@ positional, so rows must be in time order.
 
 from __future__ import annotations
 
-import hashlib
 import time
-import warnings
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
 
-import joblib
 import numpy as np
 import pandas as pd
 from catboost import CatBoostRegressor
@@ -46,25 +43,28 @@ from scipy.optimize import minimize
 from scipy.special import expit
 from sklearn.base import clone
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import ElasticNet, Ridge
 from sklearn.model_selection import (
-    GridSearchCV,
-    RandomizedSearchCV,
     TimeSeriesSplit,
-    train_test_split,
 )
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from tqdm import tqdm  # type: ignore[import-untyped]  # no stubs installed
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
-from src.core.moved_modules import load_pickle
-from src.modeling.calibration_metrics import PairedBrierComparison, paired_brier_difference
+from src.modeling import store_common
+from src.modeling.mean_search import (
+    choose_recalibration,
+    fitted_line,
+    search_regressors,
+)
+from src.modeling.mean_search import (
+    paired_squared_error_difference as paired_squared_error_difference,
+)
+from src.modeling.mean_search import squared_error as squared_error
 from src.modeling.model_runs import environment, input_hash
-from src.modeling.model_store import SEARCHES_DIR, ModelLoadError
+from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
     CV_SPLITS,
@@ -75,11 +75,11 @@ from src.modeling.run_models import (
     SHRINKAGE_IDENTITY_THRESHOLD,
     Features,
     ModelSpec,
-    fill_with_training_medians,
-    make_search,
+    concat_folds,
+    fold_slices,
     optimize_ensemble_weights,
     optimize_shrinkage,
-    search_fit_count,
+    season_folds,
     split_for_selection,
 )
 
@@ -98,15 +98,12 @@ class MeanModel(Protocol):
         ...
 
 
-SCORING: Final[str] = "neg_mean_squared_error"
-"""What the hyper-parameter search maximises: minus the squared error of the mean."""
 MARGIN_LIMIT: Final[int] = 10
 """Margins beyond this many runs either way share the end category of the distribution."""
 SUPPORT: Final[tuple[int, ...]] = tuple(
     margin for margin in range(-MARGIN_LIMIT, MARGIN_LIMIT + 1) if margin != 0
 )
 """The margins the distribution gives a chance to, in order (no 0: a game never ends level)."""
-RECALIBRATION_METHODS: Final[tuple[str, ...]] = ("identity", "linear")
 SPREAD_SEARCH_PREFIX: Final[str] = "spread_search_"
 """File-name prefix of saved spread searches, so they never mix with the other searches."""
 
@@ -332,13 +329,6 @@ def spread_metrics(
     )
 
 
-def squared_error(margins: ArrayLike, means: ArrayLike) -> float:
-    """Mean squared error of ``means`` as predictions of ``margins``."""
-    return float(
-        np.mean((np.asarray(means, dtype=np.float64) - np.asarray(margins, dtype=np.float64)) ** 2)
-    )
-
-
 # ---------------------------------------------------------------------------
 # Fitted models
 # ---------------------------------------------------------------------------
@@ -452,11 +442,8 @@ SpreadBuilder: TypeAlias = Callable[[Features, Margins, Features, Margins], Spre
 
 def recalibrate(model: MeanModel, x_cal: Features, y_cal: Margins) -> RecalibratedMargin:
     """Least-squares straight line from the model's means to the margins of the calibration rows."""
-    raw = np.asarray(model.predict(x_cal), dtype=np.float64)
-    if np.ptp(raw) == 0:
-        return RecalibratedMargin(model)
-    slope, intercept = np.polyfit(raw, np.asarray(y_cal, dtype=np.float64), 1)
-    return RecalibratedMargin(model, float(intercept), float(slope))
+    line = fitted_line(model.predict(x_cal), y_cal)
+    return RecalibratedMargin(model) if line is None else RecalibratedMargin(model, *line)
 
 
 # ---------------------------------------------------------------------------
@@ -664,50 +651,6 @@ class SpreadSearchResult(BaseModel):
     training_seconds: float
 
 
-def search_spread_models(
-    registry: Mapping[str, ModelSpec],
-    x_fit: Features,
-    y_fit: Margins,
-    cv: TimeSeriesSplit,
-    show_progress: bool = False,
-) -> dict[str, GridSearchCV | RandomizedSearchCV]:
-    """Fit every family's hyper-parameter search on the fit slice."""
-    searches: dict[str, GridSearchCV | RandomizedSearchCV] = {}
-    progress = tqdm(registry.items(), total=len(registry), unit="model", disable=not show_progress)
-    for name, spec in progress:
-        progress.set_postfix_str(f"searching {name} ({search_fit_count(spec, cv)} fits)")
-        search = make_search(spec, cv, scoring=SCORING)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=ConvergenceWarning)
-            search.fit(x_fit, y_fit)
-        searches[name] = search
-    return searches
-
-
-def recalibrate_best_estimators(
-    searches: Mapping[str, GridSearchCV | RandomizedSearchCV],
-    x_cal: Features,
-    y_cal: Margins,
-    x_sel: Features,
-    y_sel: Margins,
-) -> tuple[dict[str, RecalibratedMargin], dict[str, str]]:
-    """Keep each best estimator's better correction (identity or linear) on the selection slice."""
-    models: dict[str, RecalibratedMargin] = {}
-    methods: dict[str, str] = {}
-    for name, search in searches.items():
-        candidates = {
-            "identity": RecalibratedMargin(search.best_estimator_),
-            "linear": recalibrate(search.best_estimator_, x_cal, y_cal),
-        }
-        errors = {
-            method: squared_error(y_sel, model.predict(x_sel))
-            for method, model in candidates.items()
-        }
-        chosen = min(RECALIBRATION_METHODS, key=lambda method: errors[method])
-        models[name], methods[name] = candidates[chosen], chosen
-    return models, methods
-
-
 def weighted_booster_mean(
     models: Mapping[str, RecalibratedMargin], x_cal: Features, y_cal: Margins
 ) -> MarginBlend | None:
@@ -779,15 +722,19 @@ def run_spread_models(
     started_at = time.time()
     training_mean = float(np.asarray(y_train, dtype=np.float64).mean())
     splits = split_for_selection(x_train, y_train)
-    searches = search_spread_models(
+    searches = search_regressors(
         registry if registry is not None else build_spread_registry(),
         splits.x_fit,
         splits.y_fit,
         TimeSeriesSplit(n_splits=CV_SPLITS),
         show_progress=show_progress,
     )
-    recalibrated, methods = recalibrate_best_estimators(
-        searches, splits.x_cal, splits.y_cal, splits.x_sel, splits.y_sel
+    recalibrated, methods = choose_recalibration(
+        searches,
+        RecalibratedMargin,
+        lambda estimator: recalibrate(estimator, splits.x_cal, splits.y_cal),
+        splits.x_sel,
+        splits.y_sel,
     )
     models: dict[str, MeanModel] = dict(recalibrated)
     blend = weighted_booster_mean(recalibrated, splits.x_cal, splits.y_cal)
@@ -836,18 +783,14 @@ def registry_fingerprint(registry: Mapping[str, ModelSpec] | None = None) -> str
     budget runs the search again instead of quietly loading the old one.
     """
     specs = registry if registry is not None else build_spread_registry()
-    text = "|".join(
-        f"{name}:{spec.estimator!r}:{spec.parameter_space!r}:{spec.search_iterations}"
-        for name, spec in specs.items()
-    )
-    return hashlib.sha256(text.encode()).hexdigest()
+    return store_common.specs_fingerprint(specs)
 
 
 def spread_search_path(
     features: pd.DataFrame, margins: Margins, directory: Path = SEARCHES_DIR
 ) -> Path:
     """Where the spread search for exactly these features and margins is (or would be) saved."""
-    return directory / f"{SPREAD_SEARCH_PREFIX}{input_hash(features, margins)[:20]}.joblib"
+    return store_common.search_file(directory, SPREAD_SEARCH_PREFIX, features, margins)
 
 
 def save_spread_search(
@@ -857,19 +800,10 @@ def save_spread_search(
     directory: Path = SEARCHES_DIR,
 ) -> Path:
     """Write a whole spread search, replacing an earlier one for the same data."""
-    path = spread_search_path(features, margins, directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    joblib.dump(
-        SavedSpreadSearch(
-            result,
-            input_hash(features, margins),
-            environment(),
-            datetime.now(),
-            registry_fingerprint(),
-        ),
-        path,
+    saved = SavedSpreadSearch(
+        result, input_hash(features, margins), environment(), datetime.now(), registry_fingerprint()
     )
-    return path
+    return store_common.write_search(saved, spread_search_path(features, margins, directory))
 
 
 def load_spread_search(
@@ -886,23 +820,14 @@ def load_spread_search(
             spaces (:func:`registry_fingerprint`), or it was built with other library versions
             (unless ``allow_version_mismatch``).
     """
-    path = spread_search_path(features, margins, directory)
-    if not path.exists():
-        raise ModelLoadError(
-            f"no saved spread search for these features and margins ({path.name}); "
-            "run the search once and save it"
-        )
-    saved = load_pickle(path.read_bytes(), SavedSpreadSearch)
-    if saved.registry != registry_fingerprint():
-        raise ModelLoadError(
-            "the saved spread search was run with other model families or search spaces; "
-            "run the search again"
-        )
-    if saved.environment != environment() and not allow_version_mismatch:
-        raise ModelLoadError(
-            "the saved spread search was built with different library versions; "
-            "pass allow_version_mismatch=True to load it anyway"
-        )
+    saved = store_common.read_search(
+        spread_search_path(features, margins, directory),
+        SavedSpreadSearch,
+        registry=registry_fingerprint(),
+        kind="spread",
+        label_name="margins",
+        allow_version_mismatch=allow_version_mismatch,
+    )
     return saved.result
 
 
@@ -991,21 +916,6 @@ def build_compact_spread_model(
     return build_spread_ensemble(x_fit, y_fit, x_cal, y_cal, compact_spread_estimators())
 
 
-def paired_squared_error_difference(
-    margins: ArrayLike,
-    baseline: ArrayLike,
-    candidate: ArrayLike,
-    dates: ArrayLike,
-    seasons: ArrayLike,
-) -> PairedBrierComparison:
-    """Candidate minus baseline squared error per game, with a calendar-day bootstrap interval.
-
-    :func:`src.modeling.calibration_metrics.paired_brier_difference` applied to expected margins
-    (the Brier score is the squared error of a probability). Negative: the candidate is closer.
-    """
-    return paired_brier_difference(margins, baseline, candidate, dates, seasons)
-
-
 class FoldPrediction(NamedTuple):
     """One test season's predicted means and the distribution of the model behind them."""
 
@@ -1020,13 +930,9 @@ def fold_spreads(
     calibration_fraction: float = CALIBRATION_FRACTION,
 ) -> FoldPrediction:
     """Fit on ``train`` (time-ordered fit/calibration split) and predict ``x_test``."""
-    x_train, y_train = train
-    x_fit, x_cal, y_fit, y_cal = train_test_split(
-        x_train, y_train, test_size=calibration_fraction, shuffle=False
-    )
-    x_fit, x_cal, x_test_filled = fill_with_training_medians(x_fit, x_cal, x_test)
-    model = builder(x_fit, y_fit, x_cal, y_cal)
-    return FoldPrediction(model.predict(x_test_filled), model.distribution)
+    slices = fold_slices(train, x_test, calibration_fraction)
+    model = builder(slices.x_fit, slices.y_fit, slices.x_cal, slices.y_cal)
+    return FoldPrediction(model.predict(slices.x_test), model.distribution)
 
 
 class SpreadWalkForward(NamedTuple):
@@ -1053,41 +959,25 @@ def walk_forward_spreads(
     Raises:
         ValueError: If no season has earlier seasons to train on and games to score.
     """
-    labels = pd.Series(np.asarray(margins), index=features.index)
-    season_values = pd.Series(np.asarray(seasons), index=features.index)
     folds: list[pd.DataFrame] = []
     distributions: dict[int, MarginDistribution] = {}
-    for test_season in sorted(season_values.unique())[min_train_seasons:]:
-        in_train, in_test = season_values < test_season, season_values == test_season
-        if not in_train.any() or not in_test.any():
-            continue
-        prediction = fold_spreads(
-            (
-                features[in_train].reset_index(drop=True),
-                labels[in_train].reset_index(drop=True),
-            ),
-            features[in_test].reset_index(drop=True),
-            builder,
-        )
+    for fold in season_folds(features, margins, seasons, min_train_seasons):
+        prediction = fold_spreads(fold.train, fold.x_test, builder)
         distribution = prediction.distribution
-        distributions[int(test_season)] = distribution
+        distributions[int(fold.season)] = distribution
         folds.append(
             pd.DataFrame(
                 {
-                    "season": test_season,
-                    "label": labels[in_test],
+                    "season": fold.season,
+                    "label": fold.test_labels,
                     "mean": prediction.means,
                     "p_home_win": distribution.home_win(prediction.means),
-                    "log_chance": distribution.log_pmf(labels[in_test], prediction.means),
+                    "log_chance": distribution.log_pmf(fold.test_labels, prediction.means),
                 },
-                index=features.index[in_test],
+                index=fold.test_labels.index,
             )
         )
-    if not folds:
-        raise ValueError(
-            f"no season has {min_train_seasons} earlier season(s) to train on and games to score"
-        )
-    return SpreadWalkForward(pd.concat(folds), distributions)
+    return SpreadWalkForward(concat_folds(folds, min_train_seasons), distributions)
 
 
 def walk_forward_metrics(games: pd.DataFrame) -> SpreadMetrics:
