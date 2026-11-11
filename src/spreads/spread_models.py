@@ -28,7 +28,6 @@ positional, so rows must be in time order.
 from __future__ import annotations
 
 import time
-import warnings
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -44,22 +43,26 @@ from scipy.optimize import minimize
 from scipy.special import expit
 from sklearn.base import clone
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import ElasticNet, Ridge
 from sklearn.model_selection import (
-    GridSearchCV,
-    RandomizedSearchCV,
     TimeSeriesSplit,
 )
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from tqdm import tqdm  # type: ignore[import-untyped]  # no stubs installed
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
 from src.modeling import store_common
-from src.modeling.calibration_metrics import PairedBrierComparison, paired_brier_difference
+from src.modeling.mean_search import (
+    choose_recalibration,
+    fitted_line,
+    search_regressors,
+)
+from src.modeling.mean_search import (
+    paired_squared_error_difference as paired_squared_error_difference,
+)
+from src.modeling.mean_search import squared_error as squared_error
 from src.modeling.model_runs import environment, input_hash
 from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
@@ -74,10 +77,8 @@ from src.modeling.run_models import (
     ModelSpec,
     concat_folds,
     fold_slices,
-    make_search,
     optimize_ensemble_weights,
     optimize_shrinkage,
-    search_fit_count,
     season_folds,
     split_for_selection,
 )
@@ -97,15 +98,12 @@ class MeanModel(Protocol):
         ...
 
 
-SCORING: Final[str] = "neg_mean_squared_error"
-"""What the hyper-parameter search maximises: minus the squared error of the mean."""
 MARGIN_LIMIT: Final[int] = 10
 """Margins beyond this many runs either way share the end category of the distribution."""
 SUPPORT: Final[tuple[int, ...]] = tuple(
     margin for margin in range(-MARGIN_LIMIT, MARGIN_LIMIT + 1) if margin != 0
 )
 """The margins the distribution gives a chance to, in order (no 0: a game never ends level)."""
-RECALIBRATION_METHODS: Final[tuple[str, ...]] = ("identity", "linear")
 SPREAD_SEARCH_PREFIX: Final[str] = "spread_search_"
 """File-name prefix of saved spread searches, so they never mix with the other searches."""
 
@@ -331,13 +329,6 @@ def spread_metrics(
     )
 
 
-def squared_error(margins: ArrayLike, means: ArrayLike) -> float:
-    """Mean squared error of ``means`` as predictions of ``margins``."""
-    return float(
-        np.mean((np.asarray(means, dtype=np.float64) - np.asarray(margins, dtype=np.float64)) ** 2)
-    )
-
-
 # ---------------------------------------------------------------------------
 # Fitted models
 # ---------------------------------------------------------------------------
@@ -451,11 +442,8 @@ SpreadBuilder: TypeAlias = Callable[[Features, Margins, Features, Margins], Spre
 
 def recalibrate(model: MeanModel, x_cal: Features, y_cal: Margins) -> RecalibratedMargin:
     """Least-squares straight line from the model's means to the margins of the calibration rows."""
-    raw = np.asarray(model.predict(x_cal), dtype=np.float64)
-    if np.ptp(raw) == 0:
-        return RecalibratedMargin(model)
-    slope, intercept = np.polyfit(raw, np.asarray(y_cal, dtype=np.float64), 1)
-    return RecalibratedMargin(model, float(intercept), float(slope))
+    line = fitted_line(model.predict(x_cal), y_cal)
+    return RecalibratedMargin(model) if line is None else RecalibratedMargin(model, *line)
 
 
 # ---------------------------------------------------------------------------
@@ -663,50 +651,6 @@ class SpreadSearchResult(BaseModel):
     training_seconds: float
 
 
-def search_spread_models(
-    registry: Mapping[str, ModelSpec],
-    x_fit: Features,
-    y_fit: Margins,
-    cv: TimeSeriesSplit,
-    show_progress: bool = False,
-) -> dict[str, GridSearchCV | RandomizedSearchCV]:
-    """Fit every family's hyper-parameter search on the fit slice."""
-    searches: dict[str, GridSearchCV | RandomizedSearchCV] = {}
-    progress = tqdm(registry.items(), total=len(registry), unit="model", disable=not show_progress)
-    for name, spec in progress:
-        progress.set_postfix_str(f"searching {name} ({search_fit_count(spec, cv)} fits)")
-        search = make_search(spec, cv, scoring=SCORING)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=ConvergenceWarning)
-            search.fit(x_fit, y_fit)
-        searches[name] = search
-    return searches
-
-
-def recalibrate_best_estimators(
-    searches: Mapping[str, GridSearchCV | RandomizedSearchCV],
-    x_cal: Features,
-    y_cal: Margins,
-    x_sel: Features,
-    y_sel: Margins,
-) -> tuple[dict[str, RecalibratedMargin], dict[str, str]]:
-    """Keep each best estimator's better correction (identity or linear) on the selection slice."""
-    models: dict[str, RecalibratedMargin] = {}
-    methods: dict[str, str] = {}
-    for name, search in searches.items():
-        candidates = {
-            "identity": RecalibratedMargin(search.best_estimator_),
-            "linear": recalibrate(search.best_estimator_, x_cal, y_cal),
-        }
-        errors = {
-            method: squared_error(y_sel, model.predict(x_sel))
-            for method, model in candidates.items()
-        }
-        chosen = min(RECALIBRATION_METHODS, key=lambda method: errors[method])
-        models[name], methods[name] = candidates[chosen], chosen
-    return models, methods
-
-
 def weighted_booster_mean(
     models: Mapping[str, RecalibratedMargin], x_cal: Features, y_cal: Margins
 ) -> MarginBlend | None:
@@ -778,15 +722,19 @@ def run_spread_models(
     started_at = time.time()
     training_mean = float(np.asarray(y_train, dtype=np.float64).mean())
     splits = split_for_selection(x_train, y_train)
-    searches = search_spread_models(
+    searches = search_regressors(
         registry if registry is not None else build_spread_registry(),
         splits.x_fit,
         splits.y_fit,
         TimeSeriesSplit(n_splits=CV_SPLITS),
         show_progress=show_progress,
     )
-    recalibrated, methods = recalibrate_best_estimators(
-        searches, splits.x_cal, splits.y_cal, splits.x_sel, splits.y_sel
+    recalibrated, methods = choose_recalibration(
+        searches,
+        RecalibratedMargin,
+        lambda estimator: recalibrate(estimator, splits.x_cal, splits.y_cal),
+        splits.x_sel,
+        splits.y_sel,
     )
     models: dict[str, MeanModel] = dict(recalibrated)
     blend = weighted_booster_mean(recalibrated, splits.x_cal, splits.y_cal)
@@ -966,21 +914,6 @@ def build_compact_spread_model(
 ) -> SpreadModel:
     """:func:`build_spread_ensemble` with the single ridge of :func:`compact_spread_estimators`."""
     return build_spread_ensemble(x_fit, y_fit, x_cal, y_cal, compact_spread_estimators())
-
-
-def paired_squared_error_difference(
-    margins: ArrayLike,
-    baseline: ArrayLike,
-    candidate: ArrayLike,
-    dates: ArrayLike,
-    seasons: ArrayLike,
-) -> PairedBrierComparison:
-    """Candidate minus baseline squared error per game, with a calendar-day bootstrap interval.
-
-    :func:`src.modeling.calibration_metrics.paired_brier_difference` applied to expected margins
-    (the Brier score is the squared error of a probability). Negative: the candidate is closer.
-    """
-    return paired_brier_difference(margins, baseline, candidate, dates, seasons)
 
 
 class FoldPrediction(NamedTuple):

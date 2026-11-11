@@ -33,7 +33,6 @@ seasons before it for the backtest. Every split is positional, so rows must be i
 from __future__ import annotations
 
 import time
-import warnings
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -49,22 +48,26 @@ from scipy import stats
 from scipy.optimize import minimize_scalar
 from sklearn.base import clone
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import PoissonRegressor, Ridge
 from sklearn.model_selection import (
-    GridSearchCV,
-    RandomizedSearchCV,
     TimeSeriesSplit,
 )
 from sklearn.neural_network import MLPRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from tqdm import tqdm  # type: ignore[import-untyped]  # no stubs installed
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
 from src.modeling import store_common
-from src.modeling.calibration_metrics import PairedBrierComparison, paired_brier_difference
+from src.modeling.mean_search import (
+    choose_recalibration,
+    fitted_line,
+    search_regressors,
+)
+from src.modeling.mean_search import (
+    paired_squared_error_difference as paired_squared_error_difference,
+)
+from src.modeling.mean_search import squared_error as squared_error
 from src.modeling.model_runs import environment, input_hash
 from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
@@ -79,10 +82,8 @@ from src.modeling.run_models import (
     ModelSpec,
     concat_folds,
     fold_slices,
-    make_search,
     optimize_ensemble_weights,
     optimize_shrinkage,
-    search_fit_count,
     season_folds,
     split_for_selection,
 )
@@ -102,14 +103,11 @@ class MeanModel(Protocol):
         ...
 
 
-SCORING: Final[str] = "neg_mean_squared_error"
-"""What the hyper-parameter search maximises: minus the squared error of the mean."""
 MINIMUM_MEAN: Final[float] = 0.5
 """Floor on a predicted mean: a linear model can stray toward zero, and the Poisson deviance
 and the negative binomial need a positive mean. No real game is expected to total under 1."""
 SIZE_BOUNDS: Final[tuple[float, float]] = (0.5, 1000.0)
 """Range searched for the negative-binomial size; 1000 is practically a Poisson."""
-RECALIBRATION_METHODS: Final[tuple[str, ...]] = ("identity", "linear")
 TOTAL_SEARCH_PREFIX: Final[str] = "total_search_"
 """File-name prefix of saved totals searches, so they never mix with the home-win searches."""
 
@@ -348,11 +346,8 @@ TotalBuilder: TypeAlias = Callable[[Features, Totals, Features, Totals], TotalRu
 
 def recalibrate(model: MeanModel, x_cal: Features, y_cal: Totals) -> RecalibratedMean:
     """Least-squares straight line from the model's means to the totals of the calibration rows."""
-    raw = np.asarray(model.predict(x_cal), dtype=np.float64)
-    if np.ptp(raw) == 0:
-        return RecalibratedMean(model)
-    slope, intercept = np.polyfit(raw, np.asarray(y_cal, dtype=np.float64), 1)
-    return RecalibratedMean(model, float(intercept), float(slope))
+    line = fitted_line(model.predict(x_cal), y_cal)
+    return RecalibratedMean(model) if line is None else RecalibratedMean(model, *line)
 
 
 # ---------------------------------------------------------------------------
@@ -561,57 +556,6 @@ class TotalSearchResult(BaseModel):
     training_seconds: float
 
 
-def search_total_models(
-    registry: Mapping[str, ModelSpec],
-    x_fit: Features,
-    y_fit: Totals,
-    cv: TimeSeriesSplit,
-    show_progress: bool = False,
-) -> dict[str, GridSearchCV | RandomizedSearchCV]:
-    """Fit every family's hyper-parameter search on the fit slice."""
-    searches: dict[str, GridSearchCV | RandomizedSearchCV] = {}
-    progress = tqdm(registry.items(), total=len(registry), unit="model", disable=not show_progress)
-    for name, spec in progress:
-        progress.set_postfix_str(f"searching {name} ({search_fit_count(spec, cv)} fits)")
-        search = make_search(spec, cv, scoring=SCORING)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=ConvergenceWarning)
-            search.fit(x_fit, y_fit)
-        searches[name] = search
-    return searches
-
-
-def squared_error(totals: ArrayLike, means: ArrayLike) -> float:
-    """Mean squared error of ``means`` as predictions of ``totals``."""
-    return float(
-        np.mean((np.asarray(means, dtype=np.float64) - np.asarray(totals, dtype=np.float64)) ** 2)
-    )
-
-
-def recalibrate_best_estimators(
-    searches: Mapping[str, GridSearchCV | RandomizedSearchCV],
-    x_cal: Features,
-    y_cal: Totals,
-    x_sel: Features,
-    y_sel: Totals,
-) -> tuple[dict[str, RecalibratedMean], dict[str, str]]:
-    """Keep each best estimator's better correction (identity or linear) on the selection slice."""
-    models: dict[str, RecalibratedMean] = {}
-    methods: dict[str, str] = {}
-    for name, search in searches.items():
-        candidates = {
-            "identity": RecalibratedMean(search.best_estimator_),
-            "linear": recalibrate(search.best_estimator_, x_cal, y_cal),
-        }
-        errors = {
-            method: squared_error(y_sel, model.predict(x_sel))
-            for method, model in candidates.items()
-        }
-        chosen = min(RECALIBRATION_METHODS, key=lambda method: errors[method])
-        models[name], methods[name] = candidates[chosen], chosen
-    return models, methods
-
-
 def weighted_booster_mean(
     models: Mapping[str, RecalibratedMean], x_cal: Features, y_cal: Totals
 ) -> MeanEnsemble | None:
@@ -685,15 +629,19 @@ def run_total_models(
     started_at = time.time()
     training_mean = float(np.asarray(y_train, dtype=np.float64).mean())
     splits = split_for_selection(x_train, y_train)
-    searches = search_total_models(
+    searches = search_regressors(
         registry if registry is not None else build_total_registry(),
         splits.x_fit,
         splits.y_fit,
         TimeSeriesSplit(n_splits=CV_SPLITS),
         show_progress=show_progress,
     )
-    recalibrated, methods = recalibrate_best_estimators(
-        searches, splits.x_cal, splits.y_cal, splits.x_sel, splits.y_sel
+    recalibrated, methods = choose_recalibration(
+        searches,
+        RecalibratedMean,
+        lambda estimator: recalibrate(estimator, splits.x_cal, splits.y_cal),
+        splits.x_sel,
+        splits.y_sel,
     )
     models: dict[str, MeanModel] = dict(recalibrated)
     ensemble = weighted_booster_mean(recalibrated, splits.x_cal, splits.y_cal)
@@ -873,22 +821,6 @@ def build_compact_total_model(
 ) -> TotalRunsModel:
     """:func:`build_total_ensemble` with the single GLM of :func:`compact_total_estimators`."""
     return build_total_ensemble(x_fit, y_fit, x_cal, y_cal, compact_total_estimators())
-
-
-def paired_squared_error_difference(
-    totals: ArrayLike,
-    baseline: ArrayLike,
-    candidate: ArrayLike,
-    dates: ArrayLike,
-    seasons: ArrayLike,
-) -> PairedBrierComparison:
-    """Candidate minus baseline squared error per game, with a calendar-day bootstrap interval.
-
-    :func:`src.modeling.calibration_metrics.paired_brier_difference` applied to expected totals: the
-    Brier score is the squared error of a probability, so the same code compares runs.
-    Negative means the candidate's expected totals are closer.
-    """
-    return paired_brier_difference(totals, baseline, candidate, dates, seasons)
 
 
 class FoldPrediction(NamedTuple):
