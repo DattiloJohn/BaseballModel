@@ -15,7 +15,7 @@ that has no closing line there; the SBR closes for 2021-2023 are in
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Final, Protocol
+from typing import Final, NamedTuple, Protocol
 
 import duckdb
 import numpy as np
@@ -158,6 +158,88 @@ def value_bets(
         win_pct=round(wins / bets, 3) if bets else 0.0,
         profit=float(round(total_profit, 0)),
         roi_pct=float(round(total_profit / (bets * stake) * 100, 2)) if bets else 0.0,
+    )
+
+
+class TwoSidedMarket(NamedTuple):
+    """A market with two sides and a possible push: over/under a line, or a run line.
+
+    Names the columns and side labels of a bettable frame, so the totals, spread and strikeout
+    backtests settle and choose their bets with the same code.
+    """
+
+    probability: str
+    """Column with the model's chance of the first side, pushes set aside."""
+    first: str
+    """The first side's label in the ``result`` column, e.g. ``"over"``."""
+    second: str
+    first_odds: str
+    """Column with the first side's closing decimal odds."""
+    second_odds: str
+
+
+def in_market_band(
+    games: pd.DataFrame, market: TwoSidedMarket, low: float, high: float
+) -> pd.Series[bool]:
+    """Rows whose first-side chance lies in ``low``..``high`` (both ends included)."""
+    return (games[market.probability] >= low) & (games[market.probability] <= high)
+
+
+def settle_two_sided(
+    games: pd.DataFrame, side: pd.Series[str], stake: float, market: TwoSidedMarket
+) -> pd.Series[float]:
+    """Profit of each bet: winnings at the side's decimal odds, minus the stake, or 0 on a push.
+
+    ``games`` needs a ``result`` column holding the winning side's label or ``"push"``.
+    """
+    odds = np.where(side == market.first, games[market.first_odds], games[market.second_odds])
+    won = games["result"] == side
+    profit = np.where(won, (odds - 1) * stake, -stake)
+    return pd.Series(np.where(games["result"] == "push", 0.0, profit), index=games.index)
+
+
+def two_sided_value_bets(
+    games: pd.DataFrame,
+    min_edge: float,
+    stake: float,
+    band: tuple[float, float] | None,
+    market: TwoSidedMarket,
+) -> BacktestResultRow:
+    """Bet the side with the larger positive edge over its implied probability, per row.
+
+    The record is ``wins-losses`` (pushes are refunded and counted in neither).
+
+    Args:
+        games: A bettable frame with the market's columns and ``result``.
+        min_edge: Edge a side must exceed to be bet.
+        stake: Flat stake per bet.
+        band: Optional ``(low, high)`` band on the first side's chance restricting the rows.
+        market: The columns and side labels.
+    """
+    if band is not None:
+        games = games[in_market_band(games, market, *band)]
+    first_edge = games[market.probability] - 1 / games[market.first_odds]
+    second_edge = (1 - games[market.probability]) - 1 / games[market.second_odds]
+    bet_first = (first_edge >= second_edge) & (first_edge > min_edge)
+    bet_second = (second_edge > first_edge) & (second_edge > min_edge)
+    chosen = games[bet_first | bet_second]
+    side = pd.Series(
+        np.where(bet_first[bet_first | bet_second], market.first, market.second),
+        index=chosen.index,
+    )
+    profit = settle_two_sided(chosen, side, stake, market)
+    pushes = int((chosen["result"] == "push").sum())
+    wins = int((chosen["result"] == side).sum())
+    losses = len(chosen) - wins - pushes
+    total_profit = float(profit.sum())
+    push_note = f" ({pushes} push)" if pushes == 1 else f" ({pushes} pushes)" if pushes else ""
+    return BacktestResultRow(
+        min_edge=min_edge,
+        n_bets=len(chosen),
+        record=f"{wins}-{losses}{push_note}",
+        win_pct=round(wins / (wins + losses), 3) if wins + losses else 0.0,
+        profit=float(round(total_profit, 0)),
+        roi_pct=float(round(total_profit / (len(chosen) * stake) * 100, 2)) if len(chosen) else 0.0,
     )
 
 
