@@ -573,7 +573,8 @@ class TestRegistry(unittest.TestCase):
 class TestExperimentWiring(unittest.TestCase):
     def test_suites_use_the_standard_protocol_without_bat_tracking(self) -> None:
         for suite in ("swing_compact", "swing_v2"):
-            self.assertEqual(me.SUITE_PROTOCOLS[suite], me.PROTOCOL)
+            expected = me.ELO_ANCHORED_PROTOCOL if suite.endswith("_compact") else me.PROTOCOL
+            self.assertEqual(me.SUITE_PROTOCOLS[suite], expected)
             self.assertIs(me.FAMILY_SUITES[suite][0], me.SWING_FAMILY)
         self.assertNotIn("bat_tracking", me.SWING_FAMILY.group_columns)
         self.assertEqual(me.SWING_FAMILY.variants[0][2], ())  # the first variant is the baseline

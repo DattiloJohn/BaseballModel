@@ -658,7 +658,8 @@ class TestExperimentWiring(unittest.TestCase):
             self.assertEqual(catalog[-1].spec.parameters["platoon"], "share_by_side")
             everything = catalog[5].spec.parameters["platoon"]
             self.assertEqual(everything, "advantage_count,advantage_share,projection,groups")
-            self.assertEqual(me.SUITE_PROTOCOLS[suite], me.PROTOCOL)
+            expected = me.ELO_ANCHORED_PROTOCOL if suite.endswith("_compact") else me.PROTOCOL
+            self.assertEqual(me.SUITE_PROTOCOLS[suite], expected)
 
     def test_only_the_tables_model_columns_can_be_asked_for(self) -> None:
         connection = side_warehouse(MIXED_NINE, ("R", "standard"))

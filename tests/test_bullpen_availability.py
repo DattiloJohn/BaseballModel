@@ -958,7 +958,8 @@ class TestExperimentWiring(unittest.TestCase):
             self.assertEqual(catalog[0].spec.parameters["bullpen"], "none")
             self.assertIn("baseline", catalog[0].spec.description)
             self.assertEqual(catalog[-1].spec.parameters["bullpen"], "rest,roster,available")
-            self.assertEqual(me.SUITE_PROTOCOLS[suite], me.PROTOCOL)
+            expected = me.ELO_ANCHORED_PROTOCOL if suite.endswith("_compact") else me.PROTOCOL
+            self.assertEqual(me.SUITE_PROTOCOLS[suite], expected)
 
     def _connection(self) -> duckdb.DuckDBPyConnection:
         connection = duckdb.connect(":memory:")

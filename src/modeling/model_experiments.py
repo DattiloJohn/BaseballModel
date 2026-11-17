@@ -8,7 +8,8 @@ suite's baseline, so results are comparable and reproducible:
 * **Scored** on June–September games (:data:`ValidationProtocol.scored_months`) that both
   the candidate and the baseline predict.
 * **Chosen on 2017-2021, confirmed on 2022-2026** (ends at ``CONFIRMATION_LAST_SEASON``). The adoption rule
-  (:meth:`src.modeling.calibration_metrics.PairedBrierComparison.meets_adoption_rule`) must hold
+  (:meth:`src.modeling.calibration_metrics.PairedBrierComparison.meets_adoption_rule`, or for the
+  Elo-anchored feature suites since 2026-11-17 :data:`ELO_ANCHORED_RULE`) must hold
   in *both* periods; the confirmation period never informs a choice.
 * **Metrics:** Brier (primary), log loss, ROC AUC, accuracy at
   :data:`src.modeling.run_models.DECISION_THRESHOLD`, the calibration line, and the paired Brier
@@ -91,6 +92,7 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 from scipy.special import expit
+from scipy.stats import norm
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression, RidgeCV
 from sklearn.metrics import log_loss, roc_auc_score
@@ -103,7 +105,11 @@ from src.features import feature_sets
 from src.features.datapoint_common import load_family_columns
 from src.features.datapoint_registry import load_specs
 from src.modeling import elo_model
-from src.modeling.calibration_metrics import calibration_slope_intercept, paired_brier_difference
+from src.modeling.calibration_metrics import (
+    PairedBrierComparison,
+    calibration_slope_intercept,
+    paired_brier_difference,
+)
 from src.modeling.probability_objectives import BrierLightGBMClassifier, BrierLogisticRegression
 from src.modeling.run_models import (
     DECISION_THRESHOLD,
@@ -165,10 +171,45 @@ confirmed on 2022-2025, and those recorded since on 2022-2026. Each row of
 as its opening lines are documented to be confirmed on 2024-2025."""
 
 
+class AdoptionRule(BaseModel):
+    """When a period's paired comparison counts as a win (it must hold in both periods).
+
+    ``pre_registered``: the bootstrap interval excludes 0, or nearly every season improves by
+    at least 0.0003 (:meth:`PairedBrierComparison.meets_adoption_rule`). ``calibrated_two_stage``
+    (2026-11-17, the Elo-anchored feature suites): a one-sided test at ``alpha`` in each period
+    on z = difference / standard error, the error inflated by the spread of z the power
+    calculator measured under pure noise for that model and period (README §9 item 31). Each
+    period is still tested on its own, so 2022-2026 never informs the choice.
+    """
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    kind: Literal["pre_registered", "calibrated_two_stage"] = "pre_registered"
+    alpha: float = 0.10
+    spreads: dict[Period, float] = {}
+    """Measured noise spread of z per period (1 where absent; never below 1)."""
+
+    def holds(self, comparison: PairedBrierComparison, period: Period) -> bool:
+        """Whether ``comparison`` (one period's) passes this rule."""
+        if self.kind == "pre_registered":
+            return comparison.meets_adoption_rule()
+        spread = max(1.0, self.spreads.get(period, 1.0))
+        return comparison.z_score(spread) < float(norm.ppf(self.alpha))
+
+
+ELO_ANCHORED_RULE: Final[AdoptionRule] = AdoptionRule(
+    kind="calibrated_two_stage", alpha=0.10, spreads={"selection": 1.0, "confirmation": 1.03}
+)
+"""The Elo-anchored logistic's rule: z spread under noise 0.86 (taken as 1) and 1.03 (robust,
+200 noise replicates, 2026-11-17). Adopts a 0.0009 Brier gain with 80% power, against 0.0014."""
+
+
 class ValidationProtocol(BaseModel):
     """How every experiment is scored."""
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    adoption_rule: AdoptionRule = AdoptionRule()
 
     selection_first_season: int = 2017
     selection_last_season: int = GRADER_LAST_TRAINING_SEASON
@@ -200,24 +241,30 @@ MARKET_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
 )
 """Opening lines start in 2021, so the first walk-forward season with a trained market model
 is 2022: choose on 2022-2023, confirm on 2024-2025."""
+ELO_ANCHORED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
+    adoption_rule=ELO_ANCHORED_RULE
+)
+"""The feature suites of the Elo-anchored logistic (``*_compact``) since 2026-11-17. The
+``compact`` suite keeps the pre-registered rule: its candidates are other model structures
+(LightGBM, splines), whose noise spread was not measured."""
 SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "compact": PROTOCOL,
     "v2": PROTOCOL,
     "market": MARKET_PROTOCOL,
-    "weather_compact": PROTOCOL,
+    "weather_compact": ELO_ANCHORED_PROTOCOL,
     "weather_v2": PROTOCOL,
-    "umpire_compact": PROTOCOL,
+    "umpire_compact": ELO_ANCHORED_PROTOCOL,
     "umpire_v2": PROTOCOL,
     "player_v2": PROTOCOL,
-    "bullpen_compact": PROTOCOL,
+    "bullpen_compact": ELO_ANCHORED_PROTOCOL,
     "bullpen_v2": PROTOCOL,
-    "swing_compact": PROTOCOL,
+    "swing_compact": ELO_ANCHORED_PROTOCOL,
     "swing_v2": PROTOCOL,
-    "platoon_compact": PROTOCOL,
+    "platoon_compact": ELO_ANCHORED_PROTOCOL,
     "platoon_v2": PROTOCOL,
-    "platoon_fix_compact": PROTOCOL,
+    "platoon_fix_compact": ELO_ANCHORED_PROTOCOL,
     "platoon_fix_v2": PROTOCOL,
-    "defense_compact": PROTOCOL,
+    "defense_compact": ELO_ANCHORED_PROTOCOL,
     "defense_v2": PROTOCOL,
 }
 MIN_MARKET_TRAINING_GAMES: Final[int] = 500
@@ -1445,8 +1492,9 @@ def period_result(
     baseline: pd.Series[float],
     dates: pd.Series[pd.Timestamp],
     seasons: pd.Series[int],
+    passes: Callable[[PairedBrierComparison], bool] = PairedBrierComparison.meets_adoption_rule,
 ) -> PeriodResult:
-    """All metrics for one period's games."""
+    """All metrics for one period's games; ``passes`` is the period's adoption rule."""
     comparison = paired_brier_difference(labels, baseline, candidate, dates, seasons)
     line = calibration_slope_intercept(labels, candidate)
     return PeriodResult(
@@ -1462,7 +1510,7 @@ def period_result(
         ci_high=comparison.ci_high,
         seasons_improved=comparison.seasons_improved,
         seasons=len(comparison.season_differences),
-        meets_rule=comparison.meets_adoption_rule(),
+        meets_rule=passes(comparison),
     )
 
 
@@ -1481,8 +1529,9 @@ def score_experiment(
     for period in ("selection", "confirmation"):
         rows = joined[periods == period]
         results[period] = period_result(
-            rows["label"], rows["candidate"], rows["probability"], rows["date"], rows["season"]
-        )
+            rows["label"], rows["candidate"], rows["probability"], rows["date"], rows["season"],
+            partial(protocol.adoption_rule.holds, period=period),
+        )  # fmt: skip
     return results
 
 
