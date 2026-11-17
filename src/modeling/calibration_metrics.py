@@ -25,6 +25,8 @@ BinStrategy = Literal["quantile", "uniform"]
 ProbabilitySource: TypeAlias = "ArrayLike | Mapping[str, ArrayLike | ProbabilityModel]"
 """A bare probability array, ``{name: probabilities}`` or ``{name: fitted model}``."""
 UNNAMED_MODEL: Final[str] = "model"
+NORMAL_97_5: Final[float] = 1.959963984540054
+"""The standard normal's 97.5% point: a 95% interval is ``2 * NORMAL_97_5`` standard errors."""
 
 
 class CalibrationBin(BaseModel):
@@ -262,6 +264,18 @@ class PairedBrierComparison(BaseModel):
         seasons = len(self.season_differences)
         consistent = self.seasons_improved >= min_seasons_share * seasons
         return self.ci_high < 0 or (consistent and self.mean_difference <= -min_gain)
+
+    def z_score(self, spread: float = 1.0) -> float:
+        """The mean difference in standard errors, the error inflated by ``spread``.
+
+        The standard error is read off the 95% bootstrap interval (its width / 3.92), as the
+        power calculator measured it; ``spread`` is the measured spread of this z under pure
+        noise (README §9 item 31). Negative is better; a zero-width interval gives ±inf (or 0).
+        """
+        error = (self.ci_high - self.ci_low) / (2 * NORMAL_97_5) * spread
+        if error > 0:
+            return self.mean_difference / error
+        return float(np.sign(self.mean_difference)) * float("inf") if self.mean_difference else 0.0
 
 
 def calendar_day_codes(dates: ArrayLike) -> NDArray[np.int64]:

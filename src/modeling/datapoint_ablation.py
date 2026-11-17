@@ -176,6 +176,7 @@ class HomeContext:
     ) -> None:
         """Load the frame with every family column available and fit the baseline."""
         self.style: Style = "diff"
+        self.protocol = me.ELO_ANCHORED_PROTOCOL if kind == "compact" else me.PROTOCOL
         if kind == "compact":
             self.data = me.compact_data(connection, extra_game_features=extra)
             self.builder = me.compact_builder(me.logistic_model(0.01))
@@ -194,7 +195,7 @@ class HomeContext:
     def score(self, columns: tuple[str, ...]) -> dict[Period, PeriodScore]:
         """Candidate against baseline with the experiment machinery's own scoring."""
         candidate = me.out_of_sample(self._subset(columns), self.builder)
-        results = me.score_experiment(candidate, self.baseline)
+        results = me.score_experiment(candidate, self.baseline, self.protocol)
         return {
             period: PeriodScore(
                 games=r.games, mean_difference=r.brier_difference, ci_low=r.ci_low,

@@ -597,7 +597,8 @@ class TestExperimentWiring(unittest.TestCase):
             )
             self.assertEqual(catalog[0].spec.parameters["defense"], "none")
             self.assertEqual(catalog[-1].spec.parameters["defense"], "framing,lineup,team")
-            self.assertEqual(me.SUITE_PROTOCOLS[suite], me.PROTOCOL)
+            expected = me.ELO_ANCHORED_PROTOCOL if suite.endswith("_compact") else me.PROTOCOL
+            self.assertEqual(me.SUITE_PROTOCOLS[suite], expected)
 
     def test_only_the_tables_model_columns_can_be_asked_for(self) -> None:
         connection = gate_warehouse()

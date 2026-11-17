@@ -316,7 +316,8 @@ class TestExperimentWiring(unittest.TestCase):
             catalog = me.experiment_catalog(suite)
             self.assertEqual(catalog[0].spec.parameters["platoon_fix"], "none")
             self.assertIn("baseline", catalog[0].spec.description)
-            self.assertEqual(me.SUITE_PROTOCOLS[suite], me.PROTOCOL)
+            expected = me.ELO_ANCHORED_PROTOCOL if suite.endswith("_compact") else me.PROTOCOL
+            self.assertEqual(me.SUITE_PROTOCOLS[suite], expected)
         names = [entry.spec.name for entry in me.experiment_catalog("platoon_fix_v2")]
         self.assertEqual(len(names), 5)
         self.assertEqual(len(me.experiment_catalog("platoon_fix_compact")), 4)
