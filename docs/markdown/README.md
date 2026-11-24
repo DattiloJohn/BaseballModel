@@ -125,6 +125,7 @@ The build is a DAG spread over several commands. A clean rebuild runs them in th
 | 18 | `$PY -m src.odds.odds_api.load` then `$PY -m src.odds.odds_api.load --markets spreads,totals` | `bronze.odds_api_*snapshots`, `silver.odds_api_*events`, `silver.odds_api_h2h_prices`, `silver.odds_api_spread_total_prices`, from the pull files in `data/raw/odds_api/` (the pull itself, `src.odds.odds_api.pull`, spends Odds API credits and is run by hand); `$PY -m src.odds.odds_api.props_load` loads the pitcher prop pull (`src.odds.odds_api.props_pull`, also run by hand) into `bronze.odds_api_pitcher_prop_snapshots` and `silver.odds_api_pitcher_prop_prices`, then `$PY -m src.odds.odds_api.props_players` matches the pitchers to MLB ids (`silver.odds_api_pitcher_prop_players`) |
 | 19 | `$PY -m src.odds.odds_api.match --no-fetch` | `silver.odds_api_event_games`: each Odds API event's `game_pk` and role |
 | 20 | `$PY -m src.odds.odds_api.close --no-fetch` | `silver.odds_api_close_h2h` / `_spreads` / `_totals` (each book's closing line), `gold.odds_api_close_by_game` (consensus), and `platinum.game_odds`, `platinum.game_spread_total`. Without `--no-fetch` it first refreshes `bronze.mlb_first_pitch` from the MLB schedule; the first build on a warehouse must run that way, because the table does not exist yet. Quality gates run on every staged table before anything is replaced, and the six tables are replaced in one transaction. `--allow-fewer-closes` lets a rebuild leave fewer games with a close than the tables have now |
+| 21 | `$PY -m src.sequencing.pipeline` | `gold.pitch_sequence`, `gold.pitcher_pitch_mix_prior`, `gold.batter_pitch_seen_prior` (pitch sequencing, §2): reads `silver.pitches`, `silver.games` and `silver.finished_later` (step 6b); nothing else reads them, so it can run any time after step 6b |
 
 **Odds tables since 2026-10-12.** `platinum.game_odds` and `platinum.game_spread_total` hold the
 Odds API closing lines only (2024-03-20 to 2026-09-30): the last price each book showed before the
@@ -285,6 +286,7 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 | `totals/` | The total-runs model |
 | `spreads/` | The run-margin (spread) model |
 | `strikeouts/` | The starting-pitcher strikeouts model |
+| `sequencing/` | Pitch sequencing: the pitch-sequence table and the pitcher and batter history, transitions and Markov matrices, sequence outcomes, profiles, the next-pitch and pitch-outcome models, the reports |
 | `analysis/` | Read-only studies: stat stability, the win explainer, the per-season xERA anchors |
 | `notebooks/` | The notebooks (thin; all logic lives in the folders above) |
 
@@ -1331,7 +1333,223 @@ The closing line scores 0.2465. Log score 2.2232 → 2.2208 (compact) and 2.1894
   PyMC version of the two parts; separate input sets per part; tuning the boosters of each part
   apart.
 
-### Tests (`tests/`, 1,618 tests)
+### Pitch sequencing (`src/sequencing/`, `PitchSequencing.ipynb`)
+
+What a pitcher throws after what, how it works against a hitter, and how well the next pitch can
+be predicted: 7.16M pitches, 2016–2026 without 2020 (`silver.pitches` less the pitch-clock
+automatic balls and strikes). **The goal is Model A, the next pitch's class**, predicted from what
+is known before it is thrown. The descriptive analytics (transitions, Markov matrices, sequence
+outcomes, pitcher and hitter profiles, tunneling) and the outcome models (B, C) share the same
+three gold tables. Nothing here feeds the home-win, totals, spread or strikeout models, and the
+tables are read-only analytics (no closing line is touched).
+
+**Tables** (`$PY -m src.sequencing.pipeline`, about a minute; build into a copy first):
+
+| Table | Grain | Holds |
+|---|---|---|
+| `gold.pitch_sequence` (7,161,143) | pitch: `(game_pk, at_bat_number, pitch_number)` | The count and situation; the previous four pitches' class and result and the previous two pitches' speed, location and shape (`prev1_` … `prev4_`); counts of fastballs, breaking balls and offspeed pitches so far (`seq_*`); the pitcher's earlier pitches of the game by class (`game_*`); and the pitch itself (`cur_*`: class, speed, location, result, swing/whiff/chase/contact flags, contact quality, run value). |
+| `gold.pitcher_pitch_mix_prior` (208,707) | `(pitcher, game_pk)` | Counts over the pitcher's previous 40 games (a game finished on a later day adds nothing): by class, by batter side, by count group, and by the previous pitch of the plate appearance (the first-order transitions). 153 count columns. |
+| `gold.batter_pitch_seen_prior` (501,577) | `(batter, game_pk)` | Counts over the batter's previous 100 games: pitches seen, swings and whiffs by class, and pitches seen from each pitcher hand. |
+
+**Sequence.** The pitches one pitcher throws to one batter in one plate appearance,
+`(game_pk, at_bat_number, pitcher, batter)`. A relief change inside an at-bat (556 of 1.84M)
+starts a new sequence, so "the previous pitch" is always the same pitcher's. Pitches with an
+unknown `pitch_type` (0.4–1% a season) keep their slot, with a missing class.
+
+**Column rule (leakage, §4).** Columns that start `cur_`, `out_` or `target_` describe the pitch
+itself or the finished plate appearance and are never inputs of the next-pitch model
+(`next_pitch_data.require_pre_pitch` refuses them, and a test fails if a feature block holds one).
+Every other column is known before the pitch. A mutation test changes a pitch's type, speed,
+location and result and checks that nothing known before that pitch moves. History tables end at
+`1 PRECEDING` over games (`ROWS`, not date ranges: §9 item 20) and mask `silver.finished_later`.
+
+**Pitch classes** (`pitch_types.py`; the fifth grouping in the repository, kept apart because the
+others answer other questions, §5): `FF` (with `FA`), `SI`, `FC`, `SL`, `ST` (sweeper), `CU` (curve,
+knuckle curve, slow curve, slurve), `CH`, `FS` (with forkball), `OTHER`. Families: fastball (`FF`,
+`SI`, `FC`), breaking (`SL`, `ST`, `CU`), offspeed (`CH`, `FS`). **Drift:** Statcast split the sweeper
+out of the slider in 2023 and relabelled earlier seasons only in part (`ST` is 0.2% of 2016's
+pitches, 8% of 2026's), so a class's meaning moves with the season; the model sees a pitcher's own
+recent mix, not league-wide class shares across seasons. Results: `ball`, `called_strike`, `whiff`
+(Savant's set, a foul tip is a whiff), `foul`, `in_play`.
+
+**Protocol.** Walk-forward by season: a test season is scored by models fitted on earlier seasons
+only (`next_pitch.training_seasons`). 2016 is history. Choices (feature blocks) are made on the
+selection seasons 2017–2021 and confirmed on 2022–2026; a confirmation season informs nothing.
+Primary metrics: multiclass log loss and Brier (the sum over the nine classes of the squared error:
+0 is perfect, 2 is worst); read beside accuracy and top-2 and top-3 accuracy. Intervals resample
+calendar days (`tunnel_gate.date_block_interval`). LightGBM trains on a fixed random sample of
+150,000 pitches per earlier season (the CPU cap, §6), with the latest 10% of training games held
+back for early stopping.
+
+**What is established and what is ours.** Established, and read only in outline (search summaries,
+not the full papers): next-pitch prediction as a classification problem with count-dependent
+predictability (Ganeshapillai and Guttag, MIT Sloan Sports Analytics Conference 2012, a linear
+SVM for fastball against not); pitch tunnels and the commit point near 23.8 ft (Long, Judge and
+Pavlidis, Baseball Prospectus, 2017; already in `pitch_tunnel.py`); CSW, chase and whiff as Savant
+and FanGraphs define them; sequencing studies at FanGraphs and The Hardball Times that find the
+previous pitch matters, that effects differ by pitcher and that repeated-pitch results are
+confounded by who throws them. Ours: the nine-class vocabulary; the trailing-count priors with
+empirical-Bayes shrinkage; the back-off chain for Markov baselines; the residual effectiveness of a
+sequence over a pitch-only expectation with inverse-propensity weights from Model A; applying the
+existing tunnel geometry to consecutive pitches.
+
+| Module | Purpose |
+|---|---|
+| `pitch_types.py` | The vocabulary: `PITCH_CLASSES`, `CLASS_BY_PITCH_TYPE`, families, result classes, and the SQL generators for class, family, result, swing and count group. |
+| `sequence_table.py` | `gold.pitch_sequence`: `pitch_sequence_sql`, the gates (grain, lag logic, vocabulary, league swing, whiff, chase and four-seam rates) and the CLI. |
+| `pitcher_history.py` | `gold.pitcher_pitch_mix_prior` and `gold.batter_pitch_seen_prior`: `history_sql`, `HistorySettings` (40 and 100 games), the gates (grain, no counts without prior games, window length, contexts adding up). |
+| `pipeline.py` | `build_pitch_sequences`: the three tables in order. |
+| `data.py` | The only reader: `AnalysisFilter` (season, pitcher, hitter, game, pitch class, result, sides, hands, count, sequence position) and `load_pitch_sequences`. |
+| `features.py` | `create_pitch_transition_features` (class codes, count code, transition labels, repeats, changes between the last two pitches), `class_entropy`. |
+| `estimators.py` | `ShrinkageChain`: league mix, then each level `(n + s·parent)/(N + s)`; `BASELINE_LEVELS` (league, pitcher, count, pitcher by count, Markov 1–3, pitcher Markov 1–2, pitcher by count Markov). |
+| `priors.py` | Empirical-Bayes mixes from the trailing counts: `pitcher_mix_features` (whole mix → batter side → count group → previous pitch), `batter_seen_features`, `previous_season_rates` (a season's prior league is the previous season's), `PriorSettings` (100 / 50 / 150 / 50 pseudo-pitches). |
+| `transitions.py` | `calculate_transition_probabilities`, `calculate_markov_transition_matrix` (orders 1–4, by any column), `analyze_pitch_sequence_frequency` (n-grams discovered from the data, with lift), `usage_after`. |
+| `stats.py` | `wilson_interval`, `fit_beta_prior`/`shrunk_rate`/`shrunk_interval`, `shrink_toward_zero`, `proportion_pvalue`, `benjamini_hochberg`, `MIN_PITCHES` (100). |
+| `outcomes.py` | `add_outcome_columns`, `calculate_sequence_outcome_metrics` (13 rates with Wilson and shrunk values), `evaluate_pitch_sequences` (a sequence against the same pitch after anything, with q-values), `calculate_sequence_context_adjusted_metrics`. |
+| `profiles.py` | `analyze_pitcher_sequence_tendencies`, `analyze_hitter_sequence_vulnerabilities`, `generate_pitcher_sequence_report`, `generate_hitter_sequence_report` (Pydantic reports whose fields are DataFrames). |
+| `tunneling.py` | `pair_geometry_sql` (release, commit-point and plate separation of consecutive pitches), `calculate_pitch_tunneling_metrics`. |
+| `evaluation.py` | `score_probabilities` (log loss, Brier, accuracy, top-2, top-3), `scores_by_group`, `calibration_table`, `expected_calibration_error`, `confusion_matrix`, `compare_losses` (calendar-day bootstrap). |
+| `next_pitch_data.py` | The feature blocks (`situation`, `sequence`, `game`, `pitcher_prior`, `batter_prior`, `tunnel`), `load_season_matrix`, `require_pre_pitch`. |
+| `next_pitch.py` | Model A: `WalkForward` (LightGBM multiclass, multinomial logistic regression, the arsenal-masked variant, 10 static and 4 rolling baselines), `run_ablation`, `training_seasons`, `detail_tables`. |
+| `pitch_outcome.py` | Model B: five separate models (swing; whiff given swing; called strike given take; contact quality on balls in play; run value) in a `pitch` and a `sequence` feature set; `predict_pitch_outcome`; `walk_forward_outcomes`. |
+| `sequence_effectiveness.py` | Model C: `evaluate_sequence_effectiveness` (residual over the pitch-only expectation, with propensity weights from `previous_pitch_propensity`, pitcher- and hitter-baseline versions, shrinkage, q-values). |
+| `reports.py` | One-page HTML reports (`write_pitcher_report`, `write_hitter_report`) and `write_interactive_explorer` (filters in the browser). |
+| `src/analysis/charts/sequencing.py` | The Plotly charts: transition heat map, sequence frequency and effectiveness, usage by count, a plate appearance on the zone, location by sequence, two-class comparison, hitter vulnerability, calibration, confusion, model comparison. |
+
+**Metric definitions.** *Swing*: Savant's set (`stat_stability.SAVANT_SWING_DESCRIPTIONS`). *Whiff per
+swing*, *contact per swing*, *CSW* (whiffs + called strikes per pitch), *called-strike rate*,
+*chase* (swings at `zone` 11–14 per pitch there; from 2026 `zone` compares the middle of the plate with the
+ABS zone, §9 gap 19). Per ball in play: *hard hit* (≥ 95 mph), *barrel* (`launch_speed_angle` 6), *weak* (code 1),
+ground-ball and fly-ball shares. *Strikeout / walk ending*: the share of these pitches that ended the
+plate appearance that way (a pitch-ending rate, not a plate-appearance rate). *Run value*: runs saved
+per pitch from the pitcher's side, `-delta_run_exp` (right for comparing pitches in one analysis, wrong
+for exact run accounting, §9). *Entropy*: bits of the next-pitch class distribution (0: always one
+pitch; 3.17: uniform over nine). *Lift*: a sequence's share over the product of its pitches' overall
+shares (pitchers who favour one pitch inflate it). *Shrunk*: pulled toward the group mean by a
+beta prior fitted on the groups themselves. *q*: Benjamini-Hochberg across every sequence tested.
+*Excess*: actual minus the pitch-only model's expectation. *ESS*: Kish effective sample size of the
+propensity weights. *low_sample*: under 100 pitches.
+
+**Commands.**
+
+```bash
+$PY -m src.sequencing.pipeline                                        # the three tables
+$PY -m src.sequencing.sequence_table --report                         # gates only, read-only
+$PY -m src.sequencing.next_pitch --seasons 2017 2018 2019 2021        # Model A, selection folds
+$PY -m src.sequencing.next_pitch --ablate --rows 80000 --seasons 2017 2018 2019 2021
+$PY -m src.sequencing.pitch_outcome --seasons 2017 2018 2019 2021     # Model B
+$PY -m src.sequencing.reports pitcher 657277 --seasons 2024 --out docs/html/pitch_sequencing_pitcher.html
+$PY -m src.sequencing.reports hitter 665742 --seasons 2024 --out docs/html/pitch_sequencing_hitter.html
+$PY -m src.sequencing.reports explorer --seasons 2024 --out docs/html/pitch_sequencing_explorer.html
+```
+
+**Example workflow** (`PitchSequencing.ipynb`): `load_pitch_sequences(AnalysisFilter(seasons=(2024,)))`
+→ `create_pitch_transition_features` → `calculate_markov_transition_matrix(order=2)` →
+`evaluate_pitch_sequences` → `generate_pitcher_sequence_report(pitcher, seasons)` → the charts.
+
+**Tunneling.** The existing trajectory geometry (`pitch_tunnel`, commit point 23.8 ft) applied to a pitch
+and the one before it: `release_sep`, `commit_sep`, `plate_sep`, `late_break = plate_sep - commit_sep` and
+`tunnel_ratio = late_break / (release_sep + commit_sep + 0.10)`. It is a fit of Statcast's constant-acceleration
+trajectory, **not a measurement of what a hitter sees**, and `tunnel_gate` (2026-09-27) already found that
+tunnel features added nothing to whiff, chase or CSW models. Here the previous pitch's separation from the
+one before it is a candidate block of Model A, and the pair table shows the plain high-minus-low relation with an
+interval (it moves with the second pitch's own break, so it is not evidence that deception caused anything).
+
+**Results (recorded 2026-11-23; selection 2017–2021, confirmation 2022–2026).** All numbers are
+walk-forward: a test season scored by models fitted on earlier seasons only.
+
+*Model A, the next pitch.* Mean over the test seasons weighted by pitches (log loss, Brier,
+accuracy, top-3; lower loss is better; 9 classes, so the uniform guess is 2.20):
+
+| Model | Selection log loss | Confirmation log loss | Confirmation Brier | Accuracy | Top-3 |
+|---|---|---|---|---|---|
+| **LightGBM** (five blocks) | **1.119** | **1.180** | **0.629** | **0.480** | **0.905** |
+| Rolling pitcher mix by batter side (best baseline) | 1.252 | 1.332 | 0.683 | 0.427 | 0.862 |
+| Multinomial logistic regression | 1.251 | 1.342 | 0.674 | 0.455 | 0.877 |
+| Rolling pitcher mix, by previous pitch / by count | 1.247 / 1.250 | 1.342 / 1.343 | 0.682 / 0.682 | 0.434 / 0.434 | 0.858 / 0.855 |
+| Static pitcher mix (fitted once on the training seasons) | 1.517 | 1.636 | 0.742 | 0.391 | 0.778 |
+| First/second/third-order Markov (league) | 1.619 / 1.571 / 1.548 | 1.787 / 1.735 / 1.705 | 0.783 / 0.770 / 0.761 | 0.362 / 0.370 / 0.377 | 0.701 / 0.726 / 0.738 |
+| Count mix / league mix | 1.735 / 1.757 | 1.900 / 1.925 | 0.817 / 0.823 | 0.321 | 0.633 / 0.627 |
+
+LightGBM beats every baseline in all nine test seasons (confirmation seasons 1.117, 1.145, 1.182,
+1.203, 1.252; the best baseline 1.264, 1.298, 1.336, 1.354, 1.407); its calibration error (row-weighted
+mean gap per class and bin) is 0.005. The loss rises through the seasons for every model: the classes
+drift (sweepers, 2023), and 2026 has the new plate and zone. The arsenal-masked variant (a class the
+pitcher has not thrown in 40 games scaled by 0.02) is slightly worse (1.183) and is not adopted. Two
+runs of the selection folds are byte-identical (the fits are deterministic). The rolling baselines beat
+the static ones by 0.27–0.30 because a pitcher's mix drifts and his earlier seasons' pitches are a stale
+guide; pitch-by-pitch Markov counts are poor on their own (second and third order are thin) and the
+league Markov chain barely beats the count mix.
+
+*Which blocks matter* (LightGBM on 80,000 pitches per training season, selection seasons only; the rule
+set beforehand was to keep a block that lowers the weighted log loss by at least 0.0005):
+
+| Blocks, cumulative | Log loss | Brier | Top-2 |
+|---|---|---|---|
+| situation (count, outs, bases, score, hands) | 1.694 | 0.772 | 0.570 |
+| + sequence (the previous pitches) | 1.476 | 0.699 | 0.673 |
+| + game (the pitcher's mix so far today) | 1.219 | 0.633 | 0.759 |
+| + pitcher prior (his trailing 40 games, shrunk) | 1.128 | 0.608 | 0.783 |
+| + batter prior (what the batter has seen) | 1.127 (kept: -0.0008) | 0.607 | 0.783 |
+| + tunnel (previous pitch's separation) | 1.127 (dropped: 0.0000) | 0.607 | 0.783 |
+
+What the pitcher has thrown **today** is worth the most after the previous pitches (-0.26); his
+trailing mix adds -0.09; the earlier tunnel null is reproduced. Per count group the model is best
+behind in the count (log loss 1.095 in 2024) and worst ahead and even (1.257, 1.244). The fitted LightGBM
+(trained 2016–2025, 1.35M sampled pitches) is saved in `meta.model_artifacts`, the recorded run is
+`meta.next_pitch_runs` (3.56M per-pitch probabilities in `meta.next_pitch_predictions`).
+
+*Model B, pitch outcome* (selection seasons, log loss for the three binary models and RMSE for the
+regressions; `pitch` against `pitch` + the earlier pitches): swing 0.4625 → 0.4622 (2017), 0.4516 →
+0.4524, 0.4553 → 0.4546, 0.4490 → 0.4483; whiff given swing 0.4699 → 0.4693, 0.4639 → 0.4634, 0.4717 →
+0.4710, 0.4763 → 0.4751; called strike given take 0.1788 → 0.1781, 0.1563 → 0.1558, 0.1540 → 0.1534, 0.1495
+→ 0.1491; contact quality RMSE and run-value RMSE do not move (0.3947 → 0.3951; 0.2277 → 0.2279). The
+earlier pitches help the whiff and called-strike models by about 0.0005–0.0007 in every season and are
+a wash for swing and the regressions: the outcome of a pitch is almost all the pitch itself, its place
+and the count. This agrees with `tunnel_gate`'s earlier finding.
+
+*Model C, sequence effectiveness* (2024; pitch-only models fitted on 2016–2023, propensities from the
+recorded Model A run, residuals centred on the season's bias): 21 of 65 two-pitch sequences with at
+least 300 pitches have a Benjamini-Hochberg q below 0.05 on CSW. The largest: a four-seam followed by a
+slider −2.6 points (q < 0.001; a whiff-per-swing effect of −1.8), a four-seam followed by a sweeper −2.3,
+four-seam followed by a curve −1.6, a four-seam followed by a sinker +2.7, a sinker followed by a four-seam
++2.2, a four-seam followed by a four-seam +1.4. Repeating a pitch is mostly a small plus; a breaking
+ball right after a four-seam a small minus. These are associations over pitchers' own choices (§9 item
+32): the weights adjust for observed context, not for why a pitcher chose a sequence.
+
+*Metric validation.* On the 709,511 pitches of 2024, swing 47.980%, whiff per swing 25.343%, chase
+28.546% and CSW 28.538% equal `analysis/metrics/pitch_flags` to five decimals. Independent checks: the
+lags, running counts and in-game counts of the table against a pandas recomputation on sampled games, and
+431 pitcher-game history rows (finished-later games included) against pandas, 0 mismatches.
+
+*Cost.* `gold.pitch_sequence` builds in 16–21 s, the history tables in 7–23 s together; one season's
+feature matrix loads in about 5 s; a Model A fold takes 78–490 s on four threads (the 2026 fold, the
+largest training set, is the slowest). The full confirmation run (five folds, recording, the saved model) is about 35 minutes.
+
+
+**Limitations.**
+
+1. *Association, not cause.* Pitchers choose their sequences by hitter and count. The residual
+   over the pitch-only expectation and the propensity weights adjust for observed context only.
+2. *Class drift.* The sweeper was split from the slider in 2023 and relabelled in part for earlier seasons;
+   the 2016–2022 models see a different `ST` than 2023–2026's.
+3. *2026 plate and zone.* Locations are corrected to the front of the plate in every season, but `zone`
+   (so chase and in-zone) changed meaning in 2026 (§9 gap 19).
+4. *Run value* is Statcast's `delta_run_exp`, not exact accounting (§9).
+5. *Leverage* has no index in Statcast; the profiles use "late and close" (inning 7+, within two runs).
+6. *Hitter and pitcher tables* are small samples: read `pitches`, `low_sample` and the shrunk values; the
+   q-values correct only the sequence searches, not every table.
+7. *Priors* use fixed windows (40 and 100 games) and strengths (`PriorSettings`), chosen in advance, not tuned.
+   A debuting pitcher has the league's previous-season mix; a pitch he has not thrown in 40 games is rare in
+   his prior (the arsenal-masked variant is tested, not assumed).
+8. *Training sample.* LightGBM sees 150,000 pitches per earlier season, not all of them (CPU cap); a full-data
+   fit might do slightly better.
+9. *Tunneling* is a trajectory approximation (above). Pitch-clock automatic balls and strikes are dropped,
+   and `FA` (position players pitching) is counted as a four-seam.
+10. *2020* is in `isolated` only; 2021's priors reach back to 2019.
+
+
+### Tests (`tests/`, 1,872 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -1403,6 +1621,14 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_isolated_seasons.py` | Isolated seasons on in-memory DuckDB: each isolated table takes the main table's columns and types (a missing column is NULL, text is cast, an extra column is dropped); raw pitches keep the postseason and modeled-style pitches do not; the modeled tables are untouched; the `*_all` views hold every season; other seasons in the scratch file are not copied; a leaked season or a game in both spines is refused. |
 | `test_model_runs.py` | Saved runs: a recorded run writes its run, season and per-game prediction rows; predictions must have a `game_pk`, a probability in [0, 1] and no game listed twice; the training-matrix hash changes with any value, label or row order; a clean checkout is versioned by its commit, a dirty one by its content (untracked files included); outside git the version is `unknown`; `load_runs` is empty before the first run. |
 | `test_stat_stability.py` | Cronbach's alpha and split-half against the theoretical reliability of simulated talent + noise (≈ 0 for pure noise), first-n events and player thresholds, games ordered by start time (doubleheaders), season wOBA weights and the missing-season guard, stabilization points, top-percent aggregation, Fisher-z intervals, in-season windows never sharing a game with their horizon, consecutive-season pairing, sample bins, full-season minimums per unit and the season-to-season comparison, every registered stat binding to the schema, the unregistered-column guard, the timing shares (on time, early and late at the window's edges, whiffs included; swings without a location, a timing class, a fitted window or tracking left out; windows from the fit seasons only), an end-to-end K% run on a tiny warehouse, and the plots (end labels vs legend, unit labels, red dashed reference lines, the minimal frame and white background, no red series colour, every plot option alpha-only, centred and minimal with a reference legend, crossing points, zoom and log axis, a refused chart for a method the curves lack, negative reliabilities kept visible, distinct styles for many series, the 5-column stabilization and prediction grids). |
+| `test_sequencing_table.py` | `gold.pitch_sequence` on hand-built plate appearances: lags 1–4 in order, the previous result, speed and location, running family counts that exclude the pitch itself, a relief change starting a new sequence while the game count carries over, pitch-clock automatic balls dropped, an unknown `pitch_type` keeping its slot, games ordered by first pitch, the pitch classes, and a mutation test (changing a pitch's type, speed, location and result moves nothing known before it, only later lags). |
+| `test_sequencing_history.py` | The trailing pitcher and batter counts: a game never counts itself and the first has nothing, counts equal the sum of earlier games, the window is a number of games, a game finished later adds nothing but keeps its slot, transitions count the previous pitch, side and count-group columns add up to the whole mix. |
+| `test_sequencing_estimators.py` | `ShrinkageChain` by hand (root add-one mix, one level `(n + s·root)/(N + s)`, an unseen context falling back to its parent, every baseline's rows summing to 1, chunked scoring identical), and the empirical-Bayes priors (a season uses the previous season's league, no history gives the league mix at every level, history moves the mix toward the pitcher as computed by hand, a batter's whiff shrunk toward the league). |
+| `test_sequencing_stats_eval.py` | Wilson interval and Benjamini-Hochberg q-values against known values, the beta prior recovering a simulated spread, shrinkage pulling small groups harder, `shrink_toward_zero`; log loss, Brier, top-k, confusion, calibration and the calendar-day comparison against hand-computed or simulated answers. |
+| `test_sequencing_analytics.py` | Pitch classes and count groups; Markov matrices summing to 1 at every order and by group, first-order counts and probabilities, second-order labels (oldest first), sequences discovered and not listed, `usage_after`; outcome rates by group and the sequence test against the same pitch after anything; zero excess for an exact expectation with and without propensity weights; the season bias removed by centering; the propensity of the setup pitch at its own row; the protocol (a season trains on earlier seasons only, selection before confirmation, no feature starts `cur_`/`out_`/`target_`, the arsenal mask). |
+| `test_sequencing_models.py` | Model B on synthetic pitches (every loader column exists, hitter-frame mirroring, both feature sets fit, predict in range and score, the sets nested, sequence effectiveness on the outcome matrix) and the Model A dataset builder (every block column present, the target is the pitch's own class code). |
+| `test_sequencing_reports.py` | The pitcher and hitter tables with their sample flags, every chart returning a figure, low samples drawn faded, the location density a distribution, and the interactive explorer page embedding the data and every filter. |
+| `test_sequencing_store.py` | Recorded next-pitch runs (the three `meta` tables, probabilities summing to 1) and `predict_next_pitch` (class order, rows summing to 1, the columns required for a bare estimator). |
 
 ---
 
@@ -1415,10 +1641,10 @@ the allowlist size were rechecked on 2026-10-18.
 |---|---|
 | **bronze** | `statcast_pitches` (7,567,911) · `mlb_boxscore` (24,295) · `mlb_lineups` (437,310) · `chadwick_register` (526,894) · `retro_games` / `retro_game_info` / `retro_weather` (25,193) · `retro_batting` / `retro_fielding` / `retro_pitching` (50,386) · `retro_lineups` (453,474) · `retro_umpires` (151,158) · `retro_parks` (48) · `retro_events` (2,292,073) · `retro_event_starts` (489,262) · `retro_substitutions` (291,666) · `odds_api_pitcher_prop_snapshots` (51,744) · `mlb_schedule_info` (24,302) · `savant_sprint_speed` (5,643) · `savant_pop_time` (801) · `asos_observations` (3.6 million) |
 | **silver** | `games` (24,295, spine) · `finished_later` (30: games finished on a later day, §9 item 28) · `teams` (32: 31 franchise names, plus the Athletics' 2025 name "Athletics" under the same team id) · `team_game` (48,590) · `game_boxscore` (24,295) · `pitches` (7,184,424) · `game_crosswalk` (25,193) · `player_xwalk` (23,696) · `lineup_actual` (437,310) · `odds_book_lines` (82,653; SBR, legacy) · `odds_api_h2h_prices` (10,053,858) · `odds_api_spread_total_prices` (19,828,156) · `odds_api_event_games` (7,574) · `odds_api_close_h2h` / `_spreads` / `_totals` (about 49,000 each: one row per game and book) · `odds_api_pitcher_prop_prices` (4,394,591; 2024–2026, 7,381 games) · `odds_api_pitcher_prop_players` (14,519: one per game and book pitcher name, with the MLBAM id) |
-| **gold** | `team_game_statcast` / `team_batting_statcast` / `sp_game_statcast` (48,590) · `sp_platoon` (95,843) · `batter_game_stats` (500,303) · `pitcher_game_stats` / `bullpen_game_stats` (48,590) · `pitcher_game_plus` / `pitcher_rolling_plus_metrics` (48,590) · `pitch_tunnel_game` / `pitch_tunnel_rolling` (48,412) · `swing_decision_game` / `swing_decision_rolling` (500,971) · `swing_decision_lineup` (48,590) · `strikeout_pitch_inputs` (48,590: the strikeout model's 32 pitch-level inputs per start, 2026-10-25) · `strikeout_matchup_inputs` (48,590: the strikeout model's 4 matchup inputs per start, items 33–34, 2026-10-25) · `strikeout_umpire_inputs` (24,295: the plate umpire's strikeout and walk rates above expected per game, item 89, 2026-10-26) · `strikeout_context_inputs` (48,590: the strikeout model's 9 game-setting and hook inputs per start, items 45/93, 47, 57, 64 and 92, 2026-10-30) · `schedule_travel` · `game_setting` · `team_roles` · `park_ball` · `lineup_context` · `starter_extras` · `air_weather` (each 24,295 games, the datapoint families of 2026-10-30) · `odds_by_game` (15,743; SBR, legacy) · `odds_api_close_by_game` (7,392) · `team_strength` / `game_weather` / `umpire_game` (24,295) · `starter_edge_share` (48,590) · `pitcher_appearance` (208,708) · `reliever_rest_effect` (10) · `reliever_availability` (492,336) · `bullpen_availability` (48,590) · `timing_windows` (9) · `batter_swing_game` (501,736) · `starter_pitch_mix` / `team_timing` (48,590) · `lineup_swing_matchup` (24,295) · `platoon_game_splits` (1,095,384) · `platoon_player_game` (485,900) · `platoon_game` (48,590) · `platoon_corrected_inputs` (24,295) · `catcher_framing_game` (54,821) · `fielding_responsibility` (431) · `fielder_defense_game` (377,828) · `defense_game` (48,590) |
+| **gold** | `team_game_statcast` / `team_batting_statcast` / `sp_game_statcast` (48,590) · `sp_platoon` (95,843) · `batter_game_stats` (500,303) · `pitcher_game_stats` / `bullpen_game_stats` (48,590) · `pitcher_game_plus` / `pitcher_rolling_plus_metrics` (48,590) · `pitch_tunnel_game` / `pitch_tunnel_rolling` (48,412) · `swing_decision_game` / `swing_decision_rolling` (500,971) · `swing_decision_lineup` (48,590) · `strikeout_pitch_inputs` (48,590: the strikeout model's 32 pitch-level inputs per start, 2026-10-25) · `strikeout_matchup_inputs` (48,590: the strikeout model's 4 matchup inputs per start, items 33–34, 2026-10-25) · `strikeout_umpire_inputs` (24,295: the plate umpire's strikeout and walk rates above expected per game, item 89, 2026-10-26) · `strikeout_context_inputs` (48,590: the strikeout model's 9 game-setting and hook inputs per start, items 45/93, 47, 57, 64 and 92, 2026-10-30) · `schedule_travel` · `game_setting` · `team_roles` · `park_ball` · `lineup_context` · `starter_extras` · `air_weather` (each 24,295 games, the datapoint families of 2026-10-30) · `odds_by_game` (15,743; SBR, legacy) · `odds_api_close_by_game` (7,392) · `team_strength` / `game_weather` / `umpire_game` (24,295) · `starter_edge_share` (48,590) · `pitcher_appearance` (208,708) · `reliever_rest_effect` (10) · `reliever_availability` (492,336) · `bullpen_availability` (48,590) · `timing_windows` (9) · `batter_swing_game` (501,736) · `starter_pitch_mix` / `team_timing` (48,590) · `lineup_swing_matchup` (24,295) · `platoon_game_splits` (1,095,384) · `platoon_player_game` (485,900) · `platoon_game` (48,590) · `platoon_corrected_inputs` (24,295) · `catcher_framing_game` (54,821) · `fielding_responsibility` (431) · `fielder_defense_game` (377,828) · `defense_game` (48,590) · `pitch_sequence` (7,161,143) · `pitcher_pitch_mix_prior` (208,707) · `batter_pitch_seen_prior` (501,577: pitch sequencing, 2026-11-23) |
 | **platinum** | `game_features` (24,295 × 478: 477 pipeline columns, incl. 40 weather and 11 umpire columns, + `_built_at`; 555 before the legacy box-score columns were dropped and the windows changed on 2026-10-18) · `lineup_features` (24,295 × 419: 65 lineup columns, 324 batting-slot and 30 starter-extension columns) · `game_odds` (24,295 × 25: the Odds API closing moneyline consensus for 7,288 games of 2024–2026; the 19 old columns with the opening-line ones empty, then the close time, first pitch, cutoff, lead, source and a suspect-first-pitch flag) · `game_spread_total` (24,295 × 39: the closing run line and total, same layout) · views `training_features` / `training_labels` / `training_set` (16,046) · `inference_set` (empty) · `training_set_lineup` / `inference_set_lineup` |
 | **isolated** | `statcast_pitches` · `mlb_boxscore` · `mlb_lineups` · `games` · `team_game` · `game_boxscore` · `pitches` (2020 only; outside the freshness report and the contracts) · views `games_all` · `team_game_all` · `game_boxscore_all` · `pitches_all` |
-| **meta** | `build_state` · `pipeline_run` · `ingest_log` · `dq_results` · `feature_columns` (429-column allowlist) · `model_experiments` (experiment tracking, one row per experiment and period) · `model_runs` · `model_run_seasons` · `model_run_predictions` (saved walk-forward runs, opt-in) · `model_artifacts` (saved fitted models, one row each; the model notebook saves its winner on every run) · `total_model_artifacts` / `total_model_runs` / `total_model_run_seasons` / `total_model_run_predictions` (the totals model's own, created on its first save; never mixed with the home-win tables) · `spread_model_artifacts` / `spread_model_runs` / `spread_model_run_seasons` / `spread_model_run_predictions` (the spread model's own, likewise) · `strikeout_model_artifacts` / `strikeout_model_runs` / `strikeout_model_run_seasons` / `strikeout_model_run_predictions` (the strikeout model's own, likewise; predictions keyed by game and pitcher) |
+| **meta** | `build_state` · `pipeline_run` · `ingest_log` · `dq_results` · `feature_columns` (429-column allowlist) · `model_experiments` (experiment tracking, one row per experiment and period) · `model_runs` · `model_run_seasons` · `model_run_predictions` (saved walk-forward runs, opt-in) · `model_artifacts` (saved fitted models, one row each; the model notebook saves its winner on every run) · `total_model_artifacts` / `total_model_runs` / `total_model_run_seasons` / `total_model_run_predictions` (the totals model's own, created on its first save; never mixed with the home-win tables) · `spread_model_artifacts` / `spread_model_runs` / `spread_model_run_seasons` / `spread_model_run_predictions` (the spread model's own, likewise) · `strikeout_model_artifacts` / `strikeout_model_runs` / `strikeout_model_run_seasons` / `strikeout_model_run_predictions` (the strikeout model's own, likewise; predictions keyed by game and pitcher) · `next_pitch_runs` · `next_pitch_seasons` · `next_pitch_predictions` (recorded next-pitch walk-forward runs) |
 
 Every documented table's existence, binding, grain and game keys are checked by
 `$PY -m src.warehouse.warehouse --validate`, which also reports undocumented tables.
@@ -1528,6 +1754,8 @@ Every documented table's existence, binding, grain and game keys are checked by
 | | `pitch_plus.DESCRIPTIONS_BY_OUTCOME` | Five outcome classes; HBP folds into `ball`; bunts and pitchouts excluded. |
 | Fastball | `pitch_plus`, `pitch_tunnel` | `FF`, `SI`, `FC` (per-pitcher reference / anchor). |
 | | `statcast_aggregates.FASTBALL_TYPES_FOR_STARTER_STUFF` | `FF`, `SI`, `FT`, `FA` (starter fastball velocity and movement). |
+| | `sequencing.pitch_types` | Nine pitch classes (`FF`+`FA`, `SI`, `FC`, `SL`, `ST`, `CU`+`KC`+`CS`+`SV`, `CH`, `FS`+`FO`, `OTHER`); fastball family = `FF`, `SI`, `FC` (the cutter counts, as at Savant). |
+| Pitch result | `sequencing.pitch_types` | `ball`, `called_strike`, `whiff` (Savant's set: foul tips and bunt misses), `foul`, `in_play`; pitch-clock automatic balls and strikes are not pitches and are dropped. |
 | In zone | `statcast_aggregates` (team plate discipline) | Statcast `zone` 1–9 vs 11–14. From 2026 it compares the middle of the plate with the batter's ABS zone (§9, gap 19). |
 | | `swing_decision` | Geometry: `|plate_x| ≤ 0.83` and `sz_bot ≤ plate_z ≤ sz_top`. Same 2026 change. |
 | Batted ball | `statcast_aggregates` | `type='X'` with spray coordinates (pull-air); `type='X'` with exit velocity (team EV); `launch_speed` present and not a foul (batted-ball types); `type='X'` (starter hard-hit/barrel). |
@@ -1632,6 +1860,8 @@ $PY -m src.warehouse.warehouse_meta --timings      # how long each table's last 
 $PY -m src.warehouse.finished_later                 # the games finished on a later day (runbook step 6b)
 $PY -m src.warehouse.warehouse --validate          # contracts: existence, grain, game keys
 $PY -m src.warehouse.warehouse --list              # tables and row counts
+$PY -m src.sequencing.pipeline                     # pitch sequencing tables (gold.pitch_sequence + the two history tables)
+$PY -m src.sequencing.next_pitch --seasons 2022 2023 2024 2025 2026   # next-pitch walk-forward scores (see §2, Pitch sequencing)
 $PY -m src.warehouse.warehouse --layers all        # rebuild the layers warehouse.py owns
 $PY -m src.pitch_metrics.pitch_plus --rolling-only     # rebuild Stuff+ rolling without retraining
 $PY -m src.pitch_metrics.swing_decision --rolling-only # rebuild Swing Decision+ rolling + lineup
@@ -3057,3 +3287,20 @@ is not recomputed.
     2017–2021 (z −2.81) and so still the choice; no weather, umpire, bullpen, swing or platoon
     variant passes, and none of the 10 `home_compact` datapoint-matrix rows passes 2017–2021.
     The 1% false-positive rate is per test: a suite of five variants has up to about 5%.
+
+32. **Pitch sequencing and the next-pitch model (2026-11-23, `src/sequencing/`).** Built to predict the
+   next pitch's class from what is known before it is thrown, with the descriptive analytics and
+   outcome models on the same tables (§2, Pitch sequencing). The next pitch is predictable beyond
+   what any pitcher-mix baseline knows: LightGBM log loss 1.180 against 1.332 (the best rolling
+   baseline) on 2022–2026, better in all nine test seasons, with calibration error 0.005; what the
+   pitcher has thrown today and his trailing mix carry most of it, the batter's history a little
+   (-0.0008) and the tunnel geometry nothing (reproducing `tunnel_gate`). What was not done or does
+   not hold: sequence effects on a pitch's outcome are associations (the pitch-only expectation and
+   the propensity weights adjust for observed context only; the earlier pitches add 0.0005–0.0007 to
+   the whiff and called-strike models and nothing to swing or contact), pitch classes drift across
+   seasons (the sweeper), 2026's plate and zone changed (gap 19), the leverage index is not in
+   Statcast, LightGBM trains on 150,000 pitches per season, and the three tables and the three
+   `next_pitch_*` tables are not in `WAREHOUSE_CONTRACTS` (adding them edits `warehouse.py`, which marks
+   about 19 tables stale, so it was left for a decision): `--validate` lists them as documented but not
+   contracted, as it does 18 other tables. Nothing here feeds the home-win, totals, spread or strikeout
+   models.
