@@ -1549,7 +1549,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* is in `isolated` only; 2021's priors reach back to 2019.
 
 
-### Tests (`tests/`, 1,872 tests)
+### Tests (`tests/`, 1,888 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
