@@ -102,6 +102,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
+from src.core.parks import SCHEDULE_TABLE, park_keys
 from src.core.sql_helpers import SqlText, fetch_count, fetch_optional_float, table_exists
 from src.features.umpire import (
     TAKEN_DESCRIPTIONS,
@@ -127,6 +128,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/players/defense.py",
     "src/features/umpire.py",
     "src/core/lightgbm_params.py",
+    "src/core/parks.py",
     "src/core/sql_helpers.py",
     "src/retrosheet/config.py",
     "src/warehouse/finished_later.py",
@@ -142,21 +144,6 @@ FIELD_POSITIONS: Final[tuple[int, ...]] = (3, 4, 5, 6, 7, 8, 9)
 BATTED_BALL_TYPES: Final[tuple[str, ...]] = ("ground_ball", "line_drive", "fly_ball", "popup")
 HIT_EVENTS: Final[tuple[str, ...]] = ("single", "double", "triple")
 ERROR_EVENTS: Final[tuple[str, ...]] = ("field_error",)
-
-GAME_PARK_OVERRIDES: Final[dict[int, str]] = {
-    492302: "MIL06",
-    492317: "MIL06",
-    492332: "MIL06",
-    632208: "ANA01",
-    662412: "DET05",
-}
-"""Games away from the listed home park that the crosswalk cannot match. The same facts as
-:data:`src.totals.total_features.GAME_PARK_OVERRIDES` (a test keeps them equal); not imported,
-so this table does not depend on the totals model's modules."""
-SEASON_PARK_OVERRIDES: Final[dict[tuple[int, int], str]] = {(139, 2026): "STP01"}
-"""Home parks for seasons without a Retrosheet file that differ from the team's last park (the
-Rays back at Tropicana Field in 2026); equal to the totals model's copy (tested)."""
-
 
 COUNTED: Final[str] = "counted"
 """Boolean column: False for a game finished on a later day, which adds nothing to histories."""
@@ -419,39 +406,14 @@ def framing_rows(
 # Defence
 # ---------------------------------------------------------------------------
 def park_sql() -> SqlText:
-    """Every game with its Retrosheet park (``NULL`` where unmatched or not yet published)."""
-    return """
-        SELECT g.game_pk, CAST(g.season AS INTEGER) AS season, g.home_team_id, r.park_id
+    """Every game with its Retrosheet park (``NULL`` where it has none) and its MLB venue."""
+    return f"""
+        SELECT g.game_pk, CAST(g.season AS INTEGER) AS season, r.park_id, v.venue_id
         FROM silver.games g
         LEFT JOIN silver.game_crosswalk x ON x.mlb_gamepk = g.game_pk
         LEFT JOIN bronze.retro_games r ON r.retrosheet_game_id = x.retrosheet_game_id
+        LEFT JOIN {SCHEDULE_TABLE} v ON v.game_pk = g.game_pk
     """
-
-
-def park_keys(games: pd.DataFrame) -> pd.Series[str]:
-    """Each game's park: Retrosheet's, else the override, else the home team's latest park.
-
-    The latest park is the one the home team played most home games in during its latest
-    earlier season with parks (``team-<id>`` when it has none).
-    """
-    parks = games["park_id"].where(
-        games["park_id"].notna(), games["game_pk"].map(GAME_PARK_OVERRIDES)
-    )
-    known = games.assign(park_id=parks)[parks.notna()]
-    usual = known.groupby(["home_team_id", "season"])["park_id"].agg(
-        lambda found: found.value_counts().index[0]
-    )
-    keys = parks.astype("object").copy()
-    for position in np.flatnonzero(parks.isna().to_numpy()):
-        team, season = (
-            int(games["home_team_id"].iloc[position]),
-            int(games["season"].iloc[position]),
-        )
-        override = SEASON_PARK_OVERRIDES.get((team, season))
-        earlier = [s for (t, s) in usual.index if t == team and s < season]
-        latest = usual[(team, max(earlier))] if earlier else f"team-{team}"
-        keys.iloc[position] = override if override is not None else latest
-    return keys.astype(str)
 
 
 def balls_in_play_sql(settings: DefenseSettings = SETTINGS) -> SqlText:
@@ -950,14 +912,14 @@ def build_tables(
     _materialize(
         connection,
         FIELDER_TABLE,
-        ("silver.pitches", *games_spine),
+        ("silver.pitches", *games_spine, SCHEDULE_TABLE),
         frames.fielders,
         "start_time, game_pk, is_home, fielder_id",
     )
     _materialize(
         connection,
         GAME_TABLE,
-        (FRAMING_TABLE, FIELDER_TABLE, *games_spine),
+        (FRAMING_TABLE, FIELDER_TABLE, *games_spine, SCHEDULE_TABLE),
         frames.games,
         "start_time, game_pk, is_home",
     )

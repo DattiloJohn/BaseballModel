@@ -45,10 +45,11 @@ from src.modeling.run_models import DECISION_THRESHOLD, SEED, season_table
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import read_build_state
 
-ADOPTED_V2_RUN_ID: Final[str] = "c9e62e9153ce403287e29e2177112059"
-"""The recorded walk-forward run of the adopted V2 model (README §9; recorded 2026-10-18 with the
-TuneWindows feature windows, 150 inputs, mean Brier 0.2414; before it ``cdbae570``). Dashboards
-pin it by id, so a later run saved under the same name cannot change which run they describe."""
+ADOPTED_V2_RUN_ID: Final[str] = "756b098e1592441eb22bf24ed7b8846b"
+"""The recorded walk-forward run of the adopted V2 model (README §2; recorded 2026-11-28 on the
+warehouse with the Stuff+ look-ahead fix, 150 inputs, pooled Brier 0.24134; before it
+``c9e62e91``). Dashboards pin it by id, so a later run saved under the same name cannot change
+which run they describe."""
 RUNS_TABLE: Final[str] = "meta.model_runs"
 RUN_SEASONS_TABLE: Final[str] = "meta.model_run_seasons"
 RUN_PREDICTIONS_TABLE: Final[str] = "meta.model_run_predictions"

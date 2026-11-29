@@ -13,6 +13,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from src.core import parks
 from src.features import feature_sets
 from src.players import bullpen_availability
 from src.totals import total_features as tf
@@ -44,6 +45,7 @@ def history(rows: list[Row]) -> pd.DataFrame:
     frame["game_start"] = pd.to_datetime(frame["game_start"])
     frame["local_date"] = frame["game_start"].dt.date
     frame["is_tie"] = False
+    frame["venue_id"] = 1
     return frame
 
 
@@ -85,6 +87,7 @@ def history_flags(
         )
         create_table(connection, "bronze.retro_games", retro.drop(columns="game_pk"))
         create_table(connection, "bronze.mlb_first_pitch", first_pitch)
+        create_table(connection, parks.SCHEDULE_TABLE, spine[["game_pk"]].assign(venue_id=3))
         return connection.execute(tf.history_sql()).df().set_index("game_pk")
     finally:
         connection.close()
@@ -120,21 +123,6 @@ class TestLeagueLevel(unittest.TestCase):
 
 
 class TestParks(unittest.TestCase):
-    def test_unknown_parks_take_the_teams_usual_park_last_season(self) -> None:
-        games = ordered(
-            [
-                (1, 2025, "2025-06-01 19:00", 1, 2, 5, 3, True, "OLD"),
-                (2, 2025, "2025-06-02 19:00", 1, 2, 5, 3, True, "OLD"),
-                (3, 2025, "2025-06-03 19:00", 1, 2, 5, 3, True, "TOKYO"),
-                (4, 2026, "2026-06-01 19:00", 1, 2, 5, 3, True, None),
-                (5, 2026, "2026-06-01 19:00", 7, 2, 5, 3, True, None),
-            ]
-        )
-        keys = tf.park_keys(games).set_axis(games["game_pk"])
-        self.assertEqual(keys[4], "OLD")
-        self.assertEqual(keys[5], "team-7")  # nothing earlier to go on
-        self.assertEqual(keys[1], "OLD")
-
     def test_park_effects_use_earlier_games_only(self) -> None:
         rows: list[Row] = [
             (1, 2018, "2018-06-01 19:00", 1, 2, 10, 4, True, "HIGH"),  # 14
@@ -354,20 +342,6 @@ class TestReviewFixes(unittest.TestCase):
         self.assertEqual(rows["seven_innings"].tolist(), [True, True, False, False, False])
         self.assertEqual(rows["was_suspended"].tolist(), [False, False, False, True, False])
 
-    def test_relocated_games_and_moved_teams_get_their_real_park(self) -> None:
-        relocated = next(iter(tf.GAME_PARK_OVERRIDES))
-        moved_team, moved_season = next(iter(tf.SEASON_PARK_OVERRIDES))
-        games = ordered(
-            [
-                (11, moved_season - 1, "2025-06-01 19:00", moved_team, 2, 5, 3, True, "TEMP"),
-                (12, moved_season, "2026-06-01 19:00", moved_team, 2, 5, 3, True, None),
-                (relocated, 2017, "2017-09-15 19:00", 146, 158, 5, 3, True, None),
-            ]
-        )
-        keys = tf.park_keys(games).set_axis(games["game_pk"])
-        self.assertEqual(keys[12], tf.SEASON_PARK_OVERRIDES[(moved_team, moved_season)])
-        self.assertEqual(keys[relocated], tf.GAME_PARK_OVERRIDES[relocated])
-
     def test_roofs_of_a_season_without_weather_come_from_the_parks_last_season(self) -> None:
         games = ordered(
             [
@@ -380,7 +354,7 @@ class TestReviewFixes(unittest.TestCase):
             ]
         )
         weather = pd.DataFrame({"game_pk": [1, 2, 3], "is_dome": [1.0, 1.0, 0.0]})
-        roofs = tf.known_roofs(games, tf.park_keys(games), weather).set_axis(games["game_pk"])
+        roofs = tf.known_roofs(games, parks.park_keys(games), weather).set_axis(games["game_pk"])
         self.assertEqual(roofs[1], 1.0)
         self.assertEqual(roofs[4], 1.0)
         self.assertEqual(roofs[5], 0.5)  # the share of closed-roof games in 2025
@@ -450,6 +424,7 @@ class TestResumedGames(unittest.TestCase):
         self.assertEqual(rows["was_suspended"].tolist(), [True, False, False, True])
         self.assertEqual(rows["is_regulation"].tolist(), [False, True, True, False])
         self.assertTrue(rows.loc[[1, 2, 3], "park_id"].isna().all())  # no Retrosheet match
+        self.assertEqual(rows["venue_id"].tolist(), [3, 3, 3, 3])  # MLB places every game
 
     def test_loading_refuses_a_warehouse_without_the_first_pitch_table(self) -> None:
         connection = duckdb.connect()
@@ -459,6 +434,21 @@ class TestResumedGames(unittest.TestCase):
                     bullpen_availability, "load_game_features", return_value=pd.DataFrame()
                 ),
                 self.assertRaisesRegex(ValueError, "bronze.mlb_first_pitch is not built"),
+            ):
+                tf.load_total_inputs(connection)
+        finally:
+            connection.close()
+
+    def test_loading_refuses_a_warehouse_without_the_schedule_table(self) -> None:
+        connection = duckdb.connect()
+        try:
+            connection.execute("CREATE SCHEMA bronze")
+            create_table(connection, "bronze.mlb_first_pitch", pd.DataFrame({"game_pk": [1]}))
+            with (
+                unittest.mock.patch.object(
+                    bullpen_availability, "load_game_features", return_value=pd.DataFrame()
+                ),
+                self.assertRaisesRegex(ValueError, "bronze.mlb_schedule_info is not built"),
             ):
                 tf.load_total_inputs(connection)
         finally:

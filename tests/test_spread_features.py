@@ -35,6 +35,7 @@ def inputs() -> sf.SpreadInputs:
             "away_score": [3, 1, 4, 1],
             "is_regulation": [True, False, True, True],
             "park_id": "P",
+            "venue_id": 1,
             "is_tie": False,
         }
     )

@@ -5,9 +5,9 @@ LightGBM. Covered independently:
 
 * the leakage-safe rolling SQL: manual rolling means, first start NULL, season reset
   while career spans, no duplicate grain;
-* the per-pitch feature SQL: handedness mirroring, the fastball reference, outcome
+* the per-pitch feature SQL: handedness mirroring, the as-of fastball reference, outcome
   classes and the approach-angle residual;
-* run-value pricing and the per-season plus scale;
+* run-value pricing, the plus scale against earlier dates and the walk-rate yardstick;
 * the starter-only per-start join and the quality gates;
 * the pipeline join (``data_pipeline.add_starter_stuff_plus``).
 """
@@ -172,15 +172,28 @@ def _mixed_pitches() -> list[dict[str, object]]:
     return [_pitch(**dict(zip(columns, row, strict=True))) for row in rows]
 
 
-def _pitch_features(rows: list[dict[str, object]]) -> pd.DataFrame:
-    """Feature rows for ``rows``, which are numbered as consecutive pitches of one at-bat."""
+def _pitch_features(
+    rows: list[dict[str, object]],
+    starts: dict[int, str] | None = None,
+    counted: str = "TRUE",
+) -> pd.DataFrame:
+    """Feature rows for ``rows``, which are numbered as consecutive pitches of one at-bat.
+
+    Game ``n`` starts on April ``n`` of its season unless ``starts`` gives its date.
+    """
     connection = duckdb.connect(":memory:")
     connection.execute("CREATE SCHEMA silver")
     pitches = pd.DataFrame(rows)
     if "pitch_number" not in pitches:
         pitches["pitch_number"] = range(1, len(pitches) + 1)
     create_table(connection, "silver.pitches", pitches)
-    features = connection.execute(pp.pitch_features_sql()).df()
+    games = pitches[["game_pk", "game_year"]].drop_duplicates("game_pk")
+    games["game_date"] = [
+        (starts or {}).get(game, f"{year}-04-{game % 28 + 1:02d}")
+        for game, year in zip(games["game_pk"], games["game_year"], strict=True)
+    ]
+    create_game_spine(connection, games)
+    features = connection.execute(pp.pitch_features_sql(counted)).df()
     connection.close()
     return features
 
@@ -374,26 +387,160 @@ class TestRunValuePricing(unittest.TestCase):
         self.assertFalse(pp.STUFF_GRADER.count_aware)
 
 
-class TestSeasonPlusScale(unittest.TestCase):
-    def test_each_season_centres_at_100(self) -> None:
-        raw_grades = np.concatenate(
-            [
-                np.random.default_rng(0).normal(-0.02, 0.01, 500),
-                np.random.default_rng(1).normal(0.05, 0.02, 500),
-            ]
-        )
-        seasons = np.array([2016] * 500 + [2024] * 500)
-        scaled = pp.to_season_plus_scale(raw_grades, seasons)
-        for season in (2016, 2024):
-            self.assertAlmostEqual(scaled[seasons == season].mean(), 100.0, places=6)
-            self.assertAlmostEqual(scaled[seasons == season].std(ddof=1), 10.0, places=4)
+def _graded(rows: list[tuple[int, str, float]], uncounted: int = -1) -> pd.DataFrame:
+    """Scale inputs from ``(season, date, raw grade)`` rows; row ``uncounted`` measures nothing."""
+    frame = pd.DataFrame(rows, columns=["season", "date", "raw"])
+    frame["game_start"] = pd.to_datetime(frame["date"] + " 19:05")
+    frame["counted"] = frame.index != uncounted
+    return frame
 
-    def test_nan_grades_stay_nan(self) -> None:
-        scaled = pp.to_season_plus_scale(
-            np.array([-0.02, np.nan, 0.01, 0.03]), np.array([2021] * 4)
+
+def _scaled(frame: pd.DataFrame, prior: int = 2) -> NDArray[np.float64]:
+    with patch.object(pp, "SCALE_PRIOR_PITCHES", prior):
+        return pp.to_date_plus_scale(frame["raw"].to_numpy(dtype="float64"), frame)
+
+
+_TWO_SEASONS: list[tuple[int, str, float]] = [
+    (2021, "2021-04-01", 1.0),
+    (2021, "2021-04-02", 3.0),  # 2021: mean 2, population SD 1
+    (2022, "2022-04-01", 4.0),
+    (2022, "2022-04-01", 6.0),
+    (2022, "2022-04-02", 5.0),
+]
+
+
+class TestToDatePlusScale(unittest.TestCase):
+    def test_opening_day_is_measured_against_the_previous_season(self) -> None:
+        scaled = _scaled(_graded(_TWO_SEASONS))
+        np.testing.assert_allclose(scaled[2:4], [120.0, 140.0])
+
+    def test_later_days_blend_earlier_dates_with_the_previous_season(self) -> None:
+        # two prior pitches (mean 2, mean square 5) plus the earlier date's 4 and 6
+        mean = (4 + 6 + 2 * 2.0) / 4
+        spread = ((16 + 36 + 2 * 5.0) / 4 - mean**2) ** 0.5
+        self.assertAlmostEqual(_scaled(_graded(_TWO_SEASONS))[4], 100 + 10 * (5 - mean) / spread)
+
+    def test_the_first_season_starts_from_its_own_figures(self) -> None:
+        np.testing.assert_allclose(_scaled(_graded(_TWO_SEASONS))[:1], [90.0])
+
+    def test_a_later_date_never_moves_an_earlier_grade(self) -> None:
+        longer = [*_TWO_SEASONS, (2022, "2022-04-03", 50.0)]
+        np.testing.assert_array_equal(_scaled(_graded(longer))[:5], _scaled(_graded(_TWO_SEASONS)))
+
+    def test_a_days_own_pitches_do_not_measure_each_other(self) -> None:
+        changed = list(_TWO_SEASONS)
+        changed[3] = (2022, "2022-04-01", 60.0)
+        np.testing.assert_array_equal(
+            _scaled(_graded(changed))[2], _scaled(_graded(_TWO_SEASONS))[2]
         )
-        self.assertTrue(np.isnan(scaled[1]))
-        self.assertFalse(np.isnan(scaled[[0, 2, 3]]).any())
+
+    def test_an_uncounted_game_measures_nothing(self) -> None:
+        without = _scaled(_graded([row for index, row in enumerate(_TWO_SEASONS) if index != 3]))
+        with_uncounted = _scaled(_graded(_TWO_SEASONS, uncounted=3))
+        self.assertEqual(with_uncounted[4], without[3])
+        self.assertAlmostEqual(with_uncounted[3], 140.0)  # still graded
+
+    def test_nan_grades_stay_nan_and_measure_nothing(self) -> None:
+        rows = [*_TWO_SEASONS[:3], (2022, "2022-04-01", np.nan), _TWO_SEASONS[4]]
+        scaled = _scaled(_graded(rows))
+        self.assertTrue(np.isnan(scaled[3]))
+        self.assertEqual(scaled[4], _scaled(_graded(_TWO_SEASONS, uncounted=3))[4])
+
+
+# ---------------------------------------------------------------------------
+# Fastball reference
+# ---------------------------------------------------------------------------
+def _fastballs(
+    game: int, speed: float, count: int = 1, year: int = 2021, stand: str = "R"
+) -> list[dict[str, object]]:
+    """``count`` identical right-handed four-seamers of pitcher 10 in one game."""
+    base = _mixed_pitches()[0] | {
+        "game_pk": game,
+        "game_year": year,
+        "release_speed": speed,
+        "stand": stand,
+    }
+    return [dict(base) for _ in range(count)]
+
+
+def _differences(
+    rows: list[dict[str, object]],
+    column: str = "velo_diff_fb",
+    **options: str | dict[int, str],
+) -> dict[int, float]:
+    """``column`` of each game's first pitch (identical pitches share it)."""
+    features = _pitch_features(rows, **options)  # type: ignore[arg-type]
+    firsts = features.drop_duplicates("game_pk")
+    return dict(zip(firsts["game_pk"].tolist(), firsts[column].tolist(), strict=True))
+
+
+class TestFastballReference(unittest.TestCase):
+    def test_the_reference_runs_through_the_current_game(self) -> None:
+        rows = _fastballs(1, 90.0, 30) + _fastballs(2, 96.0, 30)
+        self.assertEqual(_differences(rows), {1: 0.0, 2: 3.0})
+
+    def test_a_later_start_leaves_earlier_features_identical(self) -> None:
+        rows = _fastballs(1, 90.0, 30) + _fastballs(2, 96.0, 30)
+        longer = rows + _fastballs(3, 80.0, 30)
+        before = _pitch_features(rows)
+        after = _pitch_features(longer)
+        pd.testing.assert_frame_equal(after[after["game_pk"] < 3], before)
+
+    def test_too_few_fastballs_fall_back_to_the_latest_earlier_season(self) -> None:
+        rows = (
+            _fastballs(1, 99.0, 40, year=2018)
+            + _fastballs(2, 96.0, 40, year=2019)
+            + _fastballs(3, 90.0, 29, year=2021)
+        )
+        self.assertAlmostEqual(_differences(rows)[3], -6.0, places=4)
+        enough = rows + _fastballs(4, 90.0, 1, year=2021)
+        self.assertAlmostEqual(_differences(enough)[4], 0.0, places=4)
+
+    def test_without_an_earlier_season_a_few_fastballs_are_used(self) -> None:
+        rows = _fastballs(1, 95.0) + _fastballs(2, 97.0)
+        self.assertEqual(_differences(rows), {1: 0.0, 2: 1.0})
+
+    def test_games_run_in_first_pitch_order_not_game_number(self) -> None:
+        rows = _fastballs(1, 96.0, 30) + _fastballs(2, 90.0, 30)
+        starts = {1: "2021-05-02", 2: "2021-05-01"}
+        self.assertEqual(_differences(rows, starts=starts), {1: 3.0, 2: 0.0})
+
+    def test_a_game_finished_later_enters_no_later_reference(self) -> None:
+        rows = _fastballs(1, 90.0, 30) + _fastballs(2, 100.0, 30) + _fastballs(3, 96.0, 30)
+        differences = _differences(rows, counted="p.game_pk <> 2")
+        self.assertEqual(differences[2], 5.0)  # its own pitches still refer to themselves
+        self.assertEqual(differences[3], 3.0)
+
+    def test_each_batter_side_has_its_own_reference(self) -> None:
+        rows = _fastballs(1, 90.0, 30, stand="R") + _fastballs(1, 96.0, 30, stand="L")
+        features = _pitch_features(rows).iloc[0]
+        self.assertEqual(float(features["velo_diff_fb_same"]), 0.0)
+        self.assertEqual(float(features["velo_diff_fb_opp"]), -6.0)
+        self.assertEqual(float(features["velo_diff_fb"]), -3.0)
+
+    def test_features_do_not_depend_on_the_order_rows_are_stored_in(self) -> None:
+        rng = np.random.default_rng(4)
+        rows = [
+            row
+            | {
+                "at_bat_number": number,
+                "release_speed": round(float(rng.normal(94, 2)), 1),
+                "pfx_x": round(float(rng.normal(0.6, 0.3)), 2),
+                "vz0": float(rng.normal(-4.5, 0.8)),
+                "plate_z": 2.5,
+            }
+            for number, row in enumerate(_fastballs(1, 94.0, 400))
+        ]
+        shuffled = [rows[index] for index in rng.permutation(len(rows))]
+        for row in rows:
+            row["pitch_number"] = 1
+        pd.testing.assert_frame_equal(
+            _pitch_features(shuffled), _pitch_features(rows), check_exact=True
+        )
+
+    def test_a_pitcher_without_a_fastball_refers_to_himself(self) -> None:
+        changeup = _mixed_pitches()[0] | {"pitch_type": "CH"}
+        self.assertEqual(float(_pitch_features([changeup])["velo_diff_fb"].iloc[0]), 0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -459,6 +606,68 @@ class TestQualityRules(unittest.TestCase):
     def test_stuff_must_track_fewer_runs_allowed(self) -> None:
         self.assertEqual(self._failed_checks(0.0), ["stuff_vs_xwoba_allowed"])
         self.assertEqual(self._failed_checks(None), ["stuff_vs_xwoba_allowed"])
+
+
+class TestWalkRateYardstick(unittest.TestCase):
+    def test_location_plus_and_walk_rate_against_the_next_season(self) -> None:
+        # three pitchers, ten starts a season; walks per twenty plate appearances
+        walks = {1: (1, 2), 2: (3, 3), 3: (6, 5)}
+        location = {1: (110.0, 100.0), 2: (100.0, 100.0), 3: (95.0, 100.0)}
+        starts, pitches = [], []
+        for pitcher, per_season in walks.items():
+            for season, count, grade in zip(
+                (2021, 2022), per_season, location[pitcher], strict=True
+            ):
+                for start in range(10):
+                    game = pitcher * 10_000 + season * 100 + start
+                    starts.append((pitcher, game, f"{season}-05-01", season, grade, grade))
+                    events = ["walk"] * count + ["field_out"] * (20 - count)
+                    # unequal numbers of non-plate-appearances, so counting them would show
+                    extras = ["intent_walk"] * (4 * count) + ["truncated_pa", None]
+                    pitches += [(game, pitcher, event) for event in [*events, *extras]]
+        connection = duckdb.connect(":memory:")
+        for schema in ("gold", "silver"):
+            connection.execute(f"CREATE SCHEMA {schema}")
+        create_table(
+            connection,
+            "gold.pitcher_game_plus",
+            pd.DataFrame(
+                starts,
+                columns=[
+                    "pitcher_id",
+                    "game_pk",
+                    "game_date",
+                    "season",
+                    "stuff_plus",
+                    "location_plus",
+                ],
+            ),
+        )
+        create_table(
+            connection,
+            "gold.pitcher_game_stats",
+            pd.DataFrame(
+                {"mlbam_id": [1], "season": [2021], "game_pk": [1], "xwoba_allowed_std": [0.3]}
+            ),
+        )
+        create_table(
+            connection,
+            "silver.pitches",
+            pd.DataFrame(pitches, columns=["game_pk", "pitcher", "events"]),
+        )
+        result = pp.benchmark(connection)
+        connection.close()
+        now, following = [0.05, 0.15, 0.30], [0.10, 0.15, 0.25]
+        grades = [110.0, 100.0, 95.0]
+        self.assertEqual(result.walk_pitcher_seasons, 3)
+        self.assertEqual(
+            result.location_vs_next_walk_rate,
+            round(float(np.corrcoef(grades, following)[0, 1]), 4),
+        )
+        self.assertEqual(
+            result.walk_rate_vs_next_walk_rate,
+            round(float(np.corrcoef(now, following)[0, 1]), 4),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +780,7 @@ class TestFrontOfPlateBins(unittest.TestCase):
         later = _measured_at_middle(training, PLATE_AT_MIDDLE_FIRST_SEASON)
         self.assertEqual(round(float(str(later["plate_z"])) * pp.RESIDUAL_BINS_PER_FT), 10)
         features = _pitch_features([training, later])
-        self.assertEqual(float(features["vaa_adj"].iloc[1]), 0.0)
+        self.assertAlmostEqual(float(features["vaa_adj"].iloc[1]), 0.0, places=9)
 
     def test_before_2026_the_stored_height_is_the_front(self) -> None:
         training = _mixed_pitches()[0] | {"plate_z": 2.65}
@@ -587,8 +796,8 @@ class TestFrontOfPlateBins(unittest.TestCase):
         training = moving | {"plate_x": 0.125 + shift / 2}
         later = _measured_at_middle(training, PLATE_AT_MIDDLE_FIRST_SEASON)
         features = _pitch_features([training, later])
-        self.assertEqual(float(features["haa_adj"].iloc[1]), 0.0)
-        self.assertEqual(float(features["vaa_adj"].iloc[1]), 0.0)
+        self.assertAlmostEqual(float(features["haa_adj"].iloc[1]), 0.0, places=9)
+        self.assertAlmostEqual(float(features["vaa_adj"].iloc[1]), 0.0, places=9)
 
     def test_location_plus_inputs_keep_the_stored_plate(self) -> None:
         training = _mixed_pitches()[0] | {"plate_z": 2.65}

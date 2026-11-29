@@ -13,7 +13,6 @@ from src.features import feature_sets
 from src.modeling import elo_model
 from src.modeling import model_experiments as me
 from src.players import defense as d
-from src.totals import total_features
 from src.warehouse.warehouse_meta import DataQualityError
 
 
@@ -155,26 +154,6 @@ class TestFinishedLater(unittest.TestCase):
         self.assertFalse(bool(framing.loc[1, "counted"]))
         counted_everything = d.framing_rows(pitches, starters, set()).set_index("game_pk")
         self.assertGreater(number(counted_everything.loc[2, "league_adjustment"]), 0.0)
-
-
-class TestParks(unittest.TestCase):
-    def test_overrides_match_the_totals_models_copy(self) -> None:
-        self.assertEqual(d.GAME_PARK_OVERRIDES, total_features.GAME_PARK_OVERRIDES)
-        self.assertEqual(d.SEASON_PARK_OVERRIDES, total_features.SEASON_PARK_OVERRIDES)
-
-    def test_each_game_gets_a_park(self) -> None:
-        games = pd.DataFrame(
-            {
-                "game_pk": [1, 2, 3, 492302, 5, 6, 7],
-                "season": [2025, 2025, 2025, 2017, 2026, 2026, 2026],
-                "home_team_id": [115, 115, 115, 146, 115, 139, 999],
-                "park_id": ["DEN02", "DEN02", "LAS01", None, None, None, None],
-            }
-        )
-        keys = d.park_keys(games)
-        self.assertEqual(
-            list(keys), ["DEN02", "DEN02", "LAS01", "MIL06", "DEN02", "STP01", "team-999"]
-        )
 
 
 class TestWithStarters(unittest.TestCase):

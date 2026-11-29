@@ -51,6 +51,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
+from src.core.parks import SCHEDULE_TABLE, park_keys
 from src.core.sql_helpers import SqlText, table_exists
 from src.features import feature_sets
 from src.odds.odds_api.close import FIRST_PITCH_BUILD, FIRST_PITCH_TABLE, PLAYED_SQL
@@ -140,23 +141,6 @@ FORBIDDEN_PREFIXES: Final[tuple[str, ...]] = ("total_close", "total_open", "clos
 """Market columns: benchmarks and backtest prices, never inputs."""
 
 
-GAME_PARK_OVERRIDES: Final[dict[int, str]] = {
-    492302: "MIL06",  # Marlins "home" at Milwaukee (Hurricane Irma), 2017-09-15
-    492317: "MIL06",  # 2017-09-16
-    492332: "MIL06",  # 2017-09-17
-    632208: "ANA01",  # Blue Jays "home" at Anaheim, 2021-08-10
-    662412: "DET05",  # Athletics "home" at Detroit, 2022-05-10
-}
-"""Games played away from the listed home team's park that the Retrosheet crosswalk cannot
-match (MLB and Retrosheet disagree on which team was home): their park, from Retrosheet."""
-SEASON_PARK_OVERRIDES: Final[dict[tuple[int, int], str]] = {
-    (139, 2026): "STP01",
-}
-"""Home parks for seasons without a Retrosheet file that differ from the team's last park: the
-Rays returned to Tropicana Field (STP01) in 2026 after playing 2025 at Steinbrenner Field (TAM02),
-per public reports (the warehouse has no 2026 venue data to confirm it)."""
-
-
 class EnvironmentSettings(BaseModel):
     """Windows and shrinkage of the built run-environment inputs."""
 
@@ -195,7 +179,10 @@ class TotalInputs(NamedTuple):
 # Reading
 # ---------------------------------------------------------------------------
 def history_sql() -> SqlText:
-    """Every game with its result, whether it is a regulation game, and its Retrosheet park.
+    """Every game with its result, whether it is a regulation game, and where it was played.
+
+    ``park_id`` is Retrosheet's park (null where it has no row) and ``venue_id`` MLB's venue;
+    :func:`src.core.parks.park_keys` turns the two into one key.
 
     A regulation game was scheduled for nine innings (every 2021 doubleheader game was scheduled
     for seven: Retrosheet's ``doubleheader`` is 1 or 2), was not suspended and finished on a later
@@ -223,12 +210,13 @@ def history_sql() -> SqlText:
                 AND NOT coalesce(r.game_status = 'suspended', FALSE) AND m.game_pk IS NULL
                 AND NOT coalesce(g.season = 2021 AND r.doubleheader IN (1, 2), FALSE)
                ) AS is_regulation,
-               r.park_id
+               r.park_id, v.venue_id
         FROM silver.games g
         LEFT JOIN silver.game_boxscore b USING (game_pk)
         LEFT JOIN resumed m ON m.game_pk = g.game_pk
         LEFT JOIN silver.game_crosswalk x ON x.mlb_gamepk = g.game_pk
         LEFT JOIN bronze.retro_games r ON r.retrosheet_game_id = x.retrosheet_game_id
+        LEFT JOIN {SCHEDULE_TABLE} v ON v.game_pk = g.game_pk
         ORDER BY g.game_date, g.game_pk
     """
 
@@ -257,6 +245,8 @@ def load_total_inputs(connection: duckdb.DuckDBPyConnection) -> TotalInputs:
         )
     if not table_exists(connection, *FIRST_PITCH_TABLE.split(".")):
         raise ValueError(f"{FIRST_PITCH_TABLE} is not built: {FIRST_PITCH_BUILD.builder}")
+    if not table_exists(connection, *SCHEDULE_TABLE.split(".")):
+        raise ValueError(f"{SCHEDULE_TABLE} is not built: python -m src.mlb.fetch_schedule_info")
     return TotalInputs(
         game_features=connection.execute("SELECT * FROM platinum.game_features").df(),
         lineup_features=connection.execute("SELECT * FROM platinum.lineup_features").df(),
@@ -339,42 +329,6 @@ def league_runs_per_game(
         games_before + settings.league_prior_games
     )
     return level
-
-
-def park_keys(games: pd.DataFrame) -> pd.Series[str]:
-    """Each game's ballpark: Retrosheet's park, or else the home team's usual park last season.
-
-    Retrosheet has no 2026 file yet, so a 2026 game takes the park its home team played most of
-    its home games in during the latest earlier season with parks (2025), unless
-    :data:`SEASON_PARK_OVERRIDES` says the team moved. The few games played away from the listed
-    home team's park that the crosswalk cannot match take :data:`GAME_PARK_OVERRIDES`.
-    """
-    games = games.assign(
-        park_id=games["park_id"].where(
-            games["park_id"].notna(), games["game_pk"].map(GAME_PARK_OVERRIDES)
-        )
-    )
-    known = games[games["park_id"].notna()]
-    usual = (
-        known.groupby(["home_team_id", "season"])["park_id"]
-        .agg(lambda parks: parks.value_counts().index[0])
-        .reset_index()
-        .sort_values("season")
-    )
-    keys = games["park_id"].astype("object").copy()
-    for position in np.flatnonzero(games["park_id"].isna().to_numpy()):
-        row = games.iloc[position]
-        override = SEASON_PARK_OVERRIDES.get((int(row["home_team_id"]), int(row["season"])))
-        if override is not None:
-            keys.iloc[position] = override
-            continue
-        earlier = usual[
-            (usual["home_team_id"] == row["home_team_id"]) & (usual["season"] < row["season"])
-        ]
-        keys.iloc[position] = (
-            earlier["park_id"].iloc[-1] if len(earlier) else f"team-{row['home_team_id']}"
-        )
-    return keys.astype(str)
 
 
 def park_run_effects(

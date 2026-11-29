@@ -32,10 +32,11 @@ warehouse in three steps.
 
    Both are handedness-neutral (movement/release mirrored by pitcher hand, plate x
    by batter stand) and take ``pitch_type`` as a categorical. Each grade is scaled
-   **within season** — 100 = that season's average pitch, +10 = one standard
-   deviation better — so the league-wide velocity climb (mean Stuff+ drifted
-   97.8 → 100.5 under global scaling) cannot turn the feature into an era indicator
-   or give the career window a service-time bias.
+   against **the league up to that day** — 100 = the average pitch of the season's
+   earlier dates (the previous season's early on), +10 = one standard deviation better
+   — so the league-wide velocity climb (mean Stuff+ drifted 97.8 → 100.5 under global
+   scaling) cannot turn the feature into an era indicator or give the career window a
+   service-time bias.
 
    **Approach angles are residualised, never raw.** Vertical approach angle depends
    only on the trajectory, yet correlates r = 0.88 with ``plate_z`` because steep
@@ -63,8 +64,12 @@ warehouse in three steps.
    the game over the last 3/5/10 starts, season-to-date and career-to-date.
 
 Leakage: every rolling frame ends at ``1 PRECEDING``; the 3/5/10/season windows reset
-each season and career spans seasons on purpose. The graders never see the win label;
-the win model's leakage boundary is the lag-1 rolling table.
+each season and career spans seasons on purpose. A start's grade uses nothing after that
+start: the fastball reference runs to the start itself and the scale to the day before
+(until 2026-11-28 both used the whole season). The one exception is the first season: with
+no earlier one, the prior mixed into its scale is its own whole-season mean and spread.
+The graders never see the win label; the win model's leakage boundary is the lag-1
+rolling table.
 
 CLI
 ---
@@ -116,7 +121,6 @@ from src.warehouse.warehouse_meta import (
 
 if TYPE_CHECKING:
     import lightgbm as lgb
-    from pandas.core.groupby.generic import SeriesGroupBy
 
 logger = get_logger(__name__)
 
@@ -137,6 +141,15 @@ FASTBALL_TYPES: Final[tuple[str, ...]] = ("FF", "SI", "FC")
 TRAINING_SAMPLE_ROWS: Final[int] = 1_500_000
 """Cap on training rows (RAM/CPU); these surfaces are smooth and every pitch is still graded."""
 SAMPLE_RANDOM_STATE: Final[int] = 17
+REFERENCE_MIN_FASTBALLS: Final[int] = 30
+"""Season-to-date fastballs (through the current game) the reference needs; below it the
+previous season's mean stands in."""
+EXACT_SUM_PLACES: Final[int] = 12
+"""Decimal places of the fixed-point sums behind the fastball references and the
+approach-angle means."""
+SCALE_PRIOR_PITCHES: Final[int] = 20_000
+"""Pitches of the previous season's mean and spread mixed into the season-to-date scale
+(about a week of games, as in the umpire module), so April is stable."""
 PREDICT_CHUNK_ROWS: Final[int] = 1_000_000
 """Rows scored per ``predict`` call; bounds the (rows x 5) probability matrix in memory."""
 RESIDUAL_BINS_PER_FT: Final[int] = 4
@@ -398,16 +411,115 @@ def spin_efficiency_sql(alias: str) -> SqlText:
     )
 
 
-def pitch_features_sql() -> SqlText:
+_REFERENCE_COLUMNS: Final[tuple[tuple[str, str, str], ...]] = (
+    ("v", "release_speed", "fb_velo"),
+    ("x", "pfx_x", "fb_pfx_x"),
+    ("z", "pfx_z", "fb_pfx_z"),
+)
+"""(key, Statcast column, reference column) of each fastball reference quantity."""
+
+
+def _exact_sum(expression: str) -> SqlText:
+    """A sum that cannot depend on the order the rows are added in.
+
+    Float sums differ in their last bits when rows arrive in another order, as they do
+    once games are added. The Stuff+ trees amplify that: removing the games from July 2026
+    moved earlier grades by a median 0.44 points (2026-11-28). Summing in fixed-point
+    decimals is exact, so the training inputs stay bit-identical.
+    """
+    return f"sum(CAST({expression} AS DECIMAL(28, {EXACT_SUM_PLACES})))"
+
+
+def fastball_reference_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
+    """CTEs ending in ``fb_ref``: each pitcher-game's fastball reference as of that game.
+
+    One row per (pitcher, game, side), side ``A`` (all batters), ``L`` or ``R``. A
+    quantity is the season-to-date fastball mean through this game once that holds
+    ``REFERENCE_MIN_FASTBALLS`` fastballs; below it, the mean of the pitcher's latest
+    earlier season; without one, the season-to-date mean however small (NULL with no
+    fastball at all). Games run in first-pitch order. A game ``counted`` excludes adds
+    nothing to a later reference but still uses its own pitches.
+
+    Args:
+        counted: SQL boolean over ``p.game_pk``: the game may enter a history.
+    """
+    keys = [key for key, _, _ in _REFERENCE_COLUMNS]
+    per_game = ", ".join(
+        f"count({column}) AS n{key}, {_exact_sum(column)} AS s{key}"
+        for key, column, _ in _REFERENCE_COLUMNS
+    )
+    filled = ", ".join(
+        f"coalesce(f.n{key}, 0) AS n{key}, coalesce(f.s{key}, 0) AS s{key}" for key in keys
+    )
+    running = ", ".join(
+        f"coalesce(sum(CASE WHEN counted THEN {part}{key} ELSE 0 END) OVER earlier, 0)"
+        f" + {part}{key} AS t{part}{key}"
+        for key in keys
+        for part in "ns"
+    )
+    season_means = ", ".join(
+        f"sum(s{key}) FILTER (WHERE counted)"
+        f" / nullif(sum(n{key}) FILTER (WHERE counted), 0) AS m{key}"
+        for key in keys
+    )
+    previous = ", ".join(
+        f"last_value(m{key} IGNORE NULLS) OVER (PARTITION BY pitcher, side ORDER BY season"
+        f" ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS p{key}"
+        for key in keys
+    )
+    chosen = ", ".join(
+        f"CASE WHEN r.tn{key} >= {REFERENCE_MIN_FASTBALLS} THEN r.ts{key} / r.tn{key}"
+        f" ELSE coalesce(q.p{key}, r.ts{key} / nullif(r.tn{key}, 0)) END AS {name}"
+        for key, _, name in _REFERENCE_COLUMNS
+    )
+    return f"""
+        fb_spine AS (
+            SELECT DISTINCT p.pitcher, p.game_year AS season, p.game_pk,
+                   g.game_date AS game_start, {counted} AS counted
+            FROM silver.pitches p JOIN silver.games g ON g.game_pk = p.game_pk
+        ),
+        fb_games AS (
+            SELECT pitcher, game_pk,
+                   CASE WHEN GROUPING(stand) = 1 THEN 'A' ELSE stand END AS side, {per_game}
+            FROM silver.pitches
+            WHERE pitch_type IN {sql_in_list(FASTBALL_TYPES)}
+            GROUP BY GROUPING SETS ((pitcher, game_pk, stand), (pitcher, game_pk))
+        ),
+        fb_rows AS (
+            SELECT s.*, h.side, {filled}
+            FROM fb_spine s CROSS JOIN (VALUES ('A'), ('L'), ('R')) h(side)
+            LEFT JOIN fb_games f
+                   ON f.pitcher = s.pitcher AND f.game_pk = s.game_pk AND f.side = h.side
+        ),
+        fb_to_date AS (
+            SELECT *, {running} FROM fb_rows
+            WINDOW earlier AS (PARTITION BY pitcher, season, side ORDER BY game_start, game_pk
+                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)
+        ),
+        fb_season AS (
+            SELECT pitcher, season, side, {season_means}
+            FROM fb_rows GROUP BY pitcher, season, side
+        ),
+        fb_previous AS (SELECT pitcher, season, side, {previous} FROM fb_season),
+        fb_ref AS (
+            SELECT r.pitcher, r.game_pk, r.side, {chosen}
+            FROM fb_to_date r
+            JOIN fb_previous q
+              ON q.pitcher = r.pitcher AND q.season = r.season AND q.side = r.side
+        )"""
+
+
+def pitch_features_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """One handedness-neutral feature row per gradable pitch.
 
-    The fastball reference (``fb_*``) is the pitcher's mean four-seam/sinker/cutter
-    velocity and movement that season; ``*_diff_fb`` is each pitch's deviation from
-    it. A pitcher without a fastball that season references himself (difference 0).
-    The hand-specific reference uses only the fastballs thrown to batters of one side
-    (falling back to the pooled reference): ``*_diff_fb_same``/``*_diff_fb_opp`` are the
-    differences a pitch has against same- and opposite-handed batters, and
-    ``*_diff_fb_hand`` the one for the batter it actually met.
+    The fastball reference (``fb_*``) is the pitcher's four-seam/sinker/cutter velocity
+    and movement as of that game (:func:`fastball_reference_sql`); ``*_diff_fb`` is each
+    pitch's deviation from it. A pitcher with no fastball to refer to references himself
+    (difference 0). The hand-specific reference uses only the fastballs thrown to batters
+    of one side (falling back to the pooled reference): ``*_diff_fb_same``/``*_diff_fb_opp``
+    are the differences a pitch has against same- and opposite-handed batters, and
+    ``*_diff_fb_hand`` the one for the batter it actually met. ``game_start`` and
+    ``counted`` carry through for the scale.
 
     Arsenal context (per pitcher-season, both batter sides): ``arsenal_types`` counts the
     types thrown at least ``ARSENAL_MIN_SHARE`` of the time and ``ARSENAL_MIN_PITCHES``
@@ -436,10 +548,12 @@ def pitch_features_sql() -> SqlText:
 
     Rows come back in pitch order (game, at-bat, pitch), so the training sample drawn
     from them is reproducible.
+
+    Args:
+        counted: SQL boolean over ``p.game_pk``: the game may enter a history.
     """
     flight_time = flight_time_sql("p", PLATE_FRONT_FT)
     bins = RESIDUAL_BINS_PER_FT
-    fastballs = sql_in_list(FASTBALL_TYPES)
     arm_side = "(CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END)"
     hand_differences = ",\n            ".join(
         f"p.release_speed - COALESCE({ref}.fb_velo, fb.fb_velo, p.release_speed) AS velo_diff_fb_{side},\n"
@@ -453,22 +567,7 @@ def pitch_features_sql() -> SqlText:
         for feature, (same, opposite) in HAND_SPECIFIC_FEATURES.items()
     )
     return f"""
-        WITH fb AS (
-            SELECT pitcher, game_year AS season,
-                   avg(release_speed) FILTER (WHERE pitch_type IN {fastballs}) AS fb_velo,
-                   avg(pfx_x)         FILTER (WHERE pitch_type IN {fastballs}) AS fb_pfx_x,
-                   avg(pfx_z)         FILTER (WHERE pitch_type IN {fastballs}) AS fb_pfx_z
-            FROM silver.pitches
-            GROUP BY pitcher, game_year
-        ),
-        fb_hand AS (   -- the same reference, per batter side
-            SELECT pitcher, game_year AS season, stand,
-                   avg(release_speed) FILTER (WHERE pitch_type IN {fastballs}) AS fb_velo,
-                   avg(pfx_x)         FILTER (WHERE pitch_type IN {fastballs}) AS fb_pfx_x,
-                   avg(pfx_z)         FILTER (WHERE pitch_type IN {fastballs}) AS fb_pfx_z
-            FROM silver.pitches
-            GROUP BY pitcher, game_year, stand
-        ),
+        WITH {fastball_reference_sql(counted)},
         arsenal_types AS (   -- each pitch type's usage and average shape per pitcher-season
             SELECT pitcher, game_year AS season, pitch_type, count(*) AS n,
                    avg(release_speed) AS velo,
@@ -508,6 +607,7 @@ def pitch_features_sql() -> SqlText:
         SELECT
             p.game_pk, p.at_bat_number, p.pitch_number,
             p.pitcher, p.game_year AS season, {TARGET_COLUMN} AS target,
+            g.game_date AS game_start, {counted} AS counted,
             {outcome_class_case_sql("p.description")} AS outcome_class,
             -- NULL off contact so the stage-two model trains on balls in play only
             CASE WHEN p.description = 'hit_into_play'
@@ -567,11 +667,14 @@ def pitch_features_sql() -> SqlText:
             (p.plate_z - p.sz_bot) / NULLIF(p.sz_top - p.sz_bot, 0) AS plate_z_norm,
             p.balls AS balls, p.strikes AS strikes
         FROM silver.pitches p
-        LEFT JOIN fb ON p.pitcher = fb.pitcher AND p.game_year = fb.season
-        LEFT JOIN fb_hand fs
-               ON fs.pitcher = p.pitcher AND fs.season = p.game_year AND fs.stand = p.p_throws
-        LEFT JOIN fb_hand fo
-               ON fo.pitcher = p.pitcher AND fo.season = p.game_year AND fo.stand <> p.p_throws
+        JOIN silver.games g ON g.game_pk = p.game_pk
+        LEFT JOIN fb_ref fb
+               ON fb.pitcher = p.pitcher AND fb.game_pk = p.game_pk AND fb.side = 'A'
+        LEFT JOIN fb_ref fs
+               ON fs.pitcher = p.pitcher AND fs.game_pk = p.game_pk AND fs.side = p.p_throws
+        LEFT JOIN fb_ref fo
+               ON fo.pitcher = p.pitcher AND fo.game_pk = p.game_pk
+              AND fo.side = CASE WHEN p.p_throws = 'L' THEN 'R' ELSE 'L' END
         LEFT JOIN arsenal_spread asp ON asp.pitcher = p.pitcher AND asp.season = p.game_year
         LEFT JOIN nearest nr
                ON nr.pitcher = p.pitcher AND nr.season = p.game_year AND nr.pitch_type = p.pitch_type
@@ -588,11 +691,15 @@ def pitch_features_sql() -> SqlText:
             WHERE outcome_class IS NOT NULL
         ),
         vaa_ref AS (
-            SELECT pitch_type, _vaa_bin, avg(vaa_raw) AS vaa_mean FROM binned
+            SELECT pitch_type, _vaa_bin,
+                   CAST({_exact_sum("vaa_raw")} AS DOUBLE) / count(vaa_raw) AS vaa_mean
+            FROM binned
             WHERE season <= {GRADER_LAST_TRAINING_SEASON} GROUP BY ALL
         ),
         haa_ref AS (
-            SELECT pitch_type, _haa_bin, avg(haa_raw) AS haa_mean FROM binned
+            SELECT pitch_type, _haa_bin,
+                   CAST({_exact_sum("haa_raw")} AS DOUBLE) / count(haa_raw) AS haa_mean
+            FROM binned
             WHERE season <= {GRADER_LAST_TRAINING_SEASON} GROUP BY ALL
         )
         SELECT b.* EXCLUDE (vaa_raw, haa_raw, _plate_x_pit, _plate_z_front, _vaa_bin, _haa_bin,
@@ -615,7 +722,8 @@ def load_pitch_features(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
     ``pitch_type`` keeps only the categories seen in the training seasons.
     """
-    pitches = connection.execute(pitch_features_sql()).df()
+    counted = counted_condition(connection, "p.game_pk")
+    pitches = connection.execute(pitch_features_sql(counted)).df()
     pitches["pitch_type"] = frozen_categories(
         pitches["pitch_type"], pitches["season"] <= GRADER_LAST_TRAINING_SEASON
     )
@@ -948,20 +1056,45 @@ def _expected_run_values_of(
     return expected
 
 
-def to_season_plus_scale(
-    raw_grades: NDArray[np.float64], seasons: NDArray[np.int64]
+def to_date_plus_scale(
+    raw_grades: NDArray[np.float64], pitches: pd.DataFrame
 ) -> NDArray[np.float64]:
-    """Scale within season: 100 = that season's average pitch, +10 = one SD better.
+    """Scale against the league up to each day: 100 = average, +10 = one SD better.
 
-    Pitch-weighted by construction — every graded pitch enters its season's mean and SD
-    once — so a start averaging 100 threw a league-average arsenal that year. ``NaN``
-    grades stay ``NaN`` (``groupby.transform`` skips them).
+    A pitch is measured against the mean and spread of the graded pitches on *earlier*
+    dates of its season, mixed with ``SCALE_PRIOR_PITCHES`` pitches at the previous
+    season's mean and spread (the latest earlier season; the first season uses its own).
+    Pitches of games that may not enter a history (``counted`` false) are graded but
+    measure nothing. ``NaN`` grades stay ``NaN``.
+
+    Args:
+        raw_grades: One grade per row of ``pitches``.
+        pitches: Columns ``season``, ``game_start`` and ``counted``.
     """
-    grades = pd.Series(raw_grades)
-    by_season: SeriesGroupBy[float, int] = grades.groupby(pd.Series(seasons, index=grades.index))
-    scaled = 100.0 + 10.0 * (grades - by_season.transform("mean")) / by_season.transform("std")
-    scaled_values: NDArray[np.float64] = scaled.to_numpy()
-    return scaled_values
+    seasons = pitches["season"].to_numpy()
+    days = pitches["game_start"].dt.normalize().to_numpy()
+    measured = np.isfinite(raw_grades) & pitches["counted"].to_numpy(dtype=bool)
+    values = np.where(measured, raw_grades, 0.0)
+    daily = (
+        pd.DataFrame(
+            {"season": seasons, "day": days, "n": measured * 1.0, "x": values, "q": values**2}
+        )
+        .groupby(["season", "day"], sort=True)
+        .sum()
+    )
+    before = daily.groupby(level="season").cumsum() - daily
+    totals = daily.groupby(level="season").sum()
+    own = pd.DataFrame({"x": totals["x"] / totals["n"], "q": totals["q"] / totals["n"]})
+    previous = own.ffill().shift(1)
+    previous.iloc[0] = own.iloc[0]
+    prior = previous.reindex(before.index.get_level_values("season"))
+    weight = before["n"] + SCALE_PRIOR_PITCHES
+    mean = (before["x"] + SCALE_PRIOR_PITCHES * prior["x"].to_numpy()) / weight
+    square = (before["q"] + SCALE_PRIOR_PITCHES * prior["q"].to_numpy()) / weight
+    table = pd.DataFrame({"mean": mean, "sd": np.sqrt(square - mean**2)})
+    rows = table.reindex(pd.MultiIndex.from_arrays([seasons, days])).to_numpy()
+    scaled: NDArray[np.float64] = 100.0 + 10.0 * (raw_grades - rows[:, 0]) / rows[:, 1]
+    return scaled
 
 
 def mean_grades_per_pitcher_game(pitches: pd.DataFrame) -> pd.DataFrame:
@@ -1033,10 +1166,9 @@ def grade_pitcher_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         tables = run_value_tables(connection)
         pitches = load_pitch_features(connection)
     _log_run_values(tables)
-    seasons = pitches["season"].to_numpy()
     for grader in (STUFF_GRADER, LOCATION_GRADER):
-        pitches[grader.grade_column] = to_season_plus_scale(
-            grade_pitches(pitches, grader, tables), seasons
+        pitches[grader.grade_column] = to_date_plus_scale(
+            grade_pitches(pitches, grader, tables), pitches
         )
     return mean_grades_per_pitcher_game(pitches)
 
@@ -1050,7 +1182,12 @@ def build_pitcher_game_plus(connection: duckdb.DuckDBPyConnection) -> int:
         table="gold.pitcher_game_plus",
         layer="gold",
         sources=SOURCES,
-        depends_on=("silver.pitches", "silver.game_boxscore", "silver.games"),
+        depends_on=(
+            "silver.pitches",
+            "silver.game_boxscore",
+            "silver.games",
+            "silver.finished_later",
+        ),
         builder=BUILDER_COMMAND,
     )
     connection.register("_pitcher_game_grades", pitcher_games)
@@ -1113,7 +1250,7 @@ class PitchPlusQualityReport(BaseModel):
     stuff_vs_xwoba_allowed: float | None
     """Face validity: better rolling Stuff+ must track lower xwOBA allowed (negative)."""
     seasons_with_mean_out_of_band: int
-    """Seasons whose mean Stuff+ or Location+ leaves 97-103 despite per-season scaling."""
+    """Seasons whose mean Stuff+ or Location+ leaves 97-103 despite the in-season scale."""
 
 
 QUALITY_ZERO_CHECKS: Final[tuple[str, ...]] = (
@@ -1262,6 +1399,11 @@ class PitchPlusBenchmark(BaseModel):
     location_vs_next_xwoba: float | None
     xwoba_vs_next_xwoba: float | None
     prediction_pitcher_seasons: int
+    location_vs_next_walk_rate: float | None
+    """Location+'s yardstick: correlation with next season's walk rate (negative = good)."""
+    walk_rate_vs_next_walk_rate: float | None
+    """The control: this season's walk rate against next season's."""
+    walk_pitcher_seasons: int
     scale_by_season: list[SeasonScale]
 
 
@@ -1314,6 +1456,22 @@ def benchmark(connection: duckdb.DuckDBPyConnection) -> PitchPlusBenchmark:
         FROM ps a JOIN xw n1 ON n1.pid=a.pitcher_id AND n1.season=a.season+1
                   JOIN xw x0 ON x0.pid=a.pitcher_id AND x0.season=a.season""",
     )
+    walks = _fetch_row(
+        connection,
+        """
+        WITH ps AS (SELECT pitcher_id, season, avg(location_plus) l
+                    FROM gold.pitcher_game_plus GROUP BY 1,2 HAVING count(*)>=10),
+        bb AS (SELECT s.pitcher_id, s.season,
+                   count(*) FILTER (WHERE p.events = 'walk') * 1.0 / nullif(count(*) FILTER (
+                       WHERE p.events IS NOT NULL
+                         AND p.events NOT IN ('truncated_pa', 'intent_walk')), 0) AS w
+               FROM gold.pitcher_game_plus s
+               JOIN silver.pitches p ON p.game_pk = s.game_pk AND p.pitcher = s.pitcher_id
+               GROUP BY 1,2)
+        SELECT round(corr(a.l,n1.w),4), round(corr(w0.w,n1.w),4), count(*)
+        FROM ps a JOIN bb n1 ON n1.pitcher_id=a.pitcher_id AND n1.season=a.season+1
+                  JOIN bb w0 ON w0.pitcher_id=a.pitcher_id AND w0.season=a.season""",
+    )
     season_rows = connection.execute("""
         SELECT season, round(avg(stuff_plus),2), round(stddev_samp(stuff_plus),2),
                round(avg(location_plus),2), round(stddev_samp(location_plus),2)
@@ -1329,6 +1487,9 @@ def benchmark(connection: duckdb.DuckDBPyConnection) -> PitchPlusBenchmark:
         location_vs_next_xwoba=_optional_float(prediction[1]),
         xwoba_vs_next_xwoba=_optional_float(prediction[2]),
         prediction_pitcher_seasons=int(str(prediction[3])),
+        location_vs_next_walk_rate=_optional_float(walks[0]),
+        walk_rate_vs_next_walk_rate=_optional_float(walks[1]),
+        walk_pitcher_seasons=int(str(walks[2])),
         scale_by_season=[
             SeasonScale(
                 season=int(row[0]),
