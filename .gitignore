@@ -239,5 +239,6 @@ catboost_info/
 # Local warehouses, backups, research outputs and run records (README: outside git)
 /data/
 
-# Baseball Analysis dashboard snapshot (Parquet export of the warehouse, about 330 MB; rebuilt by its builder)
+# Baseball Analysis dashboard snapshot (Parquet export of the warehouse, about 420 MB; rebuilt by its builder)
 dashboards/baseball_analysis_parquet/
+dashboards/baseball_analysis_parquet.staging/

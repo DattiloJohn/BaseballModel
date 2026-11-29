@@ -11,6 +11,8 @@ compressed Parquet file in ``baseball_analysis_parquet/`` (next to this file, gi
 embeds a manifest of them (tables, row counts, columns and their types, file names) in the page.
 Every column carries a plain-English definition from
 ``dashboards.baseball_analysis_definitions``, shown on hover; the build stops if a column has none.
+The new files are written to ``baseball_analysis_parquet.staging/`` and replace the old folder only
+when every table has succeeded, so a build that stops leaves the previous snapshot in place.
 The page is local only: it fetches the files from beside itself, so open it through a web server
 (the ``dashboards`` launch configuration, ``python -m http.server 8765 --directory dashboards``)
 at http://localhost:8765/baseball_analysis_dashboard.html. It is not published as an artifact,
@@ -30,7 +32,8 @@ Left out of the snapshot:
 from __future__ import annotations
 
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Final, Literal
 
@@ -162,14 +165,35 @@ def snapshot_tables(connection: duckdb.DuckDBPyConnection) -> list[tuple[str, in
     return tables
 
 
+@contextmanager
+def staged_directory(target: Path) -> Iterator[Path]:
+    """An empty folder beside ``target`` that replaces it only when the block succeeds.
+
+    When the block raises, ``target`` is left as it was and the new folder is removed. A folder
+    left behind by a build that was killed is cleared first.
+    """
+    staging = target.with_name(f"{target.name}.staging")
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir()
+    try:
+        yield staging
+        if target.exists():
+            shutil.rmtree(target)
+        staging.rename(target)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+
+
 def compute() -> DashboardData:
-    """Export the snapshot and return its manifest."""
-    if PARQUET_DIRECTORY.exists():
-        shutil.rmtree(PARQUET_DIRECTORY)
-    PARQUET_DIRECTORY.mkdir()
+    """Export the snapshot and return its manifest.
+
+    The previous snapshot is replaced only after every table has been exported and checked.
+    """
     tables: list[dict[str, Any]] = []
     left_out: list[dict[str, Any]] = []
-    with connect(read_only=True) as connection:
+    with staged_directory(PARQUET_DIRECTORY) as directory, connect(read_only=True) as connection:
         connection.execute("SET enable_progress_bar = false")
         for table, rows in snapshot_tables(connection):
             if rows > MAX_ROWS:
@@ -183,9 +207,7 @@ def compute() -> DashboardData:
             dropped = DROPPED_COLUMNS.get(table, ())
             columns = export_columns(list(original.items()), dropped)
             definitions = table_definitions(table, [column for column, _ in columns])
-            path = write_table(
-                connection, table, select_sql(table, columns, original), PARQUET_DIRECTORY
-            )
+            path = write_table(connection, table, select_sql(table, columns, original), directory)
             written_rows = parquet_rows(connection, path)
             if written_rows != rows:
                 raise RuntimeError(f"{table}: wrote {written_rows:,} rows of {rows:,}")

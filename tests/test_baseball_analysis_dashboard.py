@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import duckdb
 
@@ -73,6 +77,53 @@ class TestExport(unittest.TestCase):
     def test_the_isolated_and_meta_schemas_are_never_exported(self) -> None:
         for schema in ("isolated", "meta", "archive"):
             self.assertNotIn(schema, analysis.SCHEMAS)
+
+
+class TestSnapshotReplacement(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.snapshot = self.root / "snapshot"
+        self.snapshot.mkdir()
+        (self.snapshot / "old.parquet").write_bytes(b"old")
+
+    def build(self, column: str) -> None:
+        """Run :func:`analysis.compute` on one table ``gold.t`` with one column."""
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA gold")
+        connection.execute(f"CREATE TABLE gold.t AS SELECT 1 AS {column}")
+        with (
+            mock.patch.object(analysis, "PARQUET_DIRECTORY", self.snapshot),
+            mock.patch.object(analysis, "connect", return_value=connection),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            analysis.compute()
+
+    def files(self) -> list[str]:
+        return sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*"))
+
+    def test_a_finished_build_replaces_the_old_snapshot(self) -> None:
+        self.build("game_pk")
+        self.assertEqual(self.files(), ["snapshot", "snapshot/gold.t.parquet"])
+
+    def test_a_stopped_build_keeps_the_old_snapshot(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "no definition"):
+            self.build("no_such_column_xyz")
+        self.assertEqual(self.files(), ["snapshot", "snapshot/old.parquet"])
+        self.assertEqual((self.snapshot / "old.parquet").read_bytes(), b"old")
+
+    def test_files_left_by_a_killed_build_are_cleared(self) -> None:
+        leftover = self.root / "snapshot.staging"
+        leftover.mkdir()
+        (leftover / "half.parquet").write_bytes(b"half")
+        self.build("game_pk")
+        self.assertEqual(self.files(), ["snapshot", "snapshot/gold.t.parquet"])
+
+    def test_the_first_build_needs_no_old_snapshot(self) -> None:
+        shutil.rmtree(self.snapshot)
+        self.build("game_pk")
+        self.assertEqual(self.files(), ["snapshot", "snapshot/gold.t.parquet"])
 
 
 class TestDefinitions(unittest.TestCase):

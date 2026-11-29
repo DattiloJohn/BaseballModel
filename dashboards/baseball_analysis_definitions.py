@@ -1203,6 +1203,334 @@ merge_tables(
 
 
 # ---------------------------------------------------------------------------
+# MLB schedule, airport weather and Savant's season leaderboards
+# ---------------------------------------------------------------------------
+AFTER_GAME = "Published after the game, so models use it only from earlier games."
+merge_tables(
+    "bronze.mlb_schedule_info",
+    extra={
+        "official_date": "MLB's official date of the game (a rescheduled game carries its new date).",
+        "game_datetime_utc": "Scheduled start as an instant (MLB's gameDate), shown in Eastern time.",
+        "day_night": "MLB's own day or night label.",
+        "double_header": "MLB's doubleheader code: N none, Y traditional, S split.",
+        "game_number": "Game number on the day: 2 for the second game of a doubleheader, else 1.",
+        "series_game_number": "This game's place in its series, 1 for the opener.",
+        "games_in_series": "Games in the series.",
+        "scheduled_innings": "Innings the game was scheduled for.",
+        "venue_id": "MLB id of the ballpark.",
+        "venue_name": "Ballpark name.",
+        "venue_latitude": "Ballpark latitude (degrees).",
+        "venue_longitude": "Ballpark longitude (degrees, east positive).",
+        "venue_azimuth": "Compass bearing from home plate to centre field (degrees clockwise from north).",
+        "venue_elevation_ft": "Ballpark elevation (feet).",
+        "venue_time_zone": "The ballpark's time zone.",
+        "roof_type": "Roof type of the ballpark.",
+        "turf_type": "Playing surface of the ballpark.",
+        "capacity": "Seating capacity of the ballpark.",
+        "left_line_ft": "Distance to the wall down the left-field line (feet).",
+        "left_center_ft": "Distance to the left-centre wall (feet).",
+        "center_ft": "Distance to the centre-field wall (feet).",
+        "right_center_ft": "Distance to the right-centre wall (feet).",
+        "right_line_ft": "Distance to the wall down the right-field line (feet).",
+        "attendance": f"Attendance of this game. {AFTER_GAME}",
+        "game_duration_minutes": f"How long this game took (minutes). {AFTER_GAME}",
+        "first_pitch_utc": f"Actual first pitch as an instant, shown in Eastern time. {AFTER_GAME}",
+    },
+)
+merge_tables(
+    "gold.air_weather",
+    extra={
+        "air_temp_f_pre": "Air temperature (F) at the nearest airport station, from the latest complete report filed at least 60 minutes before the scheduled start (and at most 180 minutes before that cutoff).",
+        "station_pressure_hpa": "Air pressure at the ballpark's elevation (hPa), from that report's altimeter setting by the standard atmosphere.",
+        "air_density_kgm3": "Density of the moist air (kg per cubic metre) from that report's temperature, humidity and the ballpark's pressure.",
+        "dew_point_f": "Dew point (F) in that report.",
+        "humidity_pct": "Relative humidity (percent) from that report's temperature and dew point.",
+        "vapor_pressure_hpa": "Water vapour pressure (hPa) from that report's dew point.",
+        "station": "Airport weather station read for this ballpark (not a model input).",
+        "obs_age_min": "Minutes between the report and the cutoff, 60 minutes before the scheduled start (not a model input).",
+    },
+)
+SAVANT_BOARD = "Baseball Savant's season leaderboard; a game reads the previous completed season's"
+merge_tables(
+    "bronze.savant_sprint_speed",
+    extra={
+        "season": f"Season of the leaderboard row ({SAVANT_BOARD}).",
+        "player_id": "MLB (MLBAM) id of the player.",
+        "position": "The player's position as Savant lists it.",
+        "age": "The player's age as Savant lists it.",
+        "competitive_runs": "Savant's count of the player's competitive runs behind the sprint speed.",
+        "bolts": "Savant's count of the player's bolts (runs of at least 30 ft/s).",
+        "hp_to_1b": "Savant's home-plate-to-first-base time (seconds).",
+        "sprint_speed": "Sprint speed (ft/s) in the player's fastest one-second window; players with at least 10 sprint opportunities.",
+    },
+)
+merge_tables(
+    "bronze.savant_pop_time",
+    extra={
+        "season": f"Season of the leaderboard row ({SAVANT_BOARD}).",
+        "catcher_id": "MLB (MLBAM) id of the catcher.",
+        "age": "The catcher's age as Savant lists it.",
+        "maxeff_arm_2b_3b_sba": "Arm strength (mph, Savant's max-effort measure) on steal attempts of second and third.",
+        "exchange_2b_3b_sba": "Glove-to-release time (seconds) on steal attempts of second and third.",
+        "pop_2b_sba_count": "Steal attempts of second base measured.",
+        "pop_2b_sba": "Pop time to second base (seconds, glove to the ball reaching the base) on all steal attempts.",
+        "pop_2b_cs": "Pop time to second base (seconds) on runners caught stealing.",
+        "pop_2b_sb": "Pop time to second base (seconds) on successful steals.",
+        "pop_3b_sba_count": "Steal attempts of third base measured.",
+        "pop_3b_sba": "Pop time to third base (seconds) on all steal attempts.",
+        "pop_3b_cs": "Pop time to third base (seconds) on runners caught stealing.",
+        "pop_3b_sb": "Pop time to third base (seconds) on successful steals.",
+    },
+)
+
+# ---------------------------------------------------------------------------
+# Game setting and the starters' hook (shared by the datapoint families and the strikeout inputs)
+# ---------------------------------------------------------------------------
+GAME_CLOCK: Final[dict[str, str]] = {
+    "no_dh_game": "1 when pitchers bat for both sides (both posted lineups hold a pitcher), else 0.",
+    "is_night": "1 when the scheduled start is at or after 17:00 on the ballpark's local clock.",
+    "local_start_hour": "Scheduled start on the ballpark's local clock (hours since midnight).",
+    "twilight_start": "1 when the local scheduled start is from 16:00 to 18:59.",
+    "era_pitch_clock": "1 from 2023: pitch clock, shift ban and bigger bases.",
+    "era_abs": "1 from 2026: the automated ball-strike (ABS) challenge system.",
+}
+HOOK_WINDOW = (
+    "over the team's previous 20 games (across seasons), before this game; empty under 5 starts"
+)
+HOOK: Final[dict[str, str]] = {
+    "team_starter_pitches_r20": f"Mean pitches thrown by the team's starters {HOOK_WINDOW}.",
+    "team_starter_bf_r20": f"Mean batters faced by the team's starters {HOOK_WINDOW}.",
+    "team_tto3_share_r20": f"Share of the team's starts that reached a third time through the order (19 or more batters) {HOOK_WINDOW}.",
+}
+merge_tables(
+    "gold.game_setting",
+    extra={
+        **GAME_CLOCK,
+        "pace_min_r20": "Mean length (minutes) of the team's previous 20 games this season, before this game; empty under 5 games.",
+        "home_attendance_pct_r20": "The home team's mean attendance as a share of capacity over its previous 20 home games this season; empty under 5 games.",
+    },
+)
+merge_tables(
+    "gold.strikeout_context_inputs",
+    extra={
+        **GAME_CLOCK,
+        **HOOK,
+        "park_time_zone": "Time zone used for the local start time (not a model input).",
+        "retro_night": "Retrosheet's day/night flag, 1 for night; empty from 2026 (not a model input).",
+    },
+)
+
+# ---------------------------------------------------------------------------
+# Datapoint families: team columns by their side-free name (home_, away_ and _diff compose)
+# ---------------------------------------------------------------------------
+merge_tables(
+    "gold.lineup_context",
+    extra={
+        "lineup_sprint_speed": "Mean sprint speed (ft/s) of today's starting hitters on the previous completed season's Savant leaderboard; empty under 5 hitters.",
+        "team_sb_attempts_r30": "The team's steal attempts (stolen bases plus caught stealing) per game over its previous 30 games this season, from Retrosheet (to 2025); empty under 10 games.",
+        "catcher_pop_2b": "Today's starting catcher's pop time to second base (seconds) on the previous completed season's Savant leaderboard.",
+        "bench_xwoba": "Mean pre-game expected wOBA of up to 5 players who started most in the team's previous 20 games and are not starting today; needs 10 earlier games.",
+        "regulars_missing": "Regulars (12 or more starts in the team's previous 20 games) not starting today; empty under 10 games.",
+        "lineup_regular_share": "Share of today's non-pitcher starters who are regulars (12 or more starts in the previous 20 games).",
+        "lineup_rookie_share": "Share of today's starting hitters whose first MLB season is this one.",
+        "lineup_hot_cold": "Mean over today's starting hitters of their last-15-game expected wOBA minus their empirical-Bayes expected wOBA.",
+        "lineup_lhb_share": "Mean share of today's starting hitters' earlier plate appearances taken left-handed (hitters with at least 50).",
+        "bullpen_lhp_share_r20": "Share of the team's relief batters faced that left-handers pitched to over its previous 20 games this season.",
+        "leadoff_obp": "The leadoff hitter's season-to-date on-base percentage, before this game.",
+        "lineup_age_mean": "Mean age on game day of today's starting hitters.",
+        "catcher_start_share_r20": "Share of the team's previous 20 games this season in which today's catcher started at catcher; empty under 10 games.",
+        "backup_catcher": "1 when today's catcher started under 40% of those games (catcher_start_share_r20), else 0.",
+    },
+)
+RECORD = (
+    "over the team's previous 81 games (across seasons), before this game; empty under 20 games"
+)
+STANDINGS = "in the standings at the end of the previous day"
+PREVIOUS = "the team's previous game of this season"
+merge_tables(
+    "gold.schedule_travel",
+    extra={
+        "one_run_pct_r81": f"Win rate in one-run games, mixed with 10 games of .500, {RECORD}.",
+        "pyth_resid_r81": f"Win rate minus the Pythagorean rate (exponent 1.83) of the same games' runs, {RECORD}.",
+        "trip_game_number": "This game's place in the team's current run of home games, or of road games (1 for the first).",
+        "win_pct_before": f"Winning percentage {STANDINGS}.",
+        "games_back_division": f"Games behind the division leader {STANDINGS}.",
+        "playoff_margin": f"Games ahead of the first team out of the playoff field if in it, or behind the last team in (negative) if out, {STANDINGS}.",
+        "games_left": "Games left of 162, counting those played through the previous day.",
+        "deadline_seller": "1 from 1 August on if the team stood more than 7 games out of the playoff field when August began, else 0.",
+        "deadline_buyer": "1 from 1 August on if the team stood in the playoff field or within 3 games of it when August began, else 0.",
+        "tz_shift_hours": f"This ballpark's UTC offset minus that of {PREVIOUS} (hours, eastward positive, wrapped to -12 to 12).",
+        "tz_shift_abs": f"Size of the time-zone change (hours) from {PREVIOUS}.",
+        "travel_km": f"Great-circle distance (km) from the ballpark of {PREVIOUS}; 0 when it is the same one.",
+        "getaway_day": "1 when the team's next game of the season is at another ballpark.",
+        "prev_win": "1 if the team won its previous decided game this season, else 0.",
+        "prev_margin": "Runs scored minus runs allowed in the team's previous decided game this season.",
+        "series_game_number": "This game's place in its series, 1 for the opener (MLB's field).",
+        "games_in_series": "Games in the series (MLB's field).",
+        "series_opener": "1 for the first game of a series.",
+        "series_finale": "1 for the last game of a series.",
+        "dh_game_number": "1 or 2 for the first or second game of a doubleheader, else 0.",
+        "interleague": "1 when the teams play in different leagues.",
+        "division_game": "1 when the teams are in the same division.",
+    },
+)
+WALL = "Distance to the wall (feet)"
+CARRY = "feet by which fly balls travelled beyond what balls of the same exit speed and launch angle averaged in 2016-2021"
+PARK_HR = "The ballpark's home runs per plate appearance for {hand}-handed batters over its previous 243 games, shrunk toward the league rate by 1,500 plate appearances, divided by the league rate over the same span; empty under 30 games."
+merge_tables(
+    "gold.park_ball",
+    extra={
+        "lineup_pull_air_x_porch": "The lineup's mean pull-air rate times how many feet the park's shorter foul line falls short of 330; empty under 7 hitters.",
+        "wall_left_line_ft": f"{WALL} down the left-field line.",
+        "wall_left_center_ft": f"{WALL} in left-centre.",
+        "wall_center_ft": f"{WALL} in centre field.",
+        "wall_right_center_ft": f"{WALL} in right-centre.",
+        "wall_right_line_ft": f"{WALL} down the right-field line.",
+        "wall_mean_ft": f"{WALL}, averaged over the five points from line to line.",
+        "elevation_ft": "Ballpark elevation (feet).",
+        "field_azimuth_deg": "Compass bearing from home plate to centre field (degrees clockwise from north).",
+        "sun_elevation_deg": "The sun's height above the horizon (degrees) at the scheduled start.",
+        "sun_relative_azimuth_deg": "The sun's compass bearing minus the field's bearing (degrees, -180 to 180) at the scheduled start.",
+        "sun_in_fielders_eyes": "1 when the sun is 0-25 degrees up and within 45 degrees of the line behind home plate at the scheduled start, else 0.",
+        "league_carry_30d": f"Mean {CARRY}, all parks, over the previous 30 days of the season; empty under 500 balls.",
+        "park_carry_r60": f"Mean {CARRY}, at this ballpark over its previous 60 games; empty under 300 balls.",
+        "park_hr_factor_lhb": PARK_HR.format(hand="left"),
+        "park_hr_factor_rhb": PARK_HR.format(hand="right"),
+    },
+)
+merge_tables(
+    "gold.starter_extras",
+    extra={
+        "hvp_k_edge": "The team's starter against the opposing hitters: each hitter's strikeout rate against him (shrunk toward the hitter's pre-game rate by 50 plate appearances) minus that pre-game rate, averaged over the lineup; empty under 6 hitters.",
+        "hvp_pa_total": "Earlier plate appearances the opposing hitters have had against the team's starter, in all.",
+        "battery_k_edge": "The starter's earlier strikeout rate with today's catcher (shrunk toward his rate with everyone by 100 plate appearances) minus his rate with everyone; empty until he has faced 100 batters.",
+        "battery_pa": "Earlier plate appearances the starter has pitched to today's catcher.",
+        "spring_velo_delta": "The starter's mean fastball speed (mph) in this spring training minus that of the previous completed regular season; first 45 days of the season only, with at least 30 spring fastballs.",
+        "spring_k_pct": "The starter's strikeouts per plate appearance in this spring training; same limits as spring_velo_delta.",
+        "spring_pitches": "Spring-training fastballs behind spring_velo_delta; same limits.",
+    },
+)
+RELIEF = "over the team's previous 20 games this season, before this game"
+merge_tables(
+    "gold.team_roles",
+    extra={
+        **HOOK,
+        "bp_k_pct_r20": f"Strikeouts per plate appearance of the team's relievers {RELIEF}; empty under 100 plate appearances.",
+        "bp_whiff_pct_r20": f"Misses per swing against the team's relievers {RELIEF}; empty under 200 swings.",
+        "der_r30": "Defensive efficiency: share of balls in play (not home runs) turned into outs over the team's previous 30 games this season; empty under 200 balls.",
+        "pp_pitched_share_r30": "Share of the team's previous 30 games this season in which a position player pitched; empty under 10 games.",
+        "closer_days_rest": "Days since the closer last pitched, capped at 10. The closer has the most 9th-inning-or-later entries with a 1-3 run lead over the previous 20 games (at least 2).",
+        "closer_pitches_2d": "Pitches the closer (see closer_days_rest) threw in the two calendar days before the game.",
+    },
+)
+
+# ---------------------------------------------------------------------------
+# Strikeout model matchup and umpire inputs
+# ---------------------------------------------------------------------------
+HITTERS = (
+    "today's opposing hitters, each over his previous 120 games, averaged by batting-slot weight"
+)
+merge_tables(
+    "gold.strikeout_matchup_inputs",
+    extra={
+        "starter_fastball_speed": "The starter's mean four-seam and sinker speed (mph) over his previous 5 games, before this start (not a model input).",
+        "starter_velo_band": "Band of that speed: 0 under 92 mph, 1 from 92, 2 from 94, 3 from 96 (not a model input).",
+        "starter_group": "The starter's arsenal group from his pitch mix and fastball speed this season and last, before this start: 0-5 left-handers, 6-11 right-handers, groups fitted on seasons up to 2021 (not a model input).",
+        "lineup_k_vs_velo_band": f"Strikeout rate against pitchers in the starter's speed band of {HITTERS}; shrunk toward each hitter's overall rate by 60 plate appearances.",
+        "lineup_velo_band_k_gap": "lineup_k_vs_velo_band minus the same hitters' overall strikeout rate.",
+        "lineup_k_vs_similar": f"Strikeout rate against pitchers in the starter's arsenal group of {HITTERS}; shrunk toward each hitter's overall rate by 60 plate appearances.",
+        "lineup_similar_k_gap": "lineup_k_vs_similar minus the same hitters' overall strikeout rate.",
+    },
+)
+UMPIRE_WINDOW = "over the plate umpire's previous 100 games behind the plate, per plate appearance and shrunk toward 0 with 2,000 plate appearances; before this game"
+merge_tables(
+    "gold.strikeout_umpire_inputs",
+    extra={
+        "umpire_id": "Retrosheet id of the home-plate umpire (empty where Retrosheet has none, including 2026).",
+        "game_pa": "Plate appearances in this game with a wOBA denominator (shows the calculation; not a model input).",
+        "game_k": "Strikeouts in this game (not a model input).",
+        "game_bb": "Unintentional walks in this game (not a model input).",
+        "game_expected_k": "Strikeouts expected from the batters' pre-game rates (the previous season's league rate where a batter has none; not a model input).",
+        "game_expected_bb": "Unintentional walks expected from the batters' pre-game rates (not a model input).",
+        "umpire_prior_games": "Counted games in the umpire's window before this game (not a model input).",
+        "umpire_k_above_exp": f"Strikeouts above expected {UMPIRE_WINDOW}.",
+        "umpire_bb_above_exp": f"Walks above expected {UMPIRE_WINDOW}.",
+    },
+)
+
+# ---------------------------------------------------------------------------
+# Pitch sequencing history (src.sequencing.pitcher_history): trailing counts by pitch class
+# ---------------------------------------------------------------------------
+PITCH_CLASS_NAMES: Final[dict[str, str]] = {
+    "FF": "four-seam fastballs",
+    "SI": "sinkers",
+    "FC": "cutters",
+    "SL": "sliders",
+    "ST": "sweepers",
+    "CU": "curveballs",
+    "CH": "changeups",
+    "FS": "splitters",
+    "OTHER": "pitches of other types",
+}
+COUNT_GROUP_NAMES: Final[dict[str, str]] = {
+    "first": "on 0-0",
+    "ahead": "with more strikes than balls (fewer than two strikes)",
+    "even": "in other even counts (1-1)",
+    "behind": "with more balls than strikes (fewer than two strikes)",
+    "two_strikes": "with two strikes",
+}
+HAND_NAMES: Final[dict[str, str]] = {"l": "left", "r": "right"}
+
+
+def pitcher_mix_columns() -> dict[str, str]:
+    """The columns of ``gold.pitcher_pitch_mix_prior``."""
+    window = "in the pitcher's previous 40 games (across seasons), before this game"
+    columns = {
+        "pitcher": "MLB (MLBAM) id of the pitcher.",
+        "prior_games": "Counted games in the window: up to the pitcher's previous 40.",
+    }
+    for code, name in PITCH_CLASS_NAMES.items():
+        last = code.lower()
+        columns[f"n_all_{last}"] = sentence(f"{name} thrown {window}")
+        for hand, side in HAND_NAMES.items():
+            columns[f"n_{hand}_{last}"] = sentence(
+                f"{name} thrown to {side}-handed batters {window}"
+            )
+        for group, situation in COUNT_GROUP_NAMES.items():
+            columns[f"n_{group}_{last}"] = sentence(f"{name} thrown {situation} {window}")
+        for previous, before in PITCH_CLASS_NAMES.items():
+            columns[f"n_from_{previous.lower()}_to_{last}"] = sentence(
+                f"{name} thrown right after one of the {before} in the same plate appearance, {window}"
+            )
+    return columns
+
+
+def batter_seen_columns() -> dict[str, str]:
+    """The columns of ``gold.batter_pitch_seen_prior``."""
+    window = "in the batter's previous 100 games (across seasons), before this game"
+    columns = {
+        "batter": "MLB (MLBAM) id of the batter.",
+        "prior_games": "Counted games in the window: up to the batter's previous 100.",
+    }
+    for code, name in PITCH_CLASS_NAMES.items():
+        last = code.lower()
+        columns[f"n_seen_{last}"] = sentence(f"{name} the batter saw {window}")
+        columns[f"n_swing_{last}"] = sentence(f"swings at {name} {window}")
+        columns[f"n_whiff_{last}"] = sentence(
+            f"swings that missed {name} (foul tips included) {window}"
+        )
+        for hand, side in HAND_NAMES.items():
+            columns[f"n_vs_{hand}_{last}"] = sentence(
+                f"{name} the batter saw from {side}-handed pitchers {window}"
+            )
+    return columns
+
+
+merge_tables("gold.pitcher_pitch_mix_prior", extra=pitcher_mix_columns())
+merge_tables("gold.batter_pitch_seen_prior", extra=batter_seen_columns())
+
+
+# ---------------------------------------------------------------------------
 # Grammar rules
 # ---------------------------------------------------------------------------
 PITCHER_TABLES: Final[frozenset[str]] = frozenset(
