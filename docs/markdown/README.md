@@ -304,7 +304,7 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 | `dashboards/` | Every builder shares `page_builder.py`: its three files (`dashboard_files(name)`: template, page, saved data), JSON cleaning (`json_safe`, `json_records`), the refresh time (`refresh_time`, stored as the data's `built`; each page's header shows it as "Last refreshed 10/17/2026 8:05 PM EDT", or the date alone for data saved before 2026-10-17), the page write (the template's `__DATA__` replaced by the data) and the `--reuse` command line (`run_builder`). `build_stat_stability_dashboard.py` computes every stat's reliability curves and predictive power through `src.analysis.stat_stability` and writes `stat_stability_dashboard.html` from `stat_stability_template.html`: one self-contained interactive page (pick players, unit and up to seven stats; the next-games and next-season cards and the all-stats predictive-power table follow the selection, and the next-season card predicts any stat chosen from a dropdown, from a season-pair matrix the build checks against `season_to_season`). `python -m dashboards.build_stat_stability_dashboard` (about 20 minutes; `--reuse` rebuilds the page from the saved `stat_stability_data.json`). Published as a private artifact: https://claude.ai/artifact/DGGQgMudikUo9J4GvTy2v2. |
 | `dashboards/build_feature_power_dashboard.py` | Predictive power of the win model's V2 inputs, as a separate dashboard (`feature_power_dashboard.html`, data in `feature_power_data.json`, page from `feature_power_template.html`). Computes, from the warehouse and the saved model: each input's game-level correlation with the home-win label (with season-by-season values and AUC); team-view reliability (block reliability, split-half with Spearman–Brown, season-to-season) and prediction (first K games to the next 40, season to next season) for 120 team-perspective series; drift and missing share by season; redundant input pairs; the recorded walk-forward calibration and per-season Brier; the saved model's permutation importance on its holdout; the model card; and the experiment and run registries. Definitions and caveats are in the section "Model-input predictive power dashboard" below. `python -m dashboards.build_feature_power_dashboard [--reuse]`. Published as a private artifact: https://claude.ai/artifact/Mts6DLdFHNfAFbeJS1kX9k. |
 | `dashboards/build_win_explainer_dashboard.py` | The win explainer as a dashboard (`win_explainer_dashboard.html`, data in `win_explainer_data.json`, page from `win_explainer_template.html`): a game picker that shows any game's largest pieces from the winner's side, the share of the margin each piece carries, the improvement finder against both input sets (the V2 baseline and V2 plus the player groups), and the pieces behind the recorded run's misses. Definitions, results and limits are in the section "Win explainer" below. `python -m dashboards.build_win_explainer_dashboard [--reuse]` (about 45 seconds). Published as a private artifact: https://claude.ai/artifact/AQL275uzt3JpwuV1aihanG. |
-| `dashboards/build_betting_roi_dashboard.py` | What each model's bets would have returned at the best sportsbook price, by hour before first pitch (`betting_roi_dashboard.html`, data in `betting_roi_data.json`, page from `betting_roi_template.html`; added 2026-10-16). It stores every book's Odds API moneyline and total at 6, 5, 4, 3, 2 and 1 hours before first pitch and at the close (`odds_api.close.market_closes` on cutoffs moved earlier by the hour, so the same validity and outlier rules as the close), the out-of-sample predictions of V2 (the pinned recorded run, `model_runs.ADOPTED_V2_RUN_ID`: `b4a5d9d7` since 2026-10-18, `cdbae570` before), the Elo-anchored model, Elo, the totals model and the compact totals model (`total_backtest.out_of_sample_totals`), and two references: the market consensus at that hour and a no-skill baseline that bets both sides of every game at the best price. The page picks bets with the backtests' edge rule (model chance minus 1 ÷ decimal price, side with the larger edge, above the minimum edge) for the books, seasons, months, side, chance band and edge range the viewer chooses, and shows the return with a day-bootstrap interval, closing-line value, the model's own expected return, units over time and every bet. Totals are void on games that were not regulation games or were suspended and finished another day (`bronze.mlb_first_pitch`). **Strikeout props** (a third market, added 2026-10-25): the starting pitchers' strikeout over/unders from `silver.odds_api_pitcher_prop_prices` at 3, 2 and 1 hours before first pitch and at the close (the props were pulled 0–180 minutes out, so there are no 6-, 5- or 4-hour prices; `STRIKEOUT_LEADS`). Each book's price at an hour is its main line from `strikeout_backtest.load_book_lines` (`book_quotes_sql(lead_minutes=…)`, the closing-line rules with the cutoff moved earlier; lead 0 reproduces the 14,213 closes exactly). The page holds one row per modeled start with a line (`strikeouts.starts`: the game's position, the book's pitcher name, home or away, the strikeouts), the strikeout model's and the compact strikeout model's out-of-sample mean and negative-binomial size (`strikeout_backtest.out_of_sample_strikeouts`, the notebook's inputs and leak guard), and the consensus close for closing-line value. The bet rule is the totals rule on each book's own prop line (`total_bets(..., market="strikeouts")`); every modeled start's prop stands, and the calibration weights are fitted per strikeout hour the same way. The builder repeats the betting rule in Python (`moneyline_bets`, `total_bets`, `no_skill_*`); `--report` prints the defaults, and the page agreed with it bet for bet on 152 setting combinations (strikeouts: 288 more, 2026-10-25). Results are in §9 gap 17. `python -m dashboards.build_betting_roi_dashboard [--reuse] [--report]` (about 40 seconds before the strikeout market; the two strikeout models' refits now add several minutes). Published as a private artifact: https://claude.ai/artifact/1D5YvDFPuyupoFBUURukGq (it embeds per-book Odds API prices, which their terms allow storing but not redistributing). |
+| `dashboards/build_betting_roi_dashboard.py` | What each model's bets would have returned at the best sportsbook price, by hour before first pitch (`betting_roi_dashboard.html`, data in `betting_roi_data.json`, page from `betting_roi_template.html`; added 2026-10-16). It stores every book's Odds API moneyline and total at 6, 5, 4, 3, 2 and 1 hours before first pitch and at the close (`odds_api.close.market_closes` on cutoffs moved earlier by the hour, so the same validity and outlier rules as the close), the out-of-sample predictions of V2 (the pinned recorded run, `model_runs.ADOPTED_V2_RUN_ID`: `756b098e` since 2026-11-28, `c9e62e91` before), the Elo-anchored model, Elo, the totals model and the compact totals model (`total_backtest.out_of_sample_totals`), and two references: the market consensus at that hour and a no-skill baseline that bets both sides of every game at the best price. The page picks bets with the backtests' edge rule (model chance minus 1 ÷ decimal price, side with the larger edge, above the minimum edge) for the books, seasons, months, side, chance band and edge range the viewer chooses, and shows the return with a day-bootstrap interval, closing-line value, the model's own expected return, units over time and every bet. Totals are void on games that were not regulation games or were suspended and finished another day (`bronze.mlb_first_pitch`). **Strikeout props** (a third market, added 2026-10-25): the starting pitchers' strikeout over/unders from `silver.odds_api_pitcher_prop_prices` at 3, 2 and 1 hours before first pitch and at the close (the props were pulled 0–180 minutes out, so there are no 6-, 5- or 4-hour prices; `STRIKEOUT_LEADS`). Each book's price at an hour is its main line from `strikeout_backtest.load_book_lines` (`book_quotes_sql(lead_minutes=…)`, the closing-line rules with the cutoff moved earlier; lead 0 reproduces the 14,213 closes exactly). The page holds one row per modeled start with a line (`strikeouts.starts`: the game's position, the book's pitcher name, home or away, the strikeouts), the strikeout model's and the compact strikeout model's out-of-sample mean and negative-binomial size (`strikeout_backtest.out_of_sample_strikeouts`, the notebook's inputs and leak guard), and the consensus close for closing-line value. The bet rule is the totals rule on each book's own prop line (`total_bets(..., market="strikeouts")`); every modeled start's prop stands, and the calibration weights are fitted per strikeout hour the same way. The builder repeats the betting rule in Python (`moneyline_bets`, `total_bets`, `no_skill_*`); `--report` prints the defaults, and the page agreed with it bet for bet on 152 setting combinations (strikeouts: 288 more, 2026-10-25). Results are in §9 gap 17. `python -m dashboards.build_betting_roi_dashboard [--reuse] [--report]` (about 40 seconds before the strikeout market; the two strikeout models' refits now add several minutes). Published as a private artifact: https://claude.ai/artifact/1D5YvDFPuyupoFBUURukGq (it embeds per-book Odds API prices, which their terms allow storing but not redistributing). |
 | `dashboards/build_baseball_analysis_dashboard.py` | Baseball Analysis, a free-form explorer (added 2026-10-18; `baseball_analysis_dashboard.html`, manifest in `baseball_analysis_data.json`, page from `baseball_analysis_template.html`). The builder exports every table of the bronze, silver, gold and platinum schemas to one zstd Parquet file each in `dashboards/baseball_analysis_parquet/` (gitignored, about 320 MB) and embeds a manifest (row counts, columns, DuckDB types, a numeric/date/text role per column). Left out: tables over 1M rows (`bronze.statcast_pitches`, `silver.pitches`, `bronze.retro_events`, the two `silver.odds_api_*_prices` tables), views, the raw JSON `snapshot` column of the two `bronze.odds_api_*snapshots` tables, and the `meta`, `archive` and `isolated` schemas. HUGEINT and unsigned 64-bit columns are exported as DOUBLE; the build checks each file's row count against the warehouse. The page picks a table, a chart (histogram, scatter with a least-squares line and r, trend by value/day/week/month/year, bars, box plot, correlation matrix, rows), its columns, a split-by column (8 most common values) and up to four filters; it reads only the columns a chart needs with hyparquet (fzstd for zstd), aggregates in JavaScript, summarises the columns in use and shows the DuckDB query that gives the same numbers. A SQL editor runs DuckDB SQL on the snapshot in the browser (DuckDB-WASM 1.32.0 from jsDelivr, loaded on the first run, so that run needs an internet connection; it loads only the `schema.table` names the query mentions; Cmd/Ctrl+Enter runs). Bars, Trend and Box plot draw the 95% interval of each mean (Student's t, exact quantiles below 11 degrees of freedom; Wilson for a 0/1 column; checked against SciPy and statsmodels), groups with fewer than 30 values are drawn lighter, and every hover shows n (non-missing values). Split by takes up to 3 columns, one series per combination. Rows shows every column and every row by default (or the first 1,000 / 100) in a grid that draws only the cells in view; column pickers have Select all / Clear. Timestamps with a time zone are read in Eastern time, matching the warehouse's DuckDB TimeZone. Results show as a table and can be charted like a table (`query.result`, up to 1,000,000 rows; a column that comes from a snapshot table keeps its definition). Checked against native DuckDB on a CTE-plus-join query and a 500,303-row result. Every column has a plain-English definition (`dashboards/baseball_analysis_definitions.py`, written from the code that builds each table), shown under each column picker, in the picker's preview as you hover or arrow through its searchable list (it searches names and definitions), and on hover over column names; the build stops when a column has none, and when `platinum.game_features` was built with other windows than `DEFAULT_FEATURE_WINDOWS`, whose team and starter windows the definitions quote. Checked against DuckDB on `bronze.retro_games`, `platinum.game_features`, `gold.batter_game_stats` and `gold.batter_swing_game` (means, counts, filters and r agree). **Local only**: artifacts do not serve Parquet files, so it is not published. Open it through the `dashboards` launch configuration (or `python -m http.server 8765 --directory dashboards`) at http://localhost:8765/baseball_analysis_dashboard.html. `python -m dashboards.build_baseball_analysis_dashboard [--reuse]` (about 2 minutes). |
 | `pyproject.toml` | Tool configuration only: pytest, mypy (strict + pydantic plugin), ruff. |
 | `requirements.txt` | All pinned dependencies (runtime + tests/type-checking/linting), pinned to the verified environment. |
@@ -573,7 +573,8 @@ Cautions:
   time order, which is about the first 36% of all games (2016 to August 2019). The next 12% of
   games calibrate it, and the next 12% set its shrinkage. `training_rows` in the index (9,628)
   counts the whole training split, not the rows the estimator saw. The adopted model
-  `59a0a315` (since 2026-10-21) uses this split; the one before it, `8dbfb0bb`, was saved from
+  `72b06e32` (since 2026-11-28) uses this split, as did `59a0a315` before it; the one before
+  that, `8dbfb0bb`, was saved from
   a 75/25 split (12,035 training rows, a 4,012-game holdout). A model for live use needs a
   separate fit on all seasons.
 
@@ -618,11 +619,14 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
   on the saved model's holdout; the experiment registry (selection and confirmation Brier
   differences, and whether each was adopted); the run registry; and a table of every saved
   model with the same holdout metrics. The card, calibration and permutation panels describe the model in use, pinned by
-  id: `model_runs.ADOPTED_V2_RUN_ID` (run `c9e62e91`, "v2 walk-forward", Brier 0.24132) and
-  `model_store.ADOPTED_V2_ARTIFACT_ID` (model `59a0a315`, "v2 Gradient Boosting (model search
-  winner)", holdout Brier 0.24398), both since 2026-10-21, the first run on the warehouse with
-  the games finished on a later day left out of every history (§9 item 28; before them run
-  `b4a5d9d7` and model `8dbfb0bb`, 0.24136 and 0.24448). Runs and models saved from experiments that were not adopted
+  id: `model_runs.ADOPTED_V2_RUN_ID` (run `756b098e`, "v2 walk-forward", Brier 0.24134) and
+  `model_store.ADOPTED_V2_ARTIFACT_ID` (model `72b06e32`, "v2 Gradient Boosting (model search
+  winner)", holdout Brier 0.24401), both since 2026-11-28, recorded from commit `c8436ba` on the
+  warehouse with the Stuff+ look-ahead fix. Before them: run `c9e62e91` and model `59a0a315`,
+  0.24132 and 0.24398 (2026-10-21, the first run with the games finished on a later day left out
+  of every history, §9 item 28); the same code on the pre-fix warehouse reproduces that run
+  exactly, and the two runs differ by +0.00002 Brier pooled (95% -0.00007 to +0.00011), from the
+  eight starter Stuff+ and Location+ inputs the fix changed. Runs and models saved from experiments that were not adopted
   appear in the registries and never replace those panels. The page is a snapshot: rebuild it
   after recording an experiment, a run or a model.
 
@@ -638,7 +642,7 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
 - *Next season* uses consecutive seasons only. 2020 is absent from the model frame (it is stored
   only in the `isolated` schema), so 2019 pairs with nothing and 2021 pairs with 2022.
 - *Permutation importance* shuffles one input's values across the holdout (the last 40% of the
-  model frame in time order, as the pinned model `59a0a315` was split; 6,419 games; the build
+  model frame in time order, as the pinned model `72b06e32` was split; 6,419 games; the build
   script's `TEST_SHARE` must match the split of whichever model is pinned) and records the Brier increase, averaged
   over ten shuffles, with the spread across shuffles. That spread is not a confidence interval.
   Every effect is under 0.0004 Brier. The shuffle standard error ignores holdout sampling: a
@@ -654,8 +658,8 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
 - Correlations are univariate. A strong input can add nothing beyond the others, and the
   permutation ranking shares credit between correlated inputs.
 - The calibration and Brier-by-season panels describe the recorded walk-forward run (the V2
-  ensemble, 14,397 out-of-sample games), not the saved MLP model, which the permutation
-  panel uses.
+  ensemble, 14,397 out-of-sample games), not the saved Gradient Boosting model, which the
+  permutation panel uses.
 - Team-season pairs are few (226 to 240 for next season, 270 to 300 for next games,
   depending on the series and window), so intervals are wide.
 - Against the win-rate baseline (r 0.537), the strongest series add a little: partial r given
@@ -787,8 +791,8 @@ Reading:
 - The player groups do not anticipate more of the margin than the baseline.
 
 **Model misses.** The recorded walk-forward run of the adopted V2 model (pinned by
-`model_runs.ADOPTED_V2_RUN_ID`, `c9e62e91` since 2026-10-21; the figures here are from the run
-before it, `b4a5d9d7`, 150 inputs) explains 4.3% of the margin's variance (the earlier run `cdbae570`, 4.2%). Each piece's share of the rest sits next
+`model_runs.ADOPTED_V2_RUN_ID`, `756b098e` since 2026-11-28, 150 inputs) explains 4.31% of the
+margin's variance (earlier runs: `c9e62e91` 4.32%, `b4a5d9d7` 4.33%, `cdbae570` 4.22%). Each piece's share of the rest sits next
 to its share of the margin; the model sees coming mostly strikeouts and contact in the
 starter's innings.
 
@@ -3174,11 +3178,29 @@ is not recomputed.
     adopted anywhere else (home win, spread, strikeouts show nothing), and item 69 (pressure, air
     density) does not help. `total_features.TOTAL_GROUPS` now has a `humidity` group (191 inputs;
     `BASE_GROUPS` keeps the previous 188 as the matrix baseline) and the totals notebook lists it.
-    Removing `"humidity"` from the tuple reverts it. **Not done:** the totals notebook's model
-    search and saved model have not been rerun with the new inputs (hours; the recording wants a
-    clean commit), and the betting dashboard, which builds totals predictions from the default
-    groups, has not been rebuilt and republished. Both are needed before the stored totals model
-    and the dashboards agree with the code.
+    Removing `"humidity"` from the tuple reverts it. The totals search and saved model were rerun
+    with the 191 inputs on 2026-11-29 (next paragraph); the betting dashboard was rebuilt locally
+    on 2026-11-28 and has not been republished.
+
+    *Totals, spread and strikeouts recorded again (2026-11-28/29).* After the Stuff+ look-ahead
+    fix and the ballpark fix, the three notebooks' default inputs were run through the walk-forward
+    cell with a fresh search, from a clean checkout of `c8436ba` (the analysis sections after that
+    cell were not rerun, so the other figures in this section date from the earlier runs). Mean
+    squared error over the 9 walk-forward seasons, against the last notebook run of each model:
+
+    | model (inputs) | recorded run, saved model | earlier | now | seasons better | holdout, earlier → now |
+    |---|---|---|---|---|---|
+    | totals (191) | `c3d8a9e7`, `0de8cee7` (Ridge) | 20.203 (10-24, 188 inputs) | 20.157 | 6 of 9 | 19.637 → 19.637 |
+    | spread (158) | `196f01d2`, `bcfe380d` (CatBoost) | 19.845 (10-24) | 19.840 | 5 of 9 | 19.812 → 19.816 |
+    | strikeouts (153) | `ed2cc567`, `3db511eb` (Poisson GLM) | 4.9148 (10-26) | 4.9165 | 6 of 9 | 4.872 → 4.864 |
+
+    Spread home-win Brier 0.2403, unchanged. The same model family won each search. The totals
+    change is mostly one season (2018, −0.33; the other eight average −0.01), the pattern
+    `humidity` showed when it was adopted; the changes since the earlier run were not
+    separated. Each saved model reloads to its stored holdout scores, each run's outcomes match the
+    box scores, and a second walk-forward gives identical predictions
+    (`data/research/h1_records_2026-11-28/`). `gap_atlas.TOTALS_RUN_ID` still names the 10-20 run
+    its study used.
 
     *Full notebook runs with every datapoint (2026-10-31).* After the matrix, the four model
     notebooks were run end to end on copies that add every datapoint column of the seven families
