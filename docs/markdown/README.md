@@ -480,6 +480,7 @@ three folders.
 | `datapoint_ablation.py` | The harness that scores a family on a model against the same model without it, with the project's paired test and adoption rule (`python -m src.modeling.datapoint_ablation --model M [--family F] [--items] [--everything] --out CSV`). Home-win models reuse `model_experiments` (the new family tables are in `FAMILY_TABLES`; `home_compact` is scored by `ELO_ANCHORED_RULE` since 2026-11-17); totals, spread and strikeouts follow their notebooks' calls. Since 2026-11-10 the tests are planned up front (`planned_tests`) and scored in `--workers` processes (default `BASEBALL_N_JOBS`; `--workers 1` runs them in one process), each worker loading the frame and fitting the baseline once; the scores do not depend on the worker count. |
 | `parallel_runs.py` | `map_single_threaded(function, tasks, workers)`: independent fits in up to `BASEBALL_N_JOBS` freshly started processes, each with one model thread and one thread per maths library (`BASEBALL_N_JOBS`, `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS`, `MKL_NUM_THREADS` set to 1 for the workers), so the CPU cap holds; results come back in task order as they finish, and a worker that did not start single-threaded raises. Checked 2026-11-10: the totals, spread and strikeout walk-forwards are bit-identical with one thread and with four, and an 11-test totals ablation gave identical scores serially (2 min 21 s) and in four workers (1 min 41 s); a test takes about twice as long in a worker (23 s against 11.5 s), so the gain approaches 2× on long runs. Used by `datapoint_ablation.py`. |
 | `power_calculator.py` | The power of the adoption test (2026-11-16): how small an effect each model's harness test can find. The model's own baseline, fitted on every row with the real outcomes, is taken as the truth; a hidden standard-normal `z` is planted (home-win log-odds + `beta·z`; a count's mean × `exp(beta·z − beta²/2)`; a margin's location + `beta·z` runs), with `beta` solved so that the **planted gain** (the oracle's Brier or squared-error gain over the best prediction without `z`, exact by Gauss-Hermite quadrature, averaged over the scored rows) equals a target. Each replicate draws outcomes from the planted truth, runs the model's real walk-forward without and with `planted_signal` (= `z`), and scores them as the harness does (`model_experiments.score_experiment` for the home-win models, `datapoint_ablation.compare` for the others); gain 0 plants pure noise (the false-positive rate). Common random numbers across gains; replicates in `parallel_runs` workers; results appended to `<out>/<model>_replicates.csv` (a rerun resumes), `<model>_summary.csv` (power per period and in both, measured difference, share recovered) and `<model>_truth.npz`. Optimistic in three ways (correctly specified baseline, planted column independent of every input, games independent), so its powers are upper bounds. Always scores the pre-registered rule, so resumed replicates stay comparable; other rules are re-derived from each row's difference and interval. Results in §9 item 31. |
+| `gap_atlas.py` | Where the models lose to the market (2026-11-17, 200-ideas #3; read-only, builds no table): each model's out-of-sample prediction beside the SBR no-vig close of the same game (`archive`), split by pre-game situations (debut, returning and short-rest starters, openers from `gold.pitcher_game_stats`; month, after the trade deadline, doubleheader, day after night; Coors Field, dome, cold, hot, strong wind from `platinum.game_features`; big favourite, coin flip, model-market disagreement of 5% and 10%). Per situation: model and market Brier, the gap with a calendar-day bootstrap interval, the excess over every other game (own bootstrap), the lean (model minus market, turned to the side the situation is about; for totals the over) and the mean disagreement; situations or leans with fewer than 30 games are left out. Models: the Elo-anchored logistic fitted walk-forward here (every month), the adopted V2 run and the totals walk-forward run (`meta.*_run_predictions`; the over chance at the closing line from its negative binomial, given no push). `check_seasons` allows 2021 only: the market starts in 2021 and 2022–2026 are confirmation seasons. Results in §9 item 33. |
 | `strikeout_usage.py` | The `usage` group of the strikeout model (added 2026-10-25, trimmed the same day to item 21, `USAGE_MODEL_COLUMNS` = `pitches_7d`, `pitches_14d`; the other 13 columns are still built and verified, for experiments): items 21–29 of `data/research/reports/100 potential datapoints 2026-10-25.md` (starter usage, workload and health) that the warehouse can build, as 15 columns per start, built in pandas when the frame is prepared (no table of its own). Reads every appearance from `gold.pitcher_appearance` (`usage_appearances_sql`: starts and relief, Statcast pitches and batters faced) and birth dates from `bronze.chadwick_register` (`birth_dates_sql`: text fields cast, a missing month or day taken as July 1, a player whose rows disagree left without a date). `recent_pitches` (pitches in the 7 and 14 days before the game, all appearances), `layoff_features` (days since his last appearance; starts since a gap of 30 days or more within the season, a proxy for the injured list, which the warehouse does not hold), `season_workload` (batters faced this season, against his most in an earlier season since 2016, last season's batters and its jump over his earlier high; missing where the season before is 2015 or 2020), `start_leash` (season-high pitches, the share of his last 10 starts of 100 or more pitches, rest minus the median of his last 10 in-season gaps, his team's share of starts under 50 pitches over its last 20), `bulk_relief_shares` (relief of 50 or more pitches in his last 10 appearances) and age on game day (and its square around 28). Three unbounded values are capped at fixed limits (`UsageSettings`): days since the last appearance at 60, rest against his usual at −10 to +30 and the season-to-high ratio at 2; uncapped, gaps of 300–2,400 days that the 2017 fold's model (trained on 2016 alone, with no 2015 to show an off-season) had never seen sent its GLM to predictions of hundreds of strikeouts. Items 24 (rehab starts), 31 (minor-league rates) and 32 (projections) need data the warehouse does not have; 30 is a totals idea. |
 | `strikeout_models.py` | The strikeout models on the totals machinery (`total_models`: negative-binomial distribution, metrics, recalibration, blend, shrinkage, walk-forward): `build_strikeout_registry` (the totals' families with smaller budgets), `run_strikeout_models`, saved strikeout searches (`save_strikeout_search` / `load_strikeout_search`, files `searches/strikeout_search_*.joblib`, keyed by input hash and the strikeout `registry_fingerprint`), the walk-forward preset `build_strikeout_ensemble` (Poisson GLM alpha 0.001 and the three boosters at depth 3, chosen on the 2017–2021 folds), the compact `build_compact_strikeout_model` (Poisson GLM, alpha 3), `walk_forward_strikeouts` / `strikeout_season_table`, `paired_squared_error_difference`, and `group_ablation` (walk-forward with each input group left out and grown group by group; choosing folds fitted on a frame cut at 2021). |
 | `strikeout_backtest.py` | Closing strikeout prop lines built from `silver.odds_api_pitcher_prop_prices` (`book_quotes_sql`, `priced_quotes`, `book_closes`, `consensus_closes`, `load_strikeout_closes`: each book's last valid quote within 30 minutes of the cutoff, its main line nearest even, the most-quoted line across books with median prices, names matched to MLBAM ids by `silver.odds_api_pitcher_prop_players`), `out_of_sample_strikeouts`, `strikeout_bettable_starts`, `strikeout_value_bets` / `strikeout_value_bet_table`, `bet_every_side_roi_pct`, and the choose-then-bet backtest (`grid_results`, `choose_then_bet`: `src.modeling.backtest`'s with `strikeout_value_bets`). |
@@ -1523,7 +1524,7 @@ slider −2.6 points (q < 0.001; a whiff-per-swing effect of −1.8), a four-sea
 four-seam followed by a curve −1.6, a four-seam followed by a sinker +2.7, a sinker followed by a four-seam
 +2.2, a four-seam followed by a four-seam +1.4. Repeating a pitch is mostly a small plus; a breaking
 ball right after a four-seam a small minus. These are associations over pitchers' own choices (§9 item
-32): the weights adjust for observed context, not for why a pitcher chose a sequence.
+36): the weights adjust for observed context, not for why a pitcher chose a sequence.
 
 *Metric validation.* On the 709,511 pitches of 2024, swing 47.980%, whiff per swing 25.343%, chase
 28.546% and CSW 28.538% equal `analysis/metrics/pitch_flags` to five decimals. Independent checks: the
@@ -1557,7 +1558,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* is in `isolated` only; 2021's priors reach back to 2019.
 
 
-### Tests (`tests/`, 1,894 tests)
+### Tests (`tests/`, 1,906 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -1891,6 +1892,7 @@ $PY -m src.players.defense                            # rebuild the four framing
 $PY -m src.modeling.model_experiments --suite defense_v2   # framing and defence in the V2 ensemble (defense_compact: Elo-anchored model)
 $PY -m src.modeling.model_experiments --suite swing_v2     # swing timing in the V2 ensemble (swing_compact: Elo-anchored model)
 $PY -m src.modeling.power_calculator --model home_compact --replicates 200 --out data/research/power_calculator_2026-11-16   # power of the adoption test (--summary: re-read saved replicates)
+$PY -m src.modeling.gap_atlas --out data/research/gap_atlas_2026-11-17   # model-minus-market Brier by game situation, 2021 (--models elo_anchored v2 totals)
 $PY -m src.modeling.model_runs --history         # every saved walk-forward run
 $PY -m src.modeling.model_store --list           # every saved fitted model
 $PY -m src.totals.total_store --list           # every saved totals model (--history: recorded totals runs)
@@ -3237,22 +3239,23 @@ is not recomputed.
     the baseline is correctly specified, the planted column is independent of every input and
     games are independent.
 
-    The other four models, 40 replicates per gain (strikeouts 20), share adopted (both periods)
-    and the gain adopted with 80% power:
+    The other four models, 40 replicates per gain (strikeouts 20) and 200 of noise (strikeouts
+    100), share adopted (both periods) and the gain adopted with 80% power:
 
     | Model (scale) | Gains tried | Adopted, by gain | 80% power | Noise passes 2017–21 |
     |---|---|---|---|---|
     | V2 boosters (Brier) | 0, .0001 … .002 | 0, 0, 2.5, 5, 27.5, 72.5, 92.5% | **0.0014** | 7.5% |
-    | Totals (runs²; noise ≈ 20) | 0, .01 … .32 | 0, 0, 10, 12.5, 47.5, 90, 100% | **0.14** (0.7%) | 10% |
-    | Spread (margin score) | 0, .01 … .32 | 0, 2.5, 20, 50, 82.5, 95, 100% | **0.077** | 5% |
-    | Strikeouts (Ks²; noise ≈ 4.8) | 0, .0025 … .08 | 0, 10, 35, 60, 85, 90, 100% | **0.018** (0.4%) | 25% |
+    | Totals (runs²; noise ≈ 20) | 0, .01 … .32 | 0, 0, 10, 12.5, 47.5, 90, 100% | **0.14** (0.7%) | 14% |
+    | Spread (margin score) | 0, .01 … .32 | 0.5, 2.5, 20, 50, 82.5, 95, 100% | **0.077** | 11% |
+    | Strikeouts (Ks²; noise ≈ 4.8) | 0, .0025 … .08 | 1, 10, 35, 60, 85, 90, 100% | **0.018** (0.4%) | 28% |
 
-    Noise was never adopted. The 2022–2026 period has more power than 2017–2021 in every
+    Noise was adopted once in 200 spread runs and once in 100 strikeout runs, never for V2 or
+    totals. The 2022–2026 period has more power than 2017–2021 in every
     non-compact model (its 80% points: V2 0.0008, totals 0.07, spread 0.034, strikeouts 0.0075),
     because 2017–2021 has only four scored seasons and the seasons arm then needs 4 of 4. The
     boosted models recover only part of a planted gain (V2 45–80%, totals 12–88%), so a small
     real effect reaches them diluted; the Elo-anchored logistic recovers 74–99%. A noise column
-    shifts the boosters' fits enough to pass 2017–2021 alone 5–25% of the time (strikeouts most,
+    shifts the boosters' fits enough to pass 2017–2021 alone 7.5–28% of the time (strikeouts most,
     one replicate by −0.14 Ks²), and the −0.0003 floor of the seasons arm is a Brier-scale number
     that means nothing on squared runs or strikeouts. For scale: the two-part strikeout model
     ("Two-part strikeout model" above) gained 0.040 and 0.012 Ks², each above its period's 80%
@@ -3261,7 +3264,7 @@ is not recomputed.
     **Alternative rules (2026-11-17).** Noise replicates
     were raised to 200 per model (strikeouts 100) to measure false-positive rates near 1%.
     Under noise each period's z = difference / (bootstrap CI width / 3.92) should have spread 1.
-    It does in 2022–2026 (1.00–1.24) and for the Elo-anchored model in both periods, but in
+    It does in 2022–2026 (0.86–1.24) and for the Elo-anchored model in both periods, but in
     2017–2021 the boosters spread 1.29 (V2), 1.63 (totals), 1.46 (spread) and 2.71 (strikeouts)
     (robust spread, MAD × 1.48): refitting a booster on two to five training seasons adds
     variance the calendar-day bootstrap cannot see. So under the current rule noise passes
@@ -3280,7 +3283,7 @@ is not recomputed.
     | Spread | 0.077 (0.5%) | 0.080 (1%) | 0.058 (3%) |
     | Strikeouts | 0.018 (1%) | 0.033 (1%) | 0.027 (2%) |
 
-    For the Elo-anchored model (the only adoption among the win models since item 16) the
+    For the Elo-anchored model (the model of the one adopted home-win feature, lineup defence) the
     calibrated p < 0.10 rule finds a 0.0003 gain 27.5% of the time instead of 7.5%, at no cost in
     false positives. For the boosters a calibrated rule buys little or loses power: their limit
     is fit-to-fit noise in 2017–2021, which a rule cannot remove; bagging seeds (200-ideas #14)
@@ -3290,14 +3293,109 @@ is not recomputed.
     `model_experiments.ELO_ANCHORED_RULE` scores the seven `*_compact` feature suites and the
     `home_compact` datapoint ablation; `compact` (other model structures), `market` and all V2,
     totals, spread and strikeout tests keep the pre-registered rule. Re-scored from the recorded
-    rows, no earlier decision changes: of 39 recorded `*_compact` experiments the old rule
+    rows, no earlier decision changes: of 32 recorded `*_compact` variants (besides the seven
+    baselines) the old rule
     adopted one (lineup defence) and the new one four, all defence variants (everything,
     framing + lineup defence, team defence), of which lineup defence is still the best on
     2017–2021 (z −2.81) and so still the choice; no weather, umpire, bullpen, swing or platoon
     variant passes, and none of the 10 `home_compact` datapoint-matrix rows passes 2017–2021.
     The 1% false-positive rate is per test: a suite of five variants has up to about 5%.
+32. **Market-teacher screening does not work inside the protocol (2026-11-17, 200-ideas #1;
+    not built into `src/`).** The idea: judge a candidate feature by the no-vig market price
+    instead of results, whose noise hides small effects (item 31). Closing lines exist from 2021
+    (SBR, `archive.platinum_game_odds`) and 2024 (Odds API), so 2021 is the only choosing season
+    with a teacher; 2022–2026 would let the confirmation seasons inform the choice (§4). The
+    Elo-anchored model on June–September 2021 (about 1,540 games), three forms, each checked
+    against results on 2017–2019 (other games, choosing seasons):
 
-32. **Pitch sequencing and the next-pitch model (2026-11-23, `src/sequencing/`).** Built to predict the
+    | Screen (2021) | What it measures | Rank correlation with 2017–2019 results |
+    |---|---|---|
+    | Fitted candidate scored against the close instead of results | Brier against the price | 0.42 over 32 recorded `*_compact` variants (2021 results: 0.32) |
+    | Market log-odds minus our model's, on each column | what the market prices beyond our fit | 0.06 over 130 `_diff` columns (2021 results: 0.36) |
+    | Market log-odds on the 14 model inputs plus the column | the market's own weight on the column | 0.35 close, 0.41 open (2021 results: 0.50) |
+
+    The market's verdicts are three times as "significant" (median |t| 2.4 against 0.8 for 2021
+    results) but no better at predicting results elsewhere, because they measure how the market
+    weights a column, not whether it predicts wins. Where the two differ the market is often
+    the one that is wrong for our purpose: it leans against lineup and team defence (lineup
+    defence is the one adopted home-win feature: market t −2.0 and −3.8 against 2021 results
+    +1.7 and +1.3) and against the Marcel prior (−5.6 against +2.1 on 2017–2019 results), and
+    adding fitted columns of any kind moves the model away from the price (20 pure noise columns
+    scored z +1.5 on average), so the first form mostly
+    counts columns. Not adopted as a screen; the same finding argues against market-distilled
+    training (#2, it would learn the market's weights) and leaves #177 and #198 without a basis.
+    Scripts and outputs in `data/research/market_teacher_2026-11-17/` (outside git).
+33. **Gap atlas: where the models lose to the market (2026-11-17, `src/modeling/gap_atlas.py`,
+    200-ideas #3).** 2021 only (the one choosing season with closing prices); tables in
+    `data/research/gap_atlas_2026-11-17/` (outside git). Model Brier minus market Brier on all
+    games: Elo-anchored 0.0020 (0.0005 to 0.0034; 2,366 games, every month), V2 0.0022 (0.0001
+    to 0.0043; 1,571 June–September games), totals 0.0004 (−0.0027 to 0.0036; 1,455 games, over
+    at the closing line). 59 situation-by-model comparisons were made, so about 3 intervals
+    would exclude zero by chance; four do (two-sided 95%, excess over other games):
+
+    | Situation | Model | Games | Gap | Excess (95%) | Lean |
+    |---|---|---|---|---|---|
+    | Debut starter (< 15 career innings as a starter) | Elo-anchored | 444 | 0.0058 | +0.0047 (0.0003 to 0.0092) | +0.9 points to the debut team |
+    | Model and market 5%+ apart | V2 | 361 | 0.0107 | +0.0110 (0.0030 to 0.0184) | model's side +7.1 points |
+    | Doubleheader | V2 | 56 | 0.0190 | +0.0173 (0.0046 to 0.0325) | |
+    | Model and market 10%+ apart (totals) | totals | 158 | 0.0192 | +0.0211 (0.0001 to 0.0423) | over +4.2 points |
+
+    Two have a mechanism and outside support. **Large disagreements** are the known
+    over-confidence against the market (`data/research/model_overconfidence_2026-10-16/`, 2024–2026 prices): where a model departs most from the
+    price, the price is right. **Debut starters** carry 55% of the Elo-anchored model's
+    whole gap (0.0058 × 444 of 0.0020 × 2,366 games; V2 37%), the model rating the debut side
+    higher than the market; on 2017–2019 results (no market, separate games) the debut side won
+    2.1 points (Elo-anchored, se 1.5) and 2.6 points (V2, se 1.9) less often than predicted. A
+    fixed bias that size is worth only about 0.0001 Brier, so what the market adds there is who
+    the debut pitcher is, the case for minor-league and prospect information (200-ideas #59–61).
+    No calendar, weather, park, rest or opener situation shows an excess: April, the deadline
+    and September are no worse than June. Opener games went the other way on results (+7.2 points
+    on 2017–2019, −4.8 on 2021), so nothing there. The V2 doubleheader row (56 games; the
+    Elo-anchored model shows nothing in its 104) is treated as chance.
+34. **New-starter information from held data: nothing adopted (2026-11-17, after item 33).** The
+    200-ideas #59-61 sources are not usable: minor-league stats need per-player MLB API requests,
+    which break its non-bulk terms (the reason 100-list item 31 was not built, item 29); AAA
+    Statcast starts in 2023, a confirmation season, under the same terms; prospect ranks come
+    from MLB.com (no automated scripts) or FanGraphs (not recommended). Starter ratings use
+    earlier *starts* only, so a pre-registered test added what the warehouse holds about a new
+    starter to the Elo-anchored model (`ELO_ANCHORED_RULE`; script and outputs in
+    `data/research/new_starter_2026-11-17/`, outside git, nothing in `src/`): a new-starter flag
+    (< 15 career innings as a starter), the log of career innings as a starter, and a new
+    starter's earlier MLB relief K-BB% (shrunk with 60 batters faced toward the 2016-2021 relief
+    mean; windows end at `1 PRECEDING`, finished-later games not counted). Brier difference:
+
+    | Variant | 2017-2021 (95%) | 2022-2026 (95%) | Adopted |
+    |---|---|---|---|
+    | Flag | −0.00002 (−0.00015 to 0.00011) | −0.00004 (−0.00019 to 0.00011) | no |
+    | Flag + experience | −0.00010 (−0.00030 to 0.00011) | −0.00029 (−0.00055 to −0.00003) | no |
+    | Flag + relief K-BB | +0.00002 (−0.00012 to 0.00016) | −0.00004 (−0.00019 to 0.00011) | no |
+    | Everything | −0.00006 (−0.00028 to 0.00016) | −0.00030 (−0.00056 to −0.00004) | no |
+
+    No variant passes 2017-2021 under either rule; two pass 2022-2026 alone, which cannot make the
+    choice. The selection-period gain matches the item 33 estimate that fixing the debut-side bias
+    is worth about 0.0001, under the 0.0009 the test can see (item 31). What the market knows about
+    debut starters is who they are, which the warehouse does not hold. The one free source left is
+    draft position (the MLB Stats API draft endpoint, one request per draft year), not pulled (the
+    user's choice). The table is the rerun of 2026-11-17 with career innings rounded (some 15.0
+    are stored as 14.999999999999998 in `gold.pitcher_game_stats`, so a plain `< 15` called them
+    new); the first run differed only in the sixth decimal.
+35. **Validation of items 31–34 against the raw data (2026-11-17).** Independent checkers in
+    `data/research/validation_2026-11-17/` (outside git), each written without the code it checks
+    and each shown to catch planted errors: the power tables recomputed from the replicate files
+    (scored games 6,381 and 7,861 equal the decided June–September games in `silver.games`); the
+    rule table and noise spreads; the re-scoring from `meta.model_experiments`; the market-teacher
+    regressions re-derived for all 130 columns (two forms, identical t values), the defence t
+    values and the game counts (1,541 and 2,366); every point estimate of the 62 gap-atlas rows
+    from `silver.games`, `silver.game_boxscore` starter lines and the saved runs (0 mismatches);
+    the three new-starter columns on all 24,295 games from `silver.pitches` and the box scores
+    (0 mismatches) and their results rescored with separate code (0 mismatches). Found and
+    fixed: the item 31 noise rates written from the first 40 noise runs (now the 200), the
+    noise spread range, the count of recorded variants (32, not 39), the market placebo mean
+    (+1.5, not +1.6), the atlas comparison count (59) and debut shares (55% and 37%), and the
+    14.999999999999998-innings boundary in `gap_atlas.py` (2 starts in 2017–2019 flagged as
+    debuts; the 2021 tables are byte-identical after the fix) and in the new-starter test.
+
+36. **Pitch sequencing and the next-pitch model (2026-11-23, `src/sequencing/`).** Built to predict the
    next pitch's class from what is known before it is thrown, with the descriptive analytics and
    outcome models on the same tables (§2, Pitch sequencing). The next pitch is predictable beyond
    what any pitcher-mix baseline knows: LightGBM log loss 1.180 against 1.332 (the best rolling
