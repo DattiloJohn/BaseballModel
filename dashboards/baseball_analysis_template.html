@@ -12,6 +12,7 @@
   --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #898781;
   --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6; --accent-rgb: 42, 120, 214;
   --pos-rgb: 42, 120, 214; --neg-rgb: 200, 50, 47; --ref: #c8322f;
+  --pc-low: #2a78d6; --pc-mid: #a8a69d; --pc-high: #c8322f; --pc-neutral: #6250d6;
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
   --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
@@ -22,7 +23,7 @@
   :root:not([data-theme="light"]) {
     --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
     --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
-    --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767;
+    --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767; --pc-low: #3987e5; --pc-mid: #77756e; --pc-high: #e66767; --pc-neutral: #9085e9;
     --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9; --s8: #e66767;
     color-scheme: dark;
   }
@@ -30,7 +31,7 @@
 :root[data-theme="dark"] {
   --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
   --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
-  --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767;
+  --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767; --pc-low: #3987e5; --pc-mid: #77756e; --pc-high: #e66767; --pc-neutral: #9085e9;
   --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9; --s8: #e66767;
   color-scheme: dark;
 }
@@ -182,6 +183,66 @@ details.card > summary { cursor: pointer; font: 600 14px var(--display); }
   font-size: 12.5px; line-height: 1.45; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); pointer-events: none;
 }
 #tip b { color: var(--ink); font-family: var(--mono); font-weight: 500; }
+/* Player percentile card: label, a 0-100 track and the value on each row. */
+details.card > summary h2 { display: inline; font-size: 18px; }
+.pc-controls { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 10px 0 12px; }
+.pc-controls .field.grow { flex: 1 1 200px; max-width: 320px; }
+.pc-controls .field.role { flex: 0 0 110px; }
+.pc-controls .field.season { flex: 0 0 100px; }
+.pc-controls .field.split { flex: 0 0 190px; }
+.pc.both, .pc.three { max-width: none; }
+.pc-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 12px 32px; align-items: start; }
+.pc.both .pc-row, .pc.both .pc-scale { grid-template-columns: 118px minmax(0, 1fr) 46px; gap: 8px; }
+.pc.three .pc-panels { grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 12px 20px; }
+.pc.three .pc-row, .pc.three .pc-scale { grid-template-columns: 128px minmax(0, 1fr) 40px; gap: 6px; }
+.pc.three > .pc-title { margin-bottom: 10px; }
+.pc.three .pc-label { font-size: 12px; }
+.pc.three .pc-scale { font-size: 9px; letter-spacing: 0; }
+.pc.three .pc-scale .marks span { gap: 2px; }
+.pc { max-width: 600px; }
+.pc-title { font: 600 15px var(--display); }
+.pc-row, .pc-scale { display: grid; grid-template-columns: 148px minmax(0, 1fr) 52px; gap: 10px; align-items: center; }
+.pc-row { min-height: 28px; border-bottom: 1px dashed var(--grid); border-radius: 3px; }
+.pc-row:hover, .pc-row:focus-visible { background: var(--wash); }
+.pc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pc-label { text-align: right; font-size: 12.5px; color: var(--ink-2); }
+.pc-value { text-align: right; font-size: 12.5px; color: var(--ink); font-variant-numeric: tabular-nums; padding-right: 2px; }
+.pc-section { font: 600 14px var(--display); border-bottom: 1px solid var(--rule); padding: 12px 0 3px; margin-bottom: 2px; }
+.pc-scale { margin-top: 6px; font: 500 10.5px var(--mono); letter-spacing: 0.06em; color: var(--muted); }
+.pc-scale .marks { display: flex; justify-content: space-between; }
+.pc-scale .marks span { display: inline-flex; align-items: center; gap: 4px; }
+.pc-scale i, .pc-key i.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.pc-track { position: relative; height: 24px; }
+.pc-track::before { content: ""; position: absolute; left: 0; right: 0; top: 10px; height: 4px; border-radius: 2px; background: var(--grid); }
+.pc-track::after { content: ""; position: absolute; left: 50%; top: 3px; bottom: 3px; width: 1px; background: var(--rule); }
+.pc-bar { position: absolute; left: 0; top: 4px; height: 16px; border-radius: 0 4px 4px 0; z-index: 1; }
+.pc-bar.faded { opacity: 0.55; -webkit-mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); }
+.pc-dot {
+  position: absolute; top: 0; width: 24px; height: 24px; margin-left: -12px; border-radius: 50%; z-index: 2;
+  display: grid; place-items: center; font: 600 11px var(--body); font-variant-numeric: tabular-nums;
+  color: var(--ink); background: var(--surface); border: 3px solid; box-shadow: 0 0 0 2px var(--surface);
+}
+.pc-flag { position: absolute; right: 4px; top: 4px; z-index: 2; font: 600 10px/16px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-2); background: var(--surface); padding: 0 4px; border-radius: 3px; }
+.pc-none { position: absolute; left: 0; top: 3px; z-index: 1; font-size: 11.5px; color: var(--muted); background: var(--surface); padding-right: 6px; }
+.pc-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.pc-key span { display: inline-flex; align-items: center; gap: 6px; }
+.pc-key i.stripes { width: 22px; height: 10px; border-radius: 2px; background: var(--pc-mid); -webkit-mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); }
+.pc-add { max-width: 600px; border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; }
+.pc-add > summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+.pc-add > .eyebrow { margin: 10px 0 6px; }
+.pc-extras { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 12px; }
+.pc-form { display: grid; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
+.pc-form p { margin: 0; }
+.pc-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.pc-line .field { flex: 1 1 130px; }
+.pc-form textarea.sql-input { min-height: 7em; }
+.pc-form .status { padding: 0; white-space: pre-wrap; }
+.pc-form .status:empty { display: none; }
+.pc-remove { all: unset; cursor: pointer; color: var(--muted); padding: 0 6px 0 0; font-size: 14px; line-height: 1; }
+.pc-remove:hover { color: var(--ink); }
+.pc-remove:focus-visible { outline: 2px solid var(--accent); }
+@media (max-width: 520px) { .pc-scale { font-size: 9.5px; letter-spacing: 0; } .pc-scale .marks span { gap: 2px; } }
+@media (max-width: 520px) { .pc-row, .pc-scale { grid-template-columns: 108px minmax(0, 1fr) 44px; gap: 6px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
@@ -218,6 +279,43 @@ details.card > summary { cursor: pointer; font: 600 14px var(--display); }
   </aside>
 
   <section class="stage">
+    <details class="card" id="player-card" open hidden>
+      <summary><h2>Player percentile card</h2></summary>
+      <div class="pc-controls">
+        <label class="field role" id="pc-role-field" hidden>Players<select id="pc-role"><option value="hitters">Hitters</option><option value="pitchers">Pitchers</option></select></label>
+        <label class="field grow"><span id="pc-player-label">Hitter</span><input type="search" id="pc-player" list="pc-players" placeholder="Type a name" autocomplete="off"></label>
+        <label class="field season">Season<select id="pc-season"></select></label>
+        <label class="field split" id="pc-hand-field" hidden>Split<select id="pc-hand"></select></label>
+      </div>
+      <datalist id="pc-players"></datalist>
+      <p class="def" id="pc-add-note" hidden>Added statistics and your own statistics are for hitters only.</p>
+      <details class="pc-add" id="pc-add" hidden>
+        <summary>Add statistics</summary>
+        <div class="eyebrow">Ready-made batting statistics</div>
+        <div class="pc-extras" id="pc-extras"></div>
+        <form id="pc-form" class="pc-form">
+          <div class="eyebrow">Your own statistic</div>
+          <p class="def">A DuckDB query on the snapshot that returns <code>season</code>, <code>player_id</code> (MLB id) and <code>value</code>, one row per hitter and season. It is ranked against the season's qualified hitters. Pitch-level tables are not in the snapshot. Start from a column, or write the query yourself.</p>
+          <div class="pc-line">
+            <label class="field">Table<select id="pc-t-table"></select></label>
+            <label class="field">Column<select id="pc-t-column"></select></label>
+            <label class="field">Per season<select id="pc-t-agg"></select></label>
+            <button type="button" class="ghost" id="pc-t-write">Write query</button>
+          </div>
+          <div class="def" id="pc-t-def"></div>
+          <textarea id="pc-sql" class="sql-input" spellcheck="false" aria-label="Query for your statistic" placeholder="SELECT season, mlbam_id AS player_id, ... AS value FROM gold.batter_game_stats GROUP BY ALL"></textarea>
+          <div class="pc-line">
+            <label class="field">Name<input type="text" id="pc-label" maxlength="40"></label>
+            <label class="field">Which is better<select id="pc-direction"><option value="higher">Higher</option><option value="lower">Lower</option><option value="neutral">Neither</option></select></label>
+            <label class="field">Decimals<input type="number" id="pc-decimals" min="0" max="4" value="1"></label>
+            <button type="submit" class="primary" id="pc-add-button">Add to card</button>
+          </div>
+          <div class="status" id="pc-form-status" role="status"></div>
+        </form>
+      </details>
+      <div class="pc" id="pc-body"></div>
+      <div class="status" id="pc-status" role="status">Loading the cards…</div>
+    </details>
     <div class="card" id="query-card">
       <div class="chart-head">
         <h2>SQL query</h2>
@@ -1868,6 +1966,7 @@ function placeTip(e) {
   tip.style.top = `${Math.max(8, y)}px`;
 }
 document.addEventListener("mouseover", e => {
+  if (e.target.closest("#pc-body")) return;
   const el = e.target.closest("[data-col]");
   const definition = el ? defOf(el.dataset.col, el.dataset.table || state.table) : "";
   if (!definition) { tip.hidden = true; return; }
@@ -1878,8 +1977,539 @@ document.addEventListener("mouseover", e => {
 document.addEventListener("mousemove", e => { if (!tip.hidden) placeTip(e); });
 document.addEventListener("scroll", () => { tip.hidden = true; }, true);
 
+// ---------------------------------------------------------------- player percentile card
+// Reads the hitter and pitcher card tables (one row per season, player and statistic) from the
+// snapshot. On the hitter card the viewer can add its other statistics, and statistics of their own
+// from a DuckDB query on the snapshot.
+const CARD_KEY = "baseball-analysis-card-v1";
+const CARD_COLUMNS = ["season", "player_id", "player_name", "pa", "stat_order", "section", "stat", "shown_by_default", "direction", "display", "percentile", "qualified", "percentile_source"];
+const ROLES = {
+  hitters: {
+    table: "gold.batter_card", splitTable: "gold.batter_card_splits", sideColumn: "pitcher_hand",
+    noun: "hitter", label: "Hitter", choice: "player", extras: true,
+    sections: ["Value", "Batting", "Fielding", "Running"], splitSection: "Batting",
+    threeOrder: ["Batting", "Value", "Fielding", "Running"],   // batting first, level with the splits
+    everyone: "All pitchers", opponents: "pitchers", side: "HP", sidePreposition: "from",
+    count: "plate appearances", short: "PA",
+    overallNotes: ["† Percentile ranked by this project, not by Savant"],
+    splitNotes: ["Split percentiles are all ranked by this project, against the hitters who qualify against that hand",
+      "Qualifying: 2.1 plate appearances per team game × the league’s share of them against that hand"],
+    unsplitNote: "Run values, fielding and running are not split by pitcher hand",
+  },
+  pitchers: {
+    table: "gold.pitcher_card", splitTable: "gold.pitcher_card_splits", sideColumn: "batter_side",
+    noun: "pitcher", label: "Pitcher", choice: "pitcher", extras: false,
+    sections: ["Value", "Pitching"], splitSection: "Pitching", threeOrder: ["Pitching", "Value"],
+    everyone: "All batters", opponents: "batters", side: "HB", sidePreposition: "to",
+    count: "batters faced", short: "BF",
+    overallNotes: ["† Percentile ranked by this project, not by Savant",
+      "The xERA value is this project’s estimate (Savant’s percentile)",
+      "Pitch-family run values add Savant’s per-pitch-type values, each rounded to a whole run"],
+    splitNotes: ["Split percentiles are all ranked by this project, against the pitchers who qualify against that side",
+      "Qualifying: 1.25 batters faced per team game × the league’s share of batters of that side"],
+    unsplitNote: "Run values are not split by batter side",
+  },
+};
+const HAND_WORDS = { L: "left-handed", R: "right-handed" };
+const PLAYER_ID_COLUMNS = ["player_id", "mlbam_id", "batter", "batter_id"];
+const AGGREGATES = { avg: "Mean", sum: "Sum", max: "Maximum", min: "Minimum", median: "Median", count: "Count of values", last: "Latest (by game_start)" };
+let cards = null;          // season -> Map(player id -> row indices in card order)
+let cardColumns = null;
+let cardChoice = {};
+try { cardChoice = JSON.parse(localStorage.getItem(CARD_KEY)) || {}; } catch (e) { /* ignore */ }
+if (!Array.isArray(cardChoice.extras)) cardChoice.extras = [];
+if (!Array.isArray(cardChoice.custom)) cardChoice.custom = [];
+const customResults = new Map();   // custom id -> { seasons } | { error }; absent while it runs
+let customQueue = Promise.resolve();
+const stores = { hitters: {}, pitchers: {} };   // each: cards, columns, load, splits, splitLoad
+let role = "hitters";
+const spec = () => ROLES[role];
+const chosenPlayer = () => cardChoice[spec().choice];
+const extrasShown = () => new Set(spec().extras ? cardChoice.extras : []);
+const ownStats = () => spec().extras ? cardChoice.custom : [];
+
+function cardLabels(season) {
+  const players = cards.get(season), names = new Map();
+  for (const [, rows] of players) { const n = cardColumns.player_name[rows[0]]; names.set(n, (names.get(n) || 0) + 1); }
+  const labels = new Map();   // label -> id; namesakes carry their MLB id
+  for (const [id, rows] of players) {
+    const n = cardColumns.player_name[rows[0]];
+    labels.set(names.get(n) > 1 ? `${n} (${id})` : n, id);
+  }
+  return labels;
+}
+
+// The season's leader in run value (the first row of either card).
+function bestPlayer(season) {
+  const c = cardColumns; let best = null, top = -Infinity;
+  for (const [id, rows] of cards.get(season)) {
+    const runs = c.display[rows[0]] === null ? -Infinity : Number(c.display[rows[0]]);
+    const score = Number.isFinite(runs) ? runs : c.pa[rows[0]] - 1e6;   // no run value held: most plate appearances
+    if (score > top) { top = score; best = id; }
+  }
+  return best;
+}
+
+function ordinal(n) {
+  const tail = n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th";
+  return `${n}${tail}`;
+}
+
+// One row of the card from { stat, value, pct, qualified, source, neutral, flag, remove }.
+function cardRow(row) {
+  const { stat, value, pct, qualified, source, neutral } = row;
+  let track, detail;
+  if (row.note) {
+    detail = row.note.detail;
+    track = `<span class="pc-none">${esc(row.note.text)}</span>`;
+  } else if (pct === null) {
+    detail = value === null ? "Not held for this player and season." : "No percentile.";
+    track = `<span class="pc-none">${value === null ? "not held" : "not ranked"}</span>`;
+  } else {
+    // blue (0) through grey (50) to red (100); one violet for a statistic that is neither good nor bad
+    const color = neutral ? "var(--pc-neutral)"
+      : `color-mix(in srgb, var(${pct >= 50 ? "--pc-high" : "--pc-low"}) ${Math.round(Math.abs(pct - 50) * 2)}%, var(--pc-mid))`;
+    track = `<span class="pc-bar${qualified ? "" : " faded"}" style="width:${pct}%;background:${color}"></span>`;
+    if (qualified) track += `<span class="pc-dot" style="left:clamp(12px, ${pct}%, calc(100% - 12px));border-color:${color}">${pct}</span>`;
+    else if (row.flag) track += `<span class="pc-flag">Not qualified</span>`;
+    detail = `${ordinal(pct)} percentile${neutral ? " (higher value; neither good nor bad)" : ""} · ${qualified ? "qualified" : "not qualified"} · ${source}`;
+  }
+  const mark = qualified && !row.note && !row.noMark && source !== "Savant's rank" ? " †" : "";
+  const summary = `${value === null ? "" : `${value} · `}${detail}`;
+  const remove = row.remove ? `<button type="button" class="pc-remove" data-remove="${esc(row.remove)}" aria-label="${esc(`Remove ${stat}`)}">×</button>` : "";
+  return `<div class="pc-row" tabindex="0" data-tip-title="${esc(stat)}" data-tip="${esc(summary)}" aria-label="${esc(`${stat}: ${summary}`)}">` +
+    `<span class="pc-label">${remove}${esc(stat)}${mark}</span><span class="pc-track">${track}</span>` +
+    `<span class="pc-value">${value === null ? "—" : esc(value)}</span></div>`;
+}
+
+function tableRow(i) {
+  const c = cardColumns, shown = c.shown_by_default[i] === "true";
+  return cardRow({
+    stat: c.stat[i], value: c.display[i], pct: c.percentile[i], qualified: c.qualified[i] === "true",
+    source: c.percentile_source[i] === "savant" ? "Savant's rank" : "ranked by this project",
+    note: c.percentile_source[i] === "none thrown" ? { text: "none thrown", detail: "No pitches of this kind this season." } : null,
+    neutral: c.direction[i] === "neutral", flag: c.stat_order[i] === 1,
+    remove: shown ? null : `extra:${c.stat[i]}`,
+  });
+}
+
+function customRow(def, season) {
+  const base = { stat: def.label, value: null, pct: null, qualified: false, source: "ranked by this project from your query", neutral: def.direction === "neutral", remove: `custom:${def.id}` };
+  const result = customResults.get(def.id);
+  if (!result) return cardRow({ ...base, note: { text: "loading…", detail: "Running your query." } });
+  if (result.error) return cardRow({ ...base, note: { text: "query failed", detail: result.error } });
+  const found = result.seasons.get(season)?.get(chosenPlayer());
+  return cardRow(found ? { ...base, ...found } : base);
+}
+
+const cardScale = () => `<div class="pc-scale" aria-hidden="true"><span></span><span class="marks">` +
+  `<span><i style="background:var(--pc-low)"></i>POOR</span><span><i style="background:var(--pc-mid)"></i>AVERAGE</span>` +
+  `<span>GREAT<i style="background:var(--pc-high)"></i></span></span><span></span></div>`;
+const cardKey = (neutral, ...notes) => `<div class="pc-key"><span><i class="stripes"></i>Not qualified (no number shown)</span>` +
+  (neutral ? `<span><i class="dot" style="background:var(--pc-neutral)"></i>Neither good nor bad: longer = higher value</span>` : "") +
+  notes.map(n => `<span>${n}</span>`).join("") + `</div>`;
+const shownStat = (c, i, chosen) => c.shown_by_default[i] === "true" || chosen.has(c.stat[i]);
+
+// ---------------------------------------------------------------- splits by the opponent's side
+function loadSplits() {
+  const store = stores[role], { splitTable, sideColumn } = spec();
+  store.splitLoad ||= (async () => {
+    const meta = TABLES.get(splitTable);
+    const columns = await loadColumns(meta, [...CARD_COLUMNS.filter(n => n !== "player_name" && n !== "percentile_source"), sideColumn, "qualifying_pa"]);
+    const index = new Map();
+    for (let i = 0; i < meta.rows; i++) {
+      const key = `${columns.season[i]}|${columns.player_id[i]}|${columns[sideColumn][i]}`;
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push(i);
+    }
+    for (const rows of index.values()) rows.sort((a, b) => columns.stat_order[a] - columns.stat_order[b]);
+    store.splits = { columns, index };
+  })().catch(e => { store.splitLoad = null; throw e; });
+  return store.splitLoad;
+}
+
+const splitRows = (season, hand) => stores[role].splits.index.get(`${season}|${chosenPlayer()}|${hand}`);
+
+// `compact` panels sit under one shared heading, so their own title and note are short.
+function splitPanel(name, season, hand, chosen, compact = false) {
+  const kind = spec(), c = stores[role].splits.columns, rows = splitRows(season, hand);
+  const opponents = `${HAND_WORDS[hand]} ${kind.opponents}`;
+  let html = `<div><div class="pc-title">${compact ? `vs ${hand}${kind.side}` : `${esc(name)} · ${season} vs ${opponents}`}</div>`;
+  if (!rows) return `${html}<div class="table-meta">No pitches ${kind.sidePreposition} ${opponents} this season.</div></div>`;
+  const first = rows[0];
+  const bar = Math.ceil(c.qualifying_pa[first] - 1e-9);
+  html += `<div class="table-meta">${c.pa[first].toLocaleString()} ${compact ? kind.short : kind.count} · qualifies from ${bar}</div>` +
+    cardScale() + `<div class="pc-section">${kind.splitSection}</div>` +
+    rows.filter(i => shownStat(c, i, chosen)).map(i => cardRow({
+      stat: c.stat[i], value: c.display[i], pct: c.percentile[i], qualified: c.qualified[i] === "true",
+      source: "ranked by this project", noMark: true, neutral: c.direction[i] === "neutral",
+      remove: c.shown_by_default[i] === "true" ? null : `extra:${c.stat[i]}`,
+    })).join("");
+  if (ownStats().length) {
+    html += `<div class="pc-section">Your statistics</div>` + ownStats().map(def => cardRow({
+      stat: def.label, value: null, pct: null, qualified: false, source: "", remove: `custom:${def.id}`,
+      note: { text: "not split", detail: "Your own statistics are not split by pitcher hand." },
+    })).join("");
+  }
+  return `${html}</div>`;
+}
+
+// The whole-season rows, section by section in `order`, then the viewer's own statistics.
+function overallSections(rows, season, chosen, order) {
+  const c = cardColumns;
+  let html = "";
+  for (const section of order) {
+    const shown = rows.filter(i => c.section[i] === section && shownStat(c, i, chosen));
+    if (shown.length) html += `<div class="pc-section">${esc(section)}</div>` + shown.map(tableRow).join("");
+  }
+  if (ownStats().length) {
+    html += `<div class="pc-section">Your statistics</div>` + ownStats().map(d => customRow(d, season)).join("");
+  }
+  return html;
+}
+
+const anyNeutral = (c, rows, chosen) => (rows || []).some(i => c.direction[i] === "neutral" && shownStat(c, i, chosen));
+
+// "three": everyone, vs right and vs left side by side. "both": the two sides. "L" or "R": one.
+function renderSplits(rows, name, season, view) {
+  const body = $("pc-body"), kind = spec();
+  if (!stores[role].splits) {
+    body.innerHTML = `<div class="status" role="status">Loading the splits…</div>`;
+    loadSplits().then(renderCard, e => { body.innerHTML = `<div class="status error">The splits did not load: ${esc(e.message)}</div>`; });
+    return;
+  }
+  const chosen = extrasShown();
+  const three = view === "three";
+  const hands = three ? ["R", "L"] : view === "both" ? ["L", "R"] : [view];
+  let neutral = hands.some(h => anyNeutral(stores[role].splits.columns, splitRows(season, h), chosen));
+  let panels = hands.map(h => splitPanel(name, season, h, chosen, three)).join("");
+  let heading = "";
+  const notes = [...kind.splitNotes];
+  if (three) {
+    neutral ||= anyNeutral(cardColumns, rows, chosen) || ownStats().some(d => d.direction === "neutral");
+    heading = `<div class="pc-title">${esc(name)} · ${season} percentile rankings</div>`;
+    panels = `<div><div class="pc-title">${kind.everyone}</div><div class="table-meta">${cardColumns.pa[rows[0]].toLocaleString()} ${kind.short}, regular season</div>` +
+      cardScale() + overallSections(rows, season, chosen, kind.threeOrder) + `</div>` + panels;
+    notes.unshift(...kind.overallNotes.map((n, i) => i ? n : `† ${kind.everyone}: ranked by this project, not by Savant`));
+  } else notes.push(kind.unsplitNote);
+  body.innerHTML = `${heading}<div class="pc-panels">${panels}</div>` +
+    cardKey(neutral, ...notes, `Tables: <code>${three ? `${kind.table}</code>, <code>` : ""}${kind.splitTable}</code>`);
+}
+
+function renderCard() {
+  if (!cards) return;
+  const season = Number($("pc-season").value), kind = spec();
+  const rows = cards.get(season).get(chosenPlayer());
+  if (!rows) return;
+  const c = cardColumns, first = rows[0];
+  const view = TABLES.has(kind.splitTable) ? $("pc-hand").value : "all";
+  $("pc-body").classList.toggle("both", view === "both");
+  $("pc-body").classList.toggle("three", view === "three");
+  if (view !== "all") { renderSplits(rows, c.player_name[first], season, view); return; }
+  const chosen = extrasShown();
+  const neutral = anyNeutral(c, rows, chosen) || ownStats().some(d => d.direction === "neutral");
+  $("pc-body").innerHTML = `<div class="pc-title">${esc(c.player_name[first])} · ${season} percentile rankings</div>` +
+    `<div class="table-meta">${c.pa[first].toLocaleString()} ${kind.count}, regular season</div>` + cardScale() +
+    overallSections(rows, season, chosen, kind.sections) +
+    cardKey(neutral, ...kind.overallNotes, `Hover a row for its detail. Table: <code>${kind.table}</code>`);
+}
+
+function renderExtras() {
+  const c = cardColumns;
+  const [rows] = cards.get(Number($("pc-season").value)).values();
+  const chosen = new Set(cardChoice.extras);
+  $("pc-extras").innerHTML = rows.filter(i => c.shown_by_default[i] !== "true").map(i =>
+    `<label class="check"><input type="checkbox" value="${esc(c.stat[i])}"${chosen.has(c.stat[i]) ? " checked" : ""}>${esc(c.stat[i])}</label>`).join("");
+}
+
+function chooseSeason() {
+  const season = Number($("pc-season").value);
+  const labels = cardLabels(season);
+  $("pc-players").innerHTML = [...labels.keys()].sort((a, b) => a.localeCompare(b)).map(n => `<option value="${esc(n)}"></option>`).join("");
+  if (!cards.get(season).has(chosenPlayer())) cardChoice[spec().choice] = bestPlayer(season);
+  $("pc-player").value = [...labels].find(([, id]) => id === chosenPlayer())[0];
+  saveCard(); renderCard();
+}
+
+function saveCard() {
+  cardChoice.season = Number($("pc-season").value);
+  cardChoice.view = $("pc-hand").value;
+  cardChoice.role = role;
+  try { localStorage.setItem(CARD_KEY, JSON.stringify(cardChoice)); } catch (e) { /* ignore */ }
+}
+
+function choosePlayer() {
+  const season = Number($("pc-season").value), typed = $("pc-player").value.trim().toLowerCase();
+  const match = [...cardLabels(season)].find(([label]) => label.toLowerCase() === typed);
+  const status = $("pc-status");
+  status.hidden = Boolean(match) || !typed;
+  status.textContent = match || !typed ? "" : `No ${spec().noun} named “${$("pc-player").value}” in ${season}: pick a name from the list.`;
+  if (match) { cardChoice[spec().choice] = match[1]; saveCard(); renderCard(); }
+}
+
+// ---------------------------------------------------------------- your own statistics
+// The same ranking as src.players.batter_card.percentile_against: the share of the pool a value
+// beats, ties counting half, from 1 to 100.
+function percentileAgainst(value, pool, lower) {
+  if (!pool.length) return null;
+  const firstNot = test => { let lo = 0, hi = pool.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (test(pool[mid])) lo = mid + 1; else hi = mid; } return lo; };
+  let share = (firstNot(v => v < value) + firstNot(v => v <= value)) / (2 * pool.length);
+  if (lower) share = 1 - share;
+  return Math.min(100, Math.max(1, Math.floor(100 * share + 0.5)));
+}
+
+function formatStat(value, decimals) {
+  let text = value.toFixed(decimals);
+  // an exact tie (31.25) rounds to the even digit, as the table's Python formatting does
+  const exact = Math.abs(value).toFixed(60), end = exact.indexOf(".") + 1 + decimals;
+  const kept = exact.slice(0, decimals ? end : end - 1);
+  if (/^50*$/.test(exact.slice(end)) && Number(kept.at(-1)) % 2 === 0) text = (value < 0 ? "-" : "") + kept;
+  if (Number(text) === 0) text = text.replace(/^-/, "");
+  return decimals === 3 ? text.replace(/^(-?)0\./, "$1.") : text;
+}
+
+// Runs a definition's query and ranks each season's values against its qualified hitters
+// (those who qualify on xwOBA, as the table's batting statistics do).
+async function computeCustom(def) {
+  const sql = def.sql.trim().replace(/;\s*$/, "");
+  await ensureTables(referencedTables(sql));
+  const { conn } = await duckdb();
+  // describing the query first reports its own errors, with its own line numbers
+  const names = new Set((await conn.query(`DESCRIBE\n${sql}\n`)).toArray().map(r => String(r.column_name).toLowerCase()));
+  if (!["season", "player_id", "value"].every(n => names.has(n))) {
+    throw new Error("The query must return three columns named season, player_id and value.");
+  }
+  const arrow = await conn.query(`SELECT CAST(season AS INTEGER) AS season, CAST(player_id AS BIGINT) AS player_id, CAST(value AS DOUBLE) AS value FROM (\n${sql}\n) AS custom`);
+  const column = name => Array.from(arrow.getChild(name), v => v === null ? null : Number(v));
+  const season = column("season"), player = column("player_id"), value = column("value");
+  const { cards: hitters, columns: c } = stores.hitters;
+  const values = new Map(), seen = new Set();
+  for (let i = 0; i < arrow.numRows; i++) {
+    const players = hitters.get(season[i]);
+    if (!players || !players.has(player[i])) continue;
+    const key = `${season[i]}|${player[i]}`;
+    if (seen.has(key)) throw new Error(`The query returns more than one row for player ${player[i]} in ${season[i]}: group by season and player_id.`);
+    seen.add(key);
+    if (!Number.isFinite(value[i])) continue;
+    if (!values.has(season[i])) values.set(season[i], new Map());
+    values.get(season[i]).set(player[i], value[i]);
+  }
+  if (!values.size) throw new Error("No row matches a hitter and season on the card (player_id must be the MLB id).");
+  const seasons = new Map();
+  let matched = 0;
+  for (const [year, players] of values) {
+    const qualified = new Set();
+    for (const [id, rows] of hitters.get(year)) {
+      if (rows.some(i => c.stat[i] === "xwOBA" && c.qualified[i] === "true")) qualified.add(id);
+    }
+    const pool = [...players].filter(([id]) => qualified.has(id)).map(([, v]) => v).sort((a, b) => a - b);
+    const ranked = new Map();
+    for (const [id, v] of players) {
+      const pct = percentileAgainst(v, pool, def.direction === "lower");
+      ranked.set(id, { value: formatStat(v, def.decimals), pct, qualified: pct !== null && qualified.has(id) });
+      matched++;
+    }
+    seasons.set(year, ranked);
+  }
+  return { seasons, matched };
+}
+
+function queueCustom(def) {
+  const run = customQueue.then(() => computeCustom(def));
+  customQueue = run.catch(() => {});
+  return run;
+}
+
+function columnsOf(table) {
+  const names = new Set(table.columns.map(c => c.name));
+  const id = PLAYER_ID_COLUMNS.find(n => names.has(n));
+  const values = table.columns.filter(c => c.role === "numeric" && !PLAYER_ID_COLUMNS.includes(c.name) && !["season", "game_pk", "team_id"].includes(c.name));
+  return { id, values, hasStart: names.has("game_start"), usable: Boolean(id) && names.has("season") && values.length > 0 };
+}
+
+function fillTemplateColumns() {
+  const { values, hasStart } = columnsOf(TABLES.get($("pc-t-table").value));
+  $("pc-t-column").innerHTML = values.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("");
+  $("pc-t-agg").innerHTML = Object.entries(AGGREGATES).filter(([k]) => k !== "last" || hasStart).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+  describeTemplateColumn();
+}
+
+function describeTemplateColumn() {
+  $("pc-t-def").textContent = defOf($("pc-t-column").value, $("pc-t-table").value);
+}
+
+function writeTemplate() {
+  const table = $("pc-t-table").value, column = $("pc-t-column").value, agg = $("pc-t-agg").value;
+  if (!column || !agg) return;
+  const [schema, name] = table.split(".");
+  const { id } = columnsOf(TABLES.get(table));
+  const value = agg === "last" ? `arg_max(${q(column)}, game_start)` : `${agg}(${q(column)})`;
+  $("pc-sql").value = `-- ${AGGREGATES[agg]} of ${column} per hitter and season\nSELECT season, ${q(id)} AS player_id, ${value} AS value\nFROM ${schema}.${q(name)}\nGROUP BY ALL`;
+  if (!$("pc-label").value.trim()) $("pc-label").value = column;
+}
+
+async function addCustom(event) {
+  event.preventDefault();
+  const status = $("pc-form-status"), button = $("pc-add-button");
+  const def = {
+    id: `${Date.now().toString(36)}-${cardChoice.custom.length}`,
+    label: $("pc-label").value.trim(), sql: $("pc-sql").value, direction: $("pc-direction").value,
+    decimals: Math.min(4, Math.max(0, Math.round(Number($("pc-decimals").value) || 0))),
+  };
+  const [anyCard] = cards.values().next().value.values();
+  const taken = new Set([...anyCard.map(i => cardColumns.stat[i]), ...cardChoice.custom.map(d => d.label)]);
+  status.classList.add("error");
+  if (!def.label || !def.sql.trim()) { status.textContent = "Give the statistic a name and a query."; return; }
+  if (taken.has(def.label)) { status.textContent = `The card already has a statistic named “${def.label}”.`; return; }
+  status.classList.remove("error");
+  status.textContent = duck ? "Running…" : "Starting DuckDB (the first run downloads its engine, about 35 MB)…";
+  button.disabled = true;
+  try {
+    const result = await queueCustom(def);
+    customResults.set(def.id, result);
+    cardChoice.custom.push(def);
+    saveCard(); renderCard();
+    status.textContent = `Added “${def.label}”: ${result.matched.toLocaleString()} hitter-seasons matched.`;
+    $("pc-label").value = "";
+  } catch (e) {
+    status.classList.add("error");
+    status.textContent = queryError(e, def.sql);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function removeStatistic(key) {
+  const [kind, ...rest] = key.split(":"), name = rest.join(":");
+  if (kind === "extra") cardChoice.extras = cardChoice.extras.filter(s => s !== name);
+  else {
+    const def = cardChoice.custom.find(d => d.id === name);
+    if (def) { $("pc-label").value = def.label; $("pc-sql").value = def.sql; $("pc-direction").value = def.direction; $("pc-decimals").value = def.decimals; }
+    cardChoice.custom = cardChoice.custom.filter(d => d.id !== name);
+    customResults.delete(name);
+  }
+  tip.hidden = true;
+  saveCard(); renderExtras(); renderCard();
+}
+
+function startForm() {
+  const tables = DATA.tables.filter(t => columnsOf(t).usable);
+  $("pc-t-table").innerHTML = tables.map(t => `<option value="${esc(t.table)}">${esc(t.table)}</option>`).join("");
+  if (TABLES.has("gold.batter_game_stats")) $("pc-t-table").value = "gold.batter_game_stats";
+  fillTemplateColumns();
+  $("pc-t-table").addEventListener("change", fillTemplateColumns);
+  $("pc-t-column").addEventListener("change", describeTemplateColumn);
+  $("pc-t-write").addEventListener("click", writeTemplate);
+  $("pc-form").addEventListener("submit", addCustom);
+  $("pc-extras").addEventListener("change", e => {
+    const chosen = new Set(cardChoice.extras);
+    if (e.target.checked) chosen.add(e.target.value); else chosen.delete(e.target.value);
+    cardChoice.extras = [...chosen];
+    saveCard(); renderCard();
+  });
+  $("pc-body").addEventListener("click", e => {
+    const b = e.target.closest("button[data-remove]");
+    if (b) removeStatistic(b.dataset.remove);
+  });
+}
+
+// Reads one role's card table once: season -> Map(player id -> row indices in card order).
+function loadRole(name) {
+  const store = stores[name];
+  store.load ||= (async () => {
+    const meta = TABLES.get(ROLES[name].table);
+    const columns = await loadColumns(meta, CARD_COLUMNS);
+    const bySeason = new Map();
+    for (let i = 0; i < meta.rows; i++) {
+      const season = columns.season[i], id = columns.player_id[i];
+      if (!bySeason.has(season)) bySeason.set(season, new Map());
+      const players = bySeason.get(season);
+      if (!players.has(id)) players.set(id, []);
+      players.get(id).push(i);
+    }
+    for (const players of bySeason.values()) for (const rows of players.values()) rows.sort((a, b) => columns.stat_order[a] - columns.stat_order[b]);
+    store.columns = columns; store.cards = bySeason;
+    if (name === "hitters") {
+      for (const def of cardChoice.custom) {   // saved statistics: their queries run again
+        queueCustom(def).then(result => customResults.set(def.id, result), e => customResults.set(def.id, { error: queryError(e, def.sql) }))
+          .then(renderCard);
+      }
+    }
+  })().catch(e => { store.load = null; throw e; });
+  return store.load;
+}
+
+function splitOptions() {
+  const { everyone, side } = spec();
+  const options = [["three", `All, vs R${side}, vs L${side}`], ["all", everyone], ["L", `vs L${side}`], ["R", `vs R${side}`], ["both", `vs L${side} and vs R${side}`]];
+  $("pc-hand").innerHTML = options.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+  $("pc-hand").value = options.some(([v]) => v === cardChoice.view) ? cardChoice.view : "three";
+}
+
+async function showRole(name) {
+  $("pc-status").hidden = false;
+  $("pc-status").className = "status";
+  $("pc-status").textContent = "Loading the cards…";
+  try {
+    await loadRole(name);
+    if ($("pc-role").value !== name) return;   // switched again while this one loaded
+    role = name;
+    cards = stores[name].cards; cardColumns = stores[name].columns;
+    const seasons = [...cards.keys()].sort((a, b) => b - a);
+    const season = Number($("pc-season").value) || cardChoice.season;
+    $("pc-season").innerHTML = seasons.map(s => `<option value="${s}">${s}</option>`).join("");
+    $("pc-season").value = cards.has(season) ? season : seasons[0];
+    $("pc-player-label").textContent = spec().label;
+    $("pc-hand-field").hidden = !TABLES.has(spec().splitTable);
+    splitOptions();
+    $("pc-add").hidden = !spec().extras;
+    $("pc-add-note").hidden = spec().extras;
+    $("pc-status").hidden = true;
+    chooseSeason();
+    if (spec().extras) renderExtras();
+  } catch (e) {
+    $("pc-status").hidden = false;
+    $("pc-status").textContent = `The cards did not load: ${e.message}`;
+    $("pc-status").className = "status error";
+  }
+}
+
+async function startCard() {
+  const available = Object.keys(ROLES).filter(name => TABLES.has(ROLES[name].table));
+  if (!available.length) return;
+  $("player-card").hidden = false;
+  const first = available.includes(cardChoice.role) ? cardChoice.role : available[0];
+  $("pc-role-field").hidden = available.length < 2;
+  $("pc-role").value = first;
+  $("pc-role").addEventListener("change", e => { tip.hidden = true; showRole(e.target.value); });
+  $("pc-season").addEventListener("change", () => { chooseSeason(); if (spec().extras) renderExtras(); });
+  $("pc-hand").addEventListener("change", () => { tip.hidden = true; saveCard(); renderCard(); });
+  $("pc-player").addEventListener("change", choosePlayer);
+  $("pc-player").addEventListener("focus", () => $("pc-player").select());
+  startForm();
+  await showRole(first);
+}
+
+function showRowTip(row) {
+  tip.innerHTML = `<b>${esc(row.dataset.tipTitle)}</b><br>${esc(row.dataset.tip)}`;
+  tip.hidden = false;
+}
+$("pc-body").addEventListener("mouseover", e => {
+  const row = e.target.closest("[data-tip]");
+  if (row) { showRowTip(row); placeTip(e); } else tip.hidden = true;
+});
+$("pc-body").addEventListener("mouseleave", () => { tip.hidden = true; });
+$("pc-body").addEventListener("focusin", e => {
+  const row = e.target.closest("[data-tip]"); if (!row) return;
+  showRowTip(row);
+  const box = row.getBoundingClientRect();
+  placeTip({ clientX: box.left + 160, clientY: box.bottom - 10 });
+});
+$("pc-body").addEventListener("focusout", () => { tip.hidden = true; });
+
 renderControls();
 render();
+startCard();
 </script>
 </body>
 </html>

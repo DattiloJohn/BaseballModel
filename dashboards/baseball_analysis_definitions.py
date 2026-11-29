@@ -1283,6 +1283,217 @@ merge_tables(
     },
 )
 
+CARD_BOARD = "Season of the leaderboard row. A whole-season total, for the dashboard only, never a model input."
+MLB_PLAYER = "MLB (MLBAM) id of the player."
+RANKED = "Savant's percentile rank (0-100, higher is better) of"
+PERCENTILE_NAMES: Final[dict[str, str]] = {
+    "xwoba": "expected wOBA",
+    "xba": "expected batting average",
+    "xslg": "expected slugging",
+    "xiso": "expected isolated power",
+    "xobp": "expected on-base percentage",
+    "brl": "barrels",
+    "brl_percent": "barrel rate",
+    "exit_velocity": "average exit velocity",
+    "max_ev": "maximum exit velocity",
+    "hard_hit_percent": "hard-hit rate",
+    "k_percent": "strikeout rate",
+    "bb_percent": "walk rate",
+    "whiff_percent": "whiff rate",
+    "chase_percent": "chase rate",
+    "arm_strength": "arm strength",
+    "sprint_speed": "sprint speed",
+    "oaa": "outs above average",
+    "bat_speed": "bat speed",
+    "squared_up_rate": "squared-up rate",
+    "swing_length": "swing length",
+}
+merge_tables(
+    "bronze.savant_batter_percentiles",
+    extra={
+        "season": CARD_BOARD,
+        "player_id": MLB_PLAYER,
+        "player_name": "Player name as Savant lists it (last, first).",
+        **{
+            column: f"{RANKED} the hitter's {name}; empty where Savant does not rank the player."
+            for column, name in PERCENTILE_NAMES.items()
+        },
+    },
+)
+merge_tables(
+    "bronze.savant_batting_run_value",
+    extra={
+        "season": CARD_BOARD,
+        "player_id": MLB_PLAYER,
+        "team_id": "MLB team id.",
+        "pa": "Plate appearances on Savant's run-value board.",
+        "pitches": "Pitches seen on Savant's run-value board.",
+        "runs_all": "Batting run value: runs above average from every pitch the hitter saw (Savant's swing/take board, context neutral).",
+        "runs_heart": "Batting run value on pitches in the heart of the zone.",
+        "runs_shadow": "Batting run value on pitches in the shadow of the zone's edge.",
+        "runs_chase": "Batting run value on pitches in the chase area.",
+        "runs_waste": "Batting run value on pitches in the waste area, far from the zone.",
+    },
+)
+merge_tables(
+    "bronze.savant_baserunning_run_value",
+    extra={
+        "season": CARD_BOARD,
+        "player_id": MLB_PLAYER,
+        "runner_runs_tot": "Baserunning run value (runs above average), extra bases taken and steals together.",
+        "runner_runs_xb": "Baserunning runs from taking extra bases.",
+        "runner_runs_sbx": "Baserunning runs from stolen-base play.",
+        "runner_moves": "Savant's count of the runner's advance opportunities moved on (N_runner_moved).",
+    },
+)
+FIELD_RUNS = "Fielding runs above average from"
+merge_tables(
+    "bronze.savant_fielding_run_value",
+    extra={
+        "season": CARD_BOARD,
+        "player_id": MLB_PLAYER,
+        "total_runs": "Fielding run value: all of Savant's defensive metrics on one run scale.",
+        "inf_of_runs": "Fielding run value from infield and outfield play.",
+        "range_runs": f"{FIELD_RUNS} range (outs above average).",
+        "arm_runs": f"{FIELD_RUNS} the fielder's throwing arm.",
+        "dp_runs": f"{FIELD_RUNS} double plays.",
+        "rec1b_runs": f"{FIELD_RUNS} receiving throws at first base.",
+        "catching_runs": "Fielding run value from catching.",
+        "framing_runs": f"{FIELD_RUNS} catcher framing.",
+        "throwing_runs": f"{FIELD_RUNS} catcher throwing.",
+        "blocking_runs": f"{FIELD_RUNS} catcher blocking.",
+        "abs_runs": f"{FIELD_RUNS} the catcher's ball-strike (ABS) challenges.",
+        "outs_total": "Outs the player was in the field for.",
+        **{
+            f"outs_{position}": f"Outs in the field at position {position} (2 catcher, 3 first base ... 9 right field)."
+            for position in range(2, 10)
+        },
+    },
+)
+merge_tables(
+    "bronze.savant_outs_above_average",
+    extra={
+        "season": CARD_BOARD,
+        "player_id": MLB_PLAYER,
+        "position": "The player's primary position as Savant lists it.",
+        "fielding_runs_prevented": "Runs prevented by the player's range, as Savant's board rounds them.",
+        "outs_above_average": "Outs above average (range): outs made beyond what an average fielder makes on the same chances; players with at least 10 attempts.",
+    },
+)
+merge_tables(
+    "bronze.savant_arm_strength",
+    extra={
+        "season": CARD_BOARD,
+        "player_id": MLB_PLAYER,
+        "total_throws": "Throws measured (players with at least 50).",
+        "max_arm_strength": "Hardest throw (mph).",
+        "arm_inf": "Arm strength (mph) on infield throws.",
+        "arm_of": "Arm strength (mph) on outfield throws.",
+        "arm_overall": "Arm strength (mph), Savant's overall measure of the player's harder throws.",
+    },
+)
+merge_tables(
+    "gold.batter_card",
+    extra={
+        "season": "Season of the card. A whole-season summary, never a model input.",
+        "player_id": MLB_PLAYER,
+        "player_name": "The hitter's name (Chadwick register).",
+        "pa": "The hitter's regular-season plate appearances.",
+        "stat_order": "The statistic's place: 1 to 20 are the rows of Savant's card, higher numbers the statistics a viewer can add.",
+        "section": "Section of the card: Value, Batting, Fielding or Running.",
+        "stat": "The statistic.",
+        "shown_by_default": "True for the twenty rows the card shows before anything is added.",
+        "direction": "Which values are good: higher, lower, or neutral (neither).",
+        "value": "The hitter's value: runs, mph, feet per second, a rate from 0 to 1 (xwOBA, xBA, xSLG) or a percentage. Empty where the data is not held.",
+        "display": "The value as the card prints it.",
+        "percentile": "Percentile from 1 to 100. Higher is better, except for a neutral statistic, where it is higher for a higher value.",
+        "qualified": "True when the player qualifies on this statistic (drawn solid with its number); an unqualified player's bar is faded.",
+        "percentile_source": "savant: Savant's own rank. computed: ranked by this project against Savant's ranked players, or its own qualifying rule.",
+    },
+)
+merge_tables(
+    "gold.batter_card_splits",
+    extra={
+        **TABLE_COLUMNS["gold.batter_card"],
+        "pitcher_hand": "The pitcher's throwing hand the row is split on: L or R.",
+        "pa": "The hitter's regular-season plate appearances against that hand.",
+        "qualifying_pa": "Plate appearances against that hand that qualify (the project's rule): 2.1 per team game times the league's share of plate appearances against the hand that season.",
+        "stat_order": "The statistic's place, as on gold.batter_card (batting rows only).",
+        "value": "The hitter's value against that hand, in the units of gold.batter_card.",
+        "percentile": "Percentile from 1 to 100 against the hitters qualified against that hand that season. Higher is better, except for a neutral statistic, where it is higher for a higher value.",
+        "qualified": "True when the hitter's plate appearances against the hand reach qualifying_pa.",
+        "percentile_source": "computed: ranked by this project (Savant's ranks cover whole seasons only).",
+    },
+)
+merge_tables(
+    "bronze.savant_pitcher_percentiles",
+    extra={
+        "season": CARD_BOARD,
+        "player_id": MLB_PLAYER,
+        "player_name": "Player name as Savant lists it (last, first).",
+        **{
+            column: f"{RANKED} the pitcher's {name}; empty where Savant does not rank the player."
+            for column, name in {
+                **PERCENTILE_NAMES,
+                "xera": "expected ERA (xERA)",
+                "fb_velocity": "fastball velocity",
+                "fb_spin": "fastball spin",
+                "curve_spin": "curveball spin",
+                "xwoba": "expected wOBA allowed",
+            }.items()
+        },
+    },
+)
+TABLE_COLUMNS["bronze.savant_pitching_run_value"] = {
+    **TABLE_COLUMNS["bronze.savant_batting_run_value"],
+    "pa": "Batters faced on Savant's run-value board.",
+    "pitches": "Pitches thrown on Savant's run-value board.",
+    "runs_all": "Pitching run value: runs saved against average over every pitch thrown (positive is good; Savant's swing/take board, context neutral).",
+    "runs_heart": "Pitching run value on pitches in the heart of the zone.",
+    "runs_shadow": "Pitching run value on pitches in the shadow of the zone's edge.",
+    "runs_chase": "Pitching run value on pitches in the chase area.",
+    "runs_waste": "Pitching run value on pitches in the waste area, far from the zone.",
+}
+merge_tables(
+    "bronze.savant_pitch_arsenal_run_value",
+    extra={
+        "season": CARD_BOARD,
+        "player_id": MLB_PLAYER,
+        "pitch_type": "Statcast pitch type code.",
+        "pitch_name": "Pitch type name.",
+        "run_value_per_100": "Run value per 100 pitches of this type (positive is good for the pitcher), as Savant rounds it.",
+        "run_value": "Run value of this pitch type (positive is good for the pitcher), rounded to a whole run.",
+        "pitches": "Pitches of this type thrown.",
+        "pitch_usage": "This type's share of the pitcher's pitches (percent).",
+        "pa": "Plate appearances ending on this pitch type.",
+    },
+)
+merge_tables(
+    "gold.pitcher_card",
+    extra={
+        **TABLE_COLUMNS["gold.batter_card"],
+        "player_name": "The pitcher's name (Chadwick register).",
+        "pa": "Batters the pitcher faced in the regular season.",
+        "stat_order": "The statistic's place on the card, 1 to 16.",
+        "section": "Section of the card: Value or Pitching.",
+        "value": "The pitcher's value: runs, an ERA (xERA, this project's estimate), mph, feet, a rate from 0 to 1 (xBA) or a percentage. Empty where not held or where no pitch of the kind was thrown.",
+        "percentile": "Percentile from 1 to 100, higher always better for the pitcher.",
+        "percentile_source": "savant: Savant's own rank. computed: ranked by this project. none thrown: no pitch of that run-value family, so no value.",
+    },
+)
+merge_tables(
+    "gold.pitcher_card_splits",
+    extra={
+        **TABLE_COLUMNS["gold.pitcher_card"],
+        "batter_side": "The side the batters hit from: L or R.",
+        "pa": "Batters of that side the pitcher faced in the regular season.",
+        "qualifying_pa": "Batters of that side that qualify (the project's rule): 1.25 per team game times the league's share of batters faced of that side that season.",
+        "percentile": "Percentile from 1 to 100 against the pitchers qualified against that side that season, higher better for the pitcher.",
+        "qualified": "True when the batters faced of that side reach qualifying_pa.",
+        "percentile_source": "computed: ranked by this project.",
+    },
+)
+
 # ---------------------------------------------------------------------------
 # Game setting and the starters' hook (shared by the datapoint families and the strikeout inputs)
 # ---------------------------------------------------------------------------

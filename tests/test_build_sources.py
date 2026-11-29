@@ -55,6 +55,8 @@ BUILDERS = (
     "src/features/lineup_context.py",
     "src/features/starter_extras.py",
     "src/features/air_weather.py",
+    "src/players/batter_card.py",
+    "src/players/pitcher_card.py",
     "src/weather/iem_asos.py",
 )
 KNOWN_GAPS: dict[str, frozenset[str]] = {
