@@ -71,6 +71,7 @@ DATA_TABLES: Final[tuple[str, ...]] = (
     "silver.game_boxscore",
     "silver.game_crosswalk",
     "bronze.retro_games",
+    "bronze.mlb_schedule_info",
     "bronze.mlb_first_pitch",
     "platinum.game_spread_total",
 )

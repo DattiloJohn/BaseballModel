@@ -58,6 +58,7 @@ DATA_TABLES: Final[tuple[str, ...]] = (
     "silver.pitches",
     "silver.lineup_actual",
     "silver.finished_later",
+    "bronze.mlb_schedule_info",
     "gold.pitcher_game_stats",
     "gold.pitcher_rolling_plus_metrics",
     "gold.starter_pitch_mix",
