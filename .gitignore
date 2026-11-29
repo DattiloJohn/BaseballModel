@@ -236,5 +236,8 @@ mlb-odds-scraper/
 # CatBoost training logs (disabled in code via allow_writing_files=False)
 catboost_info/
 
+# Local warehouses, backups, research outputs and run records (README: outside git)
+/data/
+
 # Baseball Analysis dashboard snapshot (Parquet export of the warehouse, about 330 MB; rebuilt by its builder)
 dashboards/baseball_analysis_parquet/
