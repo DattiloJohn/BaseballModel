@@ -122,12 +122,12 @@ dl.facts dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wra
   <div class="kpis" id="kpis"></div>
   <div class="card">
     <h3>How to read this page</h3>
-    <p><strong>Inputs.</strong> The 139 numeric columns the V2 model is fitted on. Most are home-minus-away differences (<span class="tag">diff</span>); some are a home or away value alone (<span class="tag">home</span>, <span class="tag">away</span>); <span class="tag">elo</span> is the Elo home-win probability and <span class="tag">net</span> is the lineup matchup difference. Rolling inputs use the average of the team's recent games, lagged so that no game sees its own result.</p>
-    <p><strong>Game view</strong> (Association and Drift). Each input against the home-win label across all 16,047 model games, descriptively: the model search used only 9,628 of them. <em>r</em> is Pearson's correlation with its 95% Fisher-z interval, which treats games as independent; a bootstrap over game days gives the same width, though the season-to-season spread of <em>r</em> is the better guide to how stable an input is. <em>AUC</em> is how well the raw input ranks home wins above losses: 0.5 is chance, and below 0.5 means the input points the other way. Season columns repeat <em>r</em> year by year.</p>
+    <p><strong>Inputs.</strong> The <span id="n-inputs"></span> numeric columns the V2 model is fitted on. Most are home-minus-away differences (<span class="tag">diff</span>); some are a home or away value alone (<span class="tag">home</span>, <span class="tag">away</span>); <span class="tag">elo</span> is the Elo home-win probability and <span class="tag">net</span> is the lineup matchup difference. Rolling inputs use the average of the team's recent games, lagged so that no game sees its own result.</p>
+    <p><strong>Game view</strong> (Association and Drift). Each input against the home-win label across all <span id="n-games"></span> model games, descriptively: the model search used only <span id="n-train"></span> of them. <em>r</em> is Pearson's correlation with its 95% Fisher-z interval, which treats games as independent; a bootstrap over game days gives the same width, though the season-to-season spread of <em>r</em> is the better guide to how stable an input is. <em>AUC</em> is how well the raw input ranks home wins above losses: 0.5 is chance, and below 0.5 means the input points the other way. Season columns repeat <em>r</em> year by year.</p>
     <p><strong>Team view</strong> (Reliability and Prediction). Each team's own side of every game: a difference is flipped for the away team, and a home input and its away partner become one "own side" series. Team-season means feed the reliability and next-games and next-season views. Games are the model frame's games (June through the end of the regular season), about 107 per team-season.</p>
     <p><strong>Reliability.</strong> <em>Block reliability</em> correlates a team's first <em>n</em> games with its next <em>n</em>. <em>Split-half</em> correlates the first and second halves of a season and steps up with Spearman–Brown. <em>Season-to-season</em> correlates a team's season mean with the next season's; a higher value means the input reads the team the same way over time. All three are this page's own definitions.</p>
     <p><strong>Prediction.</strong> <em>Next-games</em>: a team's first <em>K</em> model games (from June 1) against its win rate over the next 40. <em>Next-season</em>: a team's season mean against its next season's win rate. These are correlations forward in time, not tests of a fitted model. Each is a set of team-season pairs, and the intervals assume the pairs are independent, so they understate the uncertainty.</p>
-    <p><strong>Caveats.</strong> Rolling inputs share games from one block to the next, so block reliability, split-half and their step-up overstate reliability. The prior, Elo and Elo starter series carry state across seasons: their figures reflect that construction, they are marked <em>carried over</em>, and they are kept off the default reliability chart. The Elo starter adjustment (<code>sp_adj_diff</code>) is a starter measured against his own team's average, so its season mean runs against team quality (−0.61 with the same season's win rate) by design, and its game-level r is 0.01. It still earns its place inside the Elo probability: removing it costs 0.0005 to 0.0008 Brier in both test periods. Signs depend on the metric: for away inputs, and for allowed-type series where lower is better, a negative <em>r</em> can mean good results. Permutation effects are tiny and their ranking moves with the number of shuffles. The model panels describe two different things: the saved XGBoost winner (its holdout) and the recorded V2 walk-forward run.</p>
+    <p><strong>Caveats.</strong> Rolling inputs share games from one block to the next, so block reliability, split-half and their step-up overstate reliability. The prior, Elo and Elo starter series carry state across seasons: their figures reflect that construction, they are marked <em>carried over</em>, and they are kept off the default reliability chart. The Elo starter adjustment (<code>sp_adj_diff</code>) is a starter measured against his own team's average, so its season mean runs against team quality (−0.61 with the same season's win rate) by design, and its game-level r is 0.01. It still earns its place inside the Elo probability: removing it costs 0.0005 to 0.0008 Brier in both test periods. Signs depend on the metric: for away inputs, and for allowed-type series where lower is better, a negative <em>r</em> can mean good results. Permutation effects are tiny and their ranking moves with the number of shuffles. The model panels describe two different things: the saved model in use (its holdout) and the recorded V2 walk-forward run.</p>
   </div>
 </section>
 
@@ -204,7 +204,7 @@ dl.facts dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wra
   <div class="card">
     <h3>Home win rate by season</h3>
     <div class="chart-box short"><canvas id="season-chart" role="img" aria-label="Home win rate by season"></canvas></div>
-    <p class="note">The dashed line is the all-games home-win rate. 2020 is absent from the model frame: its MLB-API games are not loaded (Retrosheet has them and feeds only the team-strength priors).</p>
+    <p class="note">The dashed line is the all-games home-win rate. 2020 is absent from the model frame: its games are kept apart in the warehouse's isolated schema. Its Retrosheet results still feed the team-strength priors.</p>
   </div>
   <h3 style="margin-top:18px">Largest deviations from the all-games mean</h3>
   <p class="lede">The 30 inputs whose season mean sits furthest from its all-games mean, shown season by season.</p>
@@ -247,7 +247,7 @@ dl.facts dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wra
   <h3 style="margin-top:18px">Recorded runs</h3>
   <div id="runs-table"></div>
   <h3 style="margin-top:18px">Saved models</h3>
-  <p class="note">Every fitted model on disk. The model panels above describe the one marked in use; the others come from experiments that were not adopted. The scores are each model's own search holdout (the same 6,419 games) and use the same metrics as the recorded runs; the games differ from a walk-forward run's, so the two tables are not a comparison.</p>
+  <p class="note">Every model in the win-model registry (the totals, spread and strikeout models have registries of their own). The model panels above describe the one marked in use; the others are earlier or experimental models. The scores are each model's own holdout: the Games column shows its size, which differs between models, so compare scores only between models with the same number of games. A dash means no such holdout was recorded. A walk-forward run covers other games, so the two tables are not a comparison.</p>
   <div id="models-table"></div>
 </section>
 </main>
@@ -463,14 +463,18 @@ applyChartDefaults();
 
 /* ---------- header and overview ---------- */
 document.getElementById("built").textContent = `Last refreshed ${DATA.refreshed}`;
+document.getElementById("n-inputs").textContent = DATA.kpi.inputs.toLocaleString("en-US");
+document.getElementById("n-games").textContent = DATA.kpi.games.toLocaleString("en-US");
+document.getElementById("n-train").textContent = DATA.model_card ? DATA.model_card.training_rows.toLocaleString("en-US") : "part";
 {
   const card = DATA.model_card;
+  const savedKind = card ? card.name.replace(/^v\d+ /, "").replace(/ \(model search winner\)$/, "") : "model";
   const kpis = [
     [DATA.kpi.games.toLocaleString("en-US"), "games in the model frame"],
     [DATA.kpi.team_seasons, "team-seasons"],
     [DATA.kpi.inputs, "model inputs"],
     [pct(DATA.kpi.base_rate), "home win rate"],
-    [card ? fmt(card.holdout_brier, 4) : "–", `saved XGBoost holdout Brier (${DATA.permutation ? DATA.permutation.holdout_games.toLocaleString("en-US") : "–"} games)`],
+    [card ? fmt(card.holdout_brier, 4) : "–", `saved ${savedKind} holdout Brier (${DATA.permutation ? DATA.permutation.holdout_games.toLocaleString("en-US") : "–"} games)`],
     [DATA.calibration ? fmt(DATA.calibration.brier, 4) : "–", `Brier of the recorded V2 walk-forward run (${DATA.calibration ? DATA.calibration.games.toLocaleString("en-US") : "–"} games)`],
   ];
   document.getElementById("kpis").replaceChildren(
@@ -877,7 +881,7 @@ if (DATA.permutation) {
     (f) => f.delta_brier < (-2 * f.sd) / Math.sqrt(DATA.permutation.repeats),
   ).length;
   document.getElementById("perm-note").textContent =
-    `Holdout: ${DATA.permutation.holdout_games.toLocaleString("en-US")} games (the last 40% in time order), base Brier ${fmt(DATA.permutation.base_brier, 6)}, ${DATA.permutation.repeats} shuffles per input. Every effect is under 0.0004 Brier. The ± figure is the spread across shuffles, not a confidence interval. ${permutationNegatives} inputs have a negative mean beyond two shuffle standard errors, but that error ignores which games are in the holdout: a bootstrap over holdout days puts three of the four most extreme inputs within noise of zero. Treat the chart as showing that no single input matters much to this model. Correlated inputs share credit.`;
+    `Holdout: ${DATA.permutation.holdout_games.toLocaleString("en-US")} games (the last 40% in time order), base Brier ${fmt(DATA.permutation.base_brier, 6)}, ${DATA.permutation.repeats} shuffles per input. No input moves the Brier score by more than ${fmt(Math.max(...DATA.permutation.features.map((f) => Math.abs(f.delta_brier))), 5)}. The ± figure is the spread across shuffles, not a confidence interval. ${permutationNegatives} inputs have a negative mean beyond two shuffle standard errors, but that error ignores which games are in the holdout, which this page does not measure, so such a mean can still be noise. Treat the chart as showing that no single input matters much to this model. Correlated inputs share credit.`;
   document.getElementById("perm-table").replaceChildren(
     table(
       [

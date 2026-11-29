@@ -684,9 +684,9 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
 - Permutation importance is noisy. Most inputs sit within noise of zero, and the top-ranked input
   changes with the number of shuffles (ten here, three in the first build). Read the ranking as
   a rough guide.
-- The model panels describe two different things: the saved MLP winner (its 4,012-game
-  holdout) and the recorded V2 walk-forward run (14,397 out-of-sample games). They are not a
-  comparison.
+- The model panels describe two different things: the saved Gradient Boosting winner (its
+  6,419-game holdout) and the recorded V2 walk-forward run (14,397 out-of-sample games). They are
+  not a comparison.
 
 **Rebuilding.** `python -m dashboards.build_feature_power_dashboard` recomputes the data (about
 two minutes, permutation included) and writes both files. `--reuse` rebuilds only the page
