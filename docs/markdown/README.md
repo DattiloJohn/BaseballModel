@@ -1424,6 +1424,8 @@ existing tunnel geometry to consecutive pitches.
 | `sequence_effectiveness.py` | Model C: `evaluate_sequence_effectiveness` (residual over the pitch-only expectation, with propensity weights from `previous_pitch_propensity`, pitcher- and hitter-baseline versions, shrinkage, q-values). |
 | `reports.py` | One-page HTML reports (`write_pitcher_report`, `write_hitter_report`) and `write_interactive_explorer` (filters in the browser). |
 | `src/analysis/charts/sequencing.py` | The Plotly charts: transition heat map, sequence frequency and effectiveness, usage by count, a plate appearance on the zone, location by sequence, two-class comparison, hitter vulnerability, calibration, confusion, model comparison. |
+| `src/analysis/charts/sequencing_model.py` | Ten charts of how well the next-pitch model works and what sequences do (2026-11-24): log loss by pitcher (dumbbell against his trailing 40-game mix) and by count, the feature-block waterfall, one at-bat's predicted classes against the pitch thrown, log loss by season, the gain by pitch number in the at-bat, pitcher fingerprints (small-multiple transition matrices), a volcano of sequence effects against sample size, whiffs on the release-by-plate separation plane, and top-k accuracy. |
+| `src/sequencing/chart_data.py` | The tables behind those charts, from stored results only (nothing is fitted or written): `score_season` / `load_scored_pitches` (per-pitch log loss and true-class rank for the recorded LightGBM run and for the `rolling_pitcher` baseline rebuilt from `gold.pitcher_pitch_mix_prior`, cached in `data/research/pitch_sequencing/scored_pitches.parquet`), `scores_by_pitcher` / `scores_by_count`, `gain_by_pitch_number`, `top_k_curve`, `ablation_steps` and `season_scores` (from the selection runs' JSON beside the cache), `at_bat_predictions`, `pitcher_transition_table`, `tunnel_grid`. |
 
 **Metric definitions.** *Swing*: Savant's set (`stat_stability.SAVANT_SWING_DESCRIPTIONS`). *Whiff per
 swing*, *contact per swing*, *CSW* (whiffs + called strikes per pitch), *called-strike rate*,
@@ -1455,6 +1457,8 @@ $PY -m src.sequencing.reports explorer --seasons 2024 --out docs/html/pitch_sequ
 **Example workflow** (`PitchSequencing.ipynb`): `load_pitch_sequences(AnalysisFilter(seasons=(2024,)))`
 → `create_pitch_transition_features` → `calculate_markov_transition_matrix(order=2)` →
 `evaluate_pitch_sequences` → `generate_pitcher_sequence_report(pitcher, seasons)` → the charts.
+
+**Model charts** (`PitchSequencingCharts.ipynb`, 2026-11-24): the ten charts above over the 2022-2026 recorded run; the first run scores 3.5M pitches in about 20 s and caches them. Read from it: the model gains 0.22 log loss over the trailing mix overall; the gain is 0.20 on the first pitch, peaks near 0.25 on pitches 3 to 5 and falls to 0.13 in at-bats of nine or more pitches; and the whiff-rate gradient on the tunnel plane runs along plate separation, not release separation.
 
 **Tunneling.** The existing trajectory geometry (`pitch_tunnel`, commit point 23.8 ft) applied to a pitch
 and the one before it: `release_sep`, `commit_sep`, `plate_sep`, `late_break = plate_sep - commit_sep` and
@@ -1558,7 +1562,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* is in `isolated` only; 2021's priors reach back to 2019.
 
 
-### Tests (`tests/`, 1,906 tests)
+### Tests (`tests/`, 1,916 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -1639,6 +1643,7 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_sequencing_models.py` | Model B on synthetic pitches (every loader column exists, hitter-frame mirroring, both feature sets fit, predict in range and score, the sets nested, sequence effectiveness on the outcome matrix) and the Model A dataset builder (every block column present, the target is the pitch's own class code). |
 | `test_sequencing_reports.py` | The pitcher and hitter tables with their sample flags, every chart returning a figure, low samples drawn faded, the location density a distribution, and the interactive explorer page embedding the data and every filter. |
 | `test_sequencing_store.py` | Recorded next-pitch runs (the three `meta` tables, probabilities summing to 1) and `predict_next_pitch` (class order, rows summing to 1, the columns required for a bare estimator). |
+| `test_sequencing_charts.py` | The chart tables on hand-computed data (true-class rank, per-pitcher and per-count gain, the pooled pitch-number tail, monotone top-k, row-weighted ablation steps and the missing-file message, thin transition rows masked, swings-only tunnel grid) and every one of the ten figures building with data. |
 
 ---
 
