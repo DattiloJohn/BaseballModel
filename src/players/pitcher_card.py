@@ -4,15 +4,19 @@ The pitchers' counterpart of :mod:`src.players.batter_card`, in the layout of Ba
 card: one row per (season, pitcher, statistic) for every pitcher who faced a regular-season
 batter, in the sections Value (pitching run value, and by fastball, breaking and offspeed
 pitches) and Pitching. The splits table holds the Pitching rows again against right-handed and
-left-handed batters. The Baseball Analysis page draws both.
+left-handed batters. The Baseball Analysis page draws both: the sixteen rows of Savant's card
+(``shown_by_default``), and further pitching statistics the viewer can add (:data:`EXTRAS`), in
+``neutral`` ones ranked higher for a higher value.
 
 **Not a model input.** A row describes the whole season it is filed under.
 
 **Values.** ``pa`` is batters faced. The rates come from ``silver.pitches`` with the hitter
-card's definitions, grouped by pitcher; fastball velocity and extension are over four-seamers and
-sinkers, the set whose velocity ranks sit closest to Savant's; ground balls are a share of the
-balls in play with a batted-ball type. **xERA is this project's estimate**, the fixed anchors of
-the feature pipeline (4.30 + 30 x (xwOBA allowed - 0.320)); Savant's own formula differs. The run
+card's formulas (:func:`~src.players.batter_card.batting_values`), grouped by pitcher; fastball
+velocity, spin and extension are over four-seamers and sinkers and curve spin over curveballs and
+knuckle curves, the sets whose ranks sit closest to Savant's; ground balls, line drives, fly balls
+and pop-ups are shares of the balls in play with a batted-ball type. **xERA is this project's
+estimate**, the fixed anchors of the feature pipeline (4.30 + 30 x (xwOBA allowed - 0.320));
+Savant's own formula differs. The run
 values are Savant's leaderboards (2026 only): the whole from its run-value board, the three pitch
 families summed from its arsenal board, whose per-pitch values are rounded to whole runs. A
 pitcher on that board with none of a family's pitches reads ``none thrown``.
@@ -49,11 +53,15 @@ from src.players.batter_card import (
     SWINGS,
     WHIFFS,
     Statistic,
+    batting_values,
     names_sql,
+    ranked_season_rows,
+    savant_gaps,
     split_mismatches,
     statistic_rows,
     team_games_sql,
 )
+from src.statcast.statcast_sql import PULL_SIDE_DEGREES, SPRAY_ANGLE
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -89,6 +97,9 @@ BF_PER_TEAM_GAME: Final[float] = 1.25
 """Savant's pitching qualifier: batters faced per team game."""
 SIDES: Final[tuple[str, ...]] = ("L", "R")
 FASTBALL_VELOCITY_TYPES: Final[tuple[str, ...]] = ("FF", "SI")
+CURVE_TYPES: Final[tuple[str, ...]] = ("CU", "KC")
+NOT_A_STRIKE: Final[tuple[str, ...]] = ("ball", "blocked_ball", "hit_by_pitch", "pitchout")
+"""Pitch results that do not count as a strike thrown."""
 FAMILY_PITCH_TYPES: Final[dict[str, tuple[str, ...]]] = {
     "fastball": ("FF", "FA", "SI", "FC"),
     "breaking": ("SL", "ST", "CU", "KC", "CS", "SV"),
@@ -110,7 +121,7 @@ def _stat(key: str, label: str, **extra: object) -> Statistic:
     )
 
 
-STATISTICS: Final[tuple[Statistic, ...]] = (
+DEFAULT_STATISTICS: Final[tuple[Statistic, ...]] = (
     _stat("pitching_runs", "Pitching Run Value", decimals=0),
     _stat("fastball_runs", "Fastball Run Value", decimals=0),
     _stat("breaking_runs", "Breaking Run Value", decimals=0),
@@ -128,7 +139,47 @@ STATISTICS: Final[tuple[Statistic, ...]] = (
     _stat("gb_pct", "GB %"),
     _stat("extension", "Extension"),
 )  # fmt: skip
-"""The card's rows, in the order it shows them."""
+"""The rows of Savant's card, in the order it shows them."""
+
+
+def _extra(key: str, label: str, **extra: object) -> Statistic:
+    return _stat(key, label, shown_by_default=False, **extra)
+
+
+EXTRAS: Final[tuple[Statistic, ...]] = (
+    _extra("xwoba", "xwOBA", decimals=3, direction="lower", savant_rank="xwoba"),
+    _extra("xslg", "xSLG", decimals=3, direction="lower", savant_rank="xslg"),
+    _extra("xiso", "xISO", decimals=3, direction="lower", savant_rank="xiso"),
+    _extra("xobp", "xOBP", decimals=3, direction="lower", savant_rank="xobp"),
+    _extra("avg", "AVG", decimals=3, direction="lower"),
+    _extra("obp", "OBP", decimals=3, direction="lower"),
+    _extra("slg", "SLG", decimals=3, direction="lower"),
+    _extra("woba", "wOBA", decimals=3, direction="lower"),
+    _extra("babip", "BABIP", decimals=3, direction="lower"),
+    _extra("home_run_pct", "Home Run %", direction="lower"),
+    _extra("barrels", "Barrels", decimals=0, direction="lower", savant_rank="brl", ties="worst"),
+    _extra("max_exit_velocity", "Max Exit Velo", direction="lower", savant_rank="max_ev",
+           pool="everyone"),
+    _extra("k_bb_pct", "K-BB %"),
+    _extra("csw_pct", "CSW %"),
+    _extra("swinging_strike_pct", "Swinging Strike %"),
+    _extra("first_strike_pct", "First-Pitch Strike %"),
+    _extra("zone_contact_pct", "Zone Contact %", direction="lower"),
+    _extra("zone_pct", "Zone %", direction="neutral"),
+    _extra("swing_pct", "Swing %", direction="neutral"),
+    _extra("fb_spin", "Fastball Spin", decimals=0, direction="neutral", savant_rank="fb_spin"),
+    _extra("curve_spin", "Curve Spin", decimals=0, direction="neutral", savant_rank="curve_spin"),
+    _extra("arm_angle", "Arm Angle", direction="neutral"),
+    _extra("launch_angle", "Avg Launch Angle", direction="neutral"),
+    _extra("line_drive_pct", "Line Drive %", direction="neutral"),
+    _extra("fly_ball_pct", "Fly Ball %", direction="neutral"),
+    _extra("popup_pct", "Popup %", direction="neutral"),
+    _extra("pull_pct", "Pull %", direction="neutral"),
+    _extra("oppo_pct", "Opposite Field %", direction="neutral"),
+)  # fmt: skip
+"""Statistics the viewer can add to the card."""
+STATISTICS: Final[tuple[Statistic, ...]] = (*DEFAULT_STATISTICS, *EXTRAS)
+"""Every row a card holds; ``stat_order`` counts through them, the default rows first."""
 SPLIT_STATISTICS: Final[tuple[Statistic, ...]] = tuple(
     stat for stat in STATISTICS if stat.section == "Pitching"
 )
@@ -147,6 +198,9 @@ def pitching_totals_sql(by_side: bool = False) -> SqlText:
     swings = sql_in_list(sorted(SWINGS))
     whiffs = sql_in_list(sorted(WHIFFS))
     fastballs = sql_in_list(FASTBALL_VELOCITY_TYPES)
+    curves = sql_in_list(CURVE_TYPES)
+    no_strike = sql_in_list(NOT_A_STRIKE)
+    hits = "('single', 'double', 'triple', 'home_run')"
     plate = "events IS NOT NULL AND events NOT IN ('truncated_pa', 'game_advisory')"
     no_ab = (
         "('walk', 'intent_walk', 'hit_by_pitch', 'sac_fly', 'sac_fly_double_play', 'sac_bunt', "
@@ -154,6 +208,8 @@ def pitching_totals_sql(by_side: bool = False) -> SqlText:
     )
     at_bat = f"{plate} AND events NOT IN {no_ab}"
     in_play = "description LIKE 'hit_into_play%'"
+    # a ball in play carries both estimates or neither
+    untracked = f"({in_play} AND xba IS NULL)"
     woba = "woba_denom = 1 AND events <> 'catcher_interf'"
     thrown = "description NOT IN ('automatic_ball', 'automatic_strike')"
     side = ", batter_side" if by_side else ""
@@ -165,6 +221,9 @@ def pitching_totals_sql(by_side: bool = False) -> SqlText:
                    pitch_type, release_speed, release_extension, woba_value, woba_denom,
                    estimated_woba_using_speedangle AS xwoba,
                    estimated_ba_using_speedangle AS xba,
+                   estimated_slg_using_speedangle AS xslg, launch_angle, pitch_number,
+                   release_spin_rate AS spin, arm_angle,
+                   CASE WHEN stand = 'R' THEN -1 ELSE 1 END * {SPRAY_ANGLE} AS pull_angle,
                    description IN {swings} AS swung,
                    regexp_matches(coalesce(des, ''), '(?i)bunt') AS bunted
             FROM silver.pitches
@@ -172,6 +231,7 @@ def pitching_totals_sql(by_side: bool = False) -> SqlText:
         SELECT season, pitcher AS player_id{side},
                count(*) FILTER (WHERE {plate}) AS pa,
                count(*) FILTER (WHERE {at_bat}) AS ab,
+               count(*) FILTER (WHERE {at_bat} AND NOT {untracked}) AS expected_ab,
                count(*) FILTER (WHERE events IN ('strikeout', 'strikeout_double_play')) AS k,
                count(*) FILTER (WHERE events IN ('walk', 'intent_walk')) AS bb,
                count(*) FILTER (WHERE {woba}) AS woba_n,
@@ -192,7 +252,44 @@ def pitching_totals_sql(by_side: bool = False) -> SqlText:
                count(release_speed) FILTER (WHERE pitch_type IN {fastballs}) AS fastballs,
                fsum(release_speed) FILTER (WHERE pitch_type IN {fastballs}) AS velocity_sum,
                count(release_extension) FILTER (WHERE pitch_type IN {fastballs}) AS extensions,
-               fsum(release_extension) FILTER (WHERE pitch_type IN {fastballs}) AS extension_sum
+               fsum(release_extension) FILTER (WHERE pitch_type IN {fastballs}) AS extension_sum,
+               fsum(xslg) FILTER (WHERE {in_play} AND {at_bat}) AS xslg_sum,
+               fsum(coalesce(xba, CAST(events IN {hits} AS DOUBLE)))
+                   FILTER (WHERE {in_play} AND {at_bat}) AS xob_sum,
+               count(*) FILTER (WHERE events IN {hits}) AS hits,
+               count(*) FILTER (WHERE events = 'home_run') AS home_runs,
+               fsum(CASE events WHEN 'single' THEN 1 WHEN 'double' THEN 2 WHEN 'triple' THEN 3
+                                WHEN 'home_run' THEN 4 ELSE 0 END) AS total_bases,
+               count(*) FILTER (WHERE events = 'hit_by_pitch') AS hbp,
+               count(*) FILTER (WHERE events = 'intent_walk') AS ibb,
+               count(*) FILTER (WHERE events IN ('sac_fly', 'sac_fly_double_play')) AS sac_flies,
+               fsum(woba_value) FILTER (WHERE {woba}) AS woba_sum,
+               max(launch_speed) FILTER (WHERE {in_play}) AS max_exit,
+               count(launch_angle) FILTER (WHERE {in_play} AND NOT bunted) AS angled,
+               fsum(launch_angle) FILTER (WHERE {in_play} AND NOT bunted) AS angle_sum,
+               count(*) FILTER (WHERE {in_play} AND bb_type = 'line_drive') AS line_drives,
+               count(*) FILTER (WHERE {in_play} AND bb_type = 'fly_ball') AS fly_balls,
+               count(*) FILTER (WHERE {in_play} AND bb_type = 'popup') AS popups,
+               count(pull_angle) FILTER (WHERE {in_play} AND NOT bunted) AS sprayed,
+               count(*) FILTER (WHERE {in_play} AND NOT bunted
+                                AND pull_angle > {PULL_SIDE_DEGREES}) AS pulled,
+               count(*) FILTER (WHERE {in_play} AND NOT bunted
+                                AND pull_angle < -{PULL_SIDE_DEGREES}) AS opposite,
+               count(*) FILTER (WHERE {thrown}) AS thrown_pitches,
+               count(*) FILTER (WHERE zone BETWEEN 1 AND 9 AND {thrown}) AS inside,
+               count(*) FILTER (WHERE zone BETWEEN 1 AND 9 AND swung) AS zone_swings,
+               count(*) FILTER (WHERE zone BETWEEN 1 AND 9 AND description IN {whiffs})
+                   AS zone_whiffs,
+               count(*) FILTER (WHERE description = 'called_strike') AS called_strikes,
+               count(*) FILTER (WHERE pitch_number = 1 AND {thrown}) AS first_pitches,
+               count(*) FILTER (WHERE pitch_number = 1 AND {thrown}
+                                AND description NOT IN {no_strike}) AS first_strikes,
+               count(spin) FILTER (WHERE pitch_type IN {fastballs}) AS fb_spins,
+               fsum(spin) FILTER (WHERE pitch_type IN {fastballs}) AS fb_spin_sum,
+               count(spin) FILTER (WHERE pitch_type IN {curves}) AS curve_spins,
+               fsum(spin) FILTER (WHERE pitch_type IN {curves}) AS curve_spin_sum,
+               count(arm_angle) AS arm_angles,
+               fsum(arm_angle) AS arm_angle_sum
         FROM pitches
         GROUP BY season, pitcher{side}
         {having}
@@ -229,29 +326,38 @@ def _ratio(top: pd.Series[float], bottom: pd.Series[float]) -> pd.Series[float]:
 
 
 def pitching_values(totals: pd.DataFrame) -> pd.DataFrame:
-    """The pitching statistics from :func:`pitching_totals_sql`'s counts (rates in %)."""
-    out = totals[["season", "player_id", "pa"]].copy()
-    filled = totals.fillna({"xba_sum": 0.0})
+    """The pitching statistics from :func:`pitching_totals_sql`'s counts (rates in %).
+
+    What a pitcher allows uses the hitter card's formulas on his own counts; the statistics of the
+    pitches he throws are added here.
+    """
+    swings_not_measured = (
+        "sweet_spots", "competitive_swings", "bat_speed_sum", "squared_up", "lengths",
+        "length_sum",
+    )  # fmt: skip
+    allowed = batting_values(totals.assign(**dict.fromkeys(swings_not_measured, 0.0)))
+    out = allowed.drop(columns=["sweet_spot_pct", "bat_speed", "squared_up_pct", "swing_length"])
+    out["gb_pct"] = out["ground_ball_pct"]
+    out["k_bb_pct"] = out["k_pct"] - out["bb_pct"]
     plain = {
-        "xwoba": ("xwoba_sum", "woba_n"),
-        "xba": ("xba_sum", "ab"),
-        "exit_velocity": ("exit_sum", "measured"),
         "fb_velocity": ("velocity_sum", "fastballs"),
         "extension": ("extension_sum", "extensions"),
+        "fb_spin": ("fb_spin_sum", "fb_spins"),
+        "curve_spin": ("curve_spin_sum", "curve_spins"),
+        "arm_angle": ("arm_angle_sum", "arm_angles"),
     }
     percent = {
-        "chase_pct": ("chases", "outside"),
-        "whiff_pct": ("whiffs", "swings"),
-        "k_pct": ("k", "pa"),
-        "bb_pct": ("bb", "pa"),
-        "barrel_pct": ("barrels", "coded"),
-        "hard_hit_pct": ("hard_hits", "balls_in_play"),
-        "gb_pct": ("ground_balls", "typed"),
+        "home_run_pct": ("home_runs", "pa"),
+        "swinging_strike_pct": ("whiffs", "thrown_pitches"),
+        "zone_pct": ("inside", "thrown_pitches"),
+        "first_strike_pct": ("first_strikes", "first_pitches"),
     }
     for name, (top, bottom) in plain.items():
-        out[name] = _ratio(filled[top], filled[bottom])
+        out[name] = _ratio(totals[top], totals[bottom])
     for name, (top, bottom) in percent.items():
-        out[name] = 100.0 * _ratio(filled[top], filled[bottom])
+        out[name] = 100.0 * _ratio(totals[top], totals[bottom])
+    called = totals["called_strikes"] + totals["whiffs"]
+    out["csw_pct"] = 100.0 * _ratio(called, totals["thrown_pitches"])
     out["xera"] = XERA_LEAGUE_ERA + XERA_RUNS_PER_WOBA_POINT * (out["xwoba"] - XERA_LEAGUE_WOBA)
     return out
 
@@ -418,8 +524,12 @@ class PitcherReport(BaseModel):
     wrong_directions: int
     """Savant-ranked statistics whose rank moves against the card's ``direction``."""
     savant_gap: float
-    """Mean absolute gap between Savant's ranks and the ranks computed here for the same
-    pitchers, in percentile points."""
+    """The largest mean absolute gap, over every Savant-ranked statistic, between Savant's ranks
+    and the project's for the same pitchers, in percentile points
+    (:func:`~src.players.batter_card.savant_gaps`)."""
+    rank_agreement: float
+    """The weakest agreement in *order* between Savant's ranks and the card's values over every
+    ranked statistic (1: the same order)."""
 
 
 def quality_report(connection: duckdb.DuckDBPyConnection) -> PitcherReport:
@@ -443,22 +553,24 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> PitcherReport:
     agreement = connection.execute(
         f"""
         WITH ranked AS (
-            SELECT season, stat, direction, percentile, value,
-                   CASE WHEN direction = 'lower'
-                        THEN 1 - percent_rank() OVER w ELSE percent_rank() OVER w END AS mine
+            SELECT stat, direction, percentile, value,
+                   rank() OVER (PARTITION BY season, stat ORDER BY value) AS value_place,
+                   rank() OVER (PARTITION BY season, stat ORDER BY percentile) AS rank_place
             FROM {TABLE}
             WHERE percentile_source = 'savant'
-            WINDOW w AS (PARTITION BY season, stat, direction ORDER BY value)
         ), signs AS (
             SELECT stat, any_value(direction) AS direction, corr(percentile, value) AS moves
             FROM ranked GROUP BY stat
         )
         SELECT (SELECT count(*) FROM signs
                 WHERE (direction = 'lower' AND moves > 0) OR (direction = 'higher' AND moves < 0)),
-               (SELECT coalesce(avg(abs(percentile - 100 * mine)), 0) FROM ranked)
+               (SELECT coalesce(min(agrees), 1)
+                FROM (SELECT abs(corr(value_place, rank_place)) AS agrees
+                      FROM ranked GROUP BY stat))
         """
     ).fetchone()
     assert row is not None and agreement is not None
+    gaps = savant_gaps(ranked_season_rows(connection, TABLE), STATISTICS)
     totals, split_totals = (
         connection.execute(pitching_totals_sql(by_side=by_side)).df() for by_side in (False, True)
     )
@@ -468,7 +580,8 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> PitcherReport:
         uneven_cards=int(row[3]), percentile_outside=int(row[4]),
         ranked_without_value=int(row[5]),
         split_sum_mismatches=split_mismatches(totals, carded.drop(columns="batter_side")),
-        wrong_directions=int(agreement[0]), savant_gap=float(agreement[1]),
+        wrong_directions=int(agreement[0]), rank_agreement=float(agreement[1]),
+        savant_gap=float(gaps.groupby("stat")["gap"].mean().max()),
     )  # fmt: skip
 
 
@@ -481,8 +594,8 @@ def enforce(
         DataQualityError: If a gate fails.
     """
     rules = [
-        range_rule("rows", report.rows, 80_000, 400_000),
-        range_rule("split_rows", report.split_rows, 100_000, 600_000),
+        range_rule("rows", report.rows, 200_000, 600_000),
+        range_rule("split_rows", report.split_rows, 300_000, 900_000),
         range_rule("duplicate_grain", report.duplicate_grain, 0, 0),
         range_rule("uneven_cards", report.uneven_cards, 0, 0),
         range_rule("percentile_outside", report.percentile_outside, 0, 0),
@@ -490,6 +603,7 @@ def enforce(
         range_rule("split_sum_mismatches", report.split_sum_mismatches, 0, 0),
         range_rule("wrong_directions", report.wrong_directions, 0, 0),
         range_rule("savant_gap", report.savant_gap, 0.0, 1.5),
+        range_rule("rank_agreement", report.rank_agreement, 0.99, 1.0),
     ]
     enforce_quality_rules(connection, TABLE, rules, persist=persist)
 

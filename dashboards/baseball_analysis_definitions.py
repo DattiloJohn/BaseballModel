@@ -1474,7 +1474,7 @@ merge_tables(
         **TABLE_COLUMNS["gold.batter_card"],
         "player_name": "The pitcher's name (Chadwick register).",
         "pa": "Batters the pitcher faced in the regular season.",
-        "stat_order": "The statistic's place on the card, 1 to 16.",
+        "stat_order": "The statistic's place: 1 to 16 are the rows of Savant's card, higher numbers the statistics a viewer can add.",
         "section": "Section of the card: Value or Pitching.",
         "value": "The pitcher's value: runs, an ERA (xERA, this project's estimate), mph, feet, a rate from 0 to 1 (xBA) or a percentage. Empty where not held or where no pitch of the kind was thrown.",
         "percentile": "Percentile from 1 to 100, higher always better for the pitcher.",

@@ -116,6 +116,8 @@ WHIFFS: Final[frozenset[str]] = WHIFF_DESCRIPTIONS | {"swinging_pitchout"}
 Section = Literal["Value", "Batting", "Pitching", "Fielding", "Running"]
 Rule = Literal["pa", "fielding", "listed", "savant_only"]
 Direction = Literal["higher", "lower", "neutral"]
+Ties = Literal["half", "worst"]
+Pool = Literal["ranked", "everyone"]
 
 
 class Statistic(BaseModel):
@@ -136,6 +138,12 @@ class Statistic(BaseModel):
     """Whether the card shows the row before the viewer adds anything."""
     savant_rank: str | None = None
     """The column of ``bronze.savant_batter_percentiles`` that ranks it."""
+    ties: Ties = "half"
+    """How tied values share their place: half each, or all at the least favourable end (Savant's
+    ranks of pitchers' barrel counts)."""
+    pool: Pool = "ranked"
+    """Whom a computed percentile is ranked against: the players Savant ranked (or who qualify),
+    or ``everyone`` with a value (Savant's pool for maximum exit velocity)."""
 
 
 def _stat(key: str, section: Section, label: str, rule: Rule, **extra: object) -> Statistic:
@@ -187,7 +195,7 @@ EXTRAS: Final[tuple[Statistic, ...]] = (
     _extra("xobp", "xOBP", decimals=3, savant_rank="xobp"),
     _extra("xiso", "xISO", decimals=3, savant_rank="xiso"),
     _extra("barrels", "Barrels", decimals=0, savant_rank="brl"),
-    _extra("max_exit_velocity", "Max Exit Velo", savant_rank="max_ev"),
+    _extra("max_exit_velocity", "Max Exit Velo", savant_rank="max_ev", pool="everyone"),
     _extra("launch_angle", "Avg Launch Angle", direction="neutral"),
     _extra("ground_ball_pct", "Ground Ball %", direction="neutral"),
     _extra("line_drive_pct", "Line Drive %", direction="neutral"),
@@ -253,8 +261,12 @@ def batting_totals_sql(settings: CardSettings = SETTINGS, by_hand: bool = False)
     ranks do; barrel and hard-hit rates keep them. Expected wOBA covers the events with a wOBA
     denominator except catcher's interference. A competitive swing is a tracked, unbunted swing
     outside the hitter's slowest tenth, or one at ``kept_swing_mph`` or more that left the bat at
-    ``kept_exit_mph`` or more. Expected on-base percentage leaves intentional walks out, which
-    brings its ranks closest to Savant's.
+    ``kept_exit_mph`` or more. Expected batting average and slugging are over ``expected_ab``: the
+    at-bats less those ending on a ball in play without an estimate, which Savant's ranks suggest
+    it leaves out. Expected on-base percentage is
+    expected hits (a ball in play without an estimate counting as it ended), unintentional walks
+    and hit batters over at-bats, those walks and hit batters: of the forms tried, the one whose
+    ranks sit closest to Savant's.
     """
     swings = sql_in_list(sorted(SWINGS))
     whiffs = sql_in_list(sorted(WHIFFS))
@@ -266,6 +278,8 @@ def batting_totals_sql(settings: CardSettings = SETTINGS, by_hand: bool = False)
     at_bat = f"{plate} AND events NOT IN {no_ab}"
     hits = "('single', 'double', 'triple', 'home_run')"
     in_play = "description LIKE 'hit_into_play%'"
+    # a ball in play carries both estimates or neither
+    untracked = f"({in_play} AND xba IS NULL)"
     woba = "woba_denom = 1 AND events <> 'catcher_interf'"
     thrown = "description NOT IN ('automatic_ball', 'automatic_strike')"
     squared = (
@@ -304,12 +318,15 @@ def batting_totals_sql(settings: CardSettings = SETTINGS, by_hand: bool = False)
         SELECT season, batter AS player_id{hand},
                count(*) FILTER (WHERE {plate}) AS pa,
                count(*) FILTER (WHERE {at_bat}) AS ab,
+               count(*) FILTER (WHERE {at_bat} AND NOT {untracked}) AS expected_ab,
                count(*) FILTER (WHERE events IN ('strikeout', 'strikeout_double_play')) AS k,
                count(*) FILTER (WHERE events IN ('walk', 'intent_walk')) AS bb,
                count(*) FILTER (WHERE {woba}) AS woba_n,
                fsum(coalesce(xwoba, woba_value)) FILTER (WHERE {woba}) AS xwoba_sum,
                fsum(xba) FILTER (WHERE {in_play} AND {at_bat}) AS xba_sum,
                fsum(xslg) FILTER (WHERE {in_play} AND {at_bat}) AS xslg_sum,
+               fsum(coalesce(xba, CAST(events IN {hits} AS DOUBLE)))
+                   FILTER (WHERE {in_play} AND {at_bat}) AS xob_sum,
                count(*) FILTER (WHERE {in_play}) AS balls_in_play,
                count(launch_speed) FILTER (WHERE {in_play} AND NOT bunted) AS measured,
                fsum(launch_speed) FILTER (WHERE {in_play} AND NOT bunted) AS exit_sum,
@@ -421,14 +438,22 @@ def batting_values(totals: pd.DataFrame) -> pd.DataFrame:
     is zero.
     """
     out = totals[["season", "player_id", "pa"]].copy()
-    zero_when_none = ("xba_sum", "xslg_sum", "sweet_spots", "woba_sum", "total_bases", "angle_sum")
+    zero_when_none = (
+        "xba_sum",
+        "xob_sum",
+        "xslg_sum",
+        "sweet_spots",
+        "woba_sum",
+        "total_bases",
+        "angle_sum",
+    )
     filled = totals.fillna(dict.fromkeys(zero_when_none, 0.0))
     reached = filled["bb"] + filled["hbp"]
     filled = filled.assign(
         on_base=filled["hits"] + reached,
-        expected_on_base=filled["xba_sum"] + reached - filled["ibb"],
+        expected_on_base=filled["xob_sum"] + reached - filled["ibb"],
         on_base_chances=filled["ab"] + reached + filled["sac_flies"],
-        expected_chances=filled["ab"] + reached - filled["ibb"] + filled["sac_flies"],
+        expected_chances=filled["ab"] + reached - filled["ibb"],
         extra_bases=filled["total_bases"] - filled["hits"],
         hits_in_play=filled["hits"] - filled["home_runs"],
         babip_chances=filled["ab"] - filled["k"] - filled["home_runs"] + filled["sac_flies"],
@@ -436,8 +461,8 @@ def batting_values(totals: pd.DataFrame) -> pd.DataFrame:
     )
     plain = {
         "xwoba": ("xwoba_sum", "woba_n"),
-        "xba": ("xba_sum", "ab"),
-        "xslg": ("xslg_sum", "ab"),
+        "xba": ("xba_sum", "expected_ab"),
+        "xslg": ("xslg_sum", "expected_ab"),
         "exit_velocity": ("exit_sum", "measured"),
         "bat_speed": ("bat_speed_sum", "competitive_swings"),
         "avg": ("hits", "ab"),
@@ -481,9 +506,11 @@ def batting_values(totals: pd.DataFrame) -> pd.DataFrame:
 
 
 def percentile_against(
-    values: pd.Series[float], pool: pd.Series[float], higher_is_better: bool
+    values: pd.Series[float], pool: pd.Series[float], higher_is_better: bool, ties: Ties = "half"
 ) -> pd.Series[float]:
     """Each value's percentile (1-100) against ``pool``: the share it beats, ties counting half.
+
+    With ``ties="worst"`` a value beats only those strictly worse than it.
 
     Empty values and an empty pool give no percentile.
     """
@@ -495,6 +522,8 @@ def percentile_against(
     asked = values[known].to_numpy(dtype=float)
     below = np.searchsorted(ordered, asked, side="left")
     through = np.searchsorted(ordered, asked, side="right")
+    if ties == "worst":  # the share below, as it stands once a lower-is-better share is turned
+        below = through = below if higher_is_better else through
     share = (below + through) / (2.0 * len(ordered))
     if not higher_is_better:
         share = 1.0 - share
@@ -517,7 +546,7 @@ def _computed(season: pd.DataFrame, stat: Statistic, pool: pd.Series[bool]) -> p
     """Percentiles ranked here; arm value is ranked within the player's position group."""
     values = season[stat.key].astype(float)
     if stat.key != "arm_runs":
-        return percentile_against(values, values[pool], stat.direction != "lower")
+        return percentile_against(values, values[pool], stat.direction != "lower", stat.ties)
     out = pd.Series(np.nan, index=season.index, dtype=float)
     for _, group in season.groupby("position_group"):
         rows = group.index
@@ -546,6 +575,8 @@ def statistic_rows(
     meets = _meets_rule(season, stat, settings, pa_per_game) & values.notna()
     ranked_by_savant = bool(ranks.notna().any())
     pool = ranks.notna() if ranked_by_savant else meets
+    if stat.pool == "everyone":
+        pool = values.notna()
     computed = _computed(season, stat, pool)
     percentile = ranks.where(ranks.notna(), computed)
     qualified = ranks.notna() if ranked_by_savant else meets
@@ -610,6 +641,37 @@ def build_frame(
     ]
     out = pd.concat(parts, ignore_index=True)
     return out.sort_values(["season", "player_id", "stat_order"], ignore_index=True)
+
+
+def savant_gaps(rows: pd.DataFrame, statistics: tuple[Statistic, ...]) -> pd.DataFrame:
+    """For each Savant-ranked row, the gap between Savant's rank and the project's.
+
+    ``rows`` are card rows (``season``, ``stat``, ``value``, ``percentile``,
+    ``percentile_source``). The project's rank of those players is computed by the statistic's own
+    rule (:attr:`Statistic.pool`, :attr:`Statistic.ties`), as it is for everyone Savant does not
+    rank. Returns ``stat`` and ``gap`` in percentile points.
+    """
+    by_label = {stat.label: stat for stat in statistics}
+    parts = [pd.DataFrame({"stat": [], "gap": []})]
+    for (_, label), group in rows.groupby(["season", "stat"]):
+        ranked = group["percentile_source"] == "savant"
+        if not ranked.any():
+            continue
+        stat = by_label[str(label)]
+        values = group["value"].astype(float)
+        pool = values if stat.pool == "everyone" else values[ranked]
+        mine = percentile_against(values[ranked], pool, stat.direction != "lower", stat.ties)
+        gap = (group.loc[ranked, "percentile"].astype(float) - mine).abs()
+        parts.append(pd.DataFrame({"stat": label, "gap": gap}))
+    return pd.concat(parts[1:] or parts, ignore_index=True)
+
+
+def ranked_season_rows(connection: duckdb.DuckDBPyConnection, table: str) -> pd.DataFrame:
+    """The card rows of every season in which Savant ranks anyone."""
+    return connection.execute(
+        f"""SELECT season, stat, value, percentile, percentile_source FROM {table}
+            WHERE season IN (SELECT season FROM {table} WHERE percentile_source = 'savant')"""
+    ).df()
 
 
 # ---------------------------------------------------------------------------
@@ -848,24 +910,14 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> CardReport:
         FROM {TABLE}
         """
     ).fetchone()
-    gap = connection.execute(
-        f"""
-        WITH ranked AS (
-            SELECT season, stat, percentile,
-                   CASE WHEN direction = 'lower'
-                        THEN 1 - percent_rank() OVER w ELSE percent_rank() OVER w END AS mine
-            FROM {TABLE}
-            WHERE percentile_source = 'savant' AND section = 'Batting'
-            WINDOW w AS (PARTITION BY season, stat, direction ORDER BY value)
-        )
-        SELECT coalesce(avg(abs(percentile - 100 * mine)), 0) FROM ranked
-        """
-    ).fetchone()
-    assert row is not None and gap is not None
+    gaps = savant_gaps(ranked_season_rows(connection, TABLE), STATISTICS)
+    batting = {stat.label for stat in STATISTICS if stat.section == "Batting"}
+    assert row is not None
     return CardReport(
         rows=int(row[0]), duplicate_grain=int(row[1]), uneven_cards=int(row[2]),
         percentile_outside=int(row[3]), ranked_without_value=int(row[4]),
-        mean_qualified_xwoba=float(row[5]), savant_gap=float(gap[0]),
+        mean_qualified_xwoba=float(row[5]),
+        savant_gap=float(gaps.loc[gaps["stat"].isin(batting), "gap"].mean()),
     )  # fmt: skip
 
 

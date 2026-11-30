@@ -96,6 +96,31 @@ class TestBattingValues(unittest.TestCase):
         self.assertAlmostEqual(values["whiff_pct"], 25.0)  # swings: 2 in play, 1 miss, 1 foul
         self.assertAlmostEqual(values["chase_pct"], 50.0)  # the pitch-clock ball is no pitch
 
+    def test_an_at_bat_without_an_estimate_leaves_the_expected_stats_only(self) -> None:
+        untracked = {"estimated_ba_using_speedangle": None, "estimated_slg_using_speedangle": None}
+        rows = [
+            ball_in_play("single", 90.0, 10),
+            ball_in_play("double", 95.0, 20, **untracked),
+            pitch(events="strikeout", description="swinging_strike"),
+        ]
+        row = totals(rows)
+        self.assertEqual((row.loc[0, "ab"], row.loc[0, "expected_ab"]), (3, 2))
+        values = bc.batting_values(row).iloc[0]
+        self.assertAlmostEqual(values["xba"], 0.4 / 2)
+        self.assertAlmostEqual(values["xslg"], 0.8 / 2)
+        self.assertAlmostEqual(values["xiso"], 0.4 / 2)
+        self.assertAlmostEqual(values["avg"], 2 / 3)  # the real average keeps the at-bat
+        self.assertAlmostEqual(values["slg"], 3 / 3)
+        # expected on-base still counts that ball as it ended
+        self.assertAlmostEqual(values["xobp"], (0.4 + 1.0) / 3)
+
+    def test_only_untracked_at_bats_give_no_expected_average(self) -> None:
+        rows = [ball_in_play("single", 90.0, 10, estimated_ba_using_speedangle=None,
+                             estimated_slg_using_speedangle=None)]  # fmt: skip
+        values = bc.batting_values(totals(rows)).iloc[0]
+        self.assertTrue(pd.isna(values["xba"]))
+        self.assertAlmostEqual(values["avg"], 1.0)
+
     def test_bunts_leave_the_exit_velocity_only(self) -> None:
         rows = [
             ball_in_play("field_out", 100.0, 10),
@@ -154,7 +179,7 @@ class TestAddedStatistics(unittest.TestCase):
         self.assertAlmostEqual(values["max_exit_velocity"], 110.0)
         self.assertAlmostEqual(values["woba"], (2.0 + 0.9 + 0.7 + 0.7) / 7)
         # expected values leave the intentional walk out; xBA counts balls in play in at bats
-        self.assertAlmostEqual(values["xobp"], (1.2 + 1 + 1) / 7)
+        self.assertAlmostEqual(values["xobp"], (1.2 + 1 + 1) / 6)  # no sacrifice fly in it
         self.assertAlmostEqual(values["xiso"], values["xslg"] - values["xba"])
 
     def test_batted_ball_mix_spray_and_swing_tendencies(self) -> None:
@@ -209,6 +234,13 @@ class TestPercentiles(unittest.TestCase):
         lower = bc.percentile_against(asked, pool, higher_is_better=False)
         self.assertEqual(lower.iloc[:3].tolist(), [100.0, 63.0, 1.0])
 
+    def test_ties_can_all_take_the_least_favourable_place(self) -> None:
+        pool = pd.Series([1.0, 2.0, 2.0, 4.0])
+        asked = pd.Series([2.0])
+        self.assertEqual(bc.percentile_against(asked, pool, True, "worst").tolist(), [25.0])
+        self.assertEqual(bc.percentile_against(asked, pool, False, "worst").tolist(), [25.0])
+        self.assertEqual(bc.percentile_against(asked, pool, False).tolist(), [50.0])
+
     def test_an_empty_pool_gives_no_percentile(self) -> None:
         out = bc.percentile_against(pd.Series([1.0]), pd.Series([], dtype=float), True)
         self.assertTrue(out.isna().all())
@@ -239,6 +271,27 @@ def season_frame() -> pd.DataFrame:
 
 def statistic(label: str) -> bc.Statistic:
     return next(item for item in bc.STATISTICS if item.label == label)
+
+
+class TestSavantRules(unittest.TestCase):
+    def test_maximum_exit_velocity_is_ranked_against_everyone(self) -> None:
+        frame = season_frame()
+        frame["rank_max_ev"] = [60.0, 90.0, np.nan, np.nan]
+        frame["max_exit_velocity"] = [100.0, 110.0, 90.0, 95.0]
+        rows = bc.statistic_rows(frame, statistic("Max Exit Velo"))
+        # the two unranked are placed among all four, not among the two Savant ranked
+        self.assertEqual(rows["percentile"].tolist(), [60.0, 90.0, 13.0, 38.0])
+
+    def test_the_gap_to_savant_follows_each_statistics_rule(self) -> None:
+        rows = pd.DataFrame(
+            {"season": 2026, "stat": "Max Exit Velo", "value": [100.0, 110.0, 90.0, 95.0],
+             "percentile": [63.0, 88.0, 13.0, 38.0],
+             "percentile_source": ["savant", "savant", "computed", "computed"]}
+        )  # fmt: skip
+        gaps = bc.savant_gaps(rows, bc.STATISTICS)
+        self.assertEqual(gaps["gap"].tolist(), [0.0, 0.0])
+        self.assertTrue(bc.savant_gaps(rows.assign(percentile_source="computed"),
+                                       bc.STATISTICS).empty)  # fmt: skip
 
 
 class TestStatisticRows(unittest.TestCase):
@@ -361,7 +414,9 @@ class TestHandSplits(unittest.TestCase):
         few = bc.build_split_frame(
             whole, split, games.assign(team_games=100.0), names
         )  # a bar no one reaches: nothing to rank against
-        self.assertTrue(few["percentile"].isna().all())
+        everyone = few["stat"] == "Max Exit Velo"  # ranked against all, not the qualified
+        self.assertTrue(few.loc[~everyone, "percentile"].isna().all())
+        self.assertTrue(few.loc[everyone, "percentile"].notna().all())
         self.assertFalse(few["qualified"].any())
 
     def test_only_batting_rows_are_split(self) -> None:

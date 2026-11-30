@@ -14,6 +14,8 @@ from src.players.batter_card import split_mismatches
 from src.sequencing.pitch_types import CLASS_BY_PITCH_TYPE, FAMILY_BY_CLASS
 
 COLUMNS = (
+    "launch_angle", "pitch_number", "release_spin_rate", "arm_angle", "hc_x", "hc_y",
+    "estimated_slg_using_speedangle",
     "game_date", "pitcher", "stand", "events", "description", "des", "zone", "launch_speed",
     "launch_speed_angle", "bb_type", "pitch_type", "release_speed", "release_extension",
     "woba_value", "woba_denom", "estimated_woba_using_speedangle",
@@ -83,6 +85,16 @@ class TestValues(unittest.TestCase):
         xwoba = (0.2 + 0.2 + 0.0 + 0.7) / 4
         self.assertAlmostEqual(values["xwoba"], xwoba)
         self.assertAlmostEqual(values["xera"], 4.30 + 30.0 * (xwoba - 0.320))
+
+    def test_an_at_bat_without_an_estimate_leaves_expected_average_allowed(self) -> None:
+        rows = [
+            out(100.0, "ground_ball"),
+            pitch(events="single", description="hit_into_play", des="He singles."),
+            strikeout(),
+        ]
+        values = pc.pitching_values(totals(rows)).iloc[0]
+        self.assertAlmostEqual(values["xba"], 0.3 / 2)
+        self.assertAlmostEqual(values["avg"], 1 / 3)
 
     def test_the_constants_are_the_projects(self) -> None:
         self.assertEqual(pc.XERA_LEAGUE_ERA, data_pipeline.XERA_LEAGUE_ERA)
@@ -154,6 +166,50 @@ def row_of(rows: pd.DataFrame, player: int, stat: str) -> pd.Series[Any]:
     """The one card row of ``player`` and ``stat``."""
     found = rows[(rows["player_id"] == player) & (rows["stat"] == stat)]
     return found.iloc[0]
+
+
+class TestAddedStatistics(unittest.TestCase):
+    def test_what_he_throws_and_what_he_allows(self) -> None:
+        spun = {"release_extension": 6.0, "release_speed": 90.0}
+        rows = [
+            pitch(pitch_number=1, description="called_strike", pitch_type="FF",
+                  release_spin_rate=2400.0, arm_angle=40.0, **spun),
+            pitch(pitch_number=2, description="swinging_strike", zone=12, pitch_type="CU",
+                  release_spin_rate=2800.0, arm_angle=44.0, **spun),
+            pitch(pitch_number=1, description="ball", zone=14, pitch_type="SI",
+                  release_spin_rate=2200.0, **spun),
+            pitch(pitch_number=3, events="home_run", description="hit_into_play",
+                  des="He homers.", launch_speed=108.0, launch_angle=28.0, launch_speed_angle=6,
+                  bb_type="fly_ball", woba_value=2.0, woba_denom=1, hc_x=60.0, hc_y=80.0,
+                  estimated_woba_using_speedangle=1.8, estimated_ba_using_speedangle=0.9,
+                  estimated_slg_using_speedangle=3.2),
+            strikeout(pitch_number=3),
+        ]  # fmt: skip
+        values = pc.pitching_values(totals(rows)).iloc[0]
+        self.assertAlmostEqual(values["fb_spin"], 2300.0)
+        self.assertAlmostEqual(values["curve_spin"], 2800.0)
+        self.assertAlmostEqual(values["arm_angle"], 42.0)
+        self.assertAlmostEqual(values["first_strike_pct"], 50.0)
+        self.assertAlmostEqual(values["csw_pct"], 60.0)  # one called, two missed, of five
+        self.assertAlmostEqual(values["swinging_strike_pct"], 40.0)
+        self.assertAlmostEqual(values["zone_pct"], 60.0)
+        self.assertAlmostEqual(values["home_run_pct"], 50.0)
+        self.assertAlmostEqual(values["k_bb_pct"], 50.0)
+        self.assertAlmostEqual(values["max_exit_velocity"], 108.0)
+        self.assertAlmostEqual(values["xiso"], values["xslg"] - values["xba"])
+        self.assertEqual(values["barrels"], 1.0)
+        self.assertAlmostEqual(values["fly_ball_pct"], 100.0)
+        self.assertAlmostEqual(values["pull_pct"], 100.0)
+
+    def test_every_added_statistic_has_a_value_column_and_comes_after_savants_rows(self) -> None:
+        self.assertEqual(pc.STATISTICS[:16], pc.DEFAULT_STATISTICS)
+        self.assertTrue(all(item.shown_by_default for item in pc.DEFAULT_STATISTICS))
+        self.assertFalse(any(item.shown_by_default for item in pc.EXTRAS))
+        self.assertEqual({item.section for item in pc.EXTRAS}, {"Pitching"})
+        labels = [item.label for item in pc.STATISTICS]
+        self.assertEqual(len(labels), len(set(labels)))
+        values = pc.pitching_values(totals([pitch()]))
+        self.assertTrue({item.key for item in pc.EXTRAS} <= set(values.columns))
 
 
 class TestRows(unittest.TestCase):

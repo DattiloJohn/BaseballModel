@@ -288,14 +288,13 @@ details.card > summary h2 { display: inline; font-size: 18px; }
         <label class="field split" id="pc-hand-field" hidden>Split<select id="pc-hand"></select></label>
       </div>
       <datalist id="pc-players"></datalist>
-      <p class="def" id="pc-add-note" hidden>Added statistics and your own statistics are for hitters only.</p>
       <details class="pc-add" id="pc-add" hidden>
         <summary>Add statistics</summary>
-        <div class="eyebrow">Ready-made batting statistics</div>
+        <div class="eyebrow" id="pc-extras-title">Ready-made statistics</div>
         <div class="pc-extras" id="pc-extras"></div>
         <form id="pc-form" class="pc-form">
           <div class="eyebrow">Your own statistic</div>
-          <p class="def">A DuckDB query on the snapshot that returns <code>season</code>, <code>player_id</code> (MLB id) and <code>value</code>, one row per hitter and season. It is ranked against the season's qualified hitters. Pitch-level tables are not in the snapshot. Start from a column, or write the query yourself.</p>
+          <p class="def" id="pc-hint"></p>
           <div class="pc-line">
             <label class="field">Table<select id="pc-t-table"></select></label>
             <label class="field">Column<select id="pc-t-column"></select></label>
@@ -303,7 +302,7 @@ details.card > summary h2 { display: inline; font-size: 18px; }
             <button type="button" class="ghost" id="pc-t-write">Write query</button>
           </div>
           <div class="def" id="pc-t-def"></div>
-          <textarea id="pc-sql" class="sql-input" spellcheck="false" aria-label="Query for your statistic" placeholder="SELECT season, mlbam_id AS player_id, ... AS value FROM gold.batter_game_stats GROUP BY ALL"></textarea>
+          <textarea id="pc-sql" class="sql-input" spellcheck="false" aria-label="Query for your statistic"></textarea>
           <div class="pc-line">
             <label class="field">Name<input type="text" id="pc-label" maxlength="40"></label>
             <label class="field">Which is better<select id="pc-direction"><option value="higher">Higher</option><option value="lower">Lower</option><option value="neutral">Neither</option></select></label>
@@ -1986,7 +1985,10 @@ const CARD_COLUMNS = ["season", "player_id", "player_name", "pa", "stat_order", 
 const ROLES = {
   hitters: {
     table: "gold.batter_card", splitTable: "gold.batter_card_splits", sideColumn: "pitcher_hand",
-    noun: "hitter", label: "Hitter", choice: "player", extras: true,
+    noun: "hitter", label: "Hitter", choice: "player",
+    extrasKey: "extras", customKey: "custom", poolStat: "xwOBA", kind: "batting", splitBy: "pitcher hand",
+    idColumns: ["player_id", "mlbam_id", "batter", "batter_id"], otherTables: /pitcher|pitching|pitch_tunnel|pitch_arsenal|starter|reliever|strikeout/,
+    defaultTable: "gold.batter_game_stats", hint: "",
     sections: ["Value", "Batting", "Fielding", "Running"], splitSection: "Batting",
     threeOrder: ["Batting", "Value", "Fielding", "Running"],   // batting first, level with the splits
     everyone: "All pitchers", opponents: "pitchers", side: "HP", sidePreposition: "from",
@@ -1998,7 +2000,11 @@ const ROLES = {
   },
   pitchers: {
     table: "gold.pitcher_card", splitTable: "gold.pitcher_card_splits", sideColumn: "batter_side",
-    noun: "pitcher", label: "Pitcher", choice: "pitcher", extras: false,
+    noun: "pitcher", label: "Pitcher", choice: "pitcher",
+    extrasKey: "pitcherExtras", customKey: "pitcherCustom", poolStat: "xERA", kind: "pitching", splitBy: "batter side",
+    idColumns: ["player_id", "mlbam_id", "pitcher", "pitcher_id"], otherTables: /batter|batting|swing_decision|lineup|arm_strength|baserunning|fielding|outs_above|sprint/,
+    defaultTable: "gold.pitcher_appearance",
+    hint: " Many pitcher tables cover starters only; gold.pitcher_appearance covers relievers too.",
     sections: ["Value", "Pitching"], splitSection: "Pitching", threeOrder: ["Pitching", "Value"],
     everyone: "All batters", opponents: "batters", side: "HB", sidePreposition: "to",
     count: "batters faced", short: "BF",
@@ -2011,22 +2017,23 @@ const ROLES = {
   },
 };
 const HAND_WORDS = { L: "left-handed", R: "right-handed" };
-const PLAYER_ID_COLUMNS = ["player_id", "mlbam_id", "batter", "batter_id"];
 const AGGREGATES = { avg: "Mean", sum: "Sum", max: "Maximum", min: "Minimum", median: "Median", count: "Count of values", last: "Latest (by game_start)" };
 let cards = null;          // season -> Map(player id -> row indices in card order)
 let cardColumns = null;
 let cardChoice = {};
 try { cardChoice = JSON.parse(localStorage.getItem(CARD_KEY)) || {}; } catch (e) { /* ignore */ }
-if (!Array.isArray(cardChoice.extras)) cardChoice.extras = [];
-if (!Array.isArray(cardChoice.custom)) cardChoice.custom = [];
+// each card keeps its own added statistics: the two share names that read the other way round
+for (const kind of Object.values(ROLES)) {
+  for (const key of [kind.extrasKey, kind.customKey]) if (!Array.isArray(cardChoice[key])) cardChoice[key] = [];
+}
 const customResults = new Map();   // custom id -> { seasons } | { error }; absent while it runs
 let customQueue = Promise.resolve();
 const stores = { hitters: {}, pitchers: {} };   // each: cards, columns, load, splits, splitLoad
 let role = "hitters";
 const spec = () => ROLES[role];
 const chosenPlayer = () => cardChoice[spec().choice];
-const extrasShown = () => new Set(spec().extras ? cardChoice.extras : []);
-const ownStats = () => spec().extras ? cardChoice.custom : [];
+const extrasShown = () => new Set(cardChoice[spec().extrasKey]);
+const ownStats = () => cardChoice[spec().customKey];
 
 function cardLabels(season) {
   const players = cards.get(season), names = new Map();
@@ -2148,7 +2155,7 @@ function splitPanel(name, season, hand, chosen, compact = false) {
   if (ownStats().length) {
     html += `<div class="pc-section">Your statistics</div>` + ownStats().map(def => cardRow({
       stat: def.label, value: null, pct: null, qualified: false, source: "", remove: `custom:${def.id}`,
-      note: { text: "not split", detail: "Your own statistics are not split by pitcher hand." },
+      note: { text: "not split", detail: `Your own statistics are not split by ${kind.splitBy}.` },
     })).join("");
   }
   return `${html}</div>`;
@@ -2217,7 +2224,7 @@ function renderCard() {
 function renderExtras() {
   const c = cardColumns;
   const [rows] = cards.get(Number($("pc-season").value)).values();
-  const chosen = new Set(cardChoice.extras);
+  const chosen = extrasShown();
   $("pc-extras").innerHTML = rows.filter(i => c.shown_by_default[i] !== "true").map(i =>
     `<label class="check"><input type="checkbox" value="${esc(c.stat[i])}"${chosen.has(c.stat[i]) ? " checked" : ""}>${esc(c.stat[i])}</label>`).join("");
 }
@@ -2268,9 +2275,10 @@ function formatStat(value, decimals) {
   return decimals === 3 ? text.replace(/^(-?)0\./, "$1.") : text;
 }
 
-// Runs a definition's query and ranks each season's values against its qualified hitters
-// (those who qualify on xwOBA, as the table's batting statistics do).
-async function computeCustom(def) {
+// Runs a definition's query and ranks each season's values against its qualified players (those
+// who qualify on the card's `poolStat`, as the table's rate statistics do).
+async function computeCustom(def, kind) {
+  const { noun, poolStat } = ROLES[kind];
   const sql = def.sql.trim().replace(/;\s*$/, "");
   await ensureTables(referencedTables(sql));
   const { conn } = await duckdb();
@@ -2282,10 +2290,10 @@ async function computeCustom(def) {
   const arrow = await conn.query(`SELECT CAST(season AS INTEGER) AS season, CAST(player_id AS BIGINT) AS player_id, CAST(value AS DOUBLE) AS value FROM (\n${sql}\n) AS custom`);
   const column = name => Array.from(arrow.getChild(name), v => v === null ? null : Number(v));
   const season = column("season"), player = column("player_id"), value = column("value");
-  const { cards: hitters, columns: c } = stores.hitters;
+  const { cards: onCard, columns: c } = stores[kind];
   const values = new Map(), seen = new Set();
   for (let i = 0; i < arrow.numRows; i++) {
-    const players = hitters.get(season[i]);
+    const players = onCard.get(season[i]);
     if (!players || !players.has(player[i])) continue;
     const key = `${season[i]}|${player[i]}`;
     if (seen.has(key)) throw new Error(`The query returns more than one row for player ${player[i]} in ${season[i]}: group by season and player_id.`);
@@ -2294,14 +2302,15 @@ async function computeCustom(def) {
     if (!values.has(season[i])) values.set(season[i], new Map());
     values.get(season[i]).set(player[i], value[i]);
   }
-  if (!values.size) throw new Error("No row matches a hitter and season on the card (player_id must be the MLB id).");
+  if (!values.size) throw new Error(`No row matches a ${noun} and season on the card (player_id must be the MLB id).`);
   const seasons = new Map();
-  let matched = 0;
+  let matched = 0, carded = 0;
   for (const [year, players] of values) {
     const qualified = new Set();
-    for (const [id, rows] of hitters.get(year)) {
-      if (rows.some(i => c.stat[i] === "xwOBA" && c.qualified[i] === "true")) qualified.add(id);
+    for (const [id, rows] of onCard.get(year)) {
+      if (rows.some(i => c.stat[i] === poolStat && c.qualified[i] === "true")) qualified.add(id);
     }
+    carded += onCard.get(year).size;
     const pool = [...players].filter(([id]) => qualified.has(id)).map(([, v]) => v).sort((a, b) => a - b);
     const ranked = new Map();
     for (const [id, v] of players) {
@@ -2311,19 +2320,20 @@ async function computeCustom(def) {
     }
     seasons.set(year, ranked);
   }
-  return { seasons, matched };
+  return { seasons, matched, carded };
 }
 
-function queueCustom(def) {
-  const run = customQueue.then(() => computeCustom(def));
+function queueCustom(def, kind) {
+  const run = customQueue.then(() => computeCustom(def, kind));
   customQueue = run.catch(() => {});
   return run;
 }
 
 function columnsOf(table) {
+  const { idColumns } = spec();
   const names = new Set(table.columns.map(c => c.name));
-  const id = PLAYER_ID_COLUMNS.find(n => names.has(n));
-  const values = table.columns.filter(c => c.role === "numeric" && !PLAYER_ID_COLUMNS.includes(c.name) && !["season", "game_pk", "team_id"].includes(c.name));
+  const id = idColumns.find(n => names.has(n));
+  const values = table.columns.filter(c => c.role === "numeric" && !idColumns.includes(c.name) && !["season", "game_pk", "team_id"].includes(c.name));
   return { id, values, hasStart: names.has("game_start"), usable: Boolean(id) && names.has("season") && values.length > 0 };
 }
 
@@ -2344,20 +2354,21 @@ function writeTemplate() {
   const [schema, name] = table.split(".");
   const { id } = columnsOf(TABLES.get(table));
   const value = agg === "last" ? `arg_max(${q(column)}, game_start)` : `${agg}(${q(column)})`;
-  $("pc-sql").value = `-- ${AGGREGATES[agg]} of ${column} per hitter and season\nSELECT season, ${q(id)} AS player_id, ${value} AS value\nFROM ${schema}.${q(name)}\nGROUP BY ALL`;
+  $("pc-sql").value = `-- ${AGGREGATES[agg]} of ${column} per ${spec().noun} and season\nSELECT season, ${q(id)} AS player_id, ${value} AS value\nFROM ${schema}.${q(name)}\nGROUP BY ALL`;
   if (!$("pc-label").value.trim()) $("pc-label").value = column;
 }
 
 async function addCustom(event) {
   event.preventDefault();
   const status = $("pc-form-status"), button = $("pc-add-button");
+  const kind = role, { customKey, noun } = ROLES[kind];
   const def = {
-    id: `${Date.now().toString(36)}-${cardChoice.custom.length}`,
+    id: `${kind}-${Date.now().toString(36)}-${cardChoice[customKey].length}`,
     label: $("pc-label").value.trim(), sql: $("pc-sql").value, direction: $("pc-direction").value,
     decimals: Math.min(4, Math.max(0, Math.round(Number($("pc-decimals").value) || 0))),
   };
   const [anyCard] = cards.values().next().value.values();
-  const taken = new Set([...anyCard.map(i => cardColumns.stat[i]), ...cardChoice.custom.map(d => d.label)]);
+  const taken = new Set([...anyCard.map(i => cardColumns.stat[i]), ...cardChoice[customKey].map(d => d.label)]);
   status.classList.add("error");
   if (!def.label || !def.sql.trim()) { status.textContent = "Give the statistic a name and a query."; return; }
   if (taken.has(def.label)) { status.textContent = `The card already has a statistic named “${def.label}”.`; return; }
@@ -2365,11 +2376,14 @@ async function addCustom(event) {
   status.textContent = duck ? "Running…" : "Starting DuckDB (the first run downloads its engine, about 35 MB)…";
   button.disabled = true;
   try {
-    const result = await queueCustom(def);
+    const result = await queueCustom(def, kind);
     customResults.set(def.id, result);
-    cardChoice.custom.push(def);
+    cardChoice[customKey].push(def);
     saveCard(); renderCard();
-    status.textContent = `Added “${def.label}”: ${result.matched.toLocaleString()} hitter-seasons matched.`;
+    // a table of the other kind still matches the few who both bat and pitch (about a fifth before 2022)
+    const few = result.matched < 0.3 * result.carded;
+    status.textContent = `Added “${def.label}”: ${result.matched.toLocaleString()} ${noun}-seasons matched.` +
+      (few ? ` That is under 30% of the ${noun}s in those seasons: check that the query’s player_id is a ${noun}’s.` : "");
     $("pc-label").value = "";
   } catch (e) {
     status.classList.add("error");
@@ -2381,30 +2395,41 @@ async function addCustom(event) {
 
 function removeStatistic(key) {
   const [kind, ...rest] = key.split(":"), name = rest.join(":");
-  if (kind === "extra") cardChoice.extras = cardChoice.extras.filter(s => s !== name);
+  const { extrasKey, customKey } = spec();
+  if (kind === "extra") cardChoice[extrasKey] = cardChoice[extrasKey].filter(s => s !== name);
   else {
-    const def = cardChoice.custom.find(d => d.id === name);
+    const def = cardChoice[customKey].find(d => d.id === name);
     if (def) { $("pc-label").value = def.label; $("pc-sql").value = def.sql; $("pc-direction").value = def.direction; $("pc-decimals").value = def.decimals; }
-    cardChoice.custom = cardChoice.custom.filter(d => d.id !== name);
+    cardChoice[customKey] = cardChoice[customKey].filter(d => d.id !== name);
     customResults.delete(name);
   }
   tip.hidden = true;
   saveCard(); renderExtras(); renderCard();
 }
 
-function startForm() {
-  const tables = DATA.tables.filter(t => columnsOf(t).usable);
+// The form's tables, wording and empty fields for the card now showing.
+function fillForm() {
+  const { noun, kind, hint, otherTables, defaultTable } = spec();
+  const tables = DATA.tables.filter(t => !otherTables.test(t.table) && columnsOf(t).usable);
   $("pc-t-table").innerHTML = tables.map(t => `<option value="${esc(t.table)}">${esc(t.table)}</option>`).join("");
-  if (TABLES.has("gold.batter_game_stats")) $("pc-t-table").value = "gold.batter_game_stats";
+  if (tables.some(t => t.table === defaultTable)) $("pc-t-table").value = defaultTable;
   fillTemplateColumns();
+  $("pc-extras-title").textContent = `Ready-made ${kind} statistics`;
+  $("pc-hint").textContent = `A DuckDB query on the snapshot that returns season, player_id (MLB id) and value, one row per ${noun} and season. ` +
+    `It is ranked against the season’s qualified ${noun}s. Pitch-level tables are not in the snapshot. Start from a column, or write the query yourself.${hint}`;
+  $("pc-sql").placeholder = `SELECT season, … AS player_id, … AS value FROM ${defaultTable} GROUP BY ALL`;
+  $("pc-label").value = ""; $("pc-sql").value = ""; $("pc-form-status").textContent = "";
+}
+
+function startForm() {
   $("pc-t-table").addEventListener("change", fillTemplateColumns);
   $("pc-t-column").addEventListener("change", describeTemplateColumn);
   $("pc-t-write").addEventListener("click", writeTemplate);
   $("pc-form").addEventListener("submit", addCustom);
   $("pc-extras").addEventListener("change", e => {
-    const chosen = new Set(cardChoice.extras);
+    const chosen = extrasShown();
     if (e.target.checked) chosen.add(e.target.value); else chosen.delete(e.target.value);
-    cardChoice.extras = [...chosen];
+    cardChoice[spec().extrasKey] = [...chosen];
     saveCard(); renderCard();
   });
   $("pc-body").addEventListener("click", e => {
@@ -2429,11 +2454,9 @@ function loadRole(name) {
     }
     for (const players of bySeason.values()) for (const rows of players.values()) rows.sort((a, b) => columns.stat_order[a] - columns.stat_order[b]);
     store.columns = columns; store.cards = bySeason;
-    if (name === "hitters") {
-      for (const def of cardChoice.custom) {   // saved statistics: their queries run again
-        queueCustom(def).then(result => customResults.set(def.id, result), e => customResults.set(def.id, { error: queryError(e, def.sql) }))
-          .then(renderCard);
-      }
+    for (const def of cardChoice[ROLES[name].customKey]) {   // saved statistics: their queries run again
+      queueCustom(def, name).then(result => customResults.set(def.id, result), e => customResults.set(def.id, { error: queryError(e, def.sql) }))
+        .then(renderCard);
     }
   })().catch(e => { store.load = null; throw e; });
   return store.load;
@@ -2462,11 +2485,11 @@ async function showRole(name) {
     $("pc-player-label").textContent = spec().label;
     $("pc-hand-field").hidden = !TABLES.has(spec().splitTable);
     splitOptions();
-    $("pc-add").hidden = !spec().extras;
-    $("pc-add-note").hidden = spec().extras;
+    fillForm();
+    $("pc-add").hidden = false;
     $("pc-status").hidden = true;
     chooseSeason();
-    if (spec().extras) renderExtras();
+    renderExtras();
   } catch (e) {
     $("pc-status").hidden = false;
     $("pc-status").textContent = `The cards did not load: ${e.message}`;
@@ -2482,7 +2505,7 @@ async function startCard() {
   $("pc-role-field").hidden = available.length < 2;
   $("pc-role").value = first;
   $("pc-role").addEventListener("change", e => { tip.hidden = true; showRole(e.target.value); });
-  $("pc-season").addEventListener("change", () => { chooseSeason(); if (spec().extras) renderExtras(); });
+  $("pc-season").addEventListener("change", () => { chooseSeason(); renderExtras(); });
   $("pc-hand").addEventListener("change", () => { tip.hidden = true; saveCard(); renderCard(); });
   $("pc-player").addEventListener("change", choosePlayer);
   $("pc-player").addEventListener("focus", () => $("pc-player").select());
