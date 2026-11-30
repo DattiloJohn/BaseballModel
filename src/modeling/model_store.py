@@ -64,9 +64,9 @@ from src.warehouse.warehouse import connect
 
 MODELS_DIR: Final[Path] = PROJECT_ROOT / "data" / "models"
 ARTIFACTS_TABLE: Final[str] = "meta.model_artifacts"
-ADOPTED_V2_ARTIFACT_ID: Final[str] = "72b06e32f64c4e5abc0e121d6789b204"
-"""The saved copy of the adopted V2 model (Gradient Boosting search winner, 150 inputs, holdout
-Brier 0.24401 on the last 40% of games; saved 2026-11-28, before it ``59a0a315``). Pinned by id:
+ADOPTED_V2_ARTIFACT_ID: Final[str] = "66d5244a1781470881e3ce8eda84d4f1"
+"""The saved copy of the adopted V2 model (CatBoost search winner, 150 inputs, holdout Brier
+0.24365 on the last 40% of games; saved 2026-11-29, before it ``72b06e32``). Pinned by id:
 later notebook runs saved models under the same name with extra experiment inputs, so "the newest
 model with this name" is not it."""
 SEARCHES_DIR: Final[Path] = MODELS_DIR / "searches"
