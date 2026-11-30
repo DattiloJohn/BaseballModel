@@ -249,6 +249,14 @@ def plate_speed_sql() -> SqlText:
     return f"sqrt({parts}) * 3600 / 5280"
 
 
+BATTED_BALL: Final[SqlText] = (
+    "description LIKE 'hit_into_play%' AND events IS DISTINCT FROM 'catcher_interf'"
+)
+"""A batted ball on the cards. Statcast files a catcher's interference as a ball in play; Savant
+does not count it (its 2026 pitch-type hard-hit rates match on all 9 rows holding one only with it
+left out)."""
+
+
 def batting_totals_sql(settings: CardSettings = SETTINGS, by_hand: bool = False) -> SqlText:
     """One row per (season, batter): the counts and sums behind the batting statistics.
 
@@ -256,7 +264,9 @@ def batting_totals_sql(settings: CardSettings = SETTINGS, by_hand: bool = False)
     saw without finishing a plate appearance. Competitive swings are chosen over the hitter's
     whole season either way, so the two hands add up to it.
 
-    A plate appearance is any ending event but ``truncated_pa`` and ``game_advisory``. Average
+    A batted ball is a pitch hit into play, except one ruled catcher's interference
+    (:data:`BATTED_BALL`). A plate appearance is any ending event but ``truncated_pa`` and
+    ``game_advisory``. Average
     exit velocity leaves out bunted balls (a play description that mentions a bunt), as Savant's
     ranks do; barrel and hard-hit rates keep them. Expected wOBA covers the events with a wOBA
     denominator except catcher's interference. A competitive swing is a tracked, unbunted swing
@@ -277,7 +287,7 @@ def batting_totals_sql(settings: CardSettings = SETTINGS, by_hand: bool = False)
     )
     at_bat = f"{plate} AND events NOT IN {no_ab}"
     hits = "('single', 'double', 'triple', 'home_run')"
-    in_play = "description LIKE 'hit_into_play%'"
+    in_play = BATTED_BALL
     # a ball in play carries both estimates or neither
     untracked = f"({in_play} AND xba IS NULL)"
     woba = "woba_denom = 1 AND events <> 'catcher_interf'"

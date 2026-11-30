@@ -121,6 +121,21 @@ class TestBattingValues(unittest.TestCase):
         self.assertTrue(pd.isna(values["xba"]))
         self.assertAlmostEqual(values["avg"], 1.0)
 
+    def test_a_catchers_interference_is_a_swing_but_not_a_batted_ball(self) -> None:
+        rows = [
+            ball_in_play("field_out", 80.0, 40),
+            ball_in_play("catcher_interf", 100.0, 20, launch_speed_angle=None,
+                         woba_value=0.7),
+        ]  # fmt: skip
+        row = totals(rows)
+        self.assertEqual((row.loc[0, "balls_in_play"], row.loc[0, "swings"]), (1, 2))
+        values = bc.batting_values(row).iloc[0]
+        self.assertAlmostEqual(values["exit_velocity"], 80.0)
+        self.assertAlmostEqual(values["max_exit_velocity"], 80.0)
+        self.assertAlmostEqual(values["hard_hit_pct"], 0.0)
+        self.assertAlmostEqual(values["launch_angle"], 40.0)
+        self.assertEqual(values["pa"], 2)  # still a plate appearance
+
     def test_bunts_leave_the_exit_velocity_only(self) -> None:
         rows = [
             ball_in_play("field_out", 100.0, 10),

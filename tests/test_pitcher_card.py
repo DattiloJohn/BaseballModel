@@ -9,6 +9,7 @@ import duckdb
 import pandas as pd
 
 from src.features import data_pipeline
+from src.players import batter_card as bc
 from src.players import pitcher_card as pc
 from src.players.batter_card import split_mismatches
 from src.sequencing.pitch_types import CLASS_BY_PITCH_TYPE, FAMILY_BY_CLASS
@@ -96,6 +97,17 @@ class TestValues(unittest.TestCase):
         self.assertAlmostEqual(values["xba"], 0.3 / 2)
         self.assertAlmostEqual(values["avg"], 1 / 3)
 
+    def test_a_catchers_interference_is_not_a_batted_ball_allowed(self) -> None:
+        interference = pitch(events="catcher_interf", description="hit_into_play",
+                             des="Catcher interference.", launch_speed=101.0, launch_angle=23.0,
+                             woba_value=0.7, woba_denom=1)  # fmt: skip
+        row = totals([out(80.0, "popup", launch_angle=50.0), interference])
+        self.assertEqual((row.loc[0, "balls_in_play"], row.loc[0, "swings"]), (1, 2))
+        values = pc.pitching_values(row).iloc[0]
+        self.assertAlmostEqual(values["exit_velocity"], 80.0)
+        self.assertAlmostEqual(values["max_exit_velocity"], 80.0)
+        self.assertAlmostEqual(values["hard_hit_pct"], 0.0)
+
     def test_the_constants_are_the_projects(self) -> None:
         self.assertEqual(pc.XERA_LEAGUE_ERA, data_pipeline.XERA_LEAGUE_ERA)
         self.assertEqual(pc.XERA_LEAGUE_WOBA, data_pipeline.XERA_LEAGUE_WOBA)
@@ -108,17 +120,33 @@ class TestValues(unittest.TestCase):
         }
         self.assertEqual({k: set(v) for k, v in pc.FAMILY_PITCH_TYPES.items()}, families)
 
-    def test_family_run_values_are_summed_and_a_family_never_thrown_is_known(self) -> None:
+    def test_family_run_values_add_unrounded_pitches_and_know_a_family_never_thrown(self) -> None:
         connection = duckdb.connect()
         connection.execute("CREATE SCHEMA bronze")
+        connection.execute("CREATE SCHEMA silver")
+        # the board prints whole runs: -1 for the slider and -3 for the curveball
         connection.execute(
             "CREATE TABLE bronze.savant_pitch_arsenal_run_value AS SELECT * FROM (VALUES "
-            "(2026, 1, 'FF', 5, 100), (2026, 1, 'FC', -2, 50), (2026, 1, 'ST', 3, 40), "
-            "(2026, 1, 'KN', 9, 10)) t(season, player_id, pitch_type, run_value, pitches)"
+            "(2026, 1, 'SL', -1), (2026, 1, 'CU', -3), (2026, 1, 'FF', 0), (2026, 2, 'FF', 1)) "
+            "t(season, player_id, pitch_type, run_value)"
         )
-        row = connection.execute(pc.leaderboard_sql()["families"]).df().iloc[0]
-        self.assertEqual((row["fastball_runs"], row["breaking_runs"]), (3, 3))
-        self.assertEqual((row["offspeed_runs"], row["offspeed_pitches"]), (0, 0))
+        connection.execute(
+            "CREATE TABLE silver.pitches AS SELECT CAST(d AS DATE) AS game_date, pitcher, "
+            "pitch_type, CAST(rv AS DOUBLE) AS delta_pitcher_run_exp FROM (VALUES "
+            "('2026-05-01', 1, 'SL', -1.0), ('2026-05-02', 1, 'SL', -0.32), "
+            "('2026-05-02', 1, 'CU', -3.32), ('2026-05-02', 1, 'FF', 0.4), "
+            "('2026-05-02', 1, 'KN', 9.0), ('2025-05-02', 1, 'SL', 5.0), "
+            "('2026-05-02', 2, 'FF', NULL)) t(d, pitcher, pitch_type, rv)"
+        )
+        frame = connection.execute(pc.leaderboard_sql()["families"]).df().set_index("player_id")
+        first = frame.loc[1]
+        breaking = float(first["breaking_runs"])
+        self.assertAlmostEqual(breaking, -4.64)  # not the board's -1 + -3
+        self.assertEqual(bc.format_value(breaking, 0), "-5")
+        self.assertAlmostEqual(float(first["fastball_runs"]), 0.4)
+        self.assertEqual(first["breaking_pitches"], 3)  # this season only
+        self.assertEqual((first["offspeed_runs"], first["offspeed_pitches"]), (0, 0))
+        self.assertEqual((frame.loc[2, "fastball_runs"], frame.loc[2, "fastball_pitches"]), (0, 1))
 
 
 def season_rows() -> list[dict[str, Any]]:

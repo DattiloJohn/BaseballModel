@@ -17,9 +17,11 @@ knuckle curves, the sets whose ranks sit closest to Savant's; ground balls, line
 and pop-ups are shares of the balls in play with a batted-ball type. **xERA is this project's
 estimate**, the fixed anchors of the feature pipeline (4.30 + 30 x (xwOBA allowed - 0.320));
 Savant's own formula differs. The run
-values are Savant's leaderboards (2026 only): the whole from its run-value board, the three pitch
-families summed from its arsenal board, whose per-pitch values are rounded to whole runs. A
-pitcher on that board with none of a family's pitches reads ``none thrown``.
+values are 2026 only. The whole is Savant's run-value board. Each of the three pitch families is
+the sum of its pitches' unrounded run values (``delta_pitcher_run_exp``), rounded once for display:
+Savant's arsenal board prints each pitch type in whole runs, and adding those can be a run off the
+family value Savant shows. The arsenal board decides which pitchers get family values; one with
+none of a family's pitches reads ``none thrown``.
 
 **Percentiles** run from 1 to 100, higher always better for the pitcher. Savant's rank where its
 percentile board gives one (its xERA rank equals its xwOBA rank); otherwise computed here against
@@ -49,6 +51,7 @@ from src.core.config import get_logger
 from src.core.functions import BARREL_CODE, HARD_HIT_MPH
 from src.core.sql_helpers import SqlText, sql_in_list
 from src.players.batter_card import (
+    BATTED_BALL,
     SETTINGS,
     SWINGS,
     WHIFFS,
@@ -207,7 +210,7 @@ def pitching_totals_sql(by_side: bool = False) -> SqlText:
         "'sac_bunt_double_play', 'catcher_interf')"
     )
     at_bat = f"{plate} AND events NOT IN {no_ab}"
-    in_play = "description LIKE 'hit_into_play%'"
+    in_play = BATTED_BALL
     # a ball in play carries both estimates or neither
     untracked = f"({in_play} AND xba IS NULL)"
     woba = "woba_denom = 1 AND events <> 'catcher_interf'"
@@ -298,22 +301,28 @@ def pitching_totals_sql(by_side: bool = False) -> SqlText:
 
 
 def leaderboard_sql() -> dict[str, SqlText]:
-    """Savant's run values, each keyed by ``(season, player_id)``.
+    """The run values, each keyed by ``(season, player_id)``.
 
-    The family sums are zero for a family the pitcher never threw; ``<family>_pitches`` tells that
-    apart from a value of zero.
+    The whole value is Savant's. A family's is the unrounded sum of its pitches' run values, over
+    the pitchers of Savant's arsenal board. The sums are zero for a family the pitcher never threw;
+    ``<family>_pitches`` tells that apart from a value of zero.
     """
     families = ",\n               ".join(
-        f"coalesce(sum(run_value) FILTER (WHERE pitch_type IN {sql_in_list(types)}), 0) "
-        f"AS {name}_runs, coalesce(sum(pitches) FILTER (WHERE pitch_type IN "
-        f"{sql_in_list(types)}), 0) AS {name}_pitches"
+        f"coalesce(fsum(p.delta_pitcher_run_exp) FILTER (WHERE p.pitch_type IN "
+        f"{sql_in_list(types)}), 0) AS {name}_runs, "
+        f"count(*) FILTER (WHERE p.pitch_type IN {sql_in_list(types)}) AS {name}_pitches"
         for name, types in FAMILY_PITCH_TYPES.items()
     )
     return {
         "whole": "SELECT season, player_id, runs_all AS pitching_runs "
         "FROM bronze.savant_pitching_run_value",
-        "families": f"""SELECT season, player_id, {families}
-            FROM bronze.savant_pitch_arsenal_run_value GROUP BY season, player_id""",
+        "families": f"""
+            SELECT b.season, b.player_id, {families}
+            FROM (SELECT DISTINCT season, player_id
+                  FROM bronze.savant_pitch_arsenal_run_value) AS b
+            LEFT JOIN silver.pitches AS p
+                ON p.pitcher = b.player_id AND year(p.game_date) = b.season
+            GROUP BY b.season, b.player_id""",
     }
 
 
