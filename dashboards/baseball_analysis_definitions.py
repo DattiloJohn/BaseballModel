@@ -1494,6 +1494,28 @@ merge_tables(
     },
 )
 
+merge_tables(
+    "gold.pitcher_pitch_usage",
+    extra={
+        "season": "Regular season the row covers.",
+        "player_id": "The pitcher's MLB player id.",
+        "pitch_type": "Statcast pitch type code; knuckle curves and slow curves are counted as curveballs (CU).",
+        "pitch_name": "Short pitch name.",
+        "pitch_order": "The pitch type's place in the pitcher's season by share of all the pitcher's pitches: 1 is the most thrown.",
+        "listed": "True when the type is at least 0.5% of the pitcher's pitches; the card lists only these.",
+        "season_pitches": "Pitches with a pitch type the pitcher threw in the season, pitchouts and unidentified pitches left out.",
+        "type_pitches": "Pitches of this type the pitcher threw in the season.",
+        "season_share": "This type's share of those pitches, in percent.",
+        "batter_side": "The side the batters hit from: L or R.",
+        "side_pitches": "Those pitches thrown to batters of that side.",
+        "pitches": "Pitches of this type to batters of that side.",
+        "usage": "This type's share of those pitches to that side, in percent. Empty when no pitch was thrown to that side.",
+        "usage_display": "The usage as the card prints it: a whole percent, <1% when it rounds to nothing, 0% when none was thrown.",
+        "run_value": "Runs saved on this type against that side: the sum of the pitches' run values (positive is good for the pitcher).",
+        "run_value_display": "The run value as the card prints it: signed and rounded once.",
+    },
+)
+
 # ---------------------------------------------------------------------------
 # Game setting and the starters' hook (shared by the datapoint families and the strikeout inputs)
 # ---------------------------------------------------------------------------

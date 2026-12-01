@@ -6,6 +6,27 @@
 <title>Baseball Analysis</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<!-- CodeMirror (the SQL editor). Every file it imports is pinned here, so each library loads once.
+     @codemirror/view stays on 6.43: with 6.44 in Chrome 156, typing over a selection that reached the end of a
+     multi-line query left a stray empty line (seen 2026-11-29). -->
+<script type="importmap">
+{ "imports": {
+  "@codemirror/state": "https://cdn.jsdelivr.net/npm/@codemirror/state@6.7.6/dist/index.js",
+  "@codemirror/view": "https://cdn.jsdelivr.net/npm/@codemirror/view@6.43.15/dist/index.js",
+  "@codemirror/language": "https://cdn.jsdelivr.net/npm/@codemirror/language@6.13.1/dist/index.js",
+  "@codemirror/streamparser": "https://cdn.jsdelivr.net/npm/@codemirror/streamparser@6.0.0/dist/index.js",
+  "@codemirror/commands": "https://cdn.jsdelivr.net/npm/@codemirror/commands@6.11.2/dist/index.js",
+  "@codemirror/autocomplete": "https://cdn.jsdelivr.net/npm/@codemirror/autocomplete@6.20.4/dist/index.js",
+  "@codemirror/lang-sql": "https://cdn.jsdelivr.net/npm/@codemirror/lang-sql@6.10.0/dist/index.js",
+  "@lezer/common": "https://cdn.jsdelivr.net/npm/@lezer/common@1.5.7/dist/index.js",
+  "@lezer/highlight": "https://cdn.jsdelivr.net/npm/@lezer/highlight@1.2.5/dist/index.js",
+  "@lezer/lr": "https://cdn.jsdelivr.net/npm/@lezer/lr@1.4.13/dist/index.js",
+  "style-mod": "https://cdn.jsdelivr.net/npm/style-mod@4.1.5/src/style-mod.js",
+  "w3c-keyname": "https://cdn.jsdelivr.net/npm/w3c-keyname@2.2.8/index.js",
+  "crelt": "https://cdn.jsdelivr.net/npm/crelt@1.0.7/index.js",
+  "@marijn/find-cluster-break": "https://cdn.jsdelivr.net/npm/@marijn/find-cluster-break@1.0.4/src/index.js"
+} }
+</script>
 <style>
 /* Layout: a control rail on the left (stacks on top on phones), the chart stage on the right. Same tokens as the other warehouse dashboards. */
 :root {
@@ -17,6 +38,7 @@
   --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  --text-scale: 1;   /* the Settings section's text size; every font size is a multiple of it */
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -39,25 +61,29 @@
 [hidden] { display: none !important; }   /* a hidden element stays hidden whatever its own display */
 html, body { margin: 0; }
 body {
-  background: var(--bg); color: var(--ink); font: 14px/1.5 var(--body);
-  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  background: var(--bg); color: var(--ink); font: calc(14px * var(--text-scale))/1.5 var(--body);
+  /* 5% of the window stays empty on each side; everything between stretches. */
+  padding-left: max(5%, env(safe-area-inset-left, 0px)); padding-right: max(5%, env(safe-area-inset-right, 0px));
   padding-block: 24px 64px;
 }
-.masthead, main { max-width: 1320px; margin-inline: auto; }
 h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; text-wrap: balance; }
-h1 { font-size: 26px; letter-spacing: -0.01em; }
-h2 { font-size: 18px; }
-h3 { font-size: 14px; margin-bottom: 6px; }
+h1 { font-size: calc(26px * var(--text-scale)); letter-spacing: -0.01em; }
+h2 { font-size: calc(18px * var(--text-scale)); }
+h3 { font-size: calc(14px * var(--text-scale)); margin-bottom: 6px; }
 p { margin: 0 0 10px; max-width: 72ch; color: var(--ink-2); }
-code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
-.eyebrow { font: 500 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+code, pre, .mono { font-family: var(--mono); font-size: calc(12.5px * var(--text-scale)); }
+.eyebrow { font: 500 calc(11px * var(--text-scale))/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .masthead { border-bottom: 1px solid var(--rule); padding-bottom: 14px; margin-bottom: 18px; display: grid; gap: 6px; }
 .masthead p { margin: 0; }
-.facts { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: calc(13px * var(--text-scale)); color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .facts b { color: var(--ink); font-weight: 600; }
-details.left-out { font-size: 13px; color: var(--ink-2); }
+details.left-out { font-size: calc(13px * var(--text-scale)); color: var(--ink-2); }
 details.left-out summary { cursor: pointer; color: var(--accent); }
 details.left-out ul { margin: 6px 0 0; padding-left: 18px; }
+
+.settings { justify-self: start; max-width: 100%; padding: 8px 12px; }
+.settings-fields { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin: 10px 0 6px; }
+.settings-fields .field { flex: 0 1 calc(170px * var(--text-scale)); }
 
 .layout { display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); gap: 18px; align-items: start; }
 @media (max-width: 880px) { .layout { grid-template-columns: minmax(0, 1fr); } }
@@ -67,42 +93,42 @@ details.left-out ul { margin: 6px 0 0; padding-left: 18px; }
 .card { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 14px 16px; min-width: 0; }
 .group { display: grid; gap: 8px; }
 .group > .eyebrow { margin-bottom: -2px; }
-.field { display: grid; gap: 3px; font-size: 12.5px; color: var(--ink-2); }
+.field { display: grid; gap: 3px; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); }
 .field.inline { grid-template-columns: auto 1fr; align-items: center; gap: 8px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 input[type="search"], input[type="text"], input[type="number"], input[type="date"], select {
-  font: 13px var(--body); color: var(--ink); background: var(--surface);
+  font: calc(13px * var(--text-scale)) var(--body); color: var(--ink); background: var(--surface);
   border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; min-width: 0; width: 100%;
 }
 select[multiple] { padding: 4px; }
 input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
-.table-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.segments { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 4px; }
+label.check { display: inline-flex; gap: 6px; align-items: center; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); cursor: pointer; }
+.table-meta { font-size: calc(12px * var(--text-scale)); color: var(--muted); font-variant-numeric: tabular-nums; }
+.segments { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(88px * var(--text-scale)), 1fr)); gap: 4px; }
 .segments button {
-  font: 500 12.5px var(--body); color: var(--ink-2); background: var(--wash); border: 1px solid var(--rule);
+  font: 500 calc(12.5px * var(--text-scale)) var(--body); color: var(--ink-2); background: var(--wash); border: 1px solid var(--rule);
   border-radius: 6px; padding: 6px 4px; cursor: pointer;
 }
 .segments button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
 .segments button:hover:not([aria-pressed="true"]) { border-color: var(--muted); color: var(--ink); }
-button.link { all: unset; cursor: pointer; color: var(--accent); font-size: 12.5px; }
+button.link { all: unset; cursor: pointer; color: var(--accent); font-size: calc(12.5px * var(--text-scale)); }
 button.link:focus-visible { outline: 2px solid var(--accent); }
 button.ghost {
-  font: 500 12px var(--body); color: var(--ink-2); background: transparent; border: 1px solid var(--rule);
+  font: 500 calc(12px * var(--text-scale)) var(--body); color: var(--ink-2); background: transparent; border: 1px solid var(--rule);
   border-radius: 6px; padding: 4px 8px; cursor: pointer;
 }
 button.primary {
-  font: 600 13px var(--body); color: #fff; background: var(--accent); border: 1px solid var(--accent);
+  font: 600 calc(13px * var(--text-scale)) var(--body); color: #fff; background: var(--accent); border: 1px solid var(--accent);
   border-radius: 6px; padding: 6px 14px; cursor: pointer;
 }
 button.primary:disabled { opacity: 0.6; cursor: progress; }
 .picker {
   display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%;
-  font: 12.5px var(--mono); color: var(--ink); background: var(--surface); text-align: left;
+  font: calc(12.5px * var(--text-scale)) var(--mono); color: var(--ink); background: var(--surface); text-align: left;
   border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; cursor: pointer; min-width: 0;
 }
 .picker .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.picker .role { flex: none; font: 11.5px var(--body); color: var(--muted); }
+.picker .role { flex: none; font: calc(11.5px * var(--text-scale)) var(--body); color: var(--muted); }
 .picker:hover { border-color: var(--muted); }
 .picker-pop {
   position: fixed; z-index: 60; display: flex; flex-direction: column; overflow: hidden;
@@ -113,9 +139,9 @@ button.primary:disabled { opacity: 0.6; cursor: progress; }
 .picker-pop ul { list-style: none; margin: 0; padding: 4px; overflow-y: auto; max-height: 280px; }
 .picker-pop li {
   display: flex; justify-content: space-between; gap: 10px; padding: 5px 8px; border-radius: 4px;
-  cursor: pointer; font: 12.5px var(--mono); color: var(--ink);
+  cursor: pointer; font: calc(12.5px * var(--text-scale)) var(--mono); color: var(--ink);
 }
-.picker-pop li .role { flex: none; font: 11px var(--body); color: var(--muted); }
+.picker-pop li .role { flex: none; font: calc(11px * var(--text-scale)) var(--body); color: var(--muted); }
 .picker-pop li.active { background: var(--wash); }
 .picker-pop li[aria-selected="true"] { color: var(--accent); font-weight: 600; }
 .picker-pop li[aria-selected="true"] > span:first-child::before { content: "✓ "; }
@@ -124,113 +150,244 @@ button.primary:disabled { opacity: 0.6; cursor: progress; }
 .picker-def .why { display: block; margin-top: 4px; color: var(--ink); font-weight: 500; }
 .picker-tools { display: flex; gap: 14px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--rule); }
 .picker-tools .table-meta { margin-left: auto; }
-.picker-pop .empty { padding: 10px; color: var(--muted); font-size: 12.5px; }
-.picker-def { border-top: 1px solid var(--rule); background: var(--bg); padding: 9px 10px; font-size: 12.5px; line-height: 1.45; color: var(--ink-2); min-height: 4.4em; }
-.picker-def b { display: block; font: 500 12.5px var(--mono); color: var(--ink); margin-bottom: 2px; }
+.picker-pop .empty { padding: 10px; color: var(--muted); font-size: calc(12.5px * var(--text-scale)); }
+.picker-def { border-top: 1px solid var(--rule); background: var(--bg); padding: 9px 10px; font-size: calc(12.5px * var(--text-scale)); line-height: 1.45; color: var(--ink-2); min-height: 4.4em; }
+.picker-def b { display: block; font: 500 calc(12.5px * var(--text-scale)) var(--mono); color: var(--ink); margin-bottom: 2px; }
 textarea.sql-input {
-  width: 100%; min-height: 9em; resize: vertical; font: 12.5px/1.5 var(--mono); color: var(--ink);
+  width: 100%; min-height: 9em; resize: vertical; font: calc(12.5px * var(--text-scale))/1.5 var(--mono); color: var(--ink);
   background: var(--wash); border: 1px solid var(--rule); border-radius: 6px; padding: 10px 12px; tab-size: 2;
 }
 textarea.sql-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The SQL boxes once CodeMirror has loaded, in the page's own colours. */
+/* CodeMirror adopts its own sheet after this one, so every rule here names both editor classes. */
+.cm-editor.sql-editor { font-size: calc(12.5px * var(--text-scale)); color: var(--ink); background: var(--wash); border: 1px solid var(--rule); border-radius: 6px; }
+.cm-editor.sql-editor.cm-focused { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cm-editor.sql-editor .cm-scroller { font-family: var(--mono); line-height: 1.5; max-height: 55vh; border-radius: 6px; }
+.cm-editor.sql-editor .cm-content { min-height: 9em; padding: 10px 0; caret-color: var(--ink); }
+.pc-form .cm-editor.sql-editor .cm-content { min-height: 7em; }
+.cm-editor.sql-editor .cm-line { padding: 0 12px; }
+.cm-editor.sql-editor .cm-placeholder { color: var(--muted); }
+.cm-editor.sql-editor.cm-focused .cm-matchingBracket { background: rgba(var(--accent-rgb), 0.22); }
+.cm-editor.sql-editor .cm-tooltip { background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); }
+.cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: var(--mono); font-size: calc(12px * var(--text-scale)); max-height: 15em; max-width: min(460px, calc(100vw - 24px)); }
+.cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li { padding: 3px 8px; }
+.cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent); color: #fff; }
+.cm-editor.sql-editor .cm-completionDetail { color: var(--muted); font-style: normal; margin-left: 1em; }
+.cm-editor.sql-editor li[aria-selected] .cm-completionDetail { color: #fff; }
+.cm-editor.sql-editor .cm-tooltip.cm-completionInfo { font: calc(12.5px * var(--text-scale))/1.45 var(--body); color: var(--ink-2); padding: 8px 10px; max-width: min(320px, calc(100vw - 24px)); }
+/* on a phone the definition panel would cover the suggestions */
+@media (max-width: 520px) { .cm-editor.sql-editor .cm-tooltip.cm-completionInfo { display: none; } }
+.ask { border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; }
+.ask > summary { cursor: pointer; color: var(--accent); font-size: calc(13px * var(--text-scale)); }
+.ask-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 8px; }
+.ask textarea { width: 100%; resize: vertical; font: calc(13px * var(--text-scale))/1.5 var(--body); color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; }
+.ask textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ask-tables { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ask-tables input[type="search"] { width: calc(220px * var(--text-scale)); max-width: 100%; }
+.ask-chip { font: calc(12px * var(--text-scale)) var(--mono); color: var(--ink); background: var(--wash); border: 1px solid var(--rule); border-radius: 999px; padding: 2px 6px 2px 10px; overflow-wrap: anywhere; }
+.ask-chip button { all: unset; cursor: pointer; color: var(--muted); padding: 0 4px; margin-left: 2px; }
+.ask-chip button:hover { color: var(--ink); }
+.ask-chip button:focus-visible { outline: 2px solid var(--accent); }
+#ask-status.failed { color: var(--ref); }
+.ask-help { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: help; }
+.ask-help:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ask .query-actions { margin: 0; }
+.ask-model { display: inline-flex; gap: 6px; align-items: center; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); }
+.ask-model select { width: auto; }
+.ask-warnings { margin: 0; padding-left: 18px; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); overflow-wrap: anywhere; }
+.ask-warnings li.failed { color: var(--ref); }
+.ask .def { margin: 0; max-width: none; }
 #query-status.error { white-space: pre-wrap; color: var(--ref); flex-basis: 100%; }
 .query-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 10px; }
+.save-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.save-form input[type="text"] { flex: 0 1 calc(320px * var(--text-scale)); }
+#library-note { margin-bottom: 8px; overflow-wrap: anywhere; }
+#library-note:empty { display: none; }
+.library { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(calc(360px * var(--text-scale)), 100%), 1fr)); gap: 14px; margin-top: 8px; align-items: start; }
+.library section { min-width: 0; }
+.library h3 { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
+.lib-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
+.lib-list li { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 6px 2px; border-top: 1px solid var(--grid); }
+.lib-main { min-width: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.lib-main .lib-name { font-weight: 600; overflow-wrap: anywhere; }
+.lib-sql { display: block; font: calc(12px * var(--text-scale)) var(--mono); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-actions { display: flex; gap: 10px; flex: none; }
+.compare { border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; font-size: calc(13px * var(--text-scale)); overflow-wrap: anywhere; }
+.cmp-line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.cmp-line select { width: auto; max-width: 100%; }
+.cmp-line input[type="number"] { width: calc(110px * var(--text-scale)); }
+.cmp-notes { margin: 0; padding-left: 18px; color: var(--ref); }
+.compare details summary { cursor: pointer; color: var(--accent); }
+.compare .table-wrap { max-height: 320px; margin-top: 6px; }
+.cmp-old { color: var(--muted); text-decoration: line-through; }
 .filter { display: grid; gap: 6px; padding: 8px; border: 1px dashed var(--rule); border-radius: 6px; }
 .filter .row > * { flex: 1 1 90px; }
 .filter .remove { flex: 0 0 auto; }
 
 .chart-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; margin-bottom: 10px; }
-.chart-note { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chart-note { font-size: calc(12.5px * var(--text-scale)); color: var(--muted); font-variant-numeric: tabular-nums; }
 .chart-box { position: relative; height: 460px; }
 @media (max-width: 600px) { .chart-box { height: 340px; } }
-.status { font-size: 13px; color: var(--ink-2); padding: 10px 0 0; }
+.status { font-size: calc(13px * var(--text-scale)); color: var(--ink-2); padding: 10px 0 0; }
 .status.error { color: var(--ref); }
 .status[hidden] { display: none; }
 #summary-wrap { max-height: min(520px, 70vh); }   /* every column of a wide table scrolls inside the card */
-.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-2); margin-top: 8px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: calc(12px * var(--text-scale)); color: var(--ink-2); margin-top: 8px; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 
 .table-wrap { overflow: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); max-height: 560px; }
-table.data { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+table.data { border-collapse: collapse; width: 100%; font-size: calc(12.5px * var(--text-scale)); font-variant-numeric: tabular-nums; }
 table.data th, table.data td { padding: 5px 8px; border-bottom: 1px solid var(--grid); text-align: left; white-space: nowrap; }
-table.data th { position: sticky; top: 0; background: var(--wash); font-weight: 600; font-size: 12px; color: var(--ink-2); z-index: 1; }
+table.data th { position: sticky; top: 0; background: var(--wash); font-weight: 600; font-size: calc(12px * var(--text-scale)); color: var(--ink-2); z-index: 1; }
 table.data td.num, table.data th.num { text-align: right; }
 table.heat td.cell { text-align: center; color: var(--ink); min-width: 52px; }
 table.heat th.rowh { position: sticky; left: 0; background: var(--wash); z-index: 2; }
 .grid {
   position: relative; overflow: auto; height: min(560px, 70vh); border: 1px solid var(--rule); border-radius: 8px;
-  background: var(--surface); font-size: 12.5px; font-variant-numeric: tabular-nums;
+  background: var(--surface); font-size: calc(12.5px * var(--text-scale)); font-variant-numeric: tabular-nums;
 }
 .grid:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.grid-head { position: sticky; top: 0; height: 30px; z-index: 2; background: var(--wash); border-bottom: 1px solid var(--rule); }
+.grid-head { position: sticky; top: 0; height: calc(30px * var(--text-scale)); z-index: 2; background: var(--wash); border-bottom: 1px solid var(--rule); }
 .grid-body { position: relative; }
 .gc {
-  position: absolute; height: 26px; line-height: 26px; padding: 0 8px; overflow: hidden; text-overflow: ellipsis;
+  position: absolute; height: var(--grid-row); line-height: var(--grid-row); padding: 0 8px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; border-bottom: 1px solid var(--grid); color: var(--ink);
 }
-.gc.gh { height: 30px; line-height: 30px; font-weight: 600; font-size: 12px; color: var(--ink-2); border-bottom: 0; }
+.gc.gh { height: calc(30px * var(--text-scale)); line-height: calc(30px * var(--text-scale)); font-weight: 600; font-size: calc(12px * var(--text-scale)); color: var(--ink-2); border-bottom: 0; }
 .gc.num { text-align: right; }
-.scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+.scale { display: flex; align-items: center; gap: 8px; font-size: calc(12px * var(--text-scale)); color: var(--muted); margin-top: 8px; }
 .scale .bar { height: 8px; width: 160px; border-radius: 4px; border: 1px solid var(--rule); }
 pre.sql { margin: 8px 0 0; padding: 10px 12px; background: var(--wash); border-radius: 6px; overflow-x: auto; white-space: pre; color: var(--ink); }
-details.card > summary { cursor: pointer; font: 600 14px var(--display); }
+details.card > summary { cursor: pointer; font: 600 calc(14px * var(--text-scale)) var(--display); }
 .muted { color: var(--muted); }
-.def { font-size: 12px; line-height: 1.4; color: var(--muted); }
+.def { font-size: calc(12px * var(--text-scale)); line-height: 1.4; color: var(--muted); }
 [data-col] { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: help; }
 #tip {
   position: fixed; z-index: 50; max-width: min(360px, calc(100vw - 16px)); padding: 8px 10px;
   background: var(--surface); color: var(--ink-2); border: 1px solid var(--rule); border-radius: 6px;
-  font-size: 12.5px; line-height: 1.45; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); pointer-events: none;
+  font-size: calc(12.5px * var(--text-scale)); line-height: 1.45; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); pointer-events: none;
 }
 #tip b { color: var(--ink); font-family: var(--mono); font-weight: 500; }
+/* Table structure: one block per table, side by side where there is room. */
+.st-controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.st-controls input[type="search"] { flex: 0 1 calc(280px * var(--text-scale)); }
+.st-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(calc(480px * var(--text-scale)), 100%), 1fr)); gap: 12px; align-items: start; }
+.st-block { border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; min-width: 0; }
+.st-block summary { cursor: pointer; font: 500 calc(13px * var(--text-scale)) var(--mono); overflow-wrap: anywhere; }
+.st-block .table-meta { margin-top: 4px; overflow-wrap: anywhere; }
+.st-block .table-wrap { max-height: 360px; margin-top: 6px; }
+table.data.st-columns { min-width: calc(390px * var(--text-scale)); }
+table.data.st-columns td { white-space: normal; vertical-align: top; }
+table.data.st-columns .st-name { font-family: var(--mono); min-width: calc(120px * var(--text-scale)); }
+table.data.st-columns .st-name button { all: unset; cursor: pointer; color: var(--accent); }   /* long names break after an underscore */
+table.data.st-columns .st-name button:hover { text-decoration: underline; }
+table.data.st-columns .st-name button:focus-visible { outline: 2px solid var(--accent); }
+table.data.st-columns .st-type { color: var(--ink-2); }
+table.data.st-columns .st-def { color: var(--muted); width: 55%; min-width: calc(130px * var(--text-scale)); }
+@media (max-width: 600px) {   /* on a phone each definition goes under its name and type */
+  table.data.st-columns { min-width: 0; }
+  table.data.st-columns thead { display: none; }
+  table.data.st-columns tbody { display: block; }
+  table.data.st-columns tr { display: grid; grid-template-columns: calc(34px * var(--text-scale)) minmax(0, 1fr) auto; border-bottom: 1px solid var(--grid); }
+  table.data.st-columns td { border: 0; }
+  table.data.st-columns .st-name { min-width: 0; overflow-wrap: anywhere; }
+  table.data.st-columns .st-type { max-width: calc(110px * var(--text-scale)); }
+  table.data.st-columns .st-def { grid-column: 2 / -1; width: auto; min-width: 0; padding-top: 0; }
+}
+.st-elsewhere { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; margin-top: 10px; }
+.st-elsewhere:empty { display: none; }
 /* Player percentile card: label, a 0-100 track and the value on each row. */
-details.card > summary h2 { display: inline; font-size: 18px; }
+details.card > summary h2 { display: inline; font-size: calc(18px * var(--text-scale)); }
 .pc-controls { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 10px 0 12px; }
-.pc-controls .field.grow { flex: 1 1 200px; max-width: 320px; }
-.pc-controls .field.role { flex: 0 0 110px; }
-.pc-controls .field.season { flex: 0 0 100px; }
-.pc-controls .field.split { flex: 0 0 190px; }
-.pc.both, .pc.three { max-width: none; }
+.pc-controls .field.grow { flex: 1 1 200px; max-width: calc(320px * var(--text-scale)); }
+.pc-controls .field.role { flex: 0 0 calc(110px * var(--text-scale)); }
+.pc-controls .field.season { flex: 0 0 calc(100px * var(--text-scale)); }
+.pc-controls .field.split { flex: 0 0 calc(190px * var(--text-scale)); }
 .pc-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 12px 32px; align-items: start; }
-.pc.both .pc-row, .pc.both .pc-scale { grid-template-columns: 118px minmax(0, 1fr) 46px; gap: 8px; }
+.pc.both .pc-row, .pc.both .pc-scale { grid-template-columns: min(calc(118px * var(--text-scale)), 48%) minmax(0, 1fr) calc(46px * var(--text-scale)); gap: 8px; }
 .pc.three .pc-panels { grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 12px 20px; }
-.pc.three .pc-row, .pc.three .pc-scale { grid-template-columns: 128px minmax(0, 1fr) 40px; gap: 6px; }
+.pc.three .pc-row, .pc.three .pc-scale { grid-template-columns: min(calc(128px * var(--text-scale)), 48%) minmax(0, 1fr) calc(40px * var(--text-scale)); gap: 6px; }
 .pc.three > .pc-title { margin-bottom: 10px; }
-.pc.three .pc-label { font-size: 12px; }
-.pc.three .pc-scale { font-size: 9px; letter-spacing: 0; }
+.pc.three .pc-label { font-size: calc(12px * var(--text-scale)); }
+.pc.three .pc-scale { font-size: calc(9px * min(var(--text-scale), 1.1)); letter-spacing: 0; }
 .pc.three .pc-scale .marks span { gap: 2px; }
-.pc { max-width: 600px; }
-.pc-title { font: 600 15px var(--display); }
-.pc-row, .pc-scale { display: grid; grid-template-columns: 148px minmax(0, 1fr) 52px; gap: 10px; align-items: center; }
-.pc-row { min-height: 28px; border-bottom: 1px dashed var(--grid); border-radius: 3px; }
+.pc-title { font: 600 calc(15px * var(--text-scale)) var(--display); }
+.pc-row, .pc-scale { display: grid; grid-template-columns: min(calc(148px * var(--text-scale)), 48%) minmax(0, 1fr) calc(52px * var(--text-scale)); gap: 10px; align-items: center; }
+.pc-row { min-height: calc(28px * var(--text-scale)); border-bottom: 1px dashed var(--grid); border-radius: 3px; }
 .pc-row:hover, .pc-row:focus-visible { background: var(--wash); }
 .pc-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.pc-label { text-align: right; font-size: 12.5px; color: var(--ink-2); }
-.pc-value { text-align: right; font-size: 12.5px; color: var(--ink); font-variant-numeric: tabular-nums; padding-right: 2px; }
-.pc-section { font: 600 14px var(--display); border-bottom: 1px solid var(--rule); padding: 12px 0 3px; margin-bottom: 2px; }
-.pc-scale { margin-top: 6px; font: 500 10.5px var(--mono); letter-spacing: 0.06em; color: var(--muted); }
+.pc-label { text-align: right; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); }
+.pc-value { text-align: right; font-size: calc(12.5px * var(--text-scale)); color: var(--ink); font-variant-numeric: tabular-nums; padding-right: 2px; }
+.pc-section { font: 600 calc(14px * var(--text-scale)) var(--display); border-bottom: 1px solid var(--rule); padding: 12px 0 3px; margin-bottom: 2px; }
+.pc-scale { margin-top: 6px; font: 500 calc(10.5px * min(var(--text-scale), 1.1)) var(--mono); letter-spacing: 0.06em; color: var(--muted); }
 .pc-scale .marks { display: flex; justify-content: space-between; }
 .pc-scale .marks span { display: inline-flex; align-items: center; gap: 4px; }
 .pc-scale i, .pc-key i.dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
-.pc-track { position: relative; height: 24px; }
-.pc-track::before { content: ""; position: absolute; left: 0; right: 0; top: 10px; height: 4px; border-radius: 2px; background: var(--grid); }
+.pc-track { position: relative; height: calc(24px * var(--text-scale)); }
+.pc-track::before { content: ""; position: absolute; left: 0; right: 0; top: calc(10px * var(--text-scale)); height: calc(4px * var(--text-scale)); border-radius: 2px; background: var(--grid); }
 .pc-track::after { content: ""; position: absolute; left: 50%; top: 3px; bottom: 3px; width: 1px; background: var(--rule); }
-.pc-bar { position: absolute; left: 0; top: 4px; height: 16px; border-radius: 0 4px 4px 0; z-index: 1; }
+.pc-bar { position: absolute; left: 0; top: calc(4px * var(--text-scale)); height: calc(16px * var(--text-scale)); border-radius: 0 4px 4px 0; z-index: 1; }
 .pc-bar.faded { opacity: 0.55; -webkit-mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); }
 .pc-dot {
-  position: absolute; top: 0; width: 24px; height: 24px; margin-left: -12px; border-radius: 50%; z-index: 2;
-  display: grid; place-items: center; font: 600 11px var(--body); font-variant-numeric: tabular-nums;
+  position: absolute; top: 0; width: calc(24px * var(--text-scale)); height: calc(24px * var(--text-scale)); margin-left: calc(-12px * var(--text-scale)); border-radius: 50%; z-index: 2;
+  display: grid; place-items: center; font: 600 calc(11px * var(--text-scale)) var(--body); font-variant-numeric: tabular-nums;
   color: var(--ink); background: var(--surface); border: 3px solid; box-shadow: 0 0 0 2px var(--surface);
 }
-.pc-flag { position: absolute; right: 4px; top: 4px; z-index: 2; font: 600 10px/16px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-2); background: var(--surface); padding: 0 4px; border-radius: 3px; }
-.pc-none { position: absolute; left: 0; top: 3px; z-index: 1; font-size: 11.5px; color: var(--muted); background: var(--surface); padding-right: 6px; }
-.pc-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+.pc-flag { position: absolute; right: 4px; top: 4px; z-index: 2; font: 600 calc(10px * var(--text-scale))/calc(16px * var(--text-scale)) var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-2); background: var(--surface); padding: 0 4px; border-radius: 3px; }
+.pc-none { position: absolute; left: 0; top: calc(3px * var(--text-scale)); z-index: 1; font-size: calc(11.5px * var(--text-scale)); color: var(--muted); background: var(--surface); padding-right: 6px; }
+.pc-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; font-size: calc(12px * var(--text-scale)); color: var(--muted); }
 .pc-key span { display: inline-flex; align-items: center; gap: 6px; }
 .pc-key i.stripes { width: 22px; height: 10px; border-radius: 2px; background: var(--pc-mid); -webkit-mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); }
-.pc-add { max-width: 600px; border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; }
-.pc-add > summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+/* Pitch usage, beside the pitcher card's run value rows: left-handed batters | pitch | right-handed. */
+.pc.usage { container-type: inline-size; --pc-scale-height: calc(20px * var(--text-scale)); }
+/* One-panel views: two columns where there is room, one where there is not. */
+.pc-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(calc(380px * var(--text-scale)), 100%), 1fr)); gap: 12px 32px; align-items: start; }
+.pc-columns > div { min-width: 0; }
+.pc-below { display: grid; grid-template-columns: calc((100% - 40px) / 3) minmax(0, 1fr); gap: 12px 20px; align-items: start; margin-top: 4px; }
+@container (max-width: 849px) { .pc-below { grid-template-columns: minmax(0, 1fr); } .pc-below > .pc-usage { margin-top: 0; } }
+.pc-usage { min-width: 0; }
+/* Under two panels side by side, usage is one panel wide and centred: each hand's bars sit under its panel. */
+@container (min-width: 752px) { .pc.both > .pc-usage { width: calc((100% - 32px) / 2); margin-inline: auto; } }
+.pc-columns > .pc-usage, .pc-below > .pc-usage { margin-top: var(--pc-scale-height); }
+.pu-row, .pu-head { display: grid; grid-template-columns: calc(36px * var(--text-scale)) minmax(0, 1fr) calc(28px * var(--text-scale)) calc(92px * var(--text-scale)) calc(28px * var(--text-scale)) minmax(0, 1fr) calc(36px * var(--text-scale)); gap: 6px; align-items: center; }
+.pu-head { margin: 6px 0 2px; font: 500 calc(10.5px * var(--text-scale)) var(--mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.pu-head span:nth-child(1) { grid-column: 1 / 3; }
+.pu-head span:nth-child(2) { grid-column: 3 / 6; text-align: center; }
+.pu-head span:nth-child(3) { grid-column: 6 / 8; text-align: right; }
+.pu-row { min-height: calc(28px * var(--text-scale)); border-bottom: 1px dashed var(--grid); border-radius: 3px; font-size: calc(12.5px * var(--text-scale)); color: var(--ink); font-variant-numeric: tabular-nums; }
+.pu-row:hover, .pu-row:focus-visible { background: var(--wash); }
+.pu-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pu-share.right, .pu-runs.left { text-align: right; }
+.pu-runs { color: var(--ink-2); }
+.pu-name { display: flex; align-items: center; gap: 6px; padding-left: 12px; white-space: nowrap; }
+.pu-name i { width: 9px; height: 9px; border-radius: 50%; flex: none; box-shadow: 0 0 0 1px var(--rule); }
+.pu-track { display: flex; height: 100%; align-items: center; }
+.pu-track.left { justify-content: flex-end; border-right: 1px solid var(--rule); }
+.pu-track.right { border-left: 1px solid var(--rule); }
+.pu-track span { height: 12px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 25%, transparent); }
+.pu-track.left span { border-radius: 4px 0 0 4px; }
+.pu-track.right span { border-radius: 0 4px 4px 0; }
+@media (max-width: 520px) {
+  .pu-row, .pu-head { grid-template-columns: calc(32px * var(--text-scale)) minmax(0, 1fr) calc(24px * var(--text-scale)) calc(76px * var(--text-scale)) calc(24px * var(--text-scale)) minmax(0, 1fr) calc(32px * var(--text-scale)); gap: 4px; }
+  .pu-row { font-size: calc(11.5px * var(--text-scale)); }
+  .pu-head { font-size: calc(9.5px * var(--text-scale)); letter-spacing: 0; }
+  .pu-name { padding-left: 4px; gap: 4px; }
+}
+/* With large text the three-column view's usage panel needs a wider card to sit beside the run values. */
+@container (max-width: 1099px) {
+  :root[data-text="large"] .pc-below { grid-template-columns: minmax(0, 1fr); }
+  :root[data-text="large"] .pc-below > .pc-usage { margin-top: 0; }
+}
+/* Where a three-column track is shorter than the words above it (about 130px), they reach past both ends equally. */
+.pc.three .pc-scale .marks { margin-inline: min(0px, calc((100% - 130px) / 2)); }
+/* On a narrow screen with enlarged text only the ends of the scale keep their words. */
+@media (max-width: 520px) { :root[data-text] .pc-scale .marks span:nth-child(2) { font-size: 0; } }
+:root[data-text="large"] .pc.three .pc-panels { grid-template-columns: repeat(auto-fit, minmax(min(calc(270px * var(--text-scale)), 100%), 1fr)); }
+.pc-add { border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; }
+.pc-add > summary { cursor: pointer; color: var(--accent); font-size: calc(13px * var(--text-scale)); }
 .pc-add > .eyebrow { margin: 10px 0 6px; }
-.pc-extras { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 12px; }
+.pc-extras { display: grid; grid-template-columns: repeat(auto-fill, minmax(calc(150px * var(--text-scale)), 1fr)); gap: 4px 12px; }
 .pc-form { display: grid; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--rule); }
 .pc-form p { margin: 0; }
 .pc-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
@@ -238,13 +395,78 @@ details.card > summary h2 { display: inline; font-size: 18px; }
 .pc-form textarea.sql-input { min-height: 7em; }
 .pc-form .status { padding: 0; white-space: pre-wrap; }
 .pc-form .status:empty { display: none; }
-.pc-remove { all: unset; cursor: pointer; color: var(--muted); padding: 0 6px 0 0; font-size: 14px; line-height: 1; }
+.pc-remove { all: unset; cursor: pointer; color: var(--muted); padding: 0 6px 0 0; font-size: calc(14px * var(--text-scale)); line-height: 1; }
 .pc-remove:hover { color: var(--ink); }
 .pc-remove:focus-visible { outline: 2px solid var(--accent); }
-@media (max-width: 520px) { .pc-scale { font-size: 9.5px; letter-spacing: 0; } .pc-scale .marks span { gap: 2px; } }
-@media (max-width: 520px) { .pc-row, .pc-scale { grid-template-columns: 108px minmax(0, 1fr) 44px; gap: 6px; } }
+@media (max-width: 520px) { .pc-scale { font-size: calc(9.5px * min(var(--text-scale), 1.1)); letter-spacing: 0; } .pc-scale .marks span { gap: 2px; } }
+@media (max-width: 520px) { .pc-row, .pc-scale { grid-template-columns: min(calc(108px * var(--text-scale)), 48%) minmax(0, 1fr) calc(44px * var(--text-scale)); gap: 6px; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
+<!-- The Settings section's choices, applied before the first paint so the page never flashes the defaults. -->
+<script>
+window.pageSettings = (() => {
+  const KEY = "baseball-analysis-settings-v1";
+  /* Each option is [name shown, value]. Fonts are the three the page loads, plus ones a computer already has. */
+  const SANS = {
+    plex: ["IBM Plex Sans", '"IBM Plex Sans", -apple-system, "Segoe UI", sans-serif'],
+    system: ["System", '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'],
+    helvetica: ["Helvetica", '"Helvetica Neue", Helvetica, Arial, sans-serif'],
+    verdana: ["Verdana", "Verdana, Geneva, sans-serif"],
+    georgia: ["Georgia", 'Georgia, "Times New Roman", serif'],
+  };
+  const CHOICES = {
+    font: { label: "Font", variable: "--body", fallback: "plex", options: SANS },
+    heading: { label: "Heading font", variable: "--display", fallback: "archivo",
+      options: { archivo: ["Archivo", '"Archivo", "Helvetica Neue", Arial, sans-serif'], ...SANS } },
+    mono: { label: "Code and label font", variable: "--mono", fallback: "plex",
+      options: {
+        plex: ["IBM Plex Mono", '"IBM Plex Mono", ui-monospace, Menlo, monospace'],
+        menlo: ["Menlo", "Menlo, Consolas, monospace"],
+        monaco: ["Monaco", "Monaco, Consolas, monospace"],
+        courier: ["Courier New", '"Courier New", Courier, monospace'],
+      } },
+    size: { label: "Text size", variable: "--text-scale", fallback: "s100",
+      options: { s90: ["90%", 0.9], s100: ["100%", 1], s110: ["110%", 1.1], s125: ["125%", 1.25], s140: ["140%", 1.4] } },
+    theme: { label: "Theme", fallback: "system",
+      options: { system: ["Match the computer", ""], light: ["Light", "light"], dark: ["Dark", "dark"] } },
+  };
+  const defaults = () => Object.fromEntries(Object.entries(CHOICES).map(([name, c]) => [name, c.fallback]));
+  function load() {
+    const chosen = defaults();
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY)) || {};
+      for (const [name, c] of Object.entries(CHOICES)) if (Object.hasOwn(c.options, saved[name])) chosen[name] = saved[name];
+    } catch (e) { /* storage unavailable or unreadable: the defaults */ }
+    return chosen;
+  }
+  let current = load();
+  const scale = () => CHOICES.size.options[current.size][1];
+  function apply() {
+    const root = document.documentElement;
+    for (const [name, c] of Object.entries(CHOICES)) {
+      if (!c.variable) continue;
+      if (current[name] === c.fallback) root.style.removeProperty(c.variable);
+      else root.style.setProperty(c.variable, c.options[current[name]][1]);
+    }
+    const step = scale() >= 1.25 ? "large" : scale() > 1 ? "medium" : "";   // layouts that need more than font sizes
+    if (step) root.setAttribute("data-text", step); else root.removeAttribute("data-text");
+    const theme = CHOICES.theme.options[current.theme][1];
+    if (theme) root.setAttribute("data-theme", theme); else root.removeAttribute("data-theme");
+  }
+  function set(name, value) {
+    current = { ...current, [name]: value };
+    try { localStorage.setItem(KEY, JSON.stringify(current)); } catch (e) { /* ignore */ }
+    apply();
+  }
+  function reset() {
+    current = defaults();
+    try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ }
+    apply();
+  }
+  apply();
+  return { CHOICES, scale, set, reset, value: name => current[name] };
+})();
+</script>
 </head>
 <body>
 <header class="masthead">
@@ -253,6 +475,13 @@ details.card > summary h2 { display: inline; font-size: 18px; }
   <p>Pick any table from the warehouse, a chart and its columns. Filters, grouping and summaries run in your browser on a snapshot of the bronze, silver, gold and platinum tables.</p>
   <div class="facts" id="facts"></div>
   <details class="left-out" id="left-out"></details>
+  <details class="card settings" id="settings">
+    <summary>Settings</summary>
+    <div class="settings-fields" id="settings-fields">
+      <button type="button" class="ghost" id="settings-reset">Reset to defaults</button>
+    </div>
+    <div class="table-meta">Saved in this browser.</div>
+  </details>
 </header>
 
 <main class="layout">
@@ -320,17 +549,77 @@ details.card > summary h2 { display: inline; font-size: 18px; }
         <h2>SQL query</h2>
         <span class="chart-note">DuckDB SQL on the snapshot. Name tables with their schema, like <code>gold.batter_game_stats</code>.</span>
       </div>
+      <details class="ask" id="ask">
+        <summary>Ask a local AI to write the query</summary>
+        <div class="ask-body">
+          <textarea id="ask-question" rows="2" placeholder="Ask in plain words, e.g. average game length by season" aria-label="Question for the AI"></textarea>
+          <div class="ask-tables">
+            <span class="table-meta">Tables it sees:</span><span class="ask-tables" id="ask-chips"></span>
+            <input type="search" id="ask-add" list="ask-table-list" placeholder="Add a table" aria-label="Add a table for the AI" autocomplete="off">
+            <datalist id="ask-table-list"></datalist>
+            <button type="button" class="link" id="ask-suggest" hidden>Use suggested tables</button>
+          </div>
+          <div class="table-meta" id="ask-size"></div>
+          <div class="query-actions">
+            <button type="button" class="primary" id="ask-write">Write SQL</button>
+            <button type="button" class="ghost" id="ask-cancel" hidden>Cancel</button>
+            <button type="button" class="ghost" id="ask-fix" hidden>Fix with AI</button>
+            <button type="button" class="ghost" id="ask-restore" hidden>Restore previous query</button>
+            <label class="ask-model">Model <select id="ask-model"></select></label>
+          </div>
+          <div class="table-meta" id="ask-status" role="status"></div>
+          <ul class="ask-warnings" id="ask-warnings" role="alert" hidden></ul>
+          <p class="def">Runs on this computer with Ollama. The query goes into the editor for you to check and is never run for you. Expect mistakes, above all in questions that join tables.</p>
+        </div>
+      </details>
+      <details class="ask" id="library">
+        <summary>Saved queries and history <span class="table-meta" id="library-count"></span></summary>
+        <div class="library">
+          <section>
+            <h3>Saved</h3>
+            <ul class="lib-list" id="saved-list"></ul>
+          </section>
+          <section>
+            <h3>History <button type="button" class="link" id="history-clear">Clear history</button></h3>
+            <ul class="lib-list" id="history-list"></ul>
+          </section>
+        </div>
+      </details>
       <textarea id="query" class="sql-input" spellcheck="false" aria-label="SQL query"></textarea>
       <div class="query-actions">
         <button type="button" class="primary" id="run-query">Run</button>
+        <button type="button" class="ghost" id="cancel-query" hidden>Cancel</button>
         <span class="table-meta">Cmd/Ctrl + Enter</span>
+        <button type="button" class="ghost" id="save-query">Save query</button>
         <button type="button" class="ghost" id="insert-table">Insert selected table</button>
         <button type="button" class="ghost" id="load-chart-sql">Load the chart's query</button>
         <button type="button" class="ghost" id="chart-query" hidden>Chart this result</button>
+        <button type="button" class="ghost" id="export-csv" hidden>Export CSV</button>
+        <button type="button" class="ghost" id="export-excel" hidden>Export Excel</button>
+        <button type="button" class="ghost" id="pin-result" hidden>Pin result</button>
         <span class="table-meta" id="query-status" role="status"></span>
+        <span class="table-meta" id="export-note" role="status"></span>
       </div>
+      <form class="save-form" id="save-form" hidden>
+        <input type="text" id="save-name" maxlength="80" placeholder="Name this query" aria-label="Name for the saved query" autocomplete="off">
+        <button type="submit" class="primary" id="save-confirm">Save</button>
+        <button type="button" class="ghost" id="save-close">Close</button>
+      </form>
+      <div class="table-meta" id="library-note" role="status"></div>
+      <div class="compare" id="compare" hidden></div>
       <div id="query-result"></div>
     </div>
+    <details class="card" id="structure-card" open>
+      <summary><h2>Table structure</h2></summary>
+      <div class="table-meta">Columns and types of the tables in your query, its last result and the table picked in the sidebar. Click a column name to add it at the cursor.</div>
+      <div class="st-controls">
+        <input type="search" id="structure-filter" placeholder="Find a column by name or definition" aria-label="Find a column">
+        <input type="search" id="structure-add" list="structure-list" placeholder="Show another table" aria-label="Show another table" autocomplete="off">
+        <datalist id="structure-list"></datalist>
+      </div>
+      <div class="st-grid" id="structure-body"></div>
+      <div class="table-meta st-elsewhere" id="structure-elsewhere"></div>
+    </details>
     <div class="card" id="chart-card">
       <div class="chart-head">
         <h2 id="chart-title">Loading</h2>
@@ -902,21 +1191,22 @@ Chart.register({
 });
 let chart = null;
 function destroyChart() { if (chart) { chart.destroy(); chart = null; } }
+const chartPx = px => px * pageSettings.scale();   // chart text follows the Settings text size
 function baseOptions({ xTitle, yTitle, xType = "category", yType = "linear", legend = false, indexAxis = "x" }) {
   const ink2 = token("--ink-2"), grid = token("--grid"), muted = token("--muted");
   const axis = (title, type) => ({
-    type, title: { display: !!title, text: title, color: ink2, font: { family: token("--body"), size: 12 } },
+    type, title: { display: !!title, text: title, color: ink2, font: { family: token("--body"), size: chartPx(12) } },
     grid: { color: grid }, border: { color: token("--rule") },
-    ticks: { color: muted, font: { family: token("--mono"), size: 11 }, maxRotation: 0, autoSkipPadding: 10,
+    ticks: { color: muted, font: { family: token("--mono"), size: chartPx(11) }, maxRotation: 0, autoSkipPadding: 10,
       ...(type === "category" ? {} : { callback: v => fmt(v) }) },   // an explicit undefined would hide category labels
   });
   return {
     responsive: true, maintainAspectRatio: false, animation: false, indexAxis,
     interaction: { mode: "nearest", intersect: false },
     plugins: {
-      legend: { display: legend, position: "bottom", labels: { color: ink2, boxWidth: 10, boxHeight: 10, font: { family: token("--body"), size: 12 } } },
+      legend: { display: legend, position: "bottom", labels: { color: ink2, boxWidth: 10, boxHeight: 10, font: { family: token("--body"), size: chartPx(12) } } },
       tooltip: { backgroundColor: token("--surface"), titleColor: token("--ink"), bodyColor: ink2, borderColor: token("--rule"), borderWidth: 1,
-        titleFont: { family: token("--body"), weight: "600" }, bodyFont: { family: token("--mono"), size: 12 }, padding: 10 },
+        titleFont: { family: token("--body"), weight: "600", size: chartPx(12) }, bodyFont: { family: token("--mono"), size: chartPx(12) }, padding: 10 },
     },
     scales: indexAxis === "y"
       ? { y: axis(xTitle, xType), x: axis(yTitle, yType) }
@@ -1317,7 +1607,7 @@ const DRAW = {
     opts.interaction = { mode: "index", intersect: false, axis: horizontal ? "y" : "x" };
     opts.plugins.tooltip.callbacks = { label: c => `${c.dataset.label}: ${fmt(c.raw)}${intervalText(c.dataset.ci[c.dataIndex])}, n = ${c.dataset.n[c.dataIndex].toLocaleString()}` };
     if (withCi) fitIntervals(opts, datasets.map(d => d.errorBars), horizontal ? "x" : "y");
-    if (horizontal) document.getElementById("chart-box").style.height = `${Math.max(460, order.length * (g ? 16 + 6 * groups.shown.length : 18) + 80)}px`;
+    if (horizontal) document.getElementById("chart-box").style.height = `${Math.max(460, order.length * chartPx(g ? 16 + 6 * groups.shown.length : 18) + 80)}px`;
     else document.getElementById("chart-box").style.height = "";
     chart = new Chart($("chart"), { type: "bar", data: { labels: order.map(i => cats.label(cats.keys[i])), datasets }, options: opts });
     return {
@@ -1443,23 +1733,35 @@ function orderLabel(order) {
 
 // ---------------------------------------------------------------- virtual grid (Rows chart)
 // Draws only the cells in view, so every row and every column of the widest tables scrolls smoothly.
-const GRID_ROW = 26, GRID_HEAD = 30;
+// Row and header heights at 100% text (the stylesheet scales .grid-head by the same amount). Rows stop growing
+// where a tall table would pass the height a browser can scroll through.
+const GRID_ROW = 26, GRID_HEAD = 30, GRID_MAX_HEIGHT = 33_000_000;
+const gridRow = count => Math.min(GRID_ROW * pageSettings.scale(), GRID_MAX_HEIGHT / Math.max(1, count));
 let gridState = null;
 function renderGrid(container, names, cols, rows) {
   const infos = names.map(n => columnInfo(n));
-  const widths = names.map(n => Math.min(260, Math.max(76, 7.4 * n.length + 26)));
-  const left = [0];
-  for (const w of widths) left.push(left[left.length - 1] + w);
-  const width = left[left.length - 1];
+  const natural = names.map(n => Math.min(260, Math.max(76, 7.4 * n.length + 26)) * pageSettings.scale());
   container.innerHTML =
     `<div class="grid" tabindex="0" role="grid" aria-label="Rows of ${esc(state.table)}" aria-rowcount="${rows.length + 1}" aria-colcount="${names.length}">` +
-    `<div class="grid-head" style="width:${width}px"></div><div class="grid-body" style="width:${width}px;height:${rows.length * GRID_ROW}px"></div></div>`;
+    `<div class="grid-head"></div><div class="grid-body" style="height:${rows.length * gridRow(rows.length)}px"></div></div>`;
   const viewport = container.firstChild;
-  gridState = { viewport, head: viewport.firstChild, body: viewport.lastChild, names, infos, widths, left, cols, rows, frame: 0 };
+  viewport.style.setProperty("--grid-row", `${gridRow(rows.length)}px`);
+  gridState = { viewport, head: viewport.firstChild, body: viewport.lastChild, names, infos, natural, cols, rows, frame: 0 };
+  gridResized.disconnect();
+  gridResized.observe(viewport);
+  fitGrid(gridState);
   viewport.addEventListener("scroll", () => {
     if (gridState?.viewport === viewport && !gridState.frame) gridState.frame = requestAnimationFrame(drawGrid);
   });
   drawGrid();
+}
+/** Column widths for the grid's present width: their natural ones, stretched when those stop short of the edge. */
+function fitGrid(g) {
+  const stretch = Math.max(1, g.viewport.clientWidth / g.natural.reduce((a, b) => a + b, 0));
+  g.widths = g.natural.map(w => Math.floor(w * stretch * 100) / 100);
+  g.left = [0];
+  for (const w of g.widths) g.left.push(g.left[g.left.length - 1] + w);
+  g.head.style.width = g.body.style.width = `${g.left[g.left.length - 1]}px`;
 }
 function firstAtOrAfter(edges, x) {   // index of the last edge at or before x
   let lo = 0, hi = edges.length - 1;
@@ -1473,8 +1775,9 @@ function drawGrid() {
   const { viewport, names, infos, widths, left, cols, rows } = g;
   const top = viewport.scrollTop, x = viewport.scrollLeft;
   const height = viewport.clientHeight || 520, span = viewport.clientWidth || 800;
-  const r0 = Math.max(0, Math.floor((top - GRID_HEAD) / GRID_ROW) - 4);
-  const r1 = Math.min(rows.length, Math.ceil((top + height) / GRID_ROW) + 4);
+  const rowHeight = gridRow(rows.length);
+  const r0 = Math.max(0, Math.floor((top - GRID_HEAD * pageSettings.scale()) / rowHeight) - 4);
+  const r1 = Math.min(rows.length, Math.ceil((top + height) / rowHeight) + 4);
   const c0 = Math.max(0, firstAtOrAfter(left, x) - 1);
   const c1 = Math.min(names.length, firstAtOrAfter(left, x + span) + 2);
   const cell = (j, style, cls, text, extra = "") => `<div class="gc${cls}" style="left:${left[j]}px;width:${widths[j]}px;${style}"${extra}>${text}</div>`;
@@ -1487,13 +1790,18 @@ function drawGrid() {
     const i = rows[r];
     for (let j = c0; j < c1; j++) {
       const info = infos[j];
-      body += cell(j, `top:${r * GRID_ROW}px;`, info.role === "numeric" ? " num" : "", esc(fmtCell(cols[names[j]][i], info.role, isZoned(info.type))));
+      body += cell(j, `top:${r * rowHeight}px;`, info.role === "numeric" ? " num" : "", esc(fmtCell(cols[names[j]][i], info.role, isZoned(info.type))));
     }
   }
   g.head.innerHTML = head;
   g.body.innerHTML = body;
 }
-addEventListener("resize", () => { if (gridState && !gridState.frame) gridState.frame = requestAnimationFrame(drawGrid); });
+// Fires when the grid is first shown and whenever its size changes after that.
+const gridResized = new ResizeObserver(() => {
+  if (!gridState || !gridState.viewport.isConnected) return;
+  fitGrid(gridState);
+  if (!gridState.frame) gridState.frame = requestAnimationFrame(drawGrid);
+});
 
 function short(n) { return n.length > 18 ? n.slice(0, 16) + "…" : n; }
 function fmtCell(v, role, zoned = false) {
@@ -1794,6 +2102,62 @@ function duckdb() {
   return duck;
 }
 
+// One editor query runs at a time, on a connection of its own, so that cancelling it leaves the cards' and the
+// AI check's queries alone.
+let runner = null;      // the editor's connection
+let activeRun = null;   // the run in progress
+class RunCancelled extends Error {}
+const CANCEL_GRACE = 2000;   // milliseconds a cancelled step gets to stop before DuckDB is restarted
+
+function editorConnection() {
+  runner ||= duckdb().then(({ db }) => db.connect()).catch(e => { runner = null; throw e; });
+  return runner;
+}
+
+/** A run that Cancel can stop: while it waits for the engine or a file, between two steps, or inside DuckDB. */
+function newRun() {
+  let stop;
+  const stopped = new Promise((_, reject) => { stop = reject; });
+  stopped.catch(() => {});
+  const run = {
+    cancelled: false,
+    restarted: false,   // DuckDB had to be restarted to stop it
+    stopped,            // rejects when the run is cancelled
+    sending: null,      // the connection while DuckDB is working on the query
+    check() { if (run.cancelled) throw new RunCancelled(); },
+    async wait(promise) { const value = await Promise.race([promise, stopped]); run.check(); return value; },
+    cancel() {
+      if (run.cancelled) return;
+      run.cancelled = true;
+      stop(new RunCancelled());
+      run.sending?.cancelSent().catch(() => {});
+    },
+  };
+  return run;
+}
+
+/** Drops DuckDB, whatever it is doing; the next use starts it again and registers the tables afresh. */
+async function restartEngine() {
+  const engine = duck;
+  if (!engine) return;
+  duck = runner = null;
+  registered.clear();
+  const { db } = await engine;
+  const waiting = [...(db._pendingRequests?.values() ?? [])];
+  await db.terminate();
+  // whatever else was waiting on that engine gets an answer instead of waiting for ever
+  for (const task of waiting) task.promiseRejecter(new Error("DuckDB was restarted to stop a query. Try again."));
+}
+
+/** DuckDB's work, or a restart of DuckDB if a cancel has not stopped it in time (some steps run very long). */
+async function untilStopped(run, work) {
+  let timer;
+  const forced = run.stopped.catch(() => new Promise((_, reject) => {
+    timer = setTimeout(() => { run.restarted = true; restartEngine().catch(() => {}); reject(new RunCancelled()); }, CANCEL_GRACE);
+  }));
+  try { return await Promise.race([work, forced]); } finally { clearTimeout(timer); }
+}
+
 function referencedTables(sql) {
   const found = new Set();
   for (const m of sql.matchAll(/\b(platinum|gold|silver|bronze)\s*\.\s*"?([A-Za-z_]\w*)"?/gi)) {
@@ -1803,18 +2167,20 @@ function referencedTables(sql) {
   return [...found];
 }
 
-async function ensureTables(names) {
-  const { db, conn } = await duckdb();
+/** Registers the tables with DuckDB. `wait` lets a cancelled run stop between two files. */
+async function ensureTables(names, wait = promise => promise) {
+  const { db, conn } = await wait(duckdb());
   for (const name of names) {
     if (registered.has(name)) continue;
     const table = TABLES.get(name);
     for (const file of table.files) {
-      const buffer = await fileBuffer(file);
+      const buffer = await wait(fileBuffer(file));
       await db.registerFileBuffer(file, new Uint8Array(buffer.slice(0)));   // a copy: the charts keep theirs
     }
     const [schema, base] = name.split(".");
     await conn.query(`CREATE SCHEMA IF NOT EXISTS ${schema}`);
     await conn.query(`CREATE OR REPLACE VIEW ${schema}.${q(base)} AS SELECT * FROM read_parquet([${table.files.map(f => `'${f}'`).join(", ")}])`);
+    if (db.isDetached()) throw new Error("DuckDB was restarted while the table was loading. Try again.");
     registered.add(name);
   }
 }
@@ -1833,12 +2199,14 @@ function castFor(name, type) {
   return `CAST(${c} AS VARCHAR) AS ${c}`;
 }
 
-function resultColumns(arrow, types) {
-  return arrow.schema.fields.map((field, i) => {
+/** The result's columns, each one's values joined across the record batches DuckDB sent. */
+function resultColumns(schema, batches, types) {
+  return schema.fields.map((field, i) => {
     const type = types ? types[i][1] : String(field.type);
     const role = types ? duckRole(type) : "category";
     const zone = types ? isZoned(type) : false;
-    const values = Array.from(arrow.getChildAt(i) ?? [], v => normalise(v, role, zone));   // iterating keeps nulls
+    const values = [];
+    for (const batch of batches) for (const v of batch.getChildAt(i) ?? []) values.push(normalise(v, role, zone));   // iterating keeps nulls
     const sniffed = !types && values.every(v => v === null || typeof v === "number") ? "numeric" : role;
     return { name: field.name, type, role: sniffed, values };
   });
@@ -1853,44 +2221,98 @@ function queryDefinition(name, type, sources) {
 }
 
 async function runQuery() {
-  const sql = $("query").value.trim().replace(/;\s*$/, "");
-  if (!sql) return;
-  const status = $("query-status"), button = $("run-query");
+  const typed = $("query").value;
+  const sql = typed.trim().replace(/;\s*$/, "");
+  if (!sql || activeRun) return;
+  const run = activeRun = newRun();
+  const status = $("query-status"), button = $("run-query"), cancel = $("cancel-query");
   button.disabled = true;
+  cancel.hidden = false;
   status.classList.remove("error");
-  status.textContent = duck ? "Running…" : "Starting DuckDB (the first run downloads its engine, about 35 MB)…";
+  const began = performance.now(), seconds = () => (performance.now() - began) / 1000;
+  let stage = "";
+  const tick = () => { status.textContent = run.cancelled ? "Cancelling…" : seconds() < 2 ? stage : `${stage} ${Math.floor(seconds())} s`; };
+  const say = text => { stage = text; tick(); };
+  const timer = setInterval(tick, 1000);
+  say(duck ? "Running…" : "Starting DuckDB (the first run downloads its engine, about 35 MB)…");
   try {
     const sources = referencedTables(sql);
-    if (sources.length) status.textContent = `Loading ${sources.join(", ")}…`;
-    await ensureTables(sources);
-    const { conn } = await duckdb();
-    status.textContent = "Running…";
-    let types = null;
-    try { types = (await conn.query(`DESCRIBE\n${sql}\n`)).toArray().map(r => [String(r.column_name), String(r.column_type)]); }
-    catch (e) { types = null; }   // not a single SELECT: run it as written
-    const started = performance.now();
-    const arrow = types
-      ? await conn.query(`SELECT ${types.map(([n, t]) => castFor(n, t)).join(", ")} FROM (\n${sql}\n) AS query LIMIT ${MAX_RESULT_ROWS + 1}`)
-      : await conn.query(sql);
-    const ms = performance.now() - started;
-    const columns = resultColumns(arrow, types);
-    let rows = arrow.numRows;
+    await run.wait(duckdb());
+    if (sources.length) say(`Loading ${sources.join(", ")}…`);
+    await ensureTables(sources, run.wait);
+    const conn = await run.wait(editorConnection());
+    say("Running…");
+    const work = async () => {
+      let types = null;
+      try { types = (await conn.query(`DESCRIBE\n${sql}\n`)).toArray().map(r => [String(r.column_name), String(r.column_type)]); }
+      catch (e) { types = null; }   // not a single SELECT: run it as written
+      run.check();
+      const started = performance.now();
+      let schema;
+      const batches = [];
+      if (types) {
+        // sent, not queried: DuckDB then works in steps, and a cancel gets in between two of them
+        run.sending = conn;
+        const reader = await conn.send(`SELECT ${types.map(([n, t]) => castFor(n, t)).join(", ")} FROM (\n${sql}\n) AS query LIMIT ${MAX_RESULT_ROWS + 1}`);
+        await reader.open();
+        schema = reader.schema;   // read now: a reader forgets it once it is used up
+        for await (const batch of reader) { run.check(); batches.push(batch); }
+      } else {
+        const table = await conn.query(sql);
+        schema = table.schema;
+        batches.push(...table.batches);
+      }
+      return { types, schema, batches, ms: performance.now() - started };
+    };
+    const { types, schema, batches, ms } = await untilStopped(run, work());
+    run.check();
+    run.sending = null;
+    const columns = resultColumns(schema, batches, types);
+    let rows = batches.reduce((n, batch) => n + batch.numRows, 0);
     const capped = rows > MAX_RESULT_ROWS;
     if (capped) { rows = MAX_RESULT_ROWS; columns.forEach(c => { c.values.length = MAX_RESULT_ROWS; }); }
+    clearInterval(timer);
     showQueryResult(columns, rows, sql, sources);
+    const at = new Date().toISOString();
+    offerExport(columns.length ? { columns, rows, capped, sql: typed, at } : null);
+    recordRun({ sql: typed, at, rows, columns: columns.length, ms: Math.round(ms), capped });
+    askAfterRun(sql, rows ? null : "It ran but returned no rows.");
     status.textContent = `${rows.toLocaleString()} row${rows === 1 ? "" : "s"} · ${columns.length} column${columns.length === 1 ? "" : "s"} · ${Math.round(ms)} ms${capped ? ` · kept the first ${MAX_RESULT_ROWS.toLocaleString()}` : ""}`;
   } catch (e) {
-    status.classList.add("error");
-    status.textContent = queryError(e, sql);
-    $("query-result").innerHTML = "";
-    $("chart-query").hidden = true;
+    clearInterval(timer);
+    if (run.cancelled) {
+      // the earlier result, its export and its comparison stay as they were
+      status.textContent = `Cancelled after ${seconds().toFixed(1)} s.${lastResult ? " The result shown is from an earlier run." : ""}` +
+        (run.restarted ? " DuckDB did not stop by itself, so it was restarted: temporary tables are gone." : "");
+    } else {
+      status.classList.add("error");
+      status.textContent = queryError(e, sql);
+      askAfterRun(sql, `Running it failed: ${queryError(e, sql)}`);
+      $("query-result").innerHTML = "";
+      $("chart-query").hidden = true;
+      offerExport(null);
+    }
   } finally {
+    clearInterval(timer);
+    activeRun = null;
     button.disabled = false;
+    cancel.hidden = true;
+    structure.runs += 1;
+    renderStructure();
   }
 }
 
+/** A sent query reports its errors as JSON; this words them as a query's own: "Binder Error: ...". */
+function errorText(message) {
+  try {
+    const { exception_type: type, exception_message: text } = JSON.parse(message.slice(message.indexOf("{")));
+    if (type && text) return `${type} Error: ${text}`;
+  } catch (e) { /* not JSON */ }
+  return message;
+}
+
 function queryError(e, sql) {
-  let message = (e && e.message) || String(e);
+  let message = errorText((e && e.message) || String(e));
   const leftOut = DATA.left_out.find(t => sql.includes(t.table));
   if (leftOut) return `${leftOut.table} is not in the snapshot: ${leftOut.reason.toLowerCase().replace(/\.$/, "")}. Query it in the warehouse with Python instead.`;
   if (/does not exist/i.test(message)) message += " Name tables with their schema, like gold.batter_game_stats.";
@@ -1919,6 +2341,1267 @@ function showQueryResult(columns, rows, sql, sources) {
   else renderTableSelect();
 }
 
+// ---------------------------------------------------------------- table structure
+// The columns of the tables a query uses, to check names and types against while debugging it.
+const STRUCTURE_KEY = "baseball-analysis-structure-v1";
+const STRUCTURE_ELSEWHERE = 12;   // other tables listed for a column search
+const SIDEBAR_TABLE = "selected in the sidebar";
+const structure = { added: [], open: new Map(), runs: 0, shown: "", needle: "" };
+
+/** The tables the query names that the snapshot does not hold. */
+function leftOutNamed(sql) {
+  return DATA.left_out.map(t => t.table)
+    .filter(name => new RegExp(`\\b${name.replace(".", '"?\\s*\\.\\s*"?')}\\b`, "i").test(sql));
+}
+
+/** What the section shows, in order, as [table, why it is there]. */
+function structureTables() {
+  const sql = $("query").value, found = new Map();
+  const add = (name, why) => { if (!found.has(name)) found.set(name, why); };
+  for (const name of [...referencedTables(sql), ...leftOutNamed(sql)]) add(name, "in your query");
+  if (lastResult) add(QUERY_TABLE, "from your last run");
+  for (const name of structure.added) add(name, "added");
+  add(state.table, SIDEBAR_TABLE);
+  if (!lastResult) found.delete(QUERY_TABLE);   // a failed run leaves no result to describe
+  return [...found];
+}
+
+function structureBlock(name, why, needle, open) {
+  const table = TABLES.get(name);
+  const title = name === QUERY_TABLE ? "Your query result" : esc(name);
+  const remove = why === "added" ? ` · <button type="button" class="link" data-remove="${esc(name)}">Remove</button>` : "";
+  const block = (count, body) => `<details class="st-block" data-name="${esc(name)}"${open ? " open" : ""}><summary>${title}</summary>` +
+    `<div class="table-meta">${why}${count}${remove}</div>${body}</details>`;
+  if (!table) {
+    const reason = DATA.left_out.find(t => t.table === name).reason;
+    return block("", `<div class="table-meta">Not in the snapshot, so it cannot be queried here. ${esc(reason)}</div>`);
+  }
+  const columns = table.columns.map((c, i) => [c, i + 1])
+    .filter(([c]) => `${c.name} ${c.definition || ""}`.toLowerCase().includes(needle));
+  const count = ` · ${table.rows.toLocaleString()} rows · ${needle ? `${columns.length} of ` : ""}${table.columns.length} columns`;
+  const dropped = table.dropped.length ? `<div class="table-meta">Not in the snapshot, so a query cannot use them: ${esc(table.dropped.join(", "))}</div>` : "";
+  const rows = columns.map(([c, n]) => `<tr><td class="num">${n}</td>` +
+    `<td class="st-name"><button type="button" data-insert="${esc(c.name)}" title="Add to the query">${esc(c.name).replaceAll("_", "_<wbr>")}</button></td>` +
+    `<td class="st-type">${esc(c.type)}</td><td class="st-def">${esc(c.definition || "")}</td></tr>`).join("");
+  const grid = columns.length
+    ? `<div class="table-wrap"><table class="data st-columns"><thead><tr><th class="num">#</th><th>Column</th><th>Type</th><th>Definition</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : `<div class="table-meta">No column here matches.</div>`;
+  return block(count, dropped + grid);
+}
+
+/** Tables not shown that have a column whose name matches, exact names first. */
+function structureElsewhere(needle, shown) {
+  if (!needle) return "";
+  const rank = t => t.columns.some(c => c.name.toLowerCase() === needle) ? 0 : 1;
+  const found = DATA.tables.filter(t => !shown.has(t.table) && t.columns.some(c => c.name.toLowerCase().includes(needle)))
+    .sort((a, b) => rank(a) - rank(b));
+  if (!found.length) return "";
+  const more = found.length > STRUCTURE_ELSEWHERE ? `<span>and ${found.length - STRUCTURE_ELSEWHERE} more</span>` : "";
+  return `<span>Other tables with a column named like this:</span>` + found.slice(0, STRUCTURE_ELSEWHERE)
+    .map(t => `<button type="button" class="link" data-show="${esc(t.table)}">${esc(t.table)}</button>`).join("") + more;
+}
+
+function renderStructure() {
+  if (!$("structure-card").open) return;
+  const needle = $("structure-filter").value.trim().toLowerCase();
+  const tables = structureTables();
+  const signature = JSON.stringify([tables, needle, structure.runs]);
+  if (signature === structure.shown) return;   // typing in the query keeps every list where it was
+  structure.shown = signature;
+  const body = $("structure-body");
+  const scrolled = needle === structure.needle
+    ? new Map([...body.querySelectorAll(".st-block")].map(b => [b.dataset.name, b.querySelector(".table-wrap")?.scrollTop || 0]))
+    : new Map();
+  structure.needle = needle;
+  body.innerHTML = tables.map(([name, why]) =>
+    structureBlock(name, why, needle, structure.open.get(name) ?? (tables.length === 1 || why !== SIDEBAR_TABLE))).join("");
+  for (const block of body.querySelectorAll(".st-block")) {
+    const wrap = block.querySelector(".table-wrap");
+    if (wrap) wrap.scrollTop = scrolled.get(block.dataset.name) || 0;
+  }
+  $("structure-elsewhere").innerHTML = structureElsewhere(needle, new Set(tables.map(([name]) => name)));
+}
+
+/** Adds a table to the section and brings it into view; false when there is no such table. */
+function showStructureOf(name) {
+  if (!isSnapshotTable(name) && !DATA.left_out.some(t => t.table === name)) return false;
+  structure.added = [...structure.added.filter(n => n !== name), name];
+  structure.open.set(name, true);
+  structure.shown = "";
+  renderStructure();
+  $("structure-body").querySelector(`.st-block[data-name="${CSS.escape(name)}"]`)?.scrollIntoView({ block: "nearest" });
+  return true;
+}
+
+function startStructure() {
+  const card = $("structure-card");
+  try { card.open = localStorage.getItem(STRUCTURE_KEY) !== "closed"; } catch (e) { /* ignore */ }
+  card.addEventListener("toggle", () => {
+    try { localStorage.setItem(STRUCTURE_KEY, card.open ? "open" : "closed"); } catch (e) { /* ignore */ }
+    renderStructure();
+  });
+  $("structure-list").innerHTML = [...DATA.tables, ...DATA.left_out].map(t => `<option value="${esc(t.table)}"></option>`).join("");
+  let typing = null;
+  $("query").addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(renderStructure, 300); });
+  $("table").addEventListener("change", renderStructure);
+  $("chart-query").addEventListener("click", renderStructure);
+  $("structure-filter").addEventListener("input", renderStructure);
+  $("structure-add").addEventListener("change", e => { if (showStructureOf(e.target.value.trim().toLowerCase())) e.target.value = ""; });
+  $("structure-elsewhere").addEventListener("click", e => {
+    const button = e.target.closest("[data-show]");
+    if (button) showStructureOf(button.dataset.show);
+  });
+  $("structure-body").addEventListener("click", e => {
+    const insert = e.target.closest("[data-insert]"), remove = e.target.closest("[data-remove]"), summary = e.target.closest("summary");
+    if (insert) {
+      const name = insert.dataset.insert;
+      insertSql("query", /^[a-z_]\w*$/i.test(name) ? name : q(name));
+    } else if (remove) {
+      structure.added = structure.added.filter(n => n !== remove.dataset.remove);
+      renderStructure();
+    } else if (summary) {   // the click comes before the block flips
+      structure.open.set(summary.parentElement.dataset.name, !summary.parentElement.open);
+    }
+  });
+  renderStructure();
+}
+
+// ---------------------------------------------------------------- export the query result (CSV, Excel)
+// Every row the page kept, at full precision, with dates as the result table prints them (zoned ones in Eastern time).
+let lastResult = null;   // { columns, rows, capped } of the last run that returned columns
+
+function offerExport(result) {
+  lastResult = result;
+  $("export-csv").hidden = $("export-excel").hidden = $("pin-result").hidden = !result;
+  $("export-note").textContent = "";
+  showComparison();
+}
+
+/** A date or timestamp (milliseconds) as text: "2026-05-01" or "2026-05-01 19:05:00". */
+function exportDate(ms, type) {
+  if (!(Math.abs(ms) <= 8.64e15)) return String(ms);
+  const [day, time] = new Date(ms).toISOString().slice(0, -1).split("T");
+  return type === "DATE" ? day : `${day} ${time.replace(/\.000$/, "")}`;
+}
+
+function csvField(text) {
+  return text === "" || /[",\r\n]|^\s|\s$/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+/** UTF-8 with a byte-order mark (so Excel reads accented names), a missing value as an empty field. */
+function csvFile({ columns, rows }) {
+  const parts = [`﻿${columns.map(c => csvField(c.name)).join(",")}\r\n`];
+  const cell = (c, v) => v === null || v === undefined ? "" : c.role === "date" && typeof v === "number" ? exportDate(v, c.type) : csvField(String(v));
+  for (let start = 0; start < rows; start += 10000) {
+    let part = "";
+    for (let i = start; i < Math.min(rows, start + 10000); i++) part += `${columns.map(c => cell(c, c.values[i])).join(",")}\r\n`;
+    parts.push(part);
+  }
+  return new Blob(parts, { type: "text/csv;charset=utf-8" });
+}
+
+// An .xlsx file is a zip of XML parts. The sheet is written and compressed a block of rows at a time,
+// so a result of hundreds of thousands of rows never has to exist as one string.
+const EXCEL_MAX_COLUMNS = 16384, EXCEL_MAX_TEXT = 32767;
+const XML_UNWRITABLE = /[\x00-\x08\x0B\x0C\x0E-\x1F￾￿]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+function xmlText(text) {
+  return text.slice(0, EXCEL_MAX_TEXT).replace(XML_UNWRITABLE, "")
+    .replace(/_(?=x[0-9A-Fa-f]{4}_)/g, "_x005F_")   // Excel would read "_x0041_" as a character code
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r/g, "&#13;");
+}
+function columnLetters(index) {   // 0 -> A, 26 -> AA
+  let letters = "";
+  for (let n = index + 1; n; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + (n - 1) % 26) + letters;
+  return letters;
+}
+const textCell = (ref, text, style = "") => `<c r="${ref}"${style} t="inlineStr"><is><t xml:space="preserve">${xmlText(text)}</t></is></c>`;
+/** One cell, typed by its column: a number, a date, true/false or text; nothing for a missing value. */
+function excelCell(ref, c, v) {
+  if (v === null || v === undefined) return "";
+  if (c.role === "date" && typeof v === "number") {
+    const day = v / 86400000 + 25569;   // Excel counts days from 1899-12-30, and has no dates before 1900
+    if (day >= 61 && day < 2958466) return `<c r="${ref}" s="${c.type === "DATE" ? 2 : 3}"><v>${day}</v></c>`;
+    return textCell(ref, exportDate(v, c.type));
+  }
+  if (c.role === "numeric" && typeof v === "number") return `<c r="${ref}"><v>${v}</v></c>`;
+  if (c.type === "BOOLEAN") return `<c r="${ref}" t="b"><v>${v === "true" ? 1 : 0}</v></c>`;
+  return textCell(ref, String(v));
+}
+const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+function* sheetParts({ columns, rows }) {
+  const letters = columns.map((_, j) => columnLetters(j));
+  const width = c => {
+    if (c.role === "date") return Math.max(c.name.length + 2, c.type === "DATE" ? 12 : 20);
+    let longest = c.name.length;
+    for (let i = 0; i < Math.min(rows, 200); i++) longest = Math.max(longest, String(c.values[i] ?? "").length);
+    return Math.min(60, Math.max(8, longest + 2));
+  };
+  yield `${XML_HEAD}<worksheet xmlns="${SHEET_NS}"><sheetViews><sheetView workbookViewId="0">` +
+    '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>' +
+    `<cols>${columns.map((c, j) => `<col min="${j + 1}" max="${j + 1}" width="${width(c)}" customWidth="1"/>`).join("")}</cols>` +
+    `<sheetData><row r="1">${columns.map((c, j) => textCell(`${letters[j]}1`, c.name, ' s="1"')).join("")}</row>`;
+  for (let start = 0; start < rows; start += 2000) {
+    let part = "";
+    for (let i = start; i < Math.min(rows, start + 2000); i++) {
+      const r = i + 2;
+      part += `<row r="${r}">${columns.map((c, j) => excelCell(`${letters[j]}${r}`, c, c.values[i])).join("")}</row>`;
+    }
+    yield part;
+  }
+  yield "</sheetData></worksheet>";
+}
+function workbookFiles(result) {
+  const type = "application/vnd.openxmlformats-officedocument.spreadsheetml";
+  const relations = list => `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `${list.map(([kind, target], i) => `<Relationship Id="rId${i + 1}" Type="${REL_NS}/${kind}" Target="${target}"/>`).join("")}</Relationships>`;
+  const xf = (format, font, more = "") => `<xf numFmtId="${format}" fontId="${font}" fillId="0" borderId="0" xfId="0"${more}/>`;
+  return [
+    ["[Content_Types].xml", [`${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+      `<Override PartName="/xl/workbook.xml" ContentType="${type}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${type}.worksheet+xml"/>` +
+      `<Override PartName="/xl/styles.xml" ContentType="${type}.styles+xml"/></Types>`]],
+    ["_rels/.rels", [relations([["officeDocument", "xl/workbook.xml"]])]],
+    ["xl/workbook.xml", [`${XML_HEAD}<workbook xmlns="${SHEET_NS}" xmlns:r="${REL_NS}"><sheets><sheet name="Query" sheetId="1" r:id="rId1"/></sheets></workbook>`]],
+    ["xl/_rels/workbook.xml.rels", [relations([["worksheet", "worksheets/sheet1.xml"], ["styles", "styles.xml"]])]],
+    // cell styles: 0 plain, 1 the bold header, 2 a date, 3 a date and time
+    ["xl/styles.xml", [`${XML_HEAD}<styleSheet xmlns="${SHEET_NS}"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/><numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm:ss"/></numFmts>` +
+      '<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>' +
+      '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+      '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      `<cellXfs count="4">${xf(0, 0)}${xf(0, 1, ' applyFont="1"')}${xf(164, 0, ' applyNumberFormat="1"')}${xf(165, 0, ' applyNumberFormat="1"')}</cellXfs>` +
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>']],
+    ["xl/worksheets/sheet1.xml", sheetParts(result)],
+  ];
+}
+
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xEDB88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+/** Compresses one zip entry from its text parts, counting its size and checksum on the way. */
+async function deflate(parts) {
+  const encoder = new TextEncoder(), source = parts[Symbol.iterator]();
+  let crc = 0xFFFFFFFF, size = 0;
+  const raw = new ReadableStream({
+    pull(controller) {
+      const { value, done } = source.next();
+      if (done) { controller.close(); return; }
+      const bytes = encoder.encode(value);
+      for (let i = 0; i < bytes.length; i++) crc = CRC_TABLE[(crc ^ bytes[i]) & 255] ^ (crc >>> 8);
+      size += bytes.length;
+      controller.enqueue(bytes);
+    },
+  });
+  const data = await new Response(raw.pipeThrough(new CompressionStream("deflate-raw"))).blob();
+  return { data, size, crc: (crc ^ 0xFFFFFFFF) >>> 0 };
+}
+/** A little-endian zip record from [bytes, value] fields. */
+function zipRecord(fields) {
+  const view = new DataView(new ArrayBuffer(fields.reduce((n, [bytes]) => n + bytes, 0)));
+  let at = 0;
+  for (const [bytes, value] of fields) {
+    if (bytes === 2) view.setUint16(at, value, true); else view.setUint32(at, value, true);
+    at += bytes;
+  }
+  return view.buffer;
+}
+async function zipFile(files, mime) {
+  const body = [], directory = [];
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  let offset = 0, directorySize = 0;
+  for (const [name, parts] of files) {
+    const { data, size, crc } = await deflate(parts);
+    if (size >= 0xFFFFFFFF || offset + data.size >= 0xFFFFFFFF) throw new Error("the result is too large for an Excel file. Export CSV instead.");
+    const label = new TextEncoder().encode(name);
+    // version, UTF-8 names, deflate, time, date, checksum, compressed and full size, name length, extra length
+    const shared = [[2, 20], [2, 0x0800], [2, 8], [2, time], [2, date], [4, crc], [4, data.size], [4, size], [2, label.length], [2, 0]];
+    body.push(zipRecord([[4, 0x04034B50], ...shared]), label, data);
+    directory.push(zipRecord([[4, 0x02014B50], [2, 20], ...shared, [2, 0], [2, 0], [2, 0], [4, 0], [4, offset]]), label);
+    offset += 30 + label.length + data.size;
+    directorySize += 46 + label.length;
+  }
+  const end = zipRecord([[4, 0x06054B50], [2, 0], [2, 0], [2, files.length], [2, files.length], [4, directorySize], [4, offset], [2, 0]]);
+  return new Blob([...body, ...directory, end], { type: mime });
+}
+async function excelFile(result) {
+  if (result.columns.length > EXCEL_MAX_COLUMNS) throw new Error(`Excel holds at most ${EXCEL_MAX_COLUMNS.toLocaleString()} columns. Export CSV instead.`);
+  return zipFile(workbookFiles(result), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+}
+
+function saveFile(blob, name) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+async function exportResult(button, extension, build) {
+  const result = lastResult;
+  if (!result) return;
+  const note = $("export-note"), two = n => String(n).padStart(2, "0"), now = new Date();
+  const name = `query_${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}_${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}.${extension}`;
+  button.disabled = true;
+  note.textContent = `Preparing ${name}…`;
+  await new Promise(resolve => setTimeout(resolve, 30));   // let the note show before the work starts
+  try {
+    saveFile(await build(result), name);
+    note.textContent = `Downloaded ${name}: ${result.rows.toLocaleString()} row${result.rows === 1 ? "" : "s"}${result.capped ? " (the first ones only)" : ""}.`;
+  } catch (e) {
+    note.textContent = `The export did not work: ${e.message}`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------- saved queries and run history
+// Both are kept in this browser for this address (localStorage); another browser or port has its own.
+const SAVED_KEY = "baseball-analysis-saved-v1";       // [{ name, sql, at }]
+const HISTORY_KEY = "baseball-analysis-history-v1";   // [{ sql, at, rows, columns, ms, capped }], newest first
+const LIBRARY_KEY = "baseball-analysis-library-v1";   // { open }
+const HISTORY_LIMIT = 200;
+const library = {
+  loaded: "",       // the saved query last loaded or saved, offered as the name to save under
+  saveSql: null,    // the SQL the open form saves; null for what the editor holds
+  replace: "",      // the name the viewer has been asked about overwriting
+  removed: null,    // { key, entries } that Undo puts back
+};
+
+function readStored(key) {
+  try {
+    const list = JSON.parse(localStorage.getItem(key));
+    return Array.isArray(list) ? list.filter(e => e && typeof e.sql === "string" && typeof e.at === "string") : [];
+  } catch (e) { return []; }
+}
+function writeStored(key, list) {
+  try { localStorage.setItem(key, JSON.stringify(list)); return true; } catch (e) { return false; }
+}
+const savedQueries = () => readStored(SAVED_KEY).filter(e => typeof e.name === "string").sort((a, b) => a.name.localeCompare(b.name));
+const runHistory = () => readStored(HISTORY_KEY);
+
+/** Adds a successful run to the history; the oldest ones make room if the browser's store is full. */
+function recordRun(entry) {
+  const list = [entry, ...runHistory()].slice(0, HISTORY_LIMIT);
+  while (list.length && !writeStored(HISTORY_KEY, list)) list.length = Math.floor(list.length / 2);
+  renderLibrary();
+}
+
+const whenText = at => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+const durationText = ms => ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+const oneLine = sql => sql.replace(/\s+/g, " ").trim().slice(0, 300);
+const sqlPreview = sql => `<code class="lib-sql" title="${esc(sql.slice(0, 2000))}">${esc(oneLine(sql))}</code>`;
+const linkButton = (data, value, label, about) => `<button type="button" class="link" data-${data}="${esc(value)}" aria-label="${esc(about)}">${label}</button>`;
+
+function renderLibrary() {
+  const saved = savedQueries(), history = runHistory();
+  $("library-count").textContent = `· ${saved.length} saved · ${history.length} run${history.length === 1 ? "" : "s"}`;
+  $("saved-list").innerHTML = saved.length
+    ? saved.map(e => `<li><span class="lib-main"><button type="button" class="link lib-name" data-load-saved="${esc(e.name)}">${esc(e.name)}</button>${sqlPreview(e.sql)}</span>` +
+        `<span class="lib-actions">${linkButton("delete-saved", e.name, "Delete", `Delete ${e.name}`)}</span></li>`).join("")
+    : `<li class="table-meta">Nothing saved yet. Save query keeps what is in the editor under a name.</li>`;
+  $("history-list").innerHTML = history.length
+    ? history.map(e => {
+        const counts = `${Number(e.rows).toLocaleString()} row${e.rows === 1 ? "" : "s"}${e.capped ? " (the first ones kept)" : ""} · ${e.columns} column${e.columns === 1 ? "" : "s"} · ${durationText(e.ms)}`;
+        return `<li><span class="lib-main"><span class="table-meta">${esc(whenText(e.at))} · ${esc(counts)}</span>${sqlPreview(e.sql)}</span>` +
+          `<span class="lib-actions">${linkButton("load-run", e.at, "Load", `Load the query run ${whenText(e.at)}`)}${linkButton("save-run", e.at, "Save", `Save the query run ${whenText(e.at)}`)}</span></li>`;
+      }).join("")
+    : `<li class="table-meta">Each run that succeeds is listed here, newest first (the last ${HISTORY_LIMIT}).</li>`;
+  $("history-clear").hidden = !history.length;
+}
+
+function libraryNote(text, undo = false) {
+  $("library-note").innerHTML = `${esc(text)}${undo ? ` <button type="button" class="link" id="library-undo">Undo</button>` : ""}`;
+}
+/** Puts a kept query in the editor; the editor's undo brings back what it replaced. */
+function loadQuery(sql, what) {
+  setSql("query", sql);
+  focusSql("query");
+  libraryNote(`Loaded ${what}. Cmd+Z in the editor brings back the query it replaced.`);
+}
+function openSave(sql = null, name = library.loaded) {
+  library.saveSql = sql;
+  library.replace = "";
+  $("save-form").hidden = false;
+  $("save-confirm").textContent = "Save";
+  $("save-name").value = name;
+  libraryNote("");
+  $("save-name").focus();
+  $("save-name").select();
+}
+function closeSave() {
+  $("save-form").hidden = true;
+  library.saveSql = null;
+  library.replace = "";
+}
+function saveQuery() {
+  const name = $("save-name").value.trim(), sql = library.saveSql ?? $("query").value;
+  if (!name) { libraryNote("Type a name first."); return; }
+  if (!sql.trim()) { libraryNote("The query box is empty."); return; }
+  const saved = savedQueries(), existing = saved.find(e => e.name === name);
+  if (existing && existing.sql !== sql && library.replace !== name) {
+    library.replace = name;
+    $("save-confirm").textContent = "Replace";
+    libraryNote(`“${name}” already holds a different query. Press Replace to overwrite it, or change the name.`);
+    return;
+  }
+  const entry = { name, sql, at: new Date().toISOString() };
+  if (!writeStored(SAVED_KEY, [...saved.filter(e => e.name !== name), entry])) {
+    libraryNote("The browser would not store it: its storage may be full. Clearing the history frees some.");
+    return;
+  }
+  library.loaded = name;
+  closeSave();
+  renderLibrary();
+  libraryNote(`Saved “${name}”.`);
+}
+/** Removes entries from one of the two lists, keeping them for Undo. */
+function removeStored(key, gone, text) {
+  const list = readStored(key);
+  library.removed = { key, entries: list.filter(gone) };
+  writeStored(key, list.filter(e => !gone(e)));
+  renderLibrary();
+  libraryNote(text, true);
+}
+function undoRemove() {
+  if (!library.removed) return;
+  const { key, entries } = library.removed, now = readStored(key);
+  // a query saved again under the same name since then stays as it is now
+  const back = entries.filter(e => !now.some(n => key === SAVED_KEY ? n.name === e.name : n.at === e.at));
+  const list = [...now, ...back];
+  if (key === HISTORY_KEY) list.sort((a, b) => b.at.localeCompare(a.at));
+  const stored = writeStored(key, list);
+  if (stored) library.removed = null;
+  renderLibrary();
+  libraryNote(stored ? "Put back." : "The browser would not store it again.", !stored);
+}
+
+function startLibrary() {
+  const box = $("library");
+  try { box.open = JSON.parse(localStorage.getItem(LIBRARY_KEY))?.open === true; } catch (e) { box.open = false; }
+  box.addEventListener("toggle", () => { writeStored(LIBRARY_KEY, { open: box.open }); });
+  $("save-query").addEventListener("click", () => openSave());
+  $("save-close").addEventListener("click", () => { closeSave(); libraryNote(""); });
+  $("save-form").addEventListener("submit", e => { e.preventDefault(); saveQuery(); });
+  $("save-form").addEventListener("keydown", e => { if (e.key === "Escape") { closeSave(); libraryNote(""); focusSql("query"); } });
+  $("save-name").addEventListener("input", () => { library.replace = ""; $("save-confirm").textContent = "Save"; });
+  $("history-clear").addEventListener("click", () => removeStored(HISTORY_KEY, () => true, "History cleared."));
+  $("library-note").addEventListener("click", e => { if (e.target.id === "library-undo") undoRemove(); });
+  box.addEventListener("click", e => {
+    const button = e.target.closest("button"); if (!button) return;
+    const { loadSaved, deleteSaved, loadRun, saveRun } = button.dataset;
+    if (loadSaved !== undefined) {
+      const entry = savedQueries().find(s => s.name === loadSaved);
+      if (entry) { library.loaded = entry.name; closeSave(); loadQuery(entry.sql, `“${entry.name}”`); }
+    } else if (deleteSaved !== undefined) {
+      removeStored(SAVED_KEY, s => s.name === deleteSaved, `Deleted “${deleteSaved}”.`);
+    } else if (loadRun !== undefined || saveRun !== undefined) {
+      const entry = runHistory().find(h => h.at === (loadRun ?? saveRun));
+      if (!entry) return;
+      if (loadRun !== undefined) { library.loaded = ""; closeSave(); loadQuery(entry.sql, `the query run ${whenText(entry.at)}`); }
+      else openSave(entry.sql, "");
+    }
+  });
+  addEventListener("storage", e => { if (e.key === SAVED_KEY || e.key === HISTORY_KEY) renderLibrary(); });
+  renderLibrary();
+}
+
+// ---------------------------------------------------------------- compare two results
+// One run's result is pinned; every later one is compared with it on the columns they share, whatever the row
+// order. With key columns that pick out one row on each side, rows are matched on them and changed values shown;
+// without, whole rows are counted as EXCEPT ALL does, both ways. The pin is kept in IndexedDB, so it survives
+// reloading the page, for example after the snapshot is rebuilt.
+const COMPARE_ROWS = 200;   // rows listed in each of the three tables
+const KEY_NAMES = ["season", "game_pk", "gamepk", "game_id", "mlbam_id", "player_id", "pitcher_id", "pitcher", "batter", "team_id", "team",
+  "pitch_type", "batter_side", "pitcher_hand", "stat", "game_date", "date", "is_home", "home_name", "away_name", "player_name", "name", "month"];
+const comparison = { pin: null, keys: null, tolerance: 0, note: "", turn: 0 };   // keys: null = chosen by the page
+
+/** Columns paired by name (a repeated name pairs in order). */
+function pairColumns(before, after) {
+  const labels = columns => {
+    const seen = new Map();
+    return columns.map(c => { const n = seen.get(c.name) || 0; seen.set(c.name, n + 1); return `${n}:${c.name}`; });
+  };
+  const left = labels(before), right = new Map(labels(after).map((label, j) => [label, j]));
+  const shared = [], onlyBefore = [], used = new Set();
+  before.forEach((c, i) => {
+    const j = right.get(left[i]);
+    if (j === undefined) onlyBefore.push(c.name);
+    else { used.add(j); shared.push({ name: c.name, a: c, b: after[j] }); }
+  });
+  return { shared, onlyBefore, onlyAfter: after.filter((c, j) => !used.has(j)).map(c => c.name) };
+}
+/** A value as text no other value shares: its kind and length, then itself. */
+function valueKey(v) {
+  if (v === null || v === undefined) return "-";
+  const text = String(v);
+  return `${typeof v === "number" ? "n" : "s"}${text.length}:${text}`;
+}
+function rowKey(columns, i) {
+  let key = "";
+  for (const c of columns) key += valueKey(c.values[i]);
+  return key;
+}
+/** How many rows repeat a key an earlier row has. */
+function repeatedKeys(columns, rows) {
+  const seen = new Set();
+  for (let i = 0; i < rows; i++) seen.add(rowKey(columns, i));
+  return rows - seen.size;
+}
+/** The fewest likely identifier columns that pick out one row on both sides, or none. */
+function suggestKeys(shared, before, after) {
+  const labelLike = values => values.every(v => typeof v === "string" || Number.isInteger(v));
+  const rank = (p, index) => {
+    const known = KEY_NAMES.indexOf(p.name.toLowerCase());
+    if (known >= 0) return known;
+    if (/(_id|_pk|_code|_name)$/i.test(p.name)) return 100;
+    if (index === 0 && labelLike(p.a.values) && labelLike(p.b.values)) return 200;
+    return p.a.role === "numeric" || p.b.role === "numeric" ? null : 300;
+  };
+  const candidates = shared.map((p, i) => ({ p, rank: rank(p, i) })).filter(c => c.rank !== null)
+    .sort((x, y) => x.rank - y.rank).slice(0, 8).map(c => c.p);
+  const unique = set => !repeatedKeys(set.map(p => p.a), before.rows) && !repeatedKeys(set.map(p => p.b), after.rows);
+  if (!candidates.length || !unique(candidates)) return [];
+  let keys = candidates;
+  for (let k = candidates.length - 1; k >= 0 && keys.length > 1; k--) {   // the least likely go first
+    const fewer = keys.filter(p => p !== candidates[k]);
+    if (unique(fewer)) keys = fewer;
+  }
+  return keys;
+}
+function sameValue(x, y, tolerance) {
+  if (x === y || (Number.isNaN(x) && Number.isNaN(y))) return true;
+  return tolerance > 0 && typeof x === "number" && typeof y === "number" && Math.abs(x - y) <= tolerance;
+}
+
+/**
+ * Compares two results { columns, rows }. `keys` is null to let the page pick them, or the column names to match on
+ * (none: whole rows). Added rows are indices into `after`, removed ones into `before`.
+ */
+function compareResults(before, after, keys = null, tolerance = 0) {
+  const result = { ...pairColumns(before.columns, after.columns), keys: [], asked: [], single: false, problem: "", same: 0, changed: [], added: [], removed: [], differences: [] };
+  const { shared } = result;
+  if (!shared.length) return result;
+  result.single = keys === null && before.rows === 1 && after.rows === 1;   // one row each: they are the pair
+  let chosen = result.single ? [] : keys === null ? suggestKeys(shared, before, after) : shared.filter(p => keys.includes(p.name));
+  result.asked = chosen.map(p => p.name);   // kept when they fail, so that more columns can be added to them
+  if (chosen.length) {
+    const a = repeatedKeys(chosen.map(p => p.a), before.rows), b = repeatedKeys(chosen.map(p => p.b), after.rows);
+    if (a || b) {
+      result.problem = `${chosen.map(p => p.name).join(" + ")} does not pick out one row (repeats: ${a.toLocaleString()} in the pinned result, ${b.toLocaleString()} in this one), so whole rows are compared. Add another column to narrow it.`;
+      chosen = [];
+    }
+  }
+  result.keys = chosen;
+  const matching = chosen.length || result.single;
+  const on = matching ? chosen : shared;
+  const left = on.map(p => p.a), right = on.map(p => p.b);
+  const waiting = new Map();   // key -> pinned rows with it that have no partner yet
+  for (let i = before.rows - 1; i >= 0; i--) {
+    const key = rowKey(left, i), rows = waiting.get(key);
+    if (rows) rows.push(i); else waiting.set(key, [i]);
+  }
+  const compared = matching ? shared.filter(p => !chosen.includes(p)) : [];
+  const totals = compared.map(p => ({ pair: p, rows: 0, largest: null }));
+  for (let j = 0; j < after.rows; j++) {
+    const i = waiting.get(rowKey(right, j))?.pop();
+    if (i === undefined) { result.added.push(j); continue; }
+    const differs = [];
+    for (let c = 0; c < compared.length; c++) {
+      const x = compared[c].a.values[i], y = compared[c].b.values[j];
+      if (sameValue(x, y, tolerance)) continue;
+      differs.push(compared[c]);
+      totals[c].rows++;
+      if (compared[c].a.role === "numeric" && typeof x === "number" && typeof y === "number") totals[c].largest = Math.max(totals[c].largest ?? 0, Math.abs(y - x));
+    }
+    if (differs.length) result.changed.push({ i, j, differs });
+    else result.same++;
+  }
+  for (const rows of waiting.values()) for (const i of rows) result.removed.push(i);
+  result.removed.sort((a, b) => a - b);
+  result.differences = totals.filter(t => t.rows);
+  return result;
+}
+
+const countOf = (n, noun) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+const cellClass = c => c.role === "numeric" ? "num" : "";
+const plainCell = (c, i) => `<td class="${cellClass(c)}">${esc(fmtCell(c.values[i], c.role, isZoned(c.type)))}</td>`;
+/** A changed value at full precision, so that no two different values print alike. */
+function fullValue(c, v) {
+  if (v === null || v === undefined) return "(missing)";
+  if (c.role === "date" && typeof v === "number") return exportDate(v, c.type);
+  return v === "" ? "(empty)" : String(v);
+}
+function comparisonTable(title, total, columns, rows, open) {
+  if (!total) return "";
+  const head = columns.map(c => `<th class="${c.numeric ? "num" : ""}">${esc(c.name)}</th>`).join("");
+  const body = rows.map(row => `<tr>${columns.map(c => c.cell(row)).join("")}</tr>`).join("");
+  return `<details data-part="${title}"${open ? " open" : ""}><summary>${title} (${total.toLocaleString()})</summary><div class="table-wrap"><table class="data"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>` +
+    (total > rows.length ? `<div class="table-meta">The first ${rows.length} of ${total.toLocaleString()}.</div>` : "") + `</details>`;
+}
+function comparisonTables(d, before, after) {
+  const plain = columns => columns.map(c => ({ name: c.name, numeric: c.role === "numeric", cell: i => plainCell(c, i) }));
+  const differing = d.differences.map(t => t.pair);
+  const changed = [
+    ...d.keys.map(p => ({ name: p.name, numeric: p.b.role === "numeric", cell: row => plainCell(p.b, row.j) })),
+    ...differing.map(p => ({
+      name: `${p.name}: pinned → now`, numeric: false,
+      cell: row => row.differs.includes(p)
+        ? `<td><span class="cmp-old">${esc(fullValue(p.a, p.a.values[row.i]))}</span> → <b>${esc(fullValue(p.b, p.b.values[row.j]))}</b></td>`
+        : "<td></td>",
+    })),
+  ];
+  return comparisonTable("Changed", d.changed.length, changed, d.changed.slice(0, COMPARE_ROWS), true) +
+    comparisonTable("Added", d.added.length, plain(after.columns), d.added.slice(0, COMPARE_ROWS), !d.changed.length) +
+    comparisonTable("Removed", d.removed.length, plain(before.columns), d.removed.slice(0, COMPARE_ROWS), !d.changed.length);
+}
+function comparisonHtml(d, before, after) {
+  if (!d.shared.length) return "<div>The two results have no column name in common, so there is nothing to compare. Give the columns the same names (AS) in both queries.</div>";
+  const identical = !d.changed.length && !d.added.length && !d.removed.length;
+  const columnsDiffer = d.onlyBefore.length || d.onlyAfter.length;
+  const summary = identical
+    ? `<b>${columnsDiffer ? "The shared columns match" : "Identical"}:</b> all ${countOf(d.same, "row")}${d.tolerance ? ` (numbers within ${d.tolerance})` : ""}. Row order is not compared.`
+    : `<b>${countOf(d.same, "row")} the same</b> · ${d.keys.length || d.single ? `${d.changed.length.toLocaleString()} changed · ` : ""}${d.added.length.toLocaleString()} added · ${d.removed.length.toLocaleString()} removed`;
+  const notes = [];
+  if (d.onlyBefore.length) notes.push(`Only in the pinned result, not compared: ${d.onlyBefore.join(", ")}.`);
+  if (d.onlyAfter.length) notes.push(`Only in this result, not compared: ${d.onlyAfter.join(", ")}.`);
+  const retyped = d.shared.filter(p => p.a.type !== p.b.type).map(p => `${p.name} (${p.a.type} → ${p.b.type})`);
+  if (retyped.length) notes.push(`Type changed: ${retyped.join(", ")}.`);
+  if (before.capped || after.capped) notes.push(`Only the first ${MAX_RESULT_ROWS.toLocaleString()} rows of a longer result are kept, so rows past them are not compared.`);
+  if (d.problem) notes.push(d.problem);
+  const names = d.asked;
+  const chips = names.map(n => `<span class="ask-chip">${esc(n)}<button type="button" data-unkey="${esc(n)}" aria-label="Stop matching on ${esc(n)}" title="Remove">×</button></span>`).join("");
+  const others = d.shared.filter(p => !names.includes(p.name)).map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join("");
+  const how = d.single ? "<span>One row on each side, compared with each other.</span>"
+    : `<span>Match rows on:</span>${chips || "<span>whole rows (a changed row counts as one removed and one added)</span>"}` +
+      `<select id="compare-add" aria-label="Add a column to match rows on"><option value="">Add a column…</option>${others}</select>` +
+      (comparison.keys !== null ? `<button type="button" class="link" data-compare="auto">Let the page choose</button>` : "");
+  const within = d.keys.length || d.single
+    ? `<label class="cmp-line">Numbers count as the same within <input type="number" id="compare-tolerance" min="0" step="any" value="${comparison.tolerance}"></label>` : "";
+  const byColumn = d.differences.length
+    ? `<div class="table-meta">Differences by column: ${d.differences.map(t => `${esc(t.pair.name)} in ${countOf(t.rows, "row")}${t.largest === null ? "" : ` (largest ${esc(String(+t.largest.toPrecision(6)))})`}`).join(" · ")}</div>` : "";
+  return `<div>${summary}</div>` + (notes.length ? `<ul class="cmp-notes">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : "") +
+    `<div class="cmp-line">${how}</div>${within}${byColumn}${comparisonTables(d, before, after)}`;
+}
+
+/** Draws the comparison of the last result with the pinned one, below the buttons. */
+async function showComparison() {
+  const box = $("compare"), pin = comparison.pin, now = lastResult, turn = ++comparison.turn;
+  box.hidden = !pin;
+  $("pin-result").textContent = pin ? "Pin this result instead" : "Pin result";
+  if (!pin) { box.innerHTML = ""; return; }
+  const head = `<div class="cmp-line"><span><b>Pinned result:</b> ${countOf(pin.rows, "row")} × ${countOf(pin.columns.length, "column")}, run ${esc(whenText(pin.at))}</span>` +
+    `<button type="button" class="link" data-compare="query">Load its query</button><button type="button" class="link" data-compare="unpin">Unpin</button></div>` +
+    (comparison.note ? `<div class="table-meta">${esc(comparison.note)}</div>` : "");
+  if (!now || now.at === pin.at) {
+    box.innerHTML = head + `<div class="table-meta">${now ? "This is the pinned result. Change the query or the data and run again to see what differs." : "Run a query to compare its result with this one."}</div>`;
+    return;
+  }
+  box.innerHTML = head + `<div class="table-meta">Comparing…</div>`;
+  await new Promise(resolve => setTimeout(resolve, 30));   // let the line show before a large comparison
+  if (turn !== comparison.turn) return;
+  try {
+    const d = { ...compareResults(pin, now, comparison.keys, comparison.tolerance), tolerance: comparison.tolerance };
+    box.innerHTML = head + comparisonHtml(d, pin, now);
+    box.dataset.keys = JSON.stringify(d.asked);
+  } catch (e) {
+    box.innerHTML = head + `<div class="table-meta">The comparison did not work: ${esc(e.message)}</div>`;
+  }
+}
+
+/** One operation on the browser's store for the pinned result. */
+function pinStore(mode, work) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("baseball-analysis-pin-v1", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("pin");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      try {
+        const transaction = db.transaction("pin", mode), request = work(transaction.objectStore("pin"));
+        transaction.oncomplete = () => { db.close(); resolve(request.result); };
+        transaction.onabort = () => { db.close(); reject(transaction.error); };
+      } catch (e) { db.close(); reject(e); }
+    };
+  });
+}
+async function pinResult() {
+  if (!lastResult) return;
+  comparison.pin = { ...lastResult };
+  comparison.keys = null;
+  comparison.note = "";
+  showComparison();
+  try { await pinStore("readwrite", store => store.put(comparison.pin, "result")); }
+  catch (e) {
+    comparison.note = "Kept only until the page is reloaded: the browser could not store it.";
+    pinStore("readwrite", store => store.delete("result")).catch(() => {});   // not the one pinned before it
+    showComparison();
+  }
+}
+function unpinResult() {
+  comparison.pin = null;
+  showComparison();
+  pinStore("readwrite", store => store.delete("result")).catch(() => {});
+}
+
+function startCompare() {
+  $("pin-result").addEventListener("click", pinResult);
+  const box = $("compare");
+  box.addEventListener("click", e => {
+    const button = e.target.closest("button"); if (!button) return;
+    const action = button.dataset.compare;
+    if (action === "unpin") unpinResult();
+    else if (action === "query") loadQuery(comparison.pin.sql, "the pinned result's query");
+    else if (action === "auto") { comparison.keys = null; showComparison(); }
+    else if (button.dataset.unkey !== undefined) {
+      comparison.keys = JSON.parse(box.dataset.keys).filter(n => n !== button.dataset.unkey);
+      showComparison();
+    }
+  });
+  box.addEventListener("change", e => {
+    if (e.target.id === "compare-add" && e.target.value) {
+      comparison.keys = [...JSON.parse(box.dataset.keys), e.target.value];
+      showComparison();
+    } else if (e.target.id === "compare-tolerance") {
+      comparison.tolerance = Math.max(0, Number(e.target.value) || 0);
+      showComparison();
+    }
+  });
+  pinStore("readonly", store => store.get("result")).then(pin => {
+    if (pin?.columns && !comparison.pin) { comparison.pin = pin; showComparison(); }
+  }).catch(() => {});
+}
+
+// ---------------------------------------------------------------- ask a local AI for SQL (Ollama)
+// A model on this computer drafts a query from a question and the descriptions of a few tables. The page checks
+// the draft without running it (one SELECT, known text values, DuckDB can read it), sends a failed check back
+// once, and puts the result in the editor. Nothing here runs a query: that stays with the Run button.
+const OLLAMA = "http://127.0.0.1:11434";   // fixed: this computer only
+const ASK_KEY = "baseball-analysis-ask-v1";
+const ASK_MODEL = "qwen2.5-coder:7b";
+const ASK_CONTEXT = 8192, ASK_REPLY = 600;
+const ASK_BUDGET = 5500, ASK_TABLE_BUDGET = 2200;   // estimated tokens: all tables, and one table with definitions
+const ASK_MAX_VALUES = 50, ASK_MAX_VALUE_TEXT = 40, ASK_MAX_TABLES = 4;
+const ASK_SYSTEM = "You write one DuckDB SELECT statement that answers the question, using only these tables and columns. " +
+  "Name tables with their schema. Compare text columns only with the listed values, copied exactly. Reply with SQL only.";
+const CARD_NOTE = grain => `holds one row per (${grain}). Filter on stat; value is the number and percentile is 0-100. ` +
+  "When ranking players keep only rows where qualified is true. For names alone use SELECT DISTINCT season, player_id, player_name.";
+const ASK_NOTES = {
+  "gold.pitcher_card": CARD_NOTE("season, player, stat"),
+  "gold.batter_card": CARD_NOTE("season, player, stat"),
+  "gold.pitcher_card_splits": CARD_NOTE("season, player, batter_side, stat"),
+  "gold.batter_card_splits": CARD_NOTE("season, player, pitcher_hand, stat"),
+  "gold.pitcher_pitch_usage": "holds one row per (season, player_id, pitch_type, batter_side) and has no names. usage is the percent of the " +
+    "pitches to that side; side_pitches counts pitches to that side; season_share is the type's percent of all the pitcher's pitches and " +
+    "season_pitches the pitcher's total, both repeated on the two side rows. pitch_type codes: FF four-seam, SI sinker, FC cutter, " +
+    "CH change-up, FS splitter, FO forkball, SC screwball, CU curve, SL slider, ST sweeper, SV slurve, KN knuckleball, EP eephus, FA other fastball.",
+};
+// words in a question -> tables worth showing the model
+const ASK_HINTS = [
+  [/\b(games?|teams?|attendance|duration|ballpark|day of the week|innings?)\b/i, ["bronze.retro_games"]],
+  [/\b(hitters?|batters?|hitting|batting|barrels?|sprint|bat speed|home runs?)\b/i, ["gold.batter_card"]],
+  [/\b(pitchers?|pitching|xera|era)\b/i, ["gold.pitcher_card"]],
+  [/\b(fastballs?|sinkers?|cutters?|sweepers?|sliders?|curve(ball)?s?|change-?ups?|splitters?|four-?seam|4-?seam|pitch (type|usage|mix))\b/i,
+    ["gold.pitcher_pitch_usage", "gold.pitcher_card"]],
+];
+const ASK_STAT_WORDS = /\b(x?woba|exit velo(city)?|hard.?hit|whiff|chase|strikeouts?|walks?|percentiles?)\b/i;   // either card's
+const ask = {
+  tables: [], manual: false, draft: null, previous: null, inserted: null, problem: null, running: null, values: new Map(), sizeToken: 0,
+};
+let askChoice = {};
+try { askChoice = JSON.parse(localStorage.getItem(ASK_KEY)) || {}; } catch (e) { /* ignore */ }
+function saveAsk() { try { localStorage.setItem(ASK_KEY, JSON.stringify(askChoice)); } catch (e) { /* ignore */ } }
+
+const estimateTokens = text => Math.ceil(text.length / 3.7);
+const isSnapshotTable = name => name !== QUERY_TABLE && TABLES.has(name);
+
+function suggestedTables(question) {
+  const found = new Set(referencedTables(question));
+  for (const [pattern, tables] of ASK_HINTS) if (pattern.test(question)) tables.filter(isSnapshotTable).forEach(t => found.add(t));
+  if (ASK_STAT_WORDS.test(question) && ![...found].some(t => t.endsWith("_card"))) {
+    ["gold.batter_card", "gold.pitcher_card"].filter(isSnapshotTable).forEach(t => found.add(t));
+  }
+  if (!found.size) {   // no hint matched: tables whose own name shares words with the question
+    const words = new Set(question.toLowerCase().match(/[a-z]{4,}/g) || []);
+    [...TABLES.keys()].filter(isSnapshotTable)
+      .map(t => [t, t.split(".")[1].split("_").filter(w => words.has(w) || words.has(`${w}s`)).length])
+      .filter(([, hits]) => hits).sort((a, b) => b[1] - a[1]).slice(0, 2).forEach(([t]) => found.add(t));
+  }
+  if (!found.size && isSnapshotTable(state.table)) found.add(state.table);
+  return [...found].slice(0, ASK_MAX_TABLES);
+}
+
+/** The short text columns of a table and every value each holds: what a filter on them may say. */
+function tableValues(name) {
+  if (!ask.values.has(name)) {
+    ask.values.set(name, (async () => {
+      const meta = TABLES.get(name), text = meta.columns.filter(c => c.role === "category").map(c => c.name);
+      const out = {};
+      for (let at = 0; at < text.length; at += 8) {
+        const columns = await loadColumns(meta, text.slice(at, at + 8));
+        for (const [column, values] of Object.entries(columns)) {
+          const seen = new Set();
+          for (const v of values) {
+            if (v === null) continue;
+            seen.add(String(v));
+            if (seen.size > ASK_MAX_VALUES || String(v).length > ASK_MAX_VALUE_TEXT) { seen.clear(); break; }
+          }
+          if (seen.size) out[column] = [...seen].sort();
+        }
+      }
+      return out;
+    })().catch(e => { ask.values.delete(name); throw e; }));
+  }
+  return ask.values.get(name);
+}
+
+async function describeForModel(name) {
+  const meta = TABLES.get(name), values = await tableValues(name);
+  const listed = c => values[c.name] ? ` Values: ${values[c.name].join(", ")}` : "";
+  const text = describe => [`TABLE ${name}`, ...meta.columns.map(c => `  ${c.name} ${c.type}${describe(c)}${listed(c)}`)].join("\n");
+  const full = text(c => ` -- ${c.definition || ""}`);
+  return estimateTokens(full) <= ASK_TABLE_BUDGET ? { text: full, trimmed: false } : { text: text(() => ""), trimmed: true };
+}
+
+async function modelPrompt(tables) {
+  const described = await Promise.all(tables.map(describeForModel));
+  const notes = tables.filter(t => ASK_NOTES[t]).map(t => `- ${t} ${ASK_NOTES[t]}`);
+  const players = tables.filter(t => ["season", "player_id"].every(n => TABLES.get(t).columns.some(c => c.name === n)));
+  if (players.length > 1) notes.unshift("- Join player tables on BOTH season and player_id.");
+  const text = `${ASK_SYSTEM}\n\n${described.map(d => d.text).join("\n")}` + (notes.length ? `\n\nNotes on the tables:\n${notes.join("\n")}` : "");
+  return { text, tokens: estimateTokens(text), trimmed: tables.filter((_, i) => described[i].trimmed) };
+}
+
+function renderAskTables() {
+  $("ask-chips").innerHTML = ask.tables.map(t => `<span class="ask-chip">${esc(t)}<button type="button" data-table-name="${esc(t)}" aria-label="Remove ${esc(t)}" title="Remove">×</button></span>`).join("") ||
+    `<span class="table-meta">picked from your question</span>`;
+  $("ask-suggest").hidden = !ask.manual;
+  showAskSize();
+}
+async function showAskSize() {
+  const token = ++ask.sizeToken, note = $("ask-size");
+  if (!$("ask").open || !ask.tables.length) { note.textContent = ""; return; }
+  try {
+    const prompt = await modelPrompt(ask.tables);
+    if (token !== ask.sizeToken) return;
+    note.innerHTML = `<span id="ask-help" class="ask-help" tabindex="0" aria-describedby="tip">About ${prompt.tokens.toLocaleString()} of ${ASK_BUDGET.toLocaleString()} tokens</span>` + esc(
+      (prompt.trimmed.length ? ` · column definitions left out for ${prompt.trimmed.join(", ")} (too wide)` : "") +
+      (prompt.tokens > ASK_BUDGET ? " · too much for the model: remove a table" : ""));
+  } catch (e) {
+    if (token === ask.sizeToken) note.textContent = `Could not read the tables: ${e.message}`;
+  }
+}
+// the most tokens each model can take, as Ollama reports it
+const askLimits = new Map();
+async function readModelLimit(name) {
+  if (!name || askLimits.has(name)) return;
+  try {
+    const info = (await ollama("/api/show", { model: name })).model_info || {};
+    const key = Object.keys(info).find(k => k.endsWith(".context_length"));
+    if (key) askLimits.set(name, info[key]);
+  } catch (e) { /* not running or not installed: the tooltip leaves the figure out */ }
+}
+/** The tooltip on the token count: what the figure limits and what it does not. */
+function showAskHelp() {
+  const model = $("ask-model").value, most = askLimits.get(model);
+  const spare = Math.round((ASK_CONTEXT - ASK_BUDGET - ASK_REPLY) / 100) * 100;
+  tip.innerHTML = [
+    "<b>How much the model is given</b>",
+    "A token is a piece of text, often a few characters. This count is an estimate.",
+    `${ASK_BUDGET.toLocaleString()} is this page’s limit for the instructions and table descriptions, not the model’s maximum` +
+      (most ? ` (${esc(model)} takes up to ${most.toLocaleString()}).` : "."),
+    `The page asks for a working space of ${ASK_CONTEXT.toLocaleString()} tokens: up to ${ASK_BUDGET.toLocaleString()} for those, ` +
+      `up to ${ASK_REPLY.toLocaleString()} for the reply, and about ${spare.toLocaleString()} for your question, a second try and spare room.`,
+    "It is kept small to save memory and time. Give the model only the tables your question needs.",
+  ].join("<br>");
+  tip.hidden = false;
+}
+function suggestFromQuestion() {
+  if (ask.manual && ask.tables.length) return;
+  ask.manual = false;
+  const next = $("ask-question").value.trim() ? suggestedTables($("ask-question").value) : [];
+  if (next.join() === ask.tables.join()) return;
+  ask.tables = next;
+  renderAskTables();
+}
+
+// ------------------------------------------------ talking to Ollama
+async function ollama(path, body, signal) {
+  const response = await fetch(`${OLLAMA}${path}`, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal } : { signal });
+  const reply = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(reply.error || `Ollama answered ${response.status}`);
+  return reply;
+}
+const OLLAMA_DOWN = "Ollama is not answering at 127.0.0.1:11434. Open the Ollama app (or run `ollama serve`), then try again.";
+async function listModels() {
+  const select = $("ask-model"), wanted = select.value || askChoice.model || ASK_MODEL;
+  let installed = null;
+  try { installed = (await ollama("/api/tags")).models.map(m => m.name).sort(); } catch (e) { /* not running */ }
+  const names = [...new Set([...(installed || []), wanted])];
+  select.innerHTML = names.map(n => `<option value="${esc(n)}">${esc(n)}${installed && !installed.includes(n) ? " (not installed)" : ""}</option>`).join("");
+  select.value = wanted;
+  if (!installed) return OLLAMA_DOWN;
+  if (installed.includes(wanted)) readModelLimit(wanted);
+  return installed.includes(wanted) ? "" : `${wanted} is not installed. In a terminal: ollama pull ${wanted}`;
+}
+
+// ------------------------------------------------ checking a draft (nothing is executed)
+/** The reply's SQL: the first fenced block, else the whole reply, without a closing semicolon. */
+function replySql(text) {
+  const fenced = /```(?:sql|duckdb)?\s*\n?([\s\S]*?)```/i.exec(text);
+  return (fenced ? fenced[1] : text).trim().replace(/;\s*$/, "");
+}
+const bareSql = sql => sql.replace(/('(?:[^']|'')*')|--[^\n]*|\/\*[\s\S]*?\*\//g, (m, text) => text || " ");
+const looseText = text => text.toLowerCase().replace(/[^a-z0-9%+-]/g, "");
+
+/** Text compared with a column of known values: fix near misses ('K%' for 'K %'), report the rest. */
+async function checkValues(sql, tables) {
+  const known = new Map();   // column -> its values across the query's tables, or null where one is open-ended
+  for (const table of tables) {
+    const values = await tableValues(table);
+    for (const c of TABLES.get(table).columns.filter(c => c.role === "category")) {
+      const key = c.name.toLowerCase(), before = known.get(key);
+      known.set(key, before === null || !values[c.name] ? null : new Set([...(before || []), ...values[c.name]]));
+    }
+  }
+  const fixed = new Set(), problems = new Set();
+  const literal = (column, quoted) => {
+    const values = known.get(column.toLowerCase()), text = quoted.slice(1, -1).replace(/''/g, "'");
+    if (!values || values.has(text) || BOOLEAN_WORDS.has(text.toLowerCase())) return quoted;
+    const near = [...values].filter(v => looseText(v) === looseText(text));
+    if (near.length === 1) { fixed.add(`Changed ${quoted} to '${near[0]}', the value ${column} holds.`); return `'${near[0].replace(/'/g, "''")}'`; }
+    problems.add(`${quoted} is not a value of ${column}. Its values are: ${[...values].join(", ")}.`);
+    return quoted;
+  };
+  const text = "'(?:[^']|'')*'";
+  const compared = new RegExp(`(\\b([A-Za-z_]\\w*)"?\\s*(?:=|!=|<>)\\s*)(${text})`, "g");
+  const listed = new RegExp(`(\\b([A-Za-z_]\\w*)"?\\s+(?:NOT\\s+)?IN\\s*\\()((?:\\s*${text}\\s*,?)+)`, "gi");
+  const corrected = sql
+    .replace(compared, (m, head, column, quoted) => head + literal(column, quoted))
+    .replace(listed, (m, head, column, list) => head + list.replace(new RegExp(text, "g"), quoted => literal(column, quoted)));
+  return { sql: corrected, fixed: [...fixed], problems: [...problems] };
+}
+const BOOLEAN_WORDS = new Set(["true", "false"]);
+
+/** A warning, not a failure: player tables joined without matching their seasons mix years together. */
+function seasonHint(sql, tables) {
+  const bare = bareSql(sql);
+  const players = tables.filter(t => ["season", "player_id"].every(n => TABLES.get(t).columns.some(c => c.name === n)));
+  const uses = players.reduce((n, t) => n + (bare.match(new RegExp(`\\b${t.replace(".", "\\s*\\.\\s*")}\\b`, "gi")) || []).length, 0);
+  if (uses < 2 || !/\bjoin\b/i.test(bare)) return null;
+  if (/\.season\s*=\s*[A-Za-z_]\w*\.season\b|using\s*\([^)]*\bseason\b/i.test(bare)) return null;
+  if ((bare.match(/\bseason\s*=\s*\d{4}/gi) || []).length >= uses) return null;
+  return "Player tables are joined without matching their seasons, so rows from different years can mix.";
+}
+
+async function checkDraft(reply, note) {
+  let sql = replySql(reply);
+  const bare = bareSql(sql).replace(/'(?:[^']|'')*'/g, "''").trim();
+  if (!/^(select|with|\()/i.test(bare)) return { sql, fixed: [], hints: [], problems: ["The reply is not a SELECT query."] };
+  if (bare.includes(";")) return { sql, fixed: [], hints: [], problems: ["Write one statement only."] };
+  const tables = referencedTables(sql);
+  const values = await checkValues(sql, tables);
+  sql = values.sql;
+  const problems = values.problems, hints = [];
+  try {
+    note("Checking the query (the first check loads DuckDB, about 35 MB)…");
+    await ensureTables(tables);
+    const { conn } = await duckdb();
+    try { await conn.query(`DESCRIBE\n${sql}\n`); }   // reads the query against the tables without running it
+    catch (e) { problems.push(queryError(e, sql)); }
+  } catch (e) {
+    hints.push(`Not checked against DuckDB: it did not load (${e.message}).`);
+  }
+  const season = seasonHint(sql, tables);
+  if (season) hints.push(season);
+  return { sql, fixed: values.fixed, hints, problems };
+}
+
+// ------------------------------------------------ writing a draft
+/** The line under the buttons; a message that stops the work is shown in the warning colour. */
+function setAskStatus(text, failed = false) {
+  $("ask-status").textContent = text;
+  $("ask-status").classList.toggle("failed", failed);
+}
+function showWarnings(items) {
+  const list = $("ask-warnings");
+  list.hidden = !items.length;
+  list.innerHTML = items.map(t => `<li${t.startsWith("Failed a check") ? ' class="failed"' : ""}>${esc(t)}</li>`).join("");
+}
+/** Asks the model, checks its query, and sends a failed check back once. `follow` continues from a query that failed to run. */
+async function writeSql(follow = null) {
+  if (ask.running) return;
+  const question = follow ? follow.question : $("ask-question").value.trim();
+  const status = $("ask-status");
+  if (!question) { setAskStatus("Type a question first.", true); return; }
+  if (!follow) suggestFromQuestion();
+  const tables = follow ? follow.tables : [...ask.tables];
+  if (!tables.length) { setAskStatus("No table matches the question: add one for the model to use.", true); return; }
+  const controller = new AbortController();
+  ask.running = controller;
+  $("ask-write").disabled = true;
+  $("ask-cancel").hidden = false;
+  $("ask-fix").hidden = true;
+  showWarnings([]);
+  const started = performance.now();
+  let stage = "Reading the tables…";
+  status.classList.remove("failed");
+  const tick = () => { status.textContent = `${stage} ${Math.round((performance.now() - started) / 1000)} s`; };
+  const note = text => { stage = text; tick(); };
+  const timer = setInterval(tick, 1000);
+  tick();
+  try {
+    const unavailable = await listModels();
+    if (unavailable) throw new Error(unavailable);
+    const model = $("ask-model").value;
+    const prompt = await modelPrompt(tables);
+    if (prompt.tokens > ASK_BUDGET) throw new Error(`These tables take about ${prompt.tokens.toLocaleString()} tokens, over the ${ASK_BUDGET.toLocaleString()} the model is given. Remove one.`);
+    const messages = [{ role: "system", content: prompt.text }, { role: "user", content: question }];
+    if (follow) messages.push({ role: "assistant", content: follow.sql }, { role: "user", content: `${follow.problem} Reply with the corrected SQL only.` });
+    let draft = null, retried = false, firstFailure = "";
+    for (;;) {
+      note(retried ? "The first draft failed a check; asking again…" : `${model} is writing (the first answer also loads the model)…`);
+      const reply = await ollama("/api/chat", {
+        model, messages, stream: false, keep_alive: "5m",
+        // a fix asked for by hand is allowed to vary, or it tends to repeat the query that failed
+        options: { temperature: follow ? 0.4 : 0, num_ctx: ASK_CONTEXT, num_predict: ASK_REPLY },
+      }, controller.signal);
+      const text = reply.message?.content || "";
+      draft = await checkDraft(text, note);
+      if (controller.signal.aborted) throw new DOMException("Cancelled", "AbortError");
+      if (reply.done_reason === "length") draft.problems.push("The reply was cut off.");
+      if (!draft.problems.length || retried) break;
+      retried = true;
+      firstFailure = draft.problems.map(p => p.split(" Its values are:")[0]).join(" ");
+      messages.push({ role: "assistant", content: text }, { role: "user", content: `That query has a problem: ${draft.problems.join(" ")} Reply with the corrected SQL only.` });
+    }
+    if (!draft.sql) throw new Error("The model replied with nothing.");
+    const oneLine = question.replace(/\s+/g, " ");
+    const full = `-- Asked: ${oneLine}\n-- Written by ${model}: check it before relying on the result.\n${draft.sql};`;
+    // Restore goes back to the viewer's own query, not to an earlier draft they left as it was
+    if ($("query").value !== ask.inserted) ask.previous = $("query").value;
+    setSql("query", full);
+    ask.inserted = $("query").value;
+    ask.draft = { question, tables, sql: draft.sql, model };
+    $("ask-restore").hidden = false;
+    // a second try can pass the checks by swapping in something real but wrong, so say what the first one tried
+    const second = retried ? [`The first draft failed a check: ${firstFailure} This is a second try: check the values and columns it chose.`] : [];
+    showWarnings([...draft.problems.map(p => `Failed a check: ${p}`), ...second, ...draft.hints, ...draft.fixed]);
+    const same = follow && bareSql(draft.sql).replace(/\s+/g, " ") === bareSql(follow.sql).replace(/\s+/g, " ");
+    status.textContent = `${same ? "The model gave the same query again: edit it, or reword the question" : draft.problems.length ? "Put in the editor, but it still fails a check" : "In the editor: read it, then press Run"}` +
+      ` (${Math.round((performance.now() - started) / 1000)} s${retried ? ", second try" : ""}).`;
+    ask.problem = draft.problems.length ? `That query has a problem: ${draft.problems.join(" ")}` : null;
+    $("ask-fix").hidden = !ask.problem;
+  } catch (e) {
+    const cancelled = e.name === "AbortError";
+    setAskStatus(cancelled ? "Cancelled." : e instanceof TypeError && /fetch/i.test(e.message) ? OLLAMA_DOWN : e.message, !cancelled);
+  } finally {
+    clearInterval(timer);
+    ask.running = null;
+    $("ask-write").disabled = false;
+    $("ask-cancel").hidden = true;
+  }
+}
+/** After Run: offer a fix when a query the model wrote fails or finds nothing. */
+function askAfterRun(sql, problem) {
+  if (!ask.draft || !sql.includes(`-- Written by ${ask.draft.model}`)) return;
+  ask.problem = problem;
+  ask.draft.sql = sql.replace(/^(--[^\n]*\n)+/, "");
+  $("ask-fix").hidden = !problem;
+  if (problem) {
+    $("ask").open = true;
+    setAskStatus(problem.startsWith("It ran") ? "No rows: check the values, filters and joins, or let the model try again." : "The query failed: the model can try to fix it.", true);
+  } else setAskStatus("It ran. Check that the result answers your question.");
+}
+
+function startAsk() {
+  const box = $("ask"), question = $("ask-question");
+  box.open = askChoice.open !== false;
+  $("ask-table-list").innerHTML = [...TABLES.keys()].filter(isSnapshotTable).map(t => `<option value="${esc(t)}"></option>`).join("");
+  const opened = () => { listModels().then(message => { if (message && !ask.running) setAskStatus(message, true); }); showAskSize(); };
+  box.addEventListener("toggle", () => { askChoice.open = box.open; saveAsk(); if (box.open) opened(); });
+  if (box.open) opened();
+  let typing = 0;
+  question.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(suggestFromQuestion, 400); });
+  question.addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); clearTimeout(typing); writeSql(); }
+  });
+  $("ask-chips").addEventListener("click", e => {
+    const chip = e.target.closest("[data-table-name]"); if (!chip) return;
+    ask.tables = ask.tables.filter(t => t !== chip.dataset.tableName);
+    ask.manual = ask.tables.length > 0;
+    renderAskTables();
+  });
+  $("ask-add").addEventListener("change", e => {
+    const name = e.target.value.trim();
+    if (!isSnapshotTable(name)) return;
+    e.target.value = "";
+    if (ask.tables.includes(name)) return;
+    ask.manual = true;
+    ask.tables = [...ask.tables, name];
+    renderAskTables();
+  });
+  $("ask-suggest").addEventListener("click", () => { ask.manual = false; ask.tables = []; suggestFromQuestion(); renderAskTables(); });
+  $("ask-model").addEventListener("change", e => { askChoice.model = e.target.value; saveAsk(); listModels().then(m => setAskStatus(m, Boolean(m))); });
+  $("ask-write").addEventListener("click", () => writeSql());
+  $("ask-cancel").addEventListener("click", () => ask.running?.abort());
+  $("ask-fix").addEventListener("click", () => { if (ask.draft && ask.problem) writeSql({ ...ask.draft, problem: ask.problem }); });
+  $("ask-size").addEventListener("focusin", e => {
+    if (e.target.id !== "ask-help") return;
+    showAskHelp();
+    const box = e.target.getBoundingClientRect();
+    placeTip({ clientX: box.left, clientY: box.bottom });
+  });
+  $("ask-size").addEventListener("focusout", () => { tip.hidden = true; });
+  $("ask-size").addEventListener("keydown", e => { if (e.key === "Escape") tip.hidden = true; });
+  $("ask-restore").addEventListener("click", () => {
+    if (ask.previous === null) return;
+    setSql("query", ask.previous);
+    ask.draft = null;
+    ask.previous = ask.inserted = null;
+    $("ask-restore").hidden = $("ask-fix").hidden = true;
+    showWarnings([]);
+    setAskStatus("Your previous query is back.");
+  });
+  renderAskTables();
+}
+
+// ---------------------------------------------------------------- SQL editor (CodeMirror)
+// Both SQL boxes become CodeMirror editors that suggest the snapshot's schemas, tables and columns.
+// The text areas stay the store (the editor copies into them), so a page where CodeMirror cannot
+// load keeps working with plain text boxes. Write to a box through the functions here.
+const SQL_BOXES = ["query", "pc-sql"];
+const sqlEditors = new Map();   // text area id -> { view, hint, placeholder, alone }
+
+function setSql(id, text) {
+  const box = $(id), editor = sqlEditors.get(id);
+  // the cursor goes to the end, as it does when a text area's value is set
+  // a replacement is its own undo step, so that undo brings back exactly what it replaced
+  if (editor) editor.view.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: text }, selection: { anchor: text.length }, annotations: editor.alone });
+  else { box.value = text; box.dispatchEvent(new Event("input")); }
+}
+
+function focusSql(id) {
+  (sqlEditors.get(id)?.view || $(id)).focus();
+}
+
+// Types `text` over the selection, leaving the cursor after it.
+function insertSql(id, text) {
+  const box = $(id), editor = sqlEditors.get(id);
+  focusSql(id);
+  if (editor) editor.view.dispatch(editor.view.state.replaceSelection(text));
+  else { box.setRangeText(text, box.selectionStart, box.selectionEnd, "end"); box.dispatchEvent(new Event("input")); }
+}
+
+function setSqlHint(id, text) {
+  $(id).placeholder = text;
+  const editor = sqlEditors.get(id);
+  if (editor) editor.view.dispatch({ effects: editor.hint.reconfigure(editor.placeholder(text)) });
+}
+
+// A column as a suggestion: its type beside it, its definition in the side panel.
+function columnOption(column, table) {
+  const plain = /^[a-z_]\w*$/i.test(column.name);
+  return {
+    label: column.name, apply: plain ? column.name : q(column.name), type: "property", boost: 2,
+    detail: table ? `${column.type} · ${table}` : column.type, info: column.definition || undefined,
+  };
+}
+
+// The snapshot as CodeMirror reads it: schema -> table -> columns (suggested after "table." or an alias).
+function sqlSchema() {
+  const schema = {};
+  for (const t of DATA.tables) {
+    const [name, base] = t.table.split(".");
+    schema[name] ||= {};
+    schema[name][base] = { self: { label: base, type: "type", detail: `${t.rows.toLocaleString()} rows` }, children: t.columns.map(c => columnOption(c)) };
+  }
+  return schema;
+}
+
+function namedColumns(sql) {
+  const found = new Map();
+  for (const name of referencedTables(sql)) {
+    for (const c of TABLES.get(name).columns) if (!found.has(c.name)) found.set(c.name, columnOption(c, name));
+  }
+  return [...found.values()];
+}
+
+// The suggestions without a prefix that CodeMirror's SQL support lacks: full table names after FROM
+// or JOIN, and elsewhere the columns of the tables the box already names.
+function bareCompletions(syntaxTree) {
+  return context => {
+    const word = context.matchBefore(/\w*/) || { from: context.pos, to: context.pos };
+    if (word.from === word.to && !context.explicit) return null;
+    if (/String|Comment|QuotedIdentifier/.test(syntaxTree(context.state).resolveInner(context.pos, -1).name)) return null;
+    const before = context.state.sliceDoc(Math.max(0, word.from - 200), word.from);
+    if (before.endsWith(".") || /^\d/.test(context.state.sliceDoc(word.from, word.to))) return null;
+    const options = /\b(from|join)\s+$/i.test(before)
+      ? DATA.tables.map(t => ({ label: t.table, type: "type", detail: `${t.rows.toLocaleString()} rows`, boost: 1 }))
+      : namedColumns(context.state.doc.toString());
+    return options.length ? { from: word.from, options, validFor: /^\w*$/ } : null;
+  };
+}
+
+async function startEditors() {
+  let modules;
+  try {
+    modules = await Promise.all([
+      import("@codemirror/state"), import("@codemirror/view"), import("@codemirror/commands"), import("@codemirror/language"),
+      import("@codemirror/autocomplete"), import("@codemirror/lang-sql"), import("@lezer/highlight"),
+    ]);
+  } catch (e) {
+    console.warn("SQL suggestions are off: CodeMirror did not load.", e);
+    return;
+  }
+  const [{ EditorState, Prec, Compartment }, { EditorView, keymap, placeholder }, { history, historyKeymap, defaultKeymap, isolateHistory },
+    { bracketMatching, syntaxHighlighting, HighlightStyle, syntaxTree },
+    { autocompletion, acceptCompletion, closeBrackets, closeBracketsKeymap }, { sql, SQLDialect, PostgreSQL }, { tags }] = modules;
+  // CodeMirror has no DuckDB dialect: PostgreSQL's, plus the words DuckDB adds
+  const dialect = SQLDialect.define({ ...PostgreSQL.spec, caseInsensitiveIdentifiers: true, keywords: `${PostgreSQL.spec.keywords} qualify pivot unpivot asof anti semi` });
+  const colors = HighlightStyle.define([
+    { tag: [tags.keyword, tags.typeName], color: "var(--accent)" },
+    { tag: tags.string, color: "var(--ref)" },
+    { tag: tags.special(tags.string), color: "var(--ink)" },   // "quoted" names
+    { tag: [tags.number, tags.bool, tags.null], color: "var(--pc-neutral)" },
+    { tag: tags.comment, color: "var(--muted)", fontStyle: "italic" },
+  ]);
+  const shared = [
+    history(), bracketMatching(), closeBrackets(), autocompletion(), EditorView.lineWrapping, syntaxHighlighting(colors),
+    sql({ dialect, schema: sqlSchema(), upperCaseKeywords: true }),
+    dialect.language.data.of({ autocomplete: bareCompletions(syntaxTree) }),
+    keymap.of([...closeBracketsKeymap, ...historyKeymap, ...defaultKeymap]),
+  ];
+  for (const id of SQL_BOXES) {
+    const box = $(id), hint = new Compartment();
+    // Tab takes the highlighted suggestion; otherwise it indents in the query box and moves on elsewhere
+    const keys = [{ key: "Tab", run: view => acceptCompletion(view) || (id === "query" && (view.dispatch(view.state.replaceSelection("  ")), true)) }];
+    if (id === "query") keys.push({ key: "Mod-Enter", run: () => { runQuery(); return true; } });
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: box.value,
+        extensions: [
+          Prec.highest(keymap.of(keys)), shared, hint.of(placeholder(box.placeholder)),
+          EditorView.editorAttributes.of({ class: "sql-editor" }),   // the page's styles hang off this class
+          EditorView.contentAttributes.of({ "aria-label": box.getAttribute("aria-label"), spellcheck: "false" }),
+          EditorView.updateListener.of(update => {
+            if (!update.docChanged) return;
+            box.value = update.state.doc.toString();
+            box.dispatchEvent(new Event("input"));
+          }),
+        ],
+      }),
+    });
+    box.after(view.dom);
+    box.hidden = true;
+    sqlEditors.set(id, { view, hint, placeholder, alone: isolateHistory.of("full") });
+  }
+}
+
 $("query").value = (() => { try { return localStorage.getItem(QUERY_KEY) || DEFAULT_QUERY; } catch (e) { return DEFAULT_QUERY; } })();
 $("query").addEventListener("input", () => { try { localStorage.setItem(QUERY_KEY, $("query").value); } catch (e) { /* ignore */ } });
 $("query").addEventListener("keydown", e => {
@@ -1931,19 +3614,21 @@ $("query").addEventListener("keydown", e => {
   }
 });
 $("run-query").addEventListener("click", runQuery);
+$("cancel-query").addEventListener("click", () => {
+  if (!activeRun) return;
+  activeRun.cancel();
+  $("query-status").textContent = "Cancelling…";
+});
 $("insert-table").addEventListener("click", () => {
-  const el = $("query"), name = state.table === QUERY_TABLE ? "" : state.table;
-  if (!name) return;
-  el.focus();
-  el.setRangeText(name, el.selectionStart, el.selectionEnd, "end");
-  el.dispatchEvent(new Event("input"));
+  if (state.table !== QUERY_TABLE) insertSql("query", state.table);
 });
 $("load-chart-sql").addEventListener("click", () => {
   if (state.table === QUERY_TABLE) return;
-  $("query").value = $("sql").textContent;
-  $("query").dispatchEvent(new Event("input"));
-  $("query").focus();
+  setSql("query", $("sql").textContent);
+  focusSql("query");
 });
+$("export-csv").addEventListener("click", e => exportResult(e.currentTarget, "csv", csvFile));
+$("export-excel").addEventListener("click", e => exportResult(e.currentTarget, "xlsx", excelFile));
 $("chart-query").addEventListener("click", () => {
   state.table = QUERY_TABLE;
   state.filters = [];
@@ -1966,6 +3651,7 @@ function placeTip(e) {
 }
 document.addEventListener("mouseover", e => {
   if (e.target.closest("#pc-body")) return;
+  if (e.target.closest("#ask-help")) { showAskHelp(); placeTip(e); return; }
   const el = e.target.closest("[data-col]");
   const definition = el ? defOf(el.dataset.col, el.dataset.table || state.table) : "";
   if (!definition) { tip.hidden = true; return; }
@@ -2013,7 +3699,8 @@ const ROLES = {
       "Pitch-family run values add every pitch’s unrounded run value, then round once"],
     splitNotes: ["Split percentiles are all ranked by this project, against the pitchers who qualify against that side",
       "Qualifying: 1.25 batters faced per team game × the league’s share of batters of that side"],
-    unsplitNote: "Run values are not split by batter side",
+    unsplitNote: "Run value percentiles are not split by batter side",
+    usageTable: "gold.pitcher_pitch_usage",
   },
 };
 const HAND_WORDS = { L: "left-handed", R: "right-handed" };
@@ -2028,7 +3715,7 @@ for (const kind of Object.values(ROLES)) {
 }
 const customResults = new Map();   // custom id -> { seasons } | { error }; absent while it runs
 let customQueue = Promise.resolve();
-const stores = { hitters: {}, pitchers: {} };   // each: cards, columns, load, splits, splitLoad
+const stores = { hitters: {}, pitchers: {} };   // each: cards, columns, load, splits, splitLoad, usage, usageLoad
 let role = "hitters";
 const spec = () => ROLES[role];
 const chosenPlayer = () => cardChoice[spec().choice];
@@ -2077,7 +3764,7 @@ function cardRow(row) {
     const color = neutral ? "var(--pc-neutral)"
       : `color-mix(in srgb, var(${pct >= 50 ? "--pc-high" : "--pc-low"}) ${Math.round(Math.abs(pct - 50) * 2)}%, var(--pc-mid))`;
     track = `<span class="pc-bar${qualified ? "" : " faded"}" style="width:${pct}%;background:${color}"></span>`;
-    if (qualified) track += `<span class="pc-dot" style="left:clamp(12px, ${pct}%, calc(100% - 12px));border-color:${color}">${pct}</span>`;
+    if (qualified) track += `<span class="pc-dot" style="left:clamp(calc(12px * var(--text-scale)), ${pct}%, calc(100% - 12px * var(--text-scale)));border-color:${color}">${pct}</span>`;
     else if (row.flag) track += `<span class="pc-flag">Not qualified</span>`;
     detail = `${ordinal(pct)} percentile${neutral ? " (higher value; neither good nor bad)" : ""} · ${qualified ? "qualified" : "not qualified"} · ${source}`;
   }
@@ -2138,37 +3825,61 @@ function loadSplits() {
 const splitRows = (season, hand) => stores[role].splits.index.get(`${season}|${chosenPlayer()}|${hand}`);
 
 // `compact` panels sit under one shared heading, so their own title and note are short.
-function splitPanel(name, season, hand, chosen, compact = false) {
+// One hand's rows: the line on who is counted, a row per statistic, then the viewer's own (not split).
+function splitParts(season, hand, chosen, compact) {
   const kind = spec(), c = stores[role].splits.columns, rows = splitRows(season, hand);
   const opponents = `${HAND_WORDS[hand]} ${kind.opponents}`;
-  let html = `<div><div class="pc-title">${compact ? `vs ${hand}${kind.side}` : `${esc(name)} · ${season} vs ${opponents}`}</div>`;
-  if (!rows) return `${html}<div class="table-meta">No pitches ${kind.sidePreposition} ${opponents} this season.</div></div>`;
+  if (!rows) return { meta: `<div class="table-meta">No pitches ${kind.sidePreposition} ${opponents} this season.</div>`, rows: null, own: "" };
   const first = rows[0];
   const bar = Math.ceil(c.qualifying_pa[first] - 1e-9);
-  html += `<div class="table-meta">${c.pa[first].toLocaleString()} ${compact ? kind.short : kind.count} · qualifies from ${bar}</div>` +
-    cardScale() + `<div class="pc-section">${kind.splitSection}</div>` +
-    rows.filter(i => shownStat(c, i, chosen)).map(i => cardRow({
-      stat: c.stat[i], value: c.display[i], pct: c.percentile[i], qualified: c.qualified[i] === "true",
-      source: "ranked by this project", noMark: true, neutral: c.direction[i] === "neutral",
-      remove: c.shown_by_default[i] === "true" ? null : `extra:${c.stat[i]}`,
-    })).join("");
+  const meta = `<div class="table-meta">${c.pa[first].toLocaleString()} ${compact ? kind.short : kind.count} · qualifies from ${bar}</div>`;
+  const shown = rows.filter(i => shownStat(c, i, chosen)).map(i => cardRow({
+    stat: c.stat[i], value: c.display[i], pct: c.percentile[i], qualified: c.qualified[i] === "true",
+    source: "ranked by this project", noMark: true, neutral: c.direction[i] === "neutral",
+    remove: c.shown_by_default[i] === "true" ? null : `extra:${c.stat[i]}`,
+  }));
+  let own = "";
   if (ownStats().length) {
-    html += `<div class="pc-section">Your statistics</div>` + ownStats().map(def => cardRow({
+    own = `<div class="pc-section">Your statistics</div>` + ownStats().map(def => cardRow({
       stat: def.label, value: null, pct: null, qualified: false, source: "", remove: `custom:${def.id}`,
       note: { text: "not split", detail: `Your own statistics are not split by ${kind.splitBy}.` },
     })).join("");
   }
-  return `${html}</div>`;
+  return { meta, rows: shown, own };
+}
+
+const splitHeading = (name, season, hand) => `<div class="pc-title">${esc(name)} · ${season} vs ${HAND_WORDS[hand]} ${spec().opponents}</div>`;
+const sectionHeading = text => `<div class="pc-section">${text}</div>`;
+
+// A narrow panel beside others (the three-column and two-hand views).
+function splitPanel(name, season, hand, chosen, compact = false) {
+  const kind = spec(), parts = splitParts(season, hand, chosen, compact);
+  const title = compact ? `<div class="pc-title">vs ${hand}${kind.side}</div>` : splitHeading(name, season, hand);
+  const body = parts.rows ? cardScale() + sectionHeading(kind.splitSection) + parts.rows.join("") + parts.own : "";
+  return `<div>${title}${parts.meta}${body}</div>`;
+}
+
+// A hand shown alone, in two columns: its rows beside the pitch usage, or the rows themselves halved.
+function singleSplit(name, season, hand, chosen, usage) {
+  const kind = spec(), parts = splitParts(season, hand, chosen, false);
+  const heading = splitHeading(name, season, hand) + parts.meta;
+  if (!parts.rows) return heading + usage;
+  const column = (title, rows, after = "") => `<div>${cardScale()}${sectionHeading(title)}${rows.join("")}${after}</div>`;
+  if (usage) return `${heading}<div class="pc-columns">${column(kind.splitSection, parts.rows, parts.own)}${usage}</div>`;
+  const half = Math.ceil(parts.rows.length / 2);
+  return `${heading}<div class="pc-columns">${column(kind.splitSection, parts.rows.slice(0, half))}` +
+    `${column(`${kind.splitSection}, continued`, parts.rows.slice(half), parts.own)}</div>`;
+}
+
+function cardSection(rows, chosen, section) {
+  const c = cardColumns;
+  const shown = rows.filter(i => c.section[i] === section && shownStat(c, i, chosen));
+  return shown.length ? `<div class="pc-section">${esc(section)}</div>` + shown.map(tableRow).join("") : "";
 }
 
 // The whole-season rows, section by section in `order`, then the viewer's own statistics.
 function overallSections(rows, season, chosen, order) {
-  const c = cardColumns;
-  let html = "";
-  for (const section of order) {
-    const shown = rows.filter(i => c.section[i] === section && shownStat(c, i, chosen));
-    if (shown.length) html += `<div class="pc-section">${esc(section)}</div>` + shown.map(tableRow).join("");
-  }
+  let html = order.map(section => cardSection(rows, chosen, section)).join("");
   if (ownStats().length) {
     html += `<div class="pc-section">Your statistics</div>` + ownStats().map(d => customRow(d, season)).join("");
   }
@@ -2176,6 +3887,67 @@ function overallSections(rows, season, chosen, order) {
 }
 
 const anyNeutral = (c, rows, chosen) => (rows || []).some(i => c.direction[i] === "neutral" && shownStat(c, i, chosen));
+
+// ---------------------------------------------------------------- pitch usage by batter side
+// Savant's pitch colours; each row also prints the pitch's name, so colour never stands alone.
+const PITCH_COLORS = {
+  FF: "#d22d49", SI: "#fe9d00", FC: "#933f2c", CH: "#1dbe3a", FS: "#3bacac", FO: "#55ccab", SC: "#60db33",
+  CU: "#00d1ed", SL: "#eee716", ST: "#ddb33a", SV: "#93afd4", KN: "#3c44cd", EP: "#888888",
+};
+const USAGE_COLUMNS = ["season", "player_id", "pitch_type", "pitch_name", "pitch_order", "listed", "batter_side", "side_pitches", "pitches", "usage", "usage_display", "run_value_display"];
+
+// season|pitcher -> [row vs left, row vs right] for each listed pitch type, most thrown first.
+function loadUsage() {
+  const store = stores[role], { usageTable } = spec();
+  store.usageLoad ||= (async () => {
+    const meta = TABLES.get(usageTable);
+    const columns = await loadColumns(meta, USAGE_COLUMNS);
+    const index = new Map();
+    for (let i = 0; i < meta.rows; i++) {
+      if (columns.listed[i] !== "true") continue;
+      const key = `${columns.season[i]}|${columns.player_id[i]}`;
+      if (!index.has(key)) index.set(key, new Map());
+      const pitches = index.get(key), type = columns.pitch_type[i];
+      if (!pitches.has(type)) pitches.set(type, []);
+      pitches.get(type)[columns.batter_side[i] === "L" ? 0 : 1] = i;
+    }
+    for (const [key, pitches] of index) {
+      index.set(key, [...pitches.values()].sort((a, b) => columns.pitch_order[a[0]] - columns.pitch_order[b[0]]));
+    }
+    store.usage = { columns, index };
+  })().catch(e => { store.usageError = e.message; });
+  return store.usageLoad;
+}
+
+function usageRow(c, [left, right], widest) {
+  const name = c.pitch_name[left], color = PITCH_COLORS[c.pitch_type[left]] || "#999999";
+  const side = (i, hand) => `vs ${hand}HB: ${c.usage_display[i]} (${c.pitches[i].toLocaleString()} of ${c.side_pitches[i].toLocaleString()} pitches), run value ${c.run_value_display[i]}`;
+  const summary = `${side(left, "L")} · ${side(right, "R")}`;
+  const bar = (i, edge) => `<span class="pu-track ${edge}"><span style="width:${100 * (c.usage[i] ?? 0) / widest}%;background:${color}"></span></span>`;
+  return `<div class="pu-row" tabindex="0" data-tip-title="${esc(name)}" data-tip="${esc(summary)}" aria-label="${esc(`${name}: ${summary}`)}">` +
+    `<span class="pu-share left">${esc(c.usage_display[left])}</span>${bar(left, "left")}<span class="pu-runs left">${esc(c.run_value_display[left])}</span>` +
+    `<span class="pu-name"><i style="background:${color}"></i>${esc(name)}</span>` +
+    `<span class="pu-runs right">${esc(c.run_value_display[right])}</span>${bar(right, "right")}<span class="pu-share right">${esc(c.usage_display[right])}</span></div>`;
+}
+
+// The chosen pitcher's pitch usage, or nothing on a card (or snapshot) without the table.
+function usageBlock(season) {
+  const { usageTable } = spec(), store = stores[role];
+  if (!usageTable || !TABLES.has(usageTable)) return "";
+  const block = body => `<div class="pc-usage"><div class="pc-section">Pitch usage</div>${body}</div>`;
+  if (store.usageError) return block(`<div class="status error">Pitch usage did not load: ${esc(store.usageError)}</div>`);
+  if (!store.usage) {
+    loadUsage().then(renderCard);
+    return block(`<div class="status" role="status">Loading pitch usage…</div>`);
+  }
+  const c = store.usage.columns, pitches = store.usage.index.get(`${season}|${chosenPlayer()}`);
+  if (!pitches) return block(`<div class="table-meta">No pitch types held for this season.</div>`);
+  const widest = Math.max(1, ...pitches.flat().map(i => c.usage[i] ?? 0));
+  return block(`<div class="pu-head" aria-hidden="true"><span>Usage vs LHB</span><span>Run value</span><span>Usage vs RHB</span></div>` +
+    pitches.map(pair => usageRow(c, pair, widest)).join("") +
+    `<div class="pc-key"><span>Run value: runs saved on the pitch against that side (higher is better)</span>` +
+    `<span>Pitch types under 0.5% of the season’s pitches are left out</span><span>Table: <code>${usageTable}</code></span></div>`);
+}
 
 // "three": everyone, vs right and vs left side by side. "both": the two sides. "L" or "R": one.
 function renderSplits(rows, name, season, view) {
@@ -2189,17 +3961,23 @@ function renderSplits(rows, name, season, view) {
   const three = view === "three";
   const hands = three ? ["R", "L"] : view === "both" ? ["L", "R"] : [view];
   let neutral = hands.some(h => anyNeutral(stores[role].splits.columns, splitRows(season, h), chosen));
-  let panels = hands.map(h => splitPanel(name, season, h, chosen, three)).join("");
-  let heading = "";
+  const single = hands.length === 1;
+  let panels = single ? "" : hands.map(h => splitPanel(name, season, h, chosen, three)).join("");
+  const usage = usageBlock(season);
+  let heading = "", below = usage;
   const notes = [...kind.splitNotes];
   if (three) {
     neutral ||= anyNeutral(cardColumns, rows, chosen) || ownStats().some(d => d.direction === "neutral");
     heading = `<div class="pc-title">${esc(name)} · ${season} percentile rankings</div>`;
+    // with pitch usage to show, the run value rows drop below the panels so it can sit beside them
+    const order = usage ? kind.threeOrder.filter(s => s !== "Value") : kind.threeOrder;
+    if (usage) below = `<div class="pc-below"><div>${cardScale()}${cardSection(rows, chosen, "Value")}</div>${usage}</div>`;
     panels = `<div><div class="pc-title">${kind.everyone}</div><div class="table-meta">${cardColumns.pa[rows[0]].toLocaleString()} ${kind.short}, regular season</div>` +
-      cardScale() + overallSections(rows, season, chosen, kind.threeOrder) + `</div>` + panels;
+      cardScale() + overallSections(rows, season, chosen, order) + `</div>` + panels;
     notes.unshift(...kind.overallNotes.map((n, i) => i ? n : `† ${kind.everyone}: ranked by this project, not by Savant`));
   } else notes.push(kind.unsplitNote);
-  body.innerHTML = `${heading}<div class="pc-panels">${panels}</div>` +
+  const content = single ? singleSplit(name, season, view, chosen, usage) : `${heading}<div class="pc-panels">${panels}</div>${below}`;
+  body.innerHTML = content +
     cardKey(neutral, ...notes, `Tables: <code>${three ? `${kind.table}</code>, <code>` : ""}${kind.splitTable}</code>`);
 }
 
@@ -2212,12 +3990,17 @@ function renderCard() {
   const view = TABLES.has(kind.splitTable) ? $("pc-hand").value : "all";
   $("pc-body").classList.toggle("both", view === "both");
   $("pc-body").classList.toggle("three", view === "three");
+  $("pc-body").classList.toggle("usage", Boolean(kind.usageTable) && TABLES.has(kind.usageTable));
   if (view !== "all") { renderSplits(rows, c.player_name[first], season, view); return; }
   const chosen = extrasShown();
   const neutral = anyNeutral(c, rows, chosen) || ownStats().some(d => d.direction === "neutral");
+  // the long batting or pitching rows on the left; everything else, with any pitch usage, on the right
+  const others = kind.sections.filter(s => s !== kind.splitSection);
+  const left = cardScale() + cardSection(rows, chosen, kind.splitSection);
+  const right = cardScale() + overallSections(rows, season, chosen, others) + usageBlock(season);
   $("pc-body").innerHTML = `<div class="pc-title">${esc(c.player_name[first])} · ${season} percentile rankings</div>` +
-    `<div class="table-meta">${c.pa[first].toLocaleString()} ${kind.count}, regular season</div>` + cardScale() +
-    overallSections(rows, season, chosen, kind.sections) +
+    `<div class="table-meta">${c.pa[first].toLocaleString()} ${kind.count}, regular season</div>` +
+    `<div class="pc-columns"><div>${left}</div><div>${right}</div></div>` +
     cardKey(neutral, ...kind.overallNotes, `Hover a row for its detail. Table: <code>${kind.table}</code>`);
 }
 
@@ -2354,7 +4137,7 @@ function writeTemplate() {
   const [schema, name] = table.split(".");
   const { id } = columnsOf(TABLES.get(table));
   const value = agg === "last" ? `arg_max(${q(column)}, game_start)` : `${agg}(${q(column)})`;
-  $("pc-sql").value = `-- ${AGGREGATES[agg]} of ${column} per ${spec().noun} and season\nSELECT season, ${q(id)} AS player_id, ${value} AS value\nFROM ${schema}.${q(name)}\nGROUP BY ALL`;
+  setSql("pc-sql", `-- ${AGGREGATES[agg]} of ${column} per ${spec().noun} and season\nSELECT season, ${q(id)} AS player_id, ${value} AS value\nFROM ${schema}.${q(name)}\nGROUP BY ALL`);
   if (!$("pc-label").value.trim()) $("pc-label").value = column;
 }
 
@@ -2399,7 +4182,7 @@ function removeStatistic(key) {
   if (kind === "extra") cardChoice[extrasKey] = cardChoice[extrasKey].filter(s => s !== name);
   else {
     const def = cardChoice[customKey].find(d => d.id === name);
-    if (def) { $("pc-label").value = def.label; $("pc-sql").value = def.sql; $("pc-direction").value = def.direction; $("pc-decimals").value = def.decimals; }
+    if (def) { $("pc-label").value = def.label; setSql("pc-sql", def.sql); $("pc-direction").value = def.direction; $("pc-decimals").value = def.decimals; }
     cardChoice[customKey] = cardChoice[customKey].filter(d => d.id !== name);
     customResults.delete(name);
   }
@@ -2417,8 +4200,8 @@ function fillForm() {
   $("pc-extras-title").textContent = `Ready-made ${kind} statistics`;
   $("pc-hint").textContent = `A DuckDB query on the snapshot that returns season, player_id (MLB id) and value, one row per ${noun} and season. ` +
     `It is ranked against the season’s qualified ${noun}s. Pitch-level tables are not in the snapshot. Start from a column, or write the query yourself.${hint}`;
-  $("pc-sql").placeholder = `SELECT season, … AS player_id, … AS value FROM ${defaultTable} GROUP BY ALL`;
-  $("pc-label").value = ""; $("pc-sql").value = ""; $("pc-form-status").textContent = "";
+  setSqlHint("pc-sql", `SELECT season, … AS player_id, … AS value FROM ${defaultTable} GROUP BY ALL`);
+  $("pc-label").value = ""; setSql("pc-sql", ""); $("pc-form-status").textContent = "";
 }
 
 function startForm() {
@@ -2530,9 +4313,43 @@ $("pc-body").addEventListener("focusin", e => {
 });
 $("pc-body").addEventListener("focusout", () => { tip.hidden = true; });
 
+// ---------------------------------------------------------------- settings section
+function renderSettings() {
+  const box = $("settings-fields"), reset = $("settings-reset");
+  for (const [name, choice] of Object.entries(pageSettings.CHOICES)) {
+    const field = document.createElement("label");
+    field.className = "field";
+    const options = Object.entries(choice.options).map(([key, [text]]) => `<option value="${key}">${esc(text)}</option>`);
+    field.innerHTML = `${esc(choice.label)}<select id="set-${name}">${options.join("")}</select>`;
+    box.insertBefore(field, reset);
+    field.querySelector("select").addEventListener("change", e => {
+      pageSettings.set(name, e.target.value);
+      redrawForSettings(name);
+    });
+  }
+  showSettings();
+  reset.addEventListener("click", () => { pageSettings.reset(); showSettings(); redrawForSettings(); });
+}
+function showSettings() {
+  for (const name of Object.keys(pageSettings.CHOICES)) $(`set-${name}`).value = pageSettings.value(name);
+}
+/** CSS follows by itself; the chart, the rows grid and the editors measure text, so they are redrawn. */
+async function redrawForSettings(name) {
+  if (name === "theme") return;   // the theme watcher above redraws
+  await document.fonts.ready;
+  render();
+  for (const editor of sqlEditors.values()) editor.view.requestMeasure();
+}
+
+renderSettings();
+startAsk();
 renderControls();
 render();
+startStructure();
+startLibrary();
+startCompare();
 startCard();
+startEditors();
 </script>
 </body>
 </html>
