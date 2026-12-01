@@ -32,14 +32,14 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Final, Literal
+from typing import Final
 
 import duckdb
-from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger, get_settings
 from src.core.functions import INNINGS_PITCHED_COLUMNS
 from src.core.sql_helpers import SqlText, count_rows, fetch_count, table_exists
+from src.warehouse.contracts import validate_warehouse
 from src.warehouse.warehouse_meta import (
     LAYER_ORDER,
     WAREHOUSE_SCHEMAS,
@@ -694,157 +694,6 @@ def build_platinum(connection: duckdb.DuckDBPyConnection, run_id: int) -> None:
         len(allowed_columns),
         withheld_count,
     )
-
-
-# ---------------------------------------------------------------------------
-# Validation
-# ---------------------------------------------------------------------------
-class TableContract(BaseModel):
-    """A documented warehouse table or view and its uniqueness grain."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    table: str
-    kind: Literal["table", "view"] = "table"
-    grain: tuple[str, ...] = ()
-    game_key: str | None = None
-    """Column that must resolve to ``silver.games.game_pk``."""
-
-
-class ValidationIssue(BaseModel):
-    """One problem found by :func:`validate_warehouse`."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    table: str
-    check: str
-    detail: str
-
-
-def _contract(table: str, grain: str = "", game_key: str | None = None) -> TableContract:
-    columns = tuple(column.strip() for column in grain.split(",") if column.strip())
-    return TableContract(table=table, grain=columns, game_key=game_key)
-
-
-WAREHOUSE_CONTRACTS: Final[tuple[TableContract, ...]] = (
-    _contract("bronze.mlb_boxscore", "game_pk"),
-    _contract("bronze.mlb_lineups", "game_pk, team_side, batting_order", game_key="game_pk"),
-    _contract("bronze.statcast_pitches", "game_pk, at_bat_number, pitch_number"),
-    _contract("bronze.chadwick_register", "key_uuid"),
-    _contract("bronze.retro_games", "retrosheet_game_id"),
-    _contract("bronze.retro_batting"),
-    _contract("bronze.retro_fielding"),
-    _contract("bronze.retro_pitching"),
-    _contract("bronze.retro_game_info"),
-    _contract("bronze.retro_lineups"),
-    _contract("bronze.retro_parks"),
-    _contract("bronze.retro_umpires"),
-    _contract("bronze.retro_events"),
-    _contract("bronze.retro_event_starts"),
-    _contract("bronze.retro_substitutions"),
-    _contract("bronze.retro_weather"),
-    _contract("silver.games", "game_pk"),
-    _contract("silver.teams", "team_id, team_name"),
-    _contract("silver.team_game", "game_pk, team_id", game_key="game_pk"),
-    _contract("silver.game_boxscore", "game_pk", game_key="game_pk"),
-    _contract("silver.pitches", "game_pk, at_bat_number, pitch_number", game_key="game_pk"),
-    _contract("silver.game_crosswalk", "retrosheet_game_id"),
-    _contract("silver.player_xwalk", "mlbam_id"),
-    _contract("silver.lineup_actual", "game_pk, team_side, batting_order", game_key="game_pk"),
-    _contract("silver.odds_book_lines", "game_date, start_utc, home_team, away_team, sportsbook"),
-    _contract("gold.team_game_statcast", "game_pk, is_home", game_key="game_pk"),
-    _contract("gold.team_batting_statcast", "game_pk, bat_is_home", game_key="game_pk"),
-    _contract("gold.sp_game_statcast", "game_pk, pitcher", game_key="game_pk"),
-    _contract("gold.sp_platoon", "game_pk, pitcher, stand", game_key="game_pk"),
-    _contract("gold.batter_game_stats", "mlbam_id, game_pk", game_key="game_pk"),
-    _contract("gold.pitcher_game_stats", "mlbam_id, game_pk", game_key="game_pk"),
-    _contract("gold.bullpen_game_stats", "team_id, game_pk", game_key="game_pk"),
-    _contract("gold.pitcher_game_plus", "pitcher_id, game_pk", game_key="game_pk"),
-    _contract("gold.pitcher_rolling_plus_metrics", "pitcher_id, game_pk", game_key="game_pk"),
-    _contract("gold.pitch_tunnel_game", "pitcher_id, game_pk", game_key="game_pk"),
-    _contract("gold.pitch_tunnel_rolling", "pitcher_id, game_pk", game_key="game_pk"),
-    _contract("gold.swing_decision_game", "batter_id, game_pk", game_key="game_pk"),
-    _contract("gold.swing_decision_rolling", "batter_id, game_pk", game_key="game_pk"),
-    _contract("gold.swing_decision_lineup", "game_pk, is_home", game_key="game_pk"),
-    _contract("gold.odds_by_game", "game_date, start_utc, away_code, home_code"),
-    _contract("gold.team_strength", "game_pk", game_key="game_pk"),
-    _contract("gold.game_weather", "game_pk", game_key="game_pk"),
-    _contract("gold.umpire_game", "game_pk", game_key="game_pk"),
-    _contract("gold.starter_edge_share", "game_pk, is_home", game_key="game_pk"),
-    _contract("platinum.game_features", "game_pk", game_key="game_pk"),
-    _contract("platinum.lineup_features", "game_pk", game_key="game_pk"),
-    _contract("platinum.game_odds", "gamePk", game_key="gamePk"),
-    TableContract(table="platinum.training_features", kind="view"),
-    TableContract(table="platinum.training_labels", kind="view"),
-    TableContract(table="platinum.training_set", kind="view"),
-    TableContract(table="platinum.inference_set", kind="view"),
-    TableContract(table="platinum.training_set_lineup", kind="view"),
-    TableContract(table="platinum.inference_set_lineup", kind="view"),
-)
-
-
-def _contract_issues(
-    connection: duckdb.DuckDBPyConnection, contract: TableContract
-) -> list[ValidationIssue]:
-    schema, table_name = contract.table.split(".")
-    if not table_exists(connection, schema, table_name):
-        return [ValidationIssue(table=contract.table, check="exists", detail="missing")]
-    try:
-        connection.execute(f"SELECT * FROM {contract.table} LIMIT 0").fetchall()
-    except duckdb.Error as error:
-        return [
-            ValidationIssue(table=contract.table, check="binds", detail=str(error).splitlines()[0])
-        ]
-    issues: list[ValidationIssue] = []
-    if contract.grain:
-        grain = ", ".join(contract.grain)
-        duplicates = fetch_count(
-            connection,
-            f"SELECT count(*) FROM (SELECT {grain} FROM {contract.table} GROUP BY ALL HAVING count(*) > 1)",
-        )
-        if duplicates:
-            issues.append(
-                ValidationIssue(
-                    table=contract.table, check="grain", detail=f"{duplicates} duplicate ({grain})"
-                )
-            )
-    if contract.game_key:
-        orphans = fetch_count(
-            connection,
-            f"SELECT count(*) FROM {contract.table} "
-            f"WHERE {contract.game_key} NOT IN (SELECT game_pk FROM silver.games)",
-        )
-        if orphans:
-            issues.append(
-                ValidationIssue(
-                    table=contract.table,
-                    check="game_key",
-                    detail=f"{orphans} rows not in silver.games",
-                )
-            )
-    return issues
-
-
-def validate_warehouse(connection: duckdb.DuckDBPyConnection) -> list[ValidationIssue]:
-    """Check every documented table and view: existence, binding, grain and game keys.
-
-    Tables present in the warehouse but not documented in :data:`WAREHOUSE_CONTRACTS`
-    are reported too, so the documentation cannot silently fall behind.
-    """
-    issues = [
-        issue
-        for contract in WAREHOUSE_CONTRACTS
-        for issue in _contract_issues(connection, contract)
-    ]
-    documented = {contract.table for contract in WAREHOUSE_CONTRACTS}
-    for table in list_warehouse_tables(connection):
-        if table not in documented:
-            issues.append(
-                ValidationIssue(
-                    table=table, check="documented", detail="not in WAREHOUSE_CONTRACTS"
-                )
-            )
-    return issues
 
 
 # ---------------------------------------------------------------------------
