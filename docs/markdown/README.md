@@ -329,7 +329,8 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 
 | Module | Purpose |
 |---|---|
-| `warehouse.py` | Connection helper, bootstrap (schemas, macros, `meta`), one builder per silver/gold/platinum table, the pre-first-pitch feature allowlist (`feature_columns`), serving views, table contracts and the CLI (`--layers`, `--check`, `--auto`, `--validate`, `--list`, `--replace-statcast`). Statcast landing files are appended (unseen `game_pk`s only); a full replace needs `--replace-statcast`. |
+| `warehouse.py` | Connection helper, bootstrap (schemas, macros, `meta`), one builder per silver/gold/platinum table, the pre-first-pitch feature allowlist (`feature_columns`), serving views and the CLI (`--layers`, `--check`, `--auto`, `--validate`, `--list`, `--replace-statcast`). Statcast landing files are appended (unseen `game_pk`s only); a full replace needs `--replace-statcast`. |
+| `contracts.py` | The table contracts and the checks that run them (added 2026-12-01; read by `--validate`). `TableContract` (table or view, grain columns, and the column that must point at `silver.games`), `WAREHOUSE_CONTRACTS` (110 tables and views), and `validate_warehouse`: a table must exist and bind, be unique on its grain, and have every game key present in `silver.games` and not empty; a table in the warehouse with no contract is reported as `documented`. Three groups have a weaker contract on purpose, from the 2026-11-28 audit: the Odds API tables hold postseason and unplayed games, so no game key; `bronze.asos_observations` has 332 repeated station-times (finding L1), so no grain; and a grain column may be empty for non-starters and yes/no markets. Kept out of `warehouse.py` so that adding or changing a contract does not change the fingerprint of any table, which an edit to `warehouse.py` does for 62 (the silver tables it builds and everything built from them). **A new table needs its contract in the same change that builds it.** |
 | `warehouse_meta.py` | Build provenance (`TableBuild`, `record_build`, `materialize_table`), freshness evaluation, ingest log and data-quality gates. `restamp_moved_sources` points build records at moved source files without a rebuild (see "Freshness semantics"). Since 2026-11-10 `record_build` also writes `meta.build_state.build_seconds`: the time the process worked since it started or last recorded a build (empty for tables built earlier and for adopted tables); `python -m src.warehouse.warehouse_meta --timings` lists every table's last build, slowest first. The module is not a fingerprinted source, so editing it makes no table stale. |
 | `restamp_moved_sources.py` | One-off, after the folder move: `python -m src.warehouse.restamp_moved_sources --from-commit 5012f6f` reads every recorded source file as it was at the last commit before the move (`git show`) and points each build record at the new paths, in one transaction, with `warehouse_meta.restamp_moved_sources`. A second run changes nothing. Run on the live warehouse on 2026-10-17 (backup `data/warehouse_backup_pre_src_folders_2026-10-17.duckdb`). |
 | `finished_later.py` | `silver.finished_later` (one row per game finished on a later day, with its `source`: `retrosheet`, `first_pitch` or `both`; added 2026-10-19). Statcast files a resumed game's every pitch under the day it started, so a history ordered by first pitch would let the games played before the resumption see innings and a result that had not happened. The rule: such a game adds nothing to any history (rolling, cumulative, career, earlier-season, league, park, rating) and still gets its own pre-game values. SQL builders add a `counted` column to their per-game rows (`counted_condition(connection)`, passed to the pure `*_sql()` generators, default every game) and put `COUNTED_FILTER` (`FILTER (WHERE counted)`, in `core/sql_helpers.py`) before each window aggregate, so the game keeps its slot in an N-game window and adds nothing; pandas builders mask it with `load_finished_later(connection)`. Gate: 30–40 games, no duplicates. `python -m src.warehouse.finished_later`. |
@@ -1666,7 +1667,8 @@ the allowlist size were rechecked on 2026-10-18.
 | **meta** | `build_state` · `pipeline_run` · `ingest_log` · `dq_results` · `feature_columns` (429-column allowlist) · `model_experiments` (experiment tracking, one row per experiment and period) · `model_runs` · `model_run_seasons` · `model_run_predictions` (saved walk-forward runs, opt-in) · `model_artifacts` (saved fitted models, one row each; the model notebook saves its winner on every run) · `total_model_artifacts` / `total_model_runs` / `total_model_run_seasons` / `total_model_run_predictions` (the totals model's own, created on its first save; never mixed with the home-win tables) · `spread_model_artifacts` / `spread_model_runs` / `spread_model_run_seasons` / `spread_model_run_predictions` (the spread model's own, likewise) · `strikeout_model_artifacts` / `strikeout_model_runs` / `strikeout_model_run_seasons` / `strikeout_model_run_predictions` (the strikeout model's own, likewise; predictions keyed by game and pitcher) · `next_pitch_runs` · `next_pitch_seasons` · `next_pitch_predictions` (recorded next-pitch walk-forward runs) |
 
 Every documented table's existence, binding, grain and game keys are checked by
-`$PY -m src.warehouse.warehouse --validate`, which also reports undocumented tables.
+`$PY -m src.warehouse.warehouse --validate` (contracts in `src/warehouse/contracts.py`), which also
+reports undocumented tables.
 
 ---
 
@@ -2157,7 +2159,8 @@ is not recomputed.
     Open: the four tables are not in `warehouse.WAREHOUSE_CONTRACTS`, so `--validate` lists
     them as undocumented, as it already does 18 others (the odds, schedule and first-pitch
     tables). Adding them is an edit to `src/warehouse/warehouse.py`, which marks most tables stale
-    (§1, freshness), so it is left for the next planned rebuild.
+    (§1, freshness), so it is left for the next planned rebuild. (Done 2026-12-01: the four
+    tables and the 18 others are in `src/warehouse/contracts.py`.)
 17. **No model is profitable to bet; two price-shopping rules beat the closing line, by too
     little to use (2026-10-15).** The goal was a strategy that makes money after the
     bookmaker's margin. The work is archived outside git in
@@ -3437,4 +3440,4 @@ is not recomputed.
    `next_pitch_*` tables are not in `WAREHOUSE_CONTRACTS` (adding them edits `warehouse.py`, which marks
    about 19 tables stale, so it was left for a decision): `--validate` lists them as documented but not
    contracted, as it does 18 other tables. Nothing here feeds the home-win, totals, spread or strikeout
-   models.
+   models. (The three tables have contracts since 2026-12-01, when the contracts moved to `contracts.py`.)
