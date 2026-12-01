@@ -63,6 +63,7 @@ from src.core.sql_helpers import (
     sql_in_list,
 )
 from src.players.batter_rates import (
+    COUNTED_PA,
     batter_pitch_counts_sql,
     earlier_season_sums_sql,
     league_rates_cte,
@@ -207,7 +208,8 @@ def batter_game_stats_sql(
             SELECT game_pk, game_date AS game_start, {counted} AS counted FROM silver.games
         ),
         game_agg AS (
-            -- per (batter, game) counts over PA-ending events (woba_denom > 0)
+            -- per (batter, game) counts over plate appearances (see COUNTED_PA); the wOBA
+            -- sums take only those with a wOBA denominator
             SELECT batter AS mlbam_id, game_pk, game_date, game_year AS season, game_start, counted,
                    count(*)                                                    AS pa,
                    count(*) FILTER (WHERE events NOT IN {non_at_bat_events})  AS ab,
@@ -219,23 +221,23 @@ def batter_game_stats_sql(
                    count(*) FILTER (WHERE events IN ('strikeout','strikeout_double_play')) AS k,
                    count(*) FILTER (WHERE events='hit_by_pitch')               AS hbp,
                    count(*) FILTER (WHERE events IN ('sac_fly','sac_fly_double_play')) AS sf,
-                   sum(woba_value)                                             AS woba_num,
-                   sum(woba_denom)                                             AS woba_den,
-                   {_expected_woba_numerator()}                                AS xwoba_num,
+                   coalesce(sum(woba_value) FILTER (WHERE woba_denom > 0), 0)  AS woba_num,
+                   coalesce(sum(woba_denom) FILTER (WHERE woba_denom > 0), 0)  AS woba_den,
+                   coalesce({_expected_woba_numerator("woba_denom > 0")}, 0)   AS xwoba_num,
                    count(*) FILTER (WHERE type='X' AND launch_speed IS NOT NULL) AS batted,
                    count(*) FILTER (WHERE type='X' AND launch_speed_angle={BARREL_CODE}) AS barrels,
                    count(*) FILTER (WHERE type='X' AND launch_speed>={HARD_HIT_MPH}) AS hardhit,
                    -- platoon: split by the hand of the pitcher faced
                    count(*) FILTER (WHERE p_throws='L')                        AS pa_vsL,
                    count(*) FILTER (WHERE p_throws='R')                        AS pa_vsR,
-                   sum(woba_value) FILTER (WHERE p_throws='L')                 AS woba_num_vsL,
-                   sum(woba_denom) FILTER (WHERE p_throws='L')                 AS woba_den_vsL,
-                   sum(woba_value) FILTER (WHERE p_throws='R')                 AS woba_num_vsR,
-                   sum(woba_denom) FILTER (WHERE p_throws='R')                 AS woba_den_vsR,
-                   {_expected_woba_numerator("p_throws='L'")}                  AS xwoba_num_vsL,
-                   {_expected_woba_numerator("p_throws='R'")}                  AS xwoba_num_vsR
+                   sum(woba_value) FILTER (WHERE woba_denom > 0 AND p_throws='L') AS woba_num_vsL,
+                   sum(woba_denom) FILTER (WHERE woba_denom > 0 AND p_throws='L') AS woba_den_vsL,
+                   sum(woba_value) FILTER (WHERE woba_denom > 0 AND p_throws='R') AS woba_num_vsR,
+                   sum(woba_denom) FILTER (WHERE woba_denom > 0 AND p_throws='R') AS woba_den_vsR,
+                   {_expected_woba_numerator("woba_denom > 0 AND p_throws='L'")} AS xwoba_num_vsL,
+                   {_expected_woba_numerator("woba_denom > 0 AND p_throws='R'")} AS xwoba_num_vsR
             FROM silver.pitches JOIN starts USING (game_pk)
-            WHERE woba_denom > 0 AND batter IS NOT NULL
+            WHERE {COUNTED_PA} AND batter IS NOT NULL
             GROUP BY batter, game_pk, game_date, game_year, game_start, counted
         ),
         pitch_counts AS ({batter_pitch_counts_sql()}),

@@ -8,8 +8,9 @@ one row per game, lag-1. The strikeout model reads ``umpire_k_above_exp`` and
 batter's pre-game empirical-Bayes rate (``gold.batter_game_stats.k_pct_eb`` and ``bb_pct_eb``,
 lag-1), so a game's expected count accounts for the hitters the umpire happened to see; a
 plate appearance without a rate takes the previous season's league rate. The definitions are the
-batter table's: a plate appearance is an event with a wOBA denominator (intentional walks and
-bunts out are not), a strikeout includes the strikeout double play, a walk is unintentional.
+batter table's: a plate appearance is an event with a wOBA denominator, or any strikeout,
+unintentional walk or hit batter (intentional walks and bunts out are not), a strikeout includes
+the strikeout double play, a walk is unintentional.
 
 **Above expected.** Over the plate umpire's previous :attr:`UmpireSettings.umpire_games` plate
 games, (strikeouts - expected strikeouts) / (plate appearances + :attr:`UmpireSettings.prior_pa`):
@@ -42,6 +43,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
 from src.core.sql_helpers import ALL_COUNTED, SqlText
+from src.players.batter_rates import COUNTED_PA
 from src.strikeouts.strikeout_windows import lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
@@ -60,6 +62,9 @@ BUILDER_COMMAND: Final[str] = "python -m src.strikeouts.strikeout_umpire_inputs"
 SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_umpire_inputs.py",
     "src/strikeouts/strikeout_windows.py",
+    "src/players/batter_rates.py",  # which plays count as a plate appearance
+    "src/core/functions.py",
+    "src/statcast/statcast_sql.py",  # both imported by batter_rates
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
 )
@@ -112,7 +117,7 @@ def game_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
                    CAST({STRIKEOUT_EVENTS} AS INTEGER) AS k,
                    CAST({WALK_EVENT} AS INTEGER) AS bb
             FROM silver.pitches p
-            WHERE p.events IS NOT NULL AND p.woba_denom > 0
+            WHERE p.events IS NOT NULL AND {COUNTED_PA}
         )
         SELECT g.game_pk, CAST(g.season AS INTEGER) AS season, g.game_date AS game_start,
                u.umpire_id,
@@ -277,7 +282,8 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> UmpireInputsReport:
         """
     ).fetchone()
     games = connection.execute(
-        "SELECT count(DISTINCT game_pk) FROM silver.pitches WHERE events IS NOT NULL AND woba_denom > 0"
+        "SELECT count(DISTINCT game_pk) FROM silver.pitches "
+        f"WHERE events IS NOT NULL AND {COUNTED_PA}"
     ).fetchone()
     assert row is not None and games is not None
     return UmpireInputsReport(

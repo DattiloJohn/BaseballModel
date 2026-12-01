@@ -472,6 +472,46 @@ class TestStrikeoutOnlyWindowReadsZero(unittest.TestCase):
             self.assertAlmostEqual(float(value), 0.0, places=4)
 
 
+class TestPlaysWithoutAWobaDenominator(unittest.TestCase):
+    """Savant sends some strikeouts and walks with no wOBA denominator: counts keep them, wOBA not."""
+
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
+        first = [
+            _pitch(100, "2023-04-01", 2023, description="swinging_strike", zone=5.0,
+                   type_code="S", events="strikeout"),
+            _pitch(100, "2023-04-01", 2023, description="ball", zone=13.0, events="walk"),
+            _pitch(100, "2023-04-01", 2023, description="hit_into_play", zone=5.0,
+                   type_code="X", events="field_out", launch_speed=80.0, launch_angle=40.0),
+        ]  # fmt: skip
+        for row in first:
+            row["woba_denom"] = np.nan
+            row["woba_value"] = 0.7 if row["events"] == "walk" else 0.0
+        pitches = pd.DataFrame([*first, *_game_one_pitches(200, "2023-04-02", 2023)])
+        create_table(self.connection, "silver.pitches", pitches)
+        create_game_spine(
+            self.connection,
+            pd.DataFrame({"game_pk": [100, 200], "game_date": ["2023-04-01", "2023-04-02"]}),
+        )
+        pf.build_batter_game_stats(self.connection)
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def test_the_strikeout_and_walk_count_but_not_the_untracked_out(self) -> None:
+        row = self.connection.execute(
+            "SELECT pa_std, k_pct_std, bb_pct_std, woba_std, xba_std FROM gold.batter_game_stats "
+            "WHERE game_pk = 200"
+        ).fetchone()
+        assert row is not None
+        self.assertEqual(int(row[0]), 2)  # the strikeout and the walk; not the out
+        self.assertAlmostEqual(float(row[1]), 0.5, places=4)
+        self.assertAlmostEqual(float(row[2]), 0.5, places=4)
+        self.assertIsNone(row[3])  # no wOBA denominator yet
+        self.assertAlmostEqual(float(row[4]), 0.0, places=4)  # the strikeout is an at-bat
+
+
 class TestZoneAndSweetSpotBoundaries(unittest.TestCase):
     """Zones 1-9 are in the zone and 11-14 out of it; launch angles 8 and 32 are in the sweet spot."""
 

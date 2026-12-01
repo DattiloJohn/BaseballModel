@@ -94,6 +94,13 @@ PA_ENDING: Final[SqlText] = "woba_denom > 0"
 barrel and hard-hit counts do, so a sacrifice bunt (in play, but not a plate appearance) is not a
 batted ball here, matching the team-level pull-air."""
 
+COUNTED_PA: Final[SqlText] = (
+    f"({PA_ENDING} OR events IN ('strikeout', 'strikeout_double_play', 'walk', 'hit_by_pitch'))"
+)
+"""A plate appearance for counting: one with a wOBA denominator, or any strikeout, walk or hit
+batter. Savant sends some of those three without a denominator; they still happened, so counts take
+them (as Savant's strikeout and walk rates do) while wOBA sums stay on the denominator."""
+
 BATTER_PITCH_COUNTS: Final[dict[str, SqlText]] = {
     "pitches": "count(*)",
     "swings": f"count(*) FILTER (WHERE description IN {SWING_IN_LIST})",
@@ -122,7 +129,7 @@ BATTER_PITCH_COUNTS: Final[dict[str, SqlText]] = {
         f"AND events NOT IN {sql_in_list(NON_AT_BAT_EVENTS)}), 0)"
     ),
     "xba_denominator": (
-        f"count(*) FILTER (WHERE woba_denom > 0 AND events NOT IN {sql_in_list(NON_AT_BAT_EVENTS)} "
+        f"count(*) FILTER (WHERE {COUNTED_PA} AND events NOT IN {sql_in_list(NON_AT_BAT_EVENTS)} "
         "AND (type <> 'X' OR estimated_ba_using_speedangle IS NOT NULL))"
     ),
 }
