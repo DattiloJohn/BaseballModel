@@ -15,6 +15,7 @@ import duckdb
 
 from dashboards import baseball_analysis_definitions as definitions
 from dashboards import build_baseball_analysis_dashboard as analysis
+from dashboards.page_builder import DashboardData
 
 
 class TestColumns(unittest.TestCase):
@@ -88,17 +89,17 @@ class TestSnapshotReplacement(unittest.TestCase):
         self.snapshot.mkdir()
         (self.snapshot / "old.parquet").write_bytes(b"old")
 
-    def build(self, column: str) -> None:
+    def build(self, column: str, rows: int = 1) -> DashboardData:
         """Run :func:`analysis.compute` on one table ``gold.t`` with one column."""
         connection = duckdb.connect()
         connection.execute("CREATE SCHEMA gold")
-        connection.execute(f"CREATE TABLE gold.t AS SELECT 1 AS {column}")
+        connection.execute(f"CREATE TABLE gold.t AS SELECT range AS {column} FROM range({rows})")
         with (
             mock.patch.object(analysis, "PARQUET_DIRECTORY", self.snapshot),
             mock.patch.object(analysis, "connect", return_value=connection),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            analysis.compute()
+            return analysis.compute()
 
     def files(self) -> list[str]:
         return sorted(str(path.relative_to(self.root)) for path in self.root.rglob("*"))
@@ -120,6 +121,16 @@ class TestSnapshotReplacement(unittest.TestCase):
         self.build("game_pk")
         self.assertEqual(self.files(), ["snapshot", "snapshot/gold.t.parquet"])
 
+    def test_large_files_are_marked_for_range_reads_and_nothing_is_left_out(self) -> None:
+        with mock.patch.object(analysis, "RANGE_READ_BYTES", 10_000):
+            data = self.build("game_pk", rows=50_000)
+        table = data["tables"][0]
+        self.assertGreater(table["bytes"], 10_000)
+        self.assertTrue(table["range_read"])
+        self.assertEqual(table["rows"], 50_000)
+        self.assertEqual(data["left_out"], [])
+        self.assertFalse(self.build("game_pk")["tables"][0]["range_read"])
+
     def test_the_first_build_needs_no_old_snapshot(self) -> None:
         shutil.rmtree(self.snapshot)
         self.build("game_pk")
@@ -127,6 +138,27 @@ class TestSnapshotReplacement(unittest.TestCase):
 
 
 class TestDefinitions(unittest.TestCase):
+    def test_pitch_tables_describe_each_pitch_not_the_game(self) -> None:
+        for table in ("bronze.statcast_pitches", "silver.pitches"):
+            pitcher = definitions.column_definition(table, "pitcher") or ""
+            self.assertIn("threw the pitch", pitcher)
+            self.assertIn(
+                "before this pitch", definitions.column_definition(table, "home_score") or ""
+            )
+            self.assertIn(
+                "README §9 item 19", definitions.column_definition(table, "plate_x") or ""
+            )
+        self.assertIn(
+            "threw the pitch", definitions.column_definition("gold.pitch_sequence", "pitcher") or ""
+        )
+        self.assertIn(
+            "Retrosheet id", definitions.column_definition("bronze.retro_events", "batter_id") or ""
+        )
+        self.assertIn(
+            "MLB (MLBAM)",
+            definitions.column_definition("gold.platoon_game_splits", "player_id") or "",
+        )
+
     def test_every_column_in_the_saved_manifest_has_a_definition(self) -> None:
         manifest = json.loads(analysis.FILES.data.read_text(encoding="utf-8"))
         for table in manifest["tables"]:

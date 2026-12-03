@@ -668,6 +668,7 @@ const $ = id => document.getElementById(id);
     `<span><b>${(rows / 1e6).toFixed(1)}M</b> rows</span>` +
     `<span><b>${Math.round(DATA.total_bytes / 1e6)} MB</b> of Parquet</span>`;
   const out = DATA.left_out;
+  $("left-out").hidden = !out.length;
   $("left-out").innerHTML = `<summary>${out.length} tables are not in the snapshot</summary><ul>` +
     out.map(t => `<li><code>${esc(t.table)}</code> · ${t.rows.toLocaleString()} rows. ${esc(t.reason)}</li>`).join("") + "</ul>";
 })();
@@ -679,6 +680,35 @@ function esc(s) {
 // ---------------------------------------------------------------- data loading
 const fileCache = new Map();
 const columnCache = new Map();
+
+const fileUrl = name => new URL(`${DATA.folder}/${encodeURIComponent(name)}`, location.href).href;
+
+// A file marked range_read (the pitch-level tables, hundreds of MB) is never loaded whole: hyparquet and
+// DuckDB ask the server for the byte ranges of the columns they need. That needs a server that answers
+// Range requests (python -m dashboards.serve); Python's http.server sends the whole file instead.
+let rangeSupport = null;
+function checkRangeSupport(name) {
+  rangeSupport ||= fetch(fileUrl(name), { headers: { Range: "bytes=0-3" }, cache: "no-store" }).then(async r => {
+    if (r.status === 206) { await r.arrayBuffer(); return; }
+    r.body?.cancel();   // a server without ranges is sending the whole file: stop it
+    throw new Error("The pitch-level tables are read a piece at a time, which this web server does not support. Open the page through python -m dashboards.serve (the dashboards launch configuration) instead of python -m http.server.");
+  }).catch(e => { rangeSupport = null; throw e; });
+  return rangeSupport;
+}
+
+/** hyparquet's AsyncBuffer over HTTP byte ranges: only the slices it asks for are fetched. */
+async function rangeBuffer(name, byteLength) {
+  await checkRangeSupport(name);
+  const url = fileUrl(name);
+  return {
+    byteLength,
+    async slice(start, end = byteLength) {
+      const r = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+      if (r.status !== 206) throw new Error(`Could not read part of ${name} (HTTP ${r.status}).`);
+      return r.arrayBuffer();
+    },
+  };
+}
 
 function fileBuffer(name) {
   if (!fileCache.has(name)) {
@@ -730,7 +760,7 @@ async function loadColumns(meta, names) {
     const zoned = Object.fromEntries(meta.columns.map(c => [c.name, isZoned(c.type)]));
     const out = Object.fromEntries(missing.map(n => [n, []]));
     for (const file of meta.files) {
-      const buffer = await fileBuffer(file);
+      const buffer = meta.range_read ? await rangeBuffer(file, meta.bytes) : await fileBuffer(file);
       // Column chunks, never row objects: reading all 540 columns of a table as rows built
       // millions of objects and could run the tab out of memory.
       const chunks = Object.fromEntries(missing.map(n => [n, []]));
@@ -1311,7 +1341,9 @@ async function render() {
     return;
   }
   const files = m.files.length;
-  if (files) setStatus(`Loading ${names.length} column${names.length === 1 ? "" : "s"} from ${files} file${files === 1 ? "" : "s"} (${(m.bytes / 1e6).toFixed(1)} MB the first time)…`);
+  if (files) setStatus(m.range_read
+    ? `Loading ${names.length} column${names.length === 1 ? "" : "s"} of ${m.rows.toLocaleString()} rows (only those columns are read from the ${(m.bytes / 1e6).toFixed(0)} MB file)…`
+    : `Loading ${names.length} column${names.length === 1 ? "" : "s"} from ${files} file${files === 1 ? "" : "s"} (${(m.bytes / 1e6).toFixed(1)} MB the first time)…`);
   let cols;
   try {
     cols = await loadColumns(m, names);
@@ -2079,6 +2111,9 @@ document.addEventListener("scroll", e => { if (!picker.pop.hidden && !picker.pop
 // ---------------------------------------------------------------- SQL query (DuckDB-WASM)
 const DUCKDB_WASM = "https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/+esm";
 const MAX_RESULT_ROWS = 1000000;   // rows kept for charting
+const MAX_RESULT_VALUES = 40000000;   // and values (rows × columns): all 121 columns of a pitch table at 1M rows took 3 GB
+/** Rows of a result kept: 1,000,000, or fewer for a wide result so it stays under MAX_RESULT_VALUES. */
+const keptRows = columnCount => Math.min(MAX_RESULT_ROWS, Math.max(1000, Math.floor(MAX_RESULT_VALUES / Math.max(columnCount, 1))));
 const RESULT_TABLE_ROWS = 200;     // rows shown under the editor
 const QUERY_KEY = "baseball-analysis-query-v1";
 const DEFAULT_QUERY = `-- Average game length by season (Retrosheet)
@@ -2097,7 +2132,12 @@ function duckdb() {
     const db = new lib.AsyncDuckDB(new lib.VoidLogger(), new Worker(workerUrl));
     await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
     URL.revokeObjectURL(workerUrl);
-    return { db, conn: await db.connect() };
+    // Read files registered by URL in byte ranges, never whole. All three settings are needed: with a filesystem
+    // block DuckDB-WASM 1.32.0 takes a missing forceFullHTTPReads as true and downloads the whole file without
+    // asking, reliableHeadRequests makes it check for range support, and allowFullHTTPReads false makes a server
+    // without ranges an error instead of an 800 MB download.
+    await db.open({ filesystem: { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false } });
+    return { db, conn: await db.connect(), lib };
   })().catch(e => { duck = null; throw e; });
   return duck;
 }
@@ -2169,11 +2209,16 @@ function referencedTables(sql) {
 
 /** Registers the tables with DuckDB. `wait` lets a cancelled run stop between two files. */
 async function ensureTables(names, wait = promise => promise) {
-  const { db, conn } = await wait(duckdb());
+  const { db, conn, lib } = await wait(duckdb());
   for (const name of names) {
     if (registered.has(name)) continue;
     const table = TABLES.get(name);
     for (const file of table.files) {
+      if (table.range_read) {
+        await wait(checkRangeSupport(file));
+        await db.registerFileURL(file, fileUrl(file), lib.DuckDBDataProtocol.HTTP, false);
+        continue;
+      }
       const buffer = await wait(fileBuffer(file));
       await db.registerFileBuffer(file, new Uint8Array(buffer.slice(0)));   // a copy: the charts keep theirs
     }
@@ -2253,7 +2298,7 @@ async function runQuery() {
       if (types) {
         // sent, not queried: DuckDB then works in steps, and a cancel gets in between two of them
         run.sending = conn;
-        const reader = await conn.send(`SELECT ${types.map(([n, t]) => castFor(n, t)).join(", ")} FROM (\n${sql}\n) AS query LIMIT ${MAX_RESULT_ROWS + 1}`);
+        const reader = await conn.send(`SELECT ${types.map(([n, t]) => castFor(n, t)).join(", ")} FROM (\n${sql}\n) AS query LIMIT ${keptRows(types.length) + 1}`);
         await reader.open();
         schema = reader.schema;   // read now: a reader forgets it once it is used up
         for await (const batch of reader) { run.check(); batches.push(batch); }
@@ -2269,15 +2314,16 @@ async function runQuery() {
     run.sending = null;
     const columns = resultColumns(schema, batches, types);
     let rows = batches.reduce((n, batch) => n + batch.numRows, 0);
-    const capped = rows > MAX_RESULT_ROWS;
-    if (capped) { rows = MAX_RESULT_ROWS; columns.forEach(c => { c.values.length = MAX_RESULT_ROWS; }); }
+    const limit = keptRows(columns.length);
+    const capped = rows > limit;
+    if (capped) { rows = limit; columns.forEach(c => { c.values.length = limit; }); }
     clearInterval(timer);
     showQueryResult(columns, rows, sql, sources);
     const at = new Date().toISOString();
     offerExport(columns.length ? { columns, rows, capped, sql: typed, at } : null);
     recordRun({ sql: typed, at, rows, columns: columns.length, ms: Math.round(ms), capped });
     askAfterRun(sql, rows ? null : "It ran but returned no rows.");
-    status.textContent = `${rows.toLocaleString()} row${rows === 1 ? "" : "s"} · ${columns.length} column${columns.length === 1 ? "" : "s"} · ${Math.round(ms)} ms${capped ? ` · kept the first ${MAX_RESULT_ROWS.toLocaleString()}` : ""}`;
+    status.textContent = `${rows.toLocaleString()} row${rows === 1 ? "" : "s"} · ${columns.length} column${columns.length === 1 ? "" : "s"} · ${Math.round(ms)} ms${capped ? ` · kept the first ${limit.toLocaleString()}${limit < MAX_RESULT_ROWS ? ` (at most ${(MAX_RESULT_VALUES / 1e6).toFixed(0)} million values)` : ""}` : ""}`;
   } catch (e) {
     clearInterval(timer);
     if (run.cancelled) {
@@ -2971,7 +3017,7 @@ function comparisonHtml(d, before, after) {
   if (d.onlyAfter.length) notes.push(`Only in this result, not compared: ${d.onlyAfter.join(", ")}.`);
   const retyped = d.shared.filter(p => p.a.type !== p.b.type).map(p => `${p.name} (${p.a.type} → ${p.b.type})`);
   if (retyped.length) notes.push(`Type changed: ${retyped.join(", ")}.`);
-  if (before.capped || after.capped) notes.push(`Only the first ${MAX_RESULT_ROWS.toLocaleString()} rows of a longer result are kept, so rows past them are not compared.`);
+  if (before.capped || after.capped) notes.push(`Only the first rows of a longer result are kept (at most ${MAX_RESULT_ROWS.toLocaleString()}, fewer for a wide result), so rows past them are not compared.`);
   if (d.problem) notes.push(d.problem);
   const names = d.asked;
   const chips = names.map(n => `<span class="ask-chip">${esc(n)}<button type="button" data-unkey="${esc(n)}" aria-label="Stop matching on ${esc(n)}" title="Remove">×</button></span>`).join("");
@@ -3140,6 +3186,7 @@ function tableValues(name) {
   if (!ask.values.has(name)) {
     ask.values.set(name, (async () => {
       const meta = TABLES.get(name), text = meta.columns.filter(c => c.role === "category").map(c => c.name);
+      if (meta.range_read) return distinctValues(meta, text);
       const out = {};
       for (let at = 0; at < text.length; at += 8) {
         const columns = await loadColumns(meta, text.slice(at, at + 8));
@@ -3157,6 +3204,21 @@ function tableValues(name) {
     })().catch(e => { ask.values.delete(name); throw e; }));
   }
   return ask.values.get(name);
+}
+
+/** tableValues for a range-read table: DuckDB lists each column's distinct values, so the tab never holds the
+ * whole column. Every row is read, since a list from part of the table would make the check reject real values. */
+async function distinctValues(meta, text) {
+  await ensureTables([meta.table]);
+  const { conn } = await duckdb();
+  const [schema, base] = meta.table.split(".");
+  const out = {};
+  for (const column of text) {
+    const result = await conn.query(`SELECT DISTINCT CAST(${q(column)} AS VARCHAR) AS v FROM ${schema}.${q(base)} WHERE ${q(column)} IS NOT NULL LIMIT ${ASK_MAX_VALUES + 1}`);
+    const values = result.toArray().map(row => String(row.v));
+    if (values.length && values.length <= ASK_MAX_VALUES && values.every(v => v.length <= ASK_MAX_VALUE_TEXT)) out[column] = values.sort();
+  }
+  return out;
 }
 
 async function describeForModel(name) {

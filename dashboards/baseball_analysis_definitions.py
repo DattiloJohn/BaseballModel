@@ -27,11 +27,14 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Final
 
+from src.analysis.stat_stability import STAT_DEFINITIONS
+from src.core.functions import HARD_HIT_MPH
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.features.data_pipeline import DEFAULT_FEATURE_WINDOWS
 from src.pitch_metrics.swing_timing import SWING_RATES
 from src.players.batter_rates import BATTER_RATES
 from src.players.player_slots import SLOT_FEATURES, STARTER_FEATURES
+from src.sequencing.pitch_types import PITCH_CLASSES
 
 FROZEN = f"seasons up to {GRADER_LAST_TRAINING_SEASON}"
 """The seasons the frozen graders and scales were fitted on."""
@@ -1761,6 +1764,304 @@ def batter_seen_columns() -> dict[str, str]:
 
 merge_tables("gold.pitcher_pitch_mix_prior", extra=pitcher_mix_columns())
 merge_tables("gold.batter_pitch_seen_prior", extra=batter_seen_columns())
+
+# ---------------------------------------------------------------------------
+# Pitch-level tables (range-read by the page: hundreds of MB each)
+# ---------------------------------------------------------------------------
+PLATE_2026 = (
+    "From 2026 Statcast measures it at the middle of the plate, not the front (README §9 item 19)."
+)
+PER_PITCH_STATCAST: Final[dict[str, str]] = {
+    name: STAT_DEFINITIONS[name]
+    for name in (
+        "release_speed", "effective_speed", "release_spin_rate", "release_extension",
+        "release_pos_x", "release_pos_y", "release_pos_z", "arm_angle", "spin_axis", "pfx_x",
+        "pfx_z", "api_break_z_with_gravity", "api_break_x_arm", "api_break_x_batter_in", "vx0",
+        "vy0", "vz0", "ax", "ay", "az", "delta_run_exp", "delta_pitcher_run_exp", "sz_top",
+        "sz_bot", "launch_speed", "launch_angle", "hit_distance_sc",
+        "estimated_ba_using_speedangle", "estimated_slg_using_speedangle", "hc_x", "hc_y",
+        "attack_angle", "attack_direction", "swing_path_tilt",
+        "intercept_ball_minus_batter_pos_x_inches", "intercept_ball_minus_batter_pos_y_inches",
+    )
+}  # fmt: skip
+"""The per-pitch physics definitions kept with the stat-stability registry."""
+
+FIELDERS: Final[tuple[tuple[int, str], ...]] = (
+    (2, "catcher"), (3, "first baseman"), (4, "second baseman"), (5, "third baseman"),
+    (6, "shortstop"), (7, "left fielder"), (8, "center fielder"), (9, "right fielder"),
+)  # fmt: skip
+"""Statcast's ``fielder_<n>`` columns: the position number and who plays it."""
+
+STATCAST_PITCH: Final[dict[str, str]] = {
+    **PER_PITCH_STATCAST,
+    "game_pk": "MLB's game id (gamePk).",
+    "game_date": "Date of the game (Savant's game date).",
+    "_game_date": "The game date as a DATE, added by the warehouse when it loads the file (orders and filters the table).",
+    "_ingested_at": "When this row was loaded into the warehouse.",
+    "game_year": "Season (year).",
+    "game_type": "Game type: R regular season, S spring training, F wild card, D division series, L league championship, W World Series.",
+    "home_team": "Home team's abbreviation as Savant writes it.",
+    "away_team": "Away team's abbreviation as Savant writes it.",
+    "pitcher": "MLB (MLBAM) id of the pitcher who threw the pitch.",
+    "batter": "MLB (MLBAM) id of the batter.",
+    "player_name": "The pitcher's name, 'Last, First', as Savant sends it.",
+    "at_bat_number": "Plate appearance number within the game (1 for the game's first).",
+    "pitch_number": "Pitch number within the plate appearance (1 for the first).",
+    "pitch_type": "Statcast pitch type code (FF four-seam, SI sinker, FC cutter, SL slider, ST sweeper, CU curve, KC knuckle curve, CH changeup, FS splitter, ...); empty when untracked.",
+    "pitch_name": "The pitch type's name as Savant writes it (4-Seam Fastball, Sweeper, ...).",
+    "stand": "Side the batter hit from: L or R.",
+    "p_throws": "Hand the pitcher threw with: L or R.",
+    "balls": "Balls in the count before this pitch.",
+    "strikes": "Strikes in the count before this pitch.",
+    "outs_when_up": "Outs before this pitch (a runner put out during the plate appearance changes it).",
+    "inning": "Inning.",
+    "inning_topbot": "Half of the inning: Top (away team batting) or Bot (home team batting).",
+    "on_1b": "MLB id of the runner on first base before this pitch; empty when the base is empty.",
+    "on_2b": "MLB id of the runner on second base before this pitch; empty when the base is empty.",
+    "on_3b": "MLB id of the runner on third base before this pitch; empty when the base is empty.",
+    "type": "Pitch result in one letter: B ball, S strike (fouls included), X ball in play.",
+    "description": "What happened on the pitch (ball, called_strike, swinging_strike, foul, hit_into_play, ...).",
+    "events": "How the plate appearance ended, on its last pitch only (single, strikeout, walk, field_out, ...); empty on other pitches.",
+    "des": "Savant's text description of the plate appearance's result, on its last pitch.",
+    "zone": "Statcast zone of the pitch: 1-9 the strike zone in a 3x3 grid (seen from the catcher), 11-14 the four regions outside it.",
+    "plate_x": f"{STAT_DEFINITIONS['plate_x']} Negative is the catcher's left. {PLATE_2026}",
+    "plate_z": f"{STAT_DEFINITIONS['plate_z']} {PLATE_2026}",
+    "hit_location": "Position number of the first fielder to touch a ball in play (1 pitcher ... 9 right field).",
+    "bb_type": "Batted-ball type on a ball in play: ground_ball, line_drive, fly_ball or popup.",
+    "launch_speed_angle": "Savant's contact class from exit velocity and launch angle: 1 weak, 2 topped, 3 under, 4 flare or burner, 5 solid contact, 6 barrel.",
+    "hyper_speed": "Adjusted exit velocity on a batted ball: the exit velocity, with anything slower than 88 mph raised to 88 (Savant's adjusted EV).",
+    "estimated_woba_using_speedangle": "Expected wOBA of the batted ball from its exit velocity and launch angle (empty on other pitches).",
+    "woba_value": "wOBA value of the plate appearance's result, on its last pitch (0 for an out).",
+    "woba_denom": "1 when the plate appearance counts in wOBA's denominator, on its last pitch.",
+    "babip_value": "1 when the plate appearance ended in a hit on a ball in play other than a home run, on its last pitch.",
+    "iso_value": "Extra bases of the plate appearance's hit (1 double, 2 triple, 3 home run), on its last pitch.",
+    "bat_speed": "Speed of the sweet spot of the bat at contact (or at the closest point to the ball on a miss), in mph, on a tracked swing (2023 on).",
+    "swing_length": "Total distance the head of the bat travelled on a tracked swing, in feet (2023 on).",
+    "miss_distance": "On a tracked swing and miss, how far the bat missed the ball (bat tracking, 2023 on; Savant does not state the unit).",
+    "home_score": "Home team's runs before this pitch.",
+    "away_score": "Away team's runs before this pitch.",
+    "bat_score": "Batting team's runs before this pitch.",
+    "fld_score": "Fielding team's runs before this pitch.",
+    "post_home_score": "Home team's runs after this pitch.",
+    "post_away_score": "Away team's runs after this pitch.",
+    "post_bat_score": "Batting team's runs after this pitch.",
+    "post_fld_score": "Fielding team's runs after this pitch.",
+    "home_score_diff": "Home team's runs minus the away team's, before this pitch.",
+    "bat_score_diff": "Batting team's runs minus the fielding team's, before this pitch.",
+    "home_win_exp": "The home team's win expectancy before this pitch (Savant).",
+    "bat_win_exp": "The batting team's win expectancy before this pitch (Savant).",
+    "delta_home_win_exp": "Change in the home team's win expectancy over this pitch.",
+    "if_fielding_alignment": "Infield alignment for the pitch: Standard, Infield shade, Infield shift or Strategic.",
+    "of_fielding_alignment": "Outfield alignment for the pitch: Standard, Strategic, 4th outfielder or Extreme outfield shift.",
+    **{
+        f"fielder_{position}": f"MLB id of the {name} on this pitch." for position, name in FIELDERS
+    },
+    "age_pit": "Pitcher's age for the season as Savant sends it (one value for the whole season).",
+    "age_bat": "Batter's age for the season as Savant sends it (one value for the whole season).",
+    "age_pit_legacy": "Savant's older age column for the pitcher (one value for the season; on average about half a year below age_pit).",
+    "age_bat_legacy": "Savant's older age column for the batter (one value for the season).",
+    "n_thruorder_pitcher": "Which time through the batting order the pitcher is facing (1 the first time).",
+    "n_priorpa_thisgame_player_at_bat": "The batter's earlier plate appearances in this game.",
+    "pitcher_days_since_prev_game": "Days since the pitcher's previous game (Savant; empty for his first).",
+    "batter_days_since_prev_game": "Days since the batter's previous game (Savant; empty for his first).",
+    "pitcher_days_until_next_game": "Days until the pitcher's next game (Savant; looks ahead, never a model input).",
+    "batter_days_until_next_game": "Days until the batter's next game (Savant; looks ahead, never a model input).",
+    "sv_id": "The old PITCHf/x pitch id (date and time); sent for early seasons only.",
+    "spin_dir": "Deprecated by Savant; always empty.",
+    "spin_rate_deprecated": "Deprecated by Savant; always empty.",
+    "break_angle_deprecated": "Deprecated by Savant; always empty.",
+    "break_length_deprecated": "Deprecated by Savant; always empty.",
+    "tfs_deprecated": "Deprecated by Savant; always empty.",
+    "tfs_zulu_deprecated": "Deprecated by Savant; always empty.",
+    "umpire": "Deprecated by Savant; always empty (plate umpires come from Retrosheet).",
+}
+"""Baseball Savant's pitch-by-pitch columns, as received (bronze) and in regular-season games of the game spine (silver)."""
+merge_tables("bronze.statcast_pitches", "silver.pitches", extra=STATCAST_PITCH)
+
+SEQUENCE_CLASSES = "FF four-seam, SI sinker, FC cutter, SL slider, ST sweeper, CU curve, CH changeup, FS splitter, OTHER"
+SEQUENCE_RESULTS = "ball, called_strike, whiff, foul or in_play"
+SEQUENCE_PREVIOUS: Final[dict[str, str]] = {
+    "speed": "release speed (mph)",
+    "plate_x": "horizontal plate location (ft, at the front of the plate)",
+    "plate_z": "plate height (ft, at the front of the plate)",
+    "zone": "Statcast zone",
+    "pfx_x": "horizontal movement (ft)",
+    "pfx_z": "vertical movement (ft)",
+    "spin": "spin rate (rpm)",
+}
+SEQUENCE_AGO = {
+    1: "the previous pitch",
+    2: "two pitches back",
+    3: "three pitches back",
+    4: "four pitches back",
+}
+
+
+def pitch_sequence_columns() -> dict[str, str]:
+    """``gold.pitch_sequence``: the pitch's situation, the pitches before it and its own result."""
+    columns = {
+        "game_pk": "MLB's game id (gamePk).",
+        "game_start": "Scheduled first-pitch time, used to order games.",
+        "season": "Season (year).",
+        "at_bat_number": "Plate appearance number within the game.",
+        "pitch_number": "Pitch number within the plate appearance (the game's own, so it carries over a mid-at-bat pitching change).",
+        "pitcher": "MLB (MLBAM) id of the pitcher who threw the pitch.",
+        "batter": "MLB (MLBAM) id of the batter.",
+        "stand": "Side the batter hit from: L or R.",
+        "p_throws": "Hand the pitcher threw with: L or R.",
+        "balls": "Balls in the count before this pitch.",
+        "strikes": "Strikes in the count before this pitch.",
+        "count_group": "The count from the pitcher's side: first (0-0), ahead, even, behind or two_strikes (any two-strike count).",
+        "outs": "Outs before this pitch (Statcast's outs_when_up).",
+        "inning": "Inning.",
+        "top_half": "1 in the top of the inning (away team batting), 0 in the bottom.",
+        "bases": "Runners on base as a number: 1 for first, 2 for second and 4 for third, added (0 bases empty, 7 loaded).",
+        "score_diff": "Fielding team's runs minus the batting team's, before the pitch (positive when the pitcher's team leads).",
+        "times_through": "Which time through the order the pitcher is facing.",
+        "pitch_in_seq": "Pitch number within the sequence: one pitcher's pitches to one batter in one plate appearance.",
+        "seq_pitches": "Pitches earlier in the sequence.",
+        "seq_fastball": "Fastballs (four-seam, sinker, cutter) earlier in the sequence.",
+        "seq_breaking": "Breaking balls (slider, sweeper, curve) earlier in the sequence.",
+        "seq_offspeed": "Offspeed pitches (changeup, splitter) earlier in the sequence.",
+        "seq_distinct": "Different pitch classes earlier in the sequence.",
+        "seq_so_far": "The classes of the earlier pitches of the sequence in order, joined by '-' (empty for the first pitch).",
+        "game_pitches": "The pitcher's earlier pitches in this game.",
+        "cur_class": f"Class of this pitch ({SEQUENCE_CLASSES}).",
+        "cur_family": "Family of this pitch: fastball, breaking, offspeed or other.",
+        "cur_speed": "Release speed of this pitch (mph).",
+        "cur_plate_x": "Horizontal plate location of this pitch (ft, at the front of the plate in every season).",
+        "cur_plate_z": "Plate height of this pitch (ft, at the front of the plate in every season).",
+        "cur_zone": "Statcast zone of this pitch (1-9 in the strike zone, 11-14 outside).",
+        "cur_pfx_x": "Horizontal movement of this pitch (ft).",
+        "cur_pfx_z": "Vertical movement of this pitch (ft).",
+        "cur_spin": "Spin rate of this pitch (rpm).",
+        "cur_release_x": "Horizontal release point of this pitch (ft).",
+        "cur_release_z": "Release height of this pitch (ft).",
+        "cur_result": f"Result of this pitch: {SEQUENCE_RESULTS} (a foul tip is a whiff, as on Savant).",
+        "cur_swing": "1 when the batter swung at this pitch (Savant's swing set).",
+        "cur_whiff": "1 when this pitch was a whiff.",
+        "cur_called_strike": "1 when this pitch was a called strike.",
+        "cur_contact": "1 when the batter swung and made contact (a swing that was not a whiff).",
+        "cur_csw": "1 for a called strike or a whiff.",
+        "cur_in_zone": "1 when this pitch was in the strike zone (zones 1-9).",
+        "cur_chase": "1 when the batter swung at a pitch outside the zone (zones 11-14).",
+        "cur_hard_hit": f"1 when this pitch was put in play at {HARD_HIT_MPH:g} mph or more.",
+        "cur_barrel": "1 when this pitch was barrelled (Savant's contact class 6).",
+        "cur_d_speed": "This pitch's speed minus the previous pitch's in the sequence (mph).",
+        "cur_description": "Savant's description of this pitch.",
+        "cur_events": "How the plate appearance ended, on its last pitch only.",
+        "cur_launch_speed": "Exit velocity of this pitch's batted ball (mph).",
+        "cur_launch_speed_angle": "Savant's contact class of this pitch's batted ball (1 weak ... 6 barrel).",
+        "cur_bb_type": "Batted-ball type of this pitch.",
+        "cur_xwoba": "Expected wOBA of this pitch's batted ball (Statcast).",
+        "cur_woba_value": "wOBA value of the plate appearance's result, on its last pitch.",
+        "cur_woba_denom": "1 when the plate appearance counts in wOBA's denominator, on its last pitch.",
+        "cur_delta_run_exp": "Run value of this pitch for the batter (Statcast delta_run_exp).",
+        "out_pa_pitches": "Pitches in the whole sequence once finished (an outcome: never a feature).",
+    }
+    for lag, ago in SEQUENCE_AGO.items():
+        columns[f"prev{lag}_class"] = f"Class of {ago} in the sequence (empty when there is none)."
+        columns[f"prev{lag}_result"] = f"Result of {ago} in the sequence ({SEQUENCE_RESULTS})."
+    for lag in (1, 2):
+        for name, what in SEQUENCE_PREVIOUS.items():
+            columns[f"prev{lag}_{name}"] = sentence(
+                f"{what} of {SEQUENCE_AGO[lag]} in the sequence"
+            )
+    for name in PITCH_CLASSES:
+        columns[f"game_{name.lower()}"] = f"The pitcher's earlier {name} pitches in this game."
+    return columns
+
+
+merge_tables("gold.pitch_sequence", extra=pitch_sequence_columns())
+
+merge_tables(
+    "gold.platoon_game_splits",
+    extra={
+        "player_id": "MLB (MLBAM) id of the hitter or pitcher.",
+        "role": "batter or pitcher.",
+        "own_side": "Side the hitter batted from, or hand the pitcher threw with: L or R.",
+        "opponent_hand": "The opposing pitcher's throwing hand (for a hitter) or the hitter's batting side (for a pitcher): L or R.",
+        "pa": "Plate appearances in this game with this side and opponent's hand.",
+        "xwoba_num": "Sum of those plate appearances' expected wOBA (the Statcast estimate on a ball in play that has one, otherwise the wOBA value); divide by pa for xwOBA.",
+    },
+)
+
+ODDS_API_PRICES: Final[dict[str, str]] = {
+    **ODDS_API_EVENTS,
+    "requested_ts": "When the Odds API snapshot was requested.",
+    "snapshot_ts": "Time of the snapshot the Odds API returned.",
+    "commence_ts": "Start time the feed listed for the event (in-play snapshots after it are kept).",
+    "bookmaker_key": "Sportsbook.",
+    "bookmaker_last_update": "When the book last updated anything for the event.",
+    "market_last_update": "When the book last updated this market.",
+    "outcome_name": "Outcome as the feed names it (a team, or Over / Under).",
+    "price": "American odds of the outcome (e.g. -150, +130).",
+}
+merge_tables(
+    "silver.odds_api_h2h_prices",
+    extra={
+        **ODDS_API_PRICES,
+        "outcome_side": "Which team the moneyline price is for: home or away.",
+    },
+)
+merge_tables(
+    "silver.odds_api_spread_total_prices",
+    extra={
+        **ODDS_API_PRICES,
+        "market_key": "spreads (run line) or totals.",
+        "outcome_side": "home or away for a run line, over or under for a total.",
+        "point": "The run line for that team (e.g. -1.5), or the total.",
+        "totals_line_disagrees": "True on both rows of a total whose Over and Under list different lines (kept as listed).",
+    },
+)
+merge_tables(
+    "silver.odds_api_pitcher_prop_prices",
+    extra={
+        **TABLE_COLUMNS["bronze.odds_api_pitcher_prop_snapshots"],
+        "commence_ts": "Start time the feed listed for the event.",
+        "bookmaker_key": "Sportsbook.",
+        "bookmaker_last_update": "When the book last updated anything for the event.",
+        "market_key": "The prop: pitcher_strikeouts, pitcher_outs, pitcher_hits_allowed, pitcher_walks, pitcher_earned_runs or pitcher_record_a_win.",
+        "market_last_update": "When the book last updated this market.",
+        "player_name": "The pitcher's name as the book spelled it.",
+        "outcome_name": "Over or Under (Yes or No for pitcher_record_a_win).",
+        "point": "The line (e.g. 5.5 strikeouts); empty for the Yes/No win market.",
+        "price": "American odds of the outcome.",
+        "outcome_index": "The outcome's position in the book's market list.",
+        "line_copy": "Repeat number of the same pitcher, side and line in a book's market (0 first listed, 1 second).",
+        "paired": "True when the opposite side of the same pitcher, line and copy is also listed (Over-only ladders are false).",
+    },
+)
+
+merge_tables(
+    "bronze.asos_observations",
+    extra={
+        "station": "Airport weather station (ASOS) code.",
+        "valid_utc": "Time of the report, in UTC.",
+        "tmpf": "Air temperature (F).",
+        "dwpf": "Dew point (F).",
+        "relh": "Relative humidity (percent).",
+        "alti_inhg": "Altimeter setting (inches of mercury).",
+        "mslp_hpa": "Sea-level pressure (hPa); not in every report.",
+        "latitude": "The station's latitude.",
+        "longitude": "The station's longitude.",
+    },
+)
+
+merge_tables(
+    "bronze.retro_events",
+    extra={
+        "event_number": "Play number within the game, in Retrosheet's order.",
+        "inning": "Inning.",
+        "batting_team": "0 when the visitors batted, 1 the home team.",
+        "batter_id": "Retrosheet id of the batter.",
+        "pitcher_id": "Retrosheet id of the pitcher.",
+        "count": "Balls and strikes when the play happened, as two digits (32 is a full count).",
+        "pitch_sequence": "Retrosheet's pitch codes for the plate appearance (B ball, C called strike, S swinging strike, F foul, X in play, ...).",
+        "event_type": "The play's leading code, before any '/' or '.' (K strikeout, W walk, S8 single to center, 63 groundout, NP no play, ...).",
+        "description": "The full Retrosheet event text, modifiers and runner advances included.",
+    },
+)
 
 
 # ---------------------------------------------------------------------------

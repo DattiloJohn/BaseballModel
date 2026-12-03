@@ -13,14 +13,18 @@ Every column carries a plain-English definition from
 ``dashboards.baseball_analysis_definitions``, shown on hover; the build stops if a column has none.
 The new files are written to ``baseball_analysis_parquet.staging/`` and replace the old folder only
 when every table has succeeded, so a build that stops leaves the previous snapshot in place.
-The page is local only: it fetches the files from beside itself, so open it through a web server
-(the ``dashboards`` launch configuration, ``python -m http.server 8765 --directory dashboards``)
+The page is local only: it fetches the files from beside itself, so open it through
+:mod:`dashboards.serve` (the ``dashboards`` launch configuration, ``python -m dashboards.serve``)
 at http://localhost:8765/baseball_analysis_dashboard.html. It is not published as an artifact,
 because artifacts do not serve Parquet files.
 
+A file over :data:`RANGE_READ_BYTES` (the pitch-level tables) is marked ``range_read`` in the
+manifest: the page then reads only the parts of it a chart or query needs, through byte-range
+requests, instead of loading the whole file. ``http.server`` does not answer those, which is why
+the page needs :mod:`dashboards.serve`.
+
 Left out of the snapshot:
 
-* tables over ``MAX_ROWS`` rows (the pitch-level, play-by-play and odds-price tables);
 * the columns in ``DROPPED_COLUMNS`` (raw JSON responses);
 * views (the platinum views repeat rows of the platinum tables);
 * the schemas ``meta``, ``archive`` and ``isolated`` (the 2020 season).
@@ -56,9 +60,8 @@ PARQUET_DIRECTORY: Final[Path] = DASHBOARD_DIRECTORY / PARQUET_FOLDER
 
 SCHEMAS: Final[tuple[str, ...]] = ("platinum", "gold", "silver", "bronze")
 """The exported schemas, in the order the page lists them."""
-MAX_ROWS: Final[int] = 1_000_000
-"""Tables with more rows than this are left out of the snapshot (the page reads a whole column
-into memory)."""
+RANGE_READ_BYTES: Final[int] = 100_000_000
+"""Files larger than this are read by the page in byte ranges, never loaded whole."""
 DROPPED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
     "bronze.odds_api_snapshots": ("snapshot",),
     "bronze.odds_api_spread_total_snapshots": ("snapshot",),
@@ -192,15 +195,9 @@ def compute() -> DashboardData:
     The previous snapshot is replaced only after every table has been exported and checked.
     """
     tables: list[dict[str, Any]] = []
-    left_out: list[dict[str, Any]] = []
     with staged_directory(PARQUET_DIRECTORY) as directory, connect(read_only=True) as connection:
         connection.execute("SET enable_progress_bar = false")
         for table, rows in snapshot_tables(connection):
-            if rows > MAX_ROWS:
-                left_out.append(
-                    {"table": table, "rows": rows, "reason": f"Over {MAX_ROWS:,} rows."}
-                )
-                continue
             schema, name = table.split(".")
             described = connection.execute(f"DESCRIBE {quoted(schema)}.{quoted(name)}").fetchall()
             original = {str(row[0]): str(row[1]) for row in described}
@@ -218,6 +215,7 @@ def compute() -> DashboardData:
                     "schema": schema,
                     "rows": rows,
                     "bytes": size,
+                    "range_read": size > RANGE_READ_BYTES,
                     "files": [path.name],
                     "columns": [
                         {
@@ -238,7 +236,7 @@ def compute() -> DashboardData:
         "built": refresh_time(),
         "folder": PARQUET_FOLDER,
         "tables": tables,
-        "left_out": left_out,
+        "left_out": [],
         "total_bytes": total,
     }
 
