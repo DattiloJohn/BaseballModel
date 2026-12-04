@@ -3700,3 +3700,46 @@ is not recomputed.
    not after. With about 23 candidates screened across rounds 1–2, one false pass in selection
    was expected. The best confirmation season, 2024 at −0.00026, is about a sixth of the
    +0.00146 gap to the close.
+41. **Beat-the-market research, round 3: 7 candidates, none passed (2026-12-03).** This round
+   followed item 40, at the user's request.
+
+   *Pre-registration.* Written before any value existed
+   (`data/research/market_round3_2026-12-03/PREREGISTRATION.md`). It adds two rules:
+   - **At most one model per round is scored on 2022-2024.** Those seasons had already been
+     looked at twice.
+   - **The expected false passes are written down:** about 0.7 among 7 candidates at the
+     one-sided 10% level.
+
+   **Correction.** Items 39 and 40 dropped bullpen Stuff+ because "Stuff+ is graded for starters
+   only". That was wrong.
+   - `pitch_plus.grade_pitcher_games` grades every pitch, relief included; only
+     `pitcher_game_plus_sql` keeps starters.
+   - Regraded with the frozen graders, starters match `gold.pitcher_game_plus` to within its
+     rounding (≤ 0.005). 208,707 pitcher-games were graded.
+
+   *Selection* was scored on 2017–2021 June–September against the Elo-anchored model under
+   `ELO_ANCHORED_RULE`. C1 has no 2016 values, so it was scored on 2018–2021.
+
+   | # | candidate | Brier change | 95% interval | z | seasons better |
+   |---|---|---|---|---|---|
+   | T1 | base trained on June–October games only | −0.00005 | −0.00044 … +0.00036 | −0.24 | 3/4 |
+   | T1 | the same, scored on all months | +0.00001 | −0.00031 … +0.00034 | +0.08 | 1/4 |
+   | E1 | inputs divided by the previous season's spread | +0.00006 | −0.00009 … +0.00021 | +0.75 | 2/4 |
+   | B1 | bullpen Stuff+ and Location+, weighted by 30-day use | −0.00004 | −0.00052 … +0.00044 | −0.16 | 2/4 |
+   | F1 | lineup's earlier plate appearances against the starter | +0.00011 | −0.00012 … +0.00033 | +0.99 | 2/4 |
+   | G1 | ground-ball starter × fly-ball lineup | −0.00001 | −0.00020 … +0.00018 | −0.09 | 2/4 |
+   | W1 | lineup's consecutive days started | +0.00003 | −0.00003 … +0.00010 | +1.07 | 2/4 |
+   | C1 | starter runs-per-batter composite (ridge, from starts) | −0.00014 | −0.00052 … +0.00023 | −0.71 | 2/3 |
+
+   **Nothing passed, and the round stopped.** No model was scored on 2022–2024, which stays
+   at 2 looks. `market_verdict` was not run. **2025–2026 remain sealed.**
+
+   T1 tested the training-row effect seen with J2 in item 40 using the month alone. It did
+   not carry over: the −0.00035 found there came from also dropping games called short,
+   which are known only afterwards.
+
+   C1's composite is fitted on earlier seasons' starts only. Scrambling a test season's runs
+   and batters faced moved its predictions by exactly 0.
+
+   Across rounds 1–3, 30 candidates have been screened. Every effect was 0.0003 or smaller,
+   apart from J2, which did not hold. The base still trails the 2024 close by 0.00146.
