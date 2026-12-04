@@ -3743,3 +3743,53 @@ is not recomputed.
 
    Across rounds 1–3, 30 candidates have been screened. Every effect was 0.0003 or smaller,
    apart from J2, which did not hold. The base still trails the 2024 close by 0.00146.
+42. **Beat-the-market research, round 4: a ceiling on talent, and a team-strength forecast
+   that did not hold (2026-12-03).** The user asked for the research to continue until the
+   goal is met. Files are in `data/research/market_round4_2026-12-03/`.
+
+   *Oracle bound (diagnostic, leaky by design, never a candidate).* Columns built from games
+   played *after* the one predicted, within the same season, were added to the Elo-anchored
+   model and scored on 2017–2021.
+
+   | Oracle added | June–Sept | All months | April–May |
+   |---|---|---|---|
+   | Rest-of-season xwOBA of the lineup, the starter and the bullpen | −0.00030 | −0.00043 | −0.00072 |
+   | Rest-of-season team run differential per game | −0.00092 | −0.00100 | −0.00122 |
+   | Both | −0.00079 | −0.00090 | −0.00119 |
+   | Full-season team run differential without the game itself | −0.00055 | −0.00083 | — |
+
+   - A looser penalty (C = 0.1 to 100) does not raise it; the base's C = 0.01 does best.
+   - **Even perfect knowledge of season-long team and player talent is worth at most about
+     0.0009–0.0010 Brier.** The gap to the close is 0.00146 on 2024 and 0.0020 on 2021
+     (item 33).
+   - **Better projections cannot close the gap on their own.** Whatever else the market knows
+     is game-specific (news, health, intent) and not in the warehouse. Most of the bound is
+     team-level.
+
+   *Round 4 tested that team-level part with a fair comparator: the base trained on exactly
+   the same rows.* Two candidates were pre-registered after the oracle; the oracle's 2017–2021
+   look chose the direction, as the pre-registration discloses. Both are ridge regressions,
+   fitted on earlier seasons only, that forecast each team's rest-of-season strength from
+   pre-game state (Elo, prior, season-to-date run differential and xwOBA, games played):
+   - **D1** forecasts run differential per game.
+   - **D2** forecasts the xwOBA difference per plate appearance.
+
+   Checks run before the screen:
+   - scrambling a test season's targets moved its forecasts by exactly 0;
+   - a 2019-07-01 cutoff left all earlier rows unchanged;
+   - a pandas recomputation of D1's rows matched to 9e-13, and a planted error was caught.
+
+   | # | 2018–2021 (selection) | z | 2022–2024 (confirmation) | z |
+   |---|---|---|---|---|
+   | D1 | −0.00005 (−0.00012 … +0.00002), 2/3 | −1.30, passes | +0.00005 (−0.00007 … +0.00016), 0/3 | +0.79, fails |
+   | D2 | −0.00005 (−0.00013 … +0.00003), 2/3 | −1.15, fails | — | — |
+
+   **Nothing adopted.** 2022–2024 has now been looked at 3 times. `market_verdict` was not
+   run, and **2025–2026 remain sealed.**
+
+   **Correction to item 41.** It said round 2's −0.00035 "came from" dropping games called
+   short. That overstates it.
+   - Trained on June–October by month alone (T1), 2018–2021 was about −0.00015 (2018
+     −0.00023, 2019 −0.00015, 2021 −0.00008).
+   - The round 2 figure was scored on different, outcome-selected rows.
+   - Part of the effect may be the month restriction. T1 still failed selection on 2017–2021.
