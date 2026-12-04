@@ -3800,3 +3800,49 @@ is not recomputed.
      −0.00023, 2019 −0.00015, 2021 −0.00008).
    - The round 2 figure was scored on different, outcome-selected rows.
    - Part of the effect may be the month restriction. T1 still failed selection on 2017–2021.
+43. **Beat-the-market research, round 5: projections and roster strength, none passed
+   (2026-12-04).** Files are in `data/research/market_round5_2026-12-04/`.
+
+   Item 42 found that current team strength is worth about the gap, so this round rebuilt
+   strength from the players actually present. It used Marcel-style projections of each
+   player's xwOBA (as hitter, or allowed as pitcher):
+   - the current season to the previous game, weight 6, plus the three most recent held
+     seasons, weights 5/4/3 (2021 uses 2019–2017);
+   - regressed to the previous season's league with 2,400 (batters) or 3,000 (pitchers)
+     weighted PA;
+   - Marcel ageing.
+
+   Nothing before had used recency-weighted multi-season projections with ageing. The four
+   candidates:
+   - M1: tonight's lineup.
+   - M2: tonight's starter.
+   - M3: the bullpen, weighted by relief pitches in the last 30 days.
+   - R1: a roster strength. Batting projection weighted by each batter's PA for the team in
+     the last 30 days, minus pitching projection weighted by batters faced.
+
+   Rebuilding with a 2019-07-01 cutoff left all 8,544 earlier games unchanged, and 15,739 of
+   15,746 later games changed.
+
+   | # | 2017–2021 June–Sept | 95% interval | z | seasons better |
+   |---|---|---|---|---|
+   | M1 | −0.00012 | −0.00039 … +0.00017 | −0.81 | 3/4 |
+   | M2 | +0.00013 | +0.00001 … +0.00026 | +2.07 | 0/4 |
+   | M3 | +0.00002 | −0.00010 … +0.00016 | +0.38 | 2/4 |
+   | R1 | −0.00000 | −0.00023 … +0.00023 | −0.02 | 3/4 |
+
+   **Nothing passed, and the round stopped.** 2022–2024 stays at 3 looks. `market_verdict`
+   was not run, and **2025–2026 remain sealed.**
+
+   The starter projection was worse in every season. The base's empirical-Bayes starter rates
+   plus Stuff+ already carry the starter better than a pooled xwOBA projection does.
+
+   **Where the research stands after items 38–43.** About 36 candidates have been screened,
+   and none was adopted. Two passed 2017–2021 and failed 2022–2024 (J2, D1).
+   - Perfect knowledge of current team strength would be worth about the gap (item 42).
+   - Every way of estimating it from the warehouse's pre-game data has fallen short: team
+     ratings, run-value ratings, learned forecasts, projections and roster strength.
+   - What the closing price knows beyond that is most likely roster and health news:
+     injured-list moves, call-ups, trades, rest days. The warehouse does not hold it.
+   - The obvious source is the MLB Stats API transactions endpoint, which raises the same
+     terms question as the draft data declined in item 34. The other option is capturing
+     news from 2027 on.
