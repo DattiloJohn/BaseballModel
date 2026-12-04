@@ -3491,3 +3491,49 @@ is not recomputed.
    again and pinned (`cba9e94a`, `66d5244a`; §2); the recorded totals, spread and strikeout runs
    still come from the earlier pitches.
 
+
+38. **Play-by-play against the market: phase 1 screen failed, project stopped at its gate
+   (2026-12-03).** The goal (the user's) was a home-win model built with the MLB play-by-play
+   (`bronze.mlb_pbp_*`, §2 `mlb_play_by_play.py`) that beats the Odds API close on Brier, with no
+   market input. The test was fixed first (`src/modeling/market_verdict.py`, commit 1f389e4): the
+   Elo-anchored model starts +0.00146 behind the 2024 close (V2 cannot take the test: it predicts
+   June–September only). Phase 1 was four feature families; phase 2, a run-value model, was to
+   follow only if a family was adopted (the user's gate).
+
+   *Prior evidence.* Team steal attempts were already tested in `lineup_context` (item 29: no
+   gain), baserunning is 2.2% of the run margin's variance (win explainer), and team histories of
+   the baserunning and fielding pieces added no margin signal there. So, at the user's choice, the
+   families were screened in a throwaway script before any table was built
+   (`data/research/pbp_family_screen_2026-12-03/`), with a pass mark of −0.0003 Brier.
+
+   *Screen.* Each game's home-minus-away values from earlier games only (frames end at
+   `1 PRECEDING` by first pitch; games finished on a later day count in no history), shrunk to
+   2016 league rates: **lineup baserunning** (tonight's nine starters: steal attempts per time on
+   first with second open, k = 50; steal success, k = 10; extra bases taken on singles and
+   doubles, k = 20; outs on the bases per time on base, k = 100); **running-game control**
+   (tonight's catcher and starter: attempts against per opportunity, k = 100; caught-stealing
+   rate, k = 30; pickoff throws per opportunity, k = 100; the catcher from Statcast's
+   `fielder_2`); **defence from the scoring** (team errors and unearned runs per game over the
+   previous 162 games); **bullpen inherited runners** (the share of runners on base when a
+   reliever entered who scored, previous 162 team games, k = 30). Look-ahead test: with every
+   pitch and play from 2019-07-01 on deleted, the 8,544 earlier games were identical (largest
+   difference 0.0, same missing values) and 15,737 later games changed. Scored on 2017–2021
+   June–September (6,381 games) against the Elo-anchored model without the family; 2022–2026
+   never entered the screen.
+
+   | family | Brier change | 95% interval | seasons better | 2017 | 2018 | 2019 | 2021 |
+   |---|---|---|---|---|---|---|---|
+   | lineup baserunning | +0.00015 | −0.00016 … +0.00046 | 1/4 | −0.00049 | +0.00061 | +0.00026 | +0.00023 |
+   | running-game control | +0.00021 | −0.00019 … +0.00060 | 2/4 | −0.00033 | +0.00091 | +0.00031 | −0.00005 |
+   | defence from scoring | +0.00027 | +0.00008 … +0.00046 | 0/4 | +0.00085 | +0.00020 | +0.00002 | +0.00001 |
+   | bullpen inherited runners | +0.00005 | −0.00003 … +0.00014 | 1/4 | +0.00003 | +0.00000 | −0.00005 | +0.00022 |
+   | all four | +0.00067 | +0.00013 … +0.00118 | 0/4 | +0.00027 | +0.00145 | +0.00057 | +0.00039 |
+
+   Every family makes the model worse. The most favourable end of any interval is about −0.0002,
+   against the roughly −0.0025 the model would need to beat the close, so even a family the screen
+   measured badly could not close a tenth of the gap. The screen's approximations (an error is
+   credited on each runner movement it touches, so one error can count twice; a play's pitcher is
+   the one who finished it, which blurs inherited-runner attribution) are far too small to turn
+   +0.0007 into −0.0025. **The gate stopped the project: no family table was built, phase 2 was
+   not started, and `market_verdict --final` was never run.** 2025–2026 remain unscored and
+   sealed for any later attempt; no verdict log exists.
