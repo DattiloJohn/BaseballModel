@@ -4,7 +4,12 @@
     {
       "name": "dashboards",
       "runtimeExecutable": "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
-      "runtimeArgs": ["-m", "http.server", "8765", "--bind", "127.0.0.1", "--directory", "dashboards"],
+      "runtimeArgs": [
+        "-m",
+        "dashboards.serve",
+        "--port",
+        "8765"
+      ],
       "port": 8765
     }
   ]
