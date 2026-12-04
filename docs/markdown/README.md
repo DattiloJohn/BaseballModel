@@ -3575,3 +3575,128 @@ is not recomputed.
    which overlap the existing inputs least, make the model worse in every season. None of the four
    phase 1 families or the three career run-value ratings improves the Elo-anchored model, and the
    gap to the close stays +0.00146 on 2024. **2025–2026 remain sealed.**
+39. **Beat-the-market research, round 1: 14 candidates, none passed (2026-12-03).** The user's
+   goal is to try as many models and features as it takes to beat the Odds API close on the
+   home-win moneyline. Their choices:
+   - The target is the moneyline only, scored by the fixed test of item 38
+     (`market_verdict.py`).
+   - No market inputs.
+   - Exactly one finalist will ever see the sealed 2025–2026 seasons.
+   - Round 1 is a wide, cheap screen.
+
+   *Choosing the candidates.* They come from the 200-idea list (item 30). Anything already in
+   `meta.model_experiments` was excluded: the booster classes, the Brier objective, the C grid,
+   splines, interactions, recency weighting and stacking. Ideas the gap atlas (item 33) points
+   at, where the model has little data, were favoured.
+
+   *Pre-registration.* The 15 candidates, every constant and the stop rule were written down
+   before any feature existed
+   (`data/research/market_round1_2026-12-03/PREREGISTRATION.md`). Two amendments were made, both
+   before any value existed:
+   - Bullpen Stuff+ (#74/#104) was dropped. Stuff+ is graded for starters only, so the bullpen
+     version would need a new grader.
+   - The schedule adjustment's sign was corrected.
+
+   *Setup.* Each candidate was added to the Elo-anchored model, or changed the way it is fitted,
+   and was walk-forward scored on 2017–2021 June–September (6,381 games) against the unchanged
+   model under `ELO_ANCHORED_RULE` (one-sided α = 0.10, z below −1.28). The season-phase
+   candidate was declared in advance as aimed at the early season and scored on all months.
+   The harness's base model reproduces `compact_logistic` exactly.
+
+   | # | candidate | Brier change | 95% interval | z | seasons better | Mar–May change |
+   |---|---|---|---|---|---|---|
+   | R1 | offence/defence ratings → Pythagenpat log-odds | +0.00020 | −0.00001 … +0.00042 | +1.80 | 1/4 | +0.00010 |
+   | R2 | the same from BaseRuns (deserved runs) | +0.00020 | +0.00005 … +0.00034 | +2.68 | 1/4 | −0.00002 |
+   | R4 | the home team's own home edge (3 seasons, shrunk) | +0.00001 | −0.00012 … +0.00014 | +0.13 | 1/4 | +0.00003 |
+   | R5 | BaseRuns differential per game, last 162 | −0.00000 | −0.00008 … +0.00007 | −0.11 | 3/4 | −0.00001 |
+   | R6 | schedule-adjusted run differential | +0.00001 | −0.00002 … +0.00003 | +0.64 | 3/4 | +0.00003 |
+   | R7 | lineup continuity from last season | +0.00009 | −0.00004 … +0.00022 | +1.33 | 2/4 | −0.00018 |
+   | S5 | Elo × starters' low information | +0.00002 | −0.00003 … +0.00007 | +0.60 | 2/4 | +0.00004 |
+   | P3 | expected starter depth × (starter − bullpen run value) | +0.00017 | −0.00011 … +0.00045 | +1.17 | 1/4 | +0.00050 |
+   | P4 | tonight's lineup wOBA minus the team's usual | +0.00026 | −0.00008 … +0.00061 | +1.49 | 1/4 | +0.00022 |
+   | S7 | Elo and run differential × early-season weight (all months) | +0.00019 | +0.00008 … +0.00031 | +3.17 | 1/4 | +0.00047 |
+   | S1 | trained on BaseRuns win chance instead of 0/1 | +0.00181 | +0.00099 … +0.00260 | +4.41 | 0/4 | +0.00066 |
+   | S4 | one penalty per input family (nested leave-one-season-out) | −0.00001 | −0.00013 … +0.00011 | −0.15 | 2/4 | −0.00020 |
+   | S6 | 25 season-bootstrap fits averaged | +0.00003 | −0.00003 … +0.00008 | +1.01 | 2/4 | +0.00006 |
+   | M1 | Elo as a fixed offset | +0.00008 | −0.00045 … +0.00061 | +0.29 | 1/4 | +0.00023 |
+
+   **No candidate passes.** The best z is −0.15, against −1.28 needed. Per the stop rule:
+   - nothing was scored on 2022–2024;
+   - no candidate was changed after its result;
+   - `market_verdict` was not run;
+   - **2025–2026 remain sealed.**
+
+   As item 31 predicted, the screen sees no effect of 0.0002 or less, and none of these comes
+   near the roughly 0.0025 the model would need. Several candidates are worse in 2017, the year
+   with only one training season.
+
+   The deserved-outcome label (S1) is clearly harmful. Fitting to a smoother label makes the
+   logistic over-confident against the real outcomes.
+
+   Separate team, offence/defence and schedule ratings add nothing beyond Elo and the
+   run-differential strength input. The early-season and uncertainty adjustments do not help
+   March–May either.
+
+   The survivor checks (a look-ahead test and an independent recomputation) were not needed.
+   A round 2 needs its own pre-registration.
+40. **Beat-the-market research, round 2: one candidate cleared selection and failed
+   confirmation (2026-12-03).** This round followed item 39, at the user's request.
+
+   *Pre-registration.* Nine candidates were written down before any value existed
+   (`data/research/market_round2_2026-12-03/PREREGISTRATION.md`). Two candidates were dropped
+   before building:
+   - a decayed version of the item 38 run-value ratings, because it was a variant proposed
+     after that result;
+   - real bullpen Stuff+, because Stuff+ is graded for starters only.
+
+   Three changes were made before any value existed:
+   - the joint model's inputs to the base are out-of-fold;
+   - the joint model's same-game results are training helpers only. Scrambling the test season's
+     runs and innings moves its predictions by exactly 0;
+   - its Poisson penalty was matched to the base's, since the written alpha was about 120 times
+     too strong.
+
+   Building also caught a column-name collision in the odds-ratio matchup that switched off its
+   shrinkage. It was fixed before the screen.
+
+   *Selection* was scored on 2017–2021 June–September against the Elo-anchored model under
+   `ELO_ANCHORED_RULE`. J1a and J2 have no 2016 values, so they were scored on 2018–2021.
+
+   | # | candidate | Brier change | 95% interval | z | seasons better |
+   |---|---|---|---|---|---|
+   | J1a | joint Poisson runs model, its log-odds as an input | −0.00013 | −0.00055 … +0.00026 | −0.63 | 2/3 |
+   | J1b | the joint runs model alone | +0.00179 | +0.00047 … +0.00306 | +2.71 | 0/4 |
+   | J2 | the spread (margin) model's win chance as an input | −0.00095 | −0.00163 … −0.00029 | −2.78 | 3/3 |
+   | J3 | equal mean of the base and J1b | +0.00008 | −0.00057 … +0.00072 | +0.26 | 2/4 |
+   | P5 | bullpen CSW% weighted by 30-day use | +0.00005 | −0.00024 … +0.00033 | +0.34 | 1/4 |
+   | P6 | starter fastball velocity, last start against his own baseline | +0.00006 | −0.00003 … +0.00016 | +1.26 | 0/4 |
+   | P7 | lineup EV90 (power) | +0.00020 | −0.00013 … +0.00051 | +1.23 | 1/4 |
+   | P9 | event-level odds-ratio matchup with the starter, in runs | +0.00021 | −0.00004 … +0.00048 | +1.61 | 1/4 |
+   | P10 | starter age, weighted by how little he has pitched | +0.00006 | −0.00006 … +0.00018 | +0.94 | 2/4 |
+
+   *Checking J2.* J2 read the stored walk-forward spread run (`196f01d2`, 158 inputs, no
+   market input). Three problems came up:
+   - **Confound.** That run predicts only June–October games not called short. The base
+     trained on the same rows, without the spread input, already gained −0.00035. Part of that
+     is outcome-based: rain-shortened games are only known afterwards.
+   - **Reproduction.** Refitting the stored configuration did not reproduce the run exactly
+     (mean |Δp| 0.005). No spread, totals or feature code has changed since the run. Seven of
+     its input tables were rebuilt later on 2026-11-29, after the full pitch re-pull (item 37).
+   - **Disclosure.** Checking the stored run showed the spread model's own 2022–24 win Brier:
+     an indirect look at the confirmation seasons.
+
+   J2 was therefore refitted to predict every game in every month, trained as configured on
+   earlier seasons only, and scored again. It still passed selection (2018–2021, all 4,756
+   games): −0.00059 (−0.00107 … −0.00010), z −2.38, 3/3 seasons.
+
+   It **failed confirmation** on 2022–2024 (4,758 games, scored once): −0.00004
+   (−0.00040 … +0.00030), z −0.20. By season: 2022 +0.00019, 2023 −0.00006, 2024 −0.00026.
+
+   **Nothing adopted.** There is no finalist, so `market_verdict` was not run, and
+   **2025–2026 remain sealed.** Looks at 2022–2024 across rounds: 2, the indirect one and J2's
+   confirmation.
+
+   A model trained on run margin, blended with the Elo-anchored model, helped through 2021 and
+   not after. With about 23 candidates screened across rounds 1–2, one false pass in selection
+   was expected. The best confirmation season, 2024 at −0.00026, is about a sixth of the
+   +0.00146 gap to the close.
