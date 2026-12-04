@@ -3492,8 +3492,8 @@ is not recomputed.
    still come from the earlier pitches.
 
 
-38. **Play-by-play against the market: phase 1 screen failed, project stopped at its gate
-   (2026-12-03).** The goal (the user's) was a home-win model built with the MLB play-by-play
+38. **Play-by-play against the market: phase 1 and phase 2 screens both failed, project
+   stopped (2026-12-03).** The goal (the user's) was a home-win model built with the MLB play-by-play
    (`bronze.mlb_pbp_*`, §2 `mlb_play_by_play.py`) that beats the Odds API close on Brier, with no
    market input. The test was fixed first (`src/modeling/market_verdict.py`, commit 1f389e4): the
    Elo-anchored model starts +0.00146 behind the 2024 close (V2 cannot take the test: it predicts
@@ -3534,6 +3534,44 @@ is not recomputed.
    measured badly could not close a tenth of the gap. The screen's approximations (an error is
    credited on each runner movement it touches, so one error can count twice; a play's pitcher is
    the one who finished it, which blurs inherited-runner attribution) are far too small to turn
-   +0.0007 into −0.0025. **The gate stopped the project: no family table was built, phase 2 was
-   not started, and `market_verdict --final` was never run.** 2025–2026 remain unscored and
+   +0.0007 into −0.0025. **The gate stopped the project at this point: no family table was
+   built, and `market_verdict --final` was never run.** 2025–2026 remain unscored and
    sealed for any later attempt; no verdict log exists.
+
+   *Phase 2, by the user's override.* After the phase 1 result, and before any phase 2 result
+   existed, the user chose to build phase 2 anyway. Its design, variants and stop rule were
+   written down before the first feature was built
+   (`data/research/pbp_run_value_screen_2026-12-03/PREREGISTRATION.md`). Run expectancy for the 24
+   base-out states (Statcast states per plate appearance; innings 1–8, the game's last
+   half-inning dropped) and event values were fitted once on 2016–2019 and 2021, so 2017–2019 and
+   2021 use values fitted on their own seasons (the grader convention). Batting events are valued
+   by their mean RE24, centred on the average plate appearance (home run +1.38, double +0.77,
+   single +0.46, walk +0.32, strikeout −0.27, ground-ball double play −0.82); running events from
+   the play-by-play by the RE change of plate appearances with exactly one of them (steal of
+   second +0.15, caught stealing at second −0.52, wild pitch +0.18, pickoff at first −0.42).
+   Three lag-1 career ratings, home minus away: **lineup runs** (each listed starter's batting
+   runs plus their own steal, caught-stealing and pickoff runs, per PA, k = 200; mean of the
+   nine); **starter runs allowed** (batting and running events while on the mound, per batter
+   faced, k = 300); **bullpen runs allowed** (the team's non-starters, previous 162 team games,
+   k = 300). Look-ahead test as in phase 1: the 8,544 games before 2019-07-01 were unchanged
+   (largest difference 3e-17), 15,737 later games changed. An independent pandas recomputation
+   matched every game (largest difference 1e-13, same missing values). Correlation with the
+   input each overlaps, 2017–2021: lineup runs with lineup wOBA 0.93; starter with starter xwOBA
+   allowed −0.68; bullpen with bullpen FIP −0.60 (the signs follow each input's direction).
+
+   Scored like phase 1 (2017–2021 June–September, 6,381 games, the Elo-anchored model with and
+   without the variant), under the Elo-anchored adoption rule (`ELO_ANCHORED_RULE`, one-sided
+   α = 0.10):
+
+   | variant | Brier change | 95% interval | z | seasons better | 2017 | 2018 | 2019 | 2021 |
+   |---|---|---|---|---|---|---|---|---|
+   | lineup runs | +0.00000 | −0.00013 … +0.00012 | 0.00 | 3/4 | +0.00020 | −0.00001 | −0.00009 | −0.00011 |
+   | starter + bullpen runs allowed | +0.00032 | −0.00007 … +0.00072 | 1.60 | 0/4 | +0.00026 | +0.00025 | +0.00056 | +0.00021 |
+   | all three | +0.00033 | −0.00009 … +0.00075 | 1.52 | 0/4 | +0.00048 | +0.00026 | +0.00045 | +0.00011 |
+
+   No variant passes, so by the pre-registered stop rule nothing was scored on 2022–2024, no
+   variant was tried after the result, and `market_verdict --development` and `--final` were not
+   run. The lineup rating repeats lineup wOBA (it adds exactly nothing); the pitching ratings,
+   which overlap the existing inputs least, make the model worse in every season. None of the four
+   phase 1 families or the three career run-value ratings improves the Elo-anchored model, and the
+   gap to the close stays +0.00146 on 2024. **2025–2026 remain sealed.**
