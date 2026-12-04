@@ -3759,12 +3759,19 @@ is not recomputed.
    | Full-season team run differential without the game itself | −0.00055 | −0.00083 | — |
 
    - A looser penalty (C = 0.1 to 100) does not raise it; the base's C = 0.01 does best.
-   - **Even perfect knowledge of season-long team and player talent is worth at most about
-     0.0009–0.0010 Brier.** The gap to the close is 0.00146 on 2024 and 0.0020 on 2021
-     (item 33).
-   - **Better projections cannot close the gap on their own.** Whatever else the market knows
-     is game-specific (news, health, intent) and not in the warehouse. Most of the bound is
-     team-level.
+   - **This is a lower bound, not a ceiling.** A rest-of-season average is a noisy proxy for
+     talent. A split-half test (`oracle_reliability.py`) was run after the entry first
+     said "at most":
+     - rest-of-season run differential from alternate later games correlates only 0.33
+       between halves;
+     - the full proxy gains −0.00059 and each half −0.00038 (all months);
+     - that implies a reliability of about 0.45, and a noise-free team-strength value of
+       roughly −0.0013. Scaled to the shrunk oracle above, about −0.002.
+   - **Perfect knowledge of current team strength would be worth about the size of the gap**
+     to the close (0.00146 on 2024, 0.0020 on 2021, item 33). Player-level talent is worth
+     much less. The market's edge is therefore consistent with a better estimate of each
+     team's current strength, which the warehouse's pre-game data has not produced: rounds
+     1–4 and phase 2 tried more than ten team ratings.
 
    *Round 4 tested that team-level part with a fair comparator: the base trained on exactly
    the same rows.* Two candidates were pre-registered after the oracle; the oracle's 2017–2021
