@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import http.client
+import json
 import tempfile
 import threading
 import unittest
 from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 from dashboards import serve
 
@@ -34,11 +36,15 @@ class TestByteRange(unittest.TestCase):
 
 
 class TestServer(unittest.TestCase):
+    state_dir: Path | None = None
+
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         (Path(folder.name) / "f.parquet").write_bytes(CONTENT)
-        handler = partial(serve.RangeRequestHandler, directory=folder.name)
+        self.folder = Path(folder.name)
+        state_dir = self.folder / "state" if self.state_dir is None else self.state_dir
+        handler = partial(serve.RangeRequestHandler, directory=folder.name, state_dir=state_dir)
         handler.log_message = lambda *args: None  # type: ignore[attr-defined]
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -47,11 +53,15 @@ class TestServer(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
 
     def request(
-        self, method: str, headers: dict[str, str] | None = None, path: str = "/f.parquet"
+        self,
+        method: str,
+        headers: dict[str, str] | None = None,
+        path: str = "/f.parquet",
+        body: bytes | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_address[1])
         self.addCleanup(connection.close)
-        connection.request(method, path, headers=headers or {})
+        connection.request(method, path, body=body, headers=headers or {})
         response = connection.getresponse()
         return response.status, dict(response.getheaders()), response.read()
 
@@ -86,6 +96,62 @@ class TestServer(unittest.TestCase):
     def test_a_missing_file_is_404_with_or_without_a_range(self) -> None:
         self.assertEqual(self.request("GET", {"Range": "bytes=0-1"}, "/nope.parquet")[0], 404)
         self.assertEqual(self.request("GET", path="/nope.parquet")[0], 404)
+
+
+class TestStore(TestServer):
+    def put(self, name: str, value: object, headers: dict[str, str] | None = None) -> int:
+        body = json.dumps(value).encode()
+        return self.request("PUT", headers or {}, f"/__state__/{name}", body)[0]
+
+    def get(self) -> dict[str, Any]:
+        status, _, body = self.request("GET", path="/__state__")
+        self.assertEqual(status, 200)
+        return dict(json.loads(body))
+
+    def test_an_empty_store_has_no_id_and_no_values(self) -> None:
+        self.assertEqual(self.get(), {"id": None, "values": {}})
+
+    def test_values_round_trip_and_the_id_stays_with_the_file(self) -> None:
+        queries = [{"name": "ü", "sql": "SELECT 1", "at": "2026-12-02T00:00:00Z"}]
+        self.assertEqual(self.put("saved-queries", queries), 200)
+        first = self.get()
+        self.assertEqual(first["values"], {"saved-queries": queries})
+        self.assertEqual(self.put("card-statistics", {"extras": ["xBA"]}), 200)
+        second = self.get()
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(len(second["values"]), 2)
+        self.assertEqual(self.put("saved-queries", None), 200)  # null removes it
+        self.assertNotIn("saved-queries", self.get()["values"])
+        self.assertFalse(list((self.folder / "state").glob("*.tmp")))
+
+    def test_unknown_names_bad_bodies_and_other_sites_are_refused(self) -> None:
+        self.assertEqual(self.put("anything", []), 404)
+        bad = self.request("PUT", {}, "/__state__/saved-queries", b"{not json")
+        self.assertEqual(bad[0], 400)
+        too_big = {"Content-Length": str(serve.MAX_STATE_BYTES + 1)}  # refused before it is read
+        status = self.request("PUT", too_big, "/__state__/saved-queries")[0]
+        self.assertEqual(status, 413)
+        other = {"Origin": "http://example.com"}
+        self.assertEqual(self.put("saved-queries", [], other), 403)
+        self.assertEqual(self.request("GET", other, "/__state__")[0], 403)
+        port = self.server.server_address[1]
+        own = {"Origin": f"http://127.0.0.1:{port}"}
+        self.assertEqual(self.put("saved-queries", [], own), 200)
+        self.assertEqual(self.get()["values"], {"saved-queries": []})
+
+
+class TestWithoutStore(TestServer):
+    state_dir = Path("/nonexistent-never-used")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.server.RequestHandlerClass = partial(
+            serve.RangeRequestHandler, directory=str(self.folder), state_dir=None
+        )
+
+    def test_a_server_without_a_store_answers_404(self) -> None:
+        self.assertEqual(self.request("GET", path="/__state__")[0], 404)
+        self.assertEqual(self.request("PUT", {}, "/__state__/saved-queries", b"[]")[0], 404)
 
 
 if __name__ == "__main__":

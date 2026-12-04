@@ -31,18 +31,18 @@
 /* Layout: a control rail on the left (stacks on top on phones), the chart stage on the right. Same tokens as the other warehouse dashboards. */
 :root {
   --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #898781;
-  --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6; --accent-rgb: 42, 120, 214;
+  --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6; --accent-rgb: 42, 120, 214; --on-accent: #fff;
   --pos-rgb: 42, 120, 214; --neg-rgb: 200, 50, 47; --ref: #c8322f;
   --pc-low: #2a78d6; --pc-mid: #a8a69d; --pc-high: #c8322f; --pc-neutral: #6250d6;
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
   --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
-  --text-scale: 1;   /* the Settings section's text size; every font size is a multiple of it */
+  --text-scale: 1.25;   /* the Settings section's text size (125% by default); every font size is a multiple of it */
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme]) {   /* "Match the computer": no theme chosen */
     --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
     --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
     --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767; --pc-low: #3987e5; --pc-mid: #77756e; --pc-high: #e66767; --pc-neutral: #9085e9;
@@ -109,7 +109,7 @@ label.check { display: inline-flex; gap: 6px; align-items: center; font-size: ca
   font: 500 calc(12.5px * var(--text-scale)) var(--body); color: var(--ink-2); background: var(--wash); border: 1px solid var(--rule);
   border-radius: 6px; padding: 6px 4px; cursor: pointer;
 }
-.segments button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.segments button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .segments button:hover:not([aria-pressed="true"]) { border-color: var(--muted); color: var(--ink); }
 button.link { all: unset; cursor: pointer; color: var(--accent); font-size: calc(12.5px * var(--text-scale)); }
 button.link:focus-visible { outline: 2px solid var(--accent); }
@@ -118,7 +118,7 @@ button.ghost {
   border-radius: 6px; padding: 4px 8px; cursor: pointer;
 }
 button.primary {
-  font: 600 calc(13px * var(--text-scale)) var(--body); color: #fff; background: var(--accent); border: 1px solid var(--accent);
+  font: 600 calc(13px * var(--text-scale)) var(--body); color: var(--on-accent); background: var(--accent); border: 1px solid var(--accent);
   border-radius: 6px; padding: 6px 14px; cursor: pointer;
 }
 button.primary:disabled { opacity: 0.6; cursor: progress; }
@@ -171,9 +171,9 @@ textarea.sql-input:focus-visible { outline: 2px solid var(--accent); outline-off
 .cm-editor.sql-editor .cm-tooltip { background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); }
 .cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: var(--mono); font-size: calc(12px * var(--text-scale)); max-height: 15em; max-width: min(460px, calc(100vw - 24px)); }
 .cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li { padding: 3px 8px; }
-.cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent); color: #fff; }
+.cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent); color: var(--on-accent); }
 .cm-editor.sql-editor .cm-completionDetail { color: var(--muted); font-style: normal; margin-left: 1em; }
-.cm-editor.sql-editor li[aria-selected] .cm-completionDetail { color: #fff; }
+.cm-editor.sql-editor li[aria-selected] .cm-completionDetail { color: var(--on-accent); }
 .cm-editor.sql-editor .cm-tooltip.cm-completionInfo { font: calc(12.5px * var(--text-scale))/1.45 var(--body); color: var(--ink-2); padding: 8px 10px; max-width: min(320px, calc(100vw - 24px)); }
 /* on a phone the definition panel would cover the suggestions */
 @media (max-width: 520px) { .cm-editor.sql-editor .cm-tooltip.cm-completionInfo { display: none; } }
@@ -306,12 +306,24 @@ details.card > summary h2 { display: inline; font-size: calc(18px * var(--text-s
 .pc-controls .field.split { flex: 0 0 calc(190px * var(--text-scale)); }
 .pc-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 12px 32px; align-items: start; }
 .pc.both .pc-row, .pc.both .pc-scale { grid-template-columns: min(calc(118px * var(--text-scale)), 48%) minmax(0, 1fr) calc(46px * var(--text-scale)); gap: 8px; }
-.pc.three .pc-panels { grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 12px 20px; }
-.pc.three .pc-row, .pc.three .pc-scale { grid-template-columns: min(calc(128px * var(--text-scale)), 48%) minmax(0, 1fr) calc(40px * var(--text-scale)); gap: 6px; }
-.pc.three > .pc-title { margin-bottom: 10px; }
-.pc.three .pc-label { font-size: calc(12px * var(--text-scale)); }
-.pc.three .pc-scale { font-size: calc(9px * min(var(--text-scale), 1.1)); letter-spacing: 0; }
-.pc.three .pc-scale .marks span { gap: 2px; }
+.pc.three .pc-panels, .pc.compare .pc-panels { grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 12px 20px; }
+.pc.three .pc-row, .pc.three .pc-scale, .pc.compare .pc-row, .pc.compare .pc-scale { grid-template-columns: min(calc(128px * var(--text-scale)), 48%) minmax(0, 1fr) calc(40px * var(--text-scale)); gap: 6px; }
+.pc.three > .pc-title, .pc.compare > .pc-title { margin-bottom: 10px; }
+.pc.compare > .pc-title.pc-band { margin: 22px 0 8px; padding-top: 10px; border-top: 2px solid var(--rule); }
+.pc.three .pc-label, .pc.compare .pc-label { font-size: calc(12px * var(--text-scale)); }
+.pc.three .pc-scale, .pc.compare .pc-scale { font-size: calc(9px * min(var(--text-scale), 1.1)); letter-spacing: 0; }
+.pc.three .pc-scale .marks span, .pc.compare .pc-scale .marks span { gap: 2px; }
+/* Seasons to compare: the chosen season stays on; the others toggle. */
+.pc-years-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: -4px 0 12px; }
+.pc-years { display: flex; flex-wrap: wrap; gap: 4px; }
+.pc-years button { padding: 4px 10px; font-variant-numeric: tabular-nums; }
+.pc-years button:disabled { cursor: default; }
+/* Pitch usage at the foot of a season's column: narrower columns for the numbers. */
+.pc.compare .pc-usage { margin-top: 6px; }
+.pc.compare .pu-row, .pc.compare .pu-head { grid-template-columns: calc(32px * var(--text-scale)) minmax(0, 1fr) calc(26px * var(--text-scale)) calc(80px * var(--text-scale)) calc(26px * var(--text-scale)) minmax(0, 1fr) calc(32px * var(--text-scale)); gap: 4px; }
+.pc.compare .pu-row { font-size: calc(11.5px * var(--text-scale)); }
+.pc.compare .pu-head { font-size: calc(9.5px * var(--text-scale)); letter-spacing: 0; }
+.pc.compare .pu-name { padding-left: 4px; gap: 4px; white-space: normal; }
 .pc-title { font: 600 calc(15px * var(--text-scale)) var(--display); }
 .pc-row, .pc-scale { display: grid; grid-template-columns: min(calc(148px * var(--text-scale)), 48%) minmax(0, 1fr) calc(52px * var(--text-scale)); gap: 10px; align-items: center; }
 .pc-row { min-height: calc(28px * var(--text-scale)); border-bottom: 1px dashed var(--grid); border-radius: 3px; }
@@ -332,12 +344,14 @@ details.card > summary h2 { display: inline; font-size: calc(18px * var(--text-s
 .pc-dot {
   position: absolute; top: 0; width: calc(24px * var(--text-scale)); height: calc(24px * var(--text-scale)); margin-left: calc(-12px * var(--text-scale)); border-radius: 50%; z-index: 2;
   display: grid; place-items: center; font: 600 calc(11px * var(--text-scale)) var(--body); font-variant-numeric: tabular-nums;
-  color: var(--ink); background: var(--surface); border: 3px solid; box-shadow: 0 0 0 2px var(--surface);
+  color: var(--ink); background: var(--surface); border: 3px solid; box-shadow: 0 0 0 2px var(--surface); white-space: nowrap;
 }
+/* Three digits (100) are wider than the ring's inside at any text size: a size smaller, on one line. */
+.pc-dot.wide { font-size: calc(9px * var(--text-scale)); letter-spacing: -0.02em; }
 .pc-flag { position: absolute; right: 4px; top: 4px; z-index: 2; font: 600 calc(10px * var(--text-scale))/calc(16px * var(--text-scale)) var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-2); background: var(--surface); padding: 0 4px; border-radius: 3px; }
 .pc-none { position: absolute; left: 0; top: calc(3px * var(--text-scale)); z-index: 1; font-size: calc(11.5px * var(--text-scale)); color: var(--muted); background: var(--surface); padding-right: 6px; }
 .pc-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 10px; font-size: calc(12px * var(--text-scale)); color: var(--muted); }
-.pc-key span { display: inline-flex; align-items: center; gap: 6px; }
+.pc-key span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .pc-key i.stripes { width: 22px; height: 10px; border-radius: 2px; background: var(--pc-mid); -webkit-mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); mask-image: repeating-linear-gradient(45deg, #000 0 2px, rgba(0, 0, 0, 0.35) 2px 4px); }
 /* Pitch usage, beside the pitcher card's run value rows: left-handed batters | pitch | right-handed. */
 .pc.usage { container-type: inline-size; --pc-scale-height: calc(20px * var(--text-scale)); }
@@ -380,10 +394,10 @@ details.card > summary h2 { display: inline; font-size: calc(18px * var(--text-s
   :root[data-text="large"] .pc-below > .pc-usage { margin-top: 0; }
 }
 /* Where a three-column track is shorter than the words above it (about 130px), they reach past both ends equally. */
-.pc.three .pc-scale .marks { margin-inline: min(0px, calc((100% - 130px) / 2)); }
+.pc.three .pc-scale .marks, .pc.compare .pc-scale .marks { margin-inline: min(0px, calc((100% - 130px) / 2)); }
 /* On a narrow screen with enlarged text only the ends of the scale keep their words. */
 @media (max-width: 520px) { :root[data-text] .pc-scale .marks span:nth-child(2) { font-size: 0; } }
-:root[data-text="large"] .pc.three .pc-panels { grid-template-columns: repeat(auto-fit, minmax(min(calc(270px * var(--text-scale)), 100%), 1fr)); }
+:root[data-text="large"] .pc.three .pc-panels, :root[data-text="large"] .pc.compare .pc-panels { grid-template-columns: repeat(auto-fit, minmax(min(calc(270px * var(--text-scale)), 100%), 1fr)); }
 .pc-add { border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; }
 .pc-add > summary { cursor: pointer; color: var(--accent); font-size: calc(13px * var(--text-scale)); }
 .pc-add > .eyebrow { margin: 10px 0 6px; }
@@ -406,14 +420,74 @@ details.card > summary h2 { display: inline; font-size: calc(18px * var(--text-s
 <script>
 window.pageSettings = (() => {
   const KEY = "baseball-analysis-settings-v1";
-  /* Each option is [name shown, value]. Fonts are the three the page loads, plus ones a computer already has. */
+  /* Each option is [name shown, CSS value, Google Fonts family to load]. The page always loads IBM Plex and Archivo; a
+     Google font is loaded only when it is chosen, and fonts without one are those a computer already has. */
   const SANS = {
     plex: ["IBM Plex Sans", '"IBM Plex Sans", -apple-system, "Segoe UI", sans-serif'],
     system: ["System", '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'],
+    arial: ["Arial", "Arial, Helvetica, sans-serif"],
     helvetica: ["Helvetica", '"Helvetica Neue", Helvetica, Arial, sans-serif'],
     verdana: ["Verdana", "Verdana, Geneva, sans-serif"],
+    tahoma: ["Tahoma", "Tahoma, Verdana, sans-serif"],
+    trebuchet: ["Trebuchet MS", '"Trebuchet MS", Helvetica, sans-serif'],
+    roboto: ["Roboto", 'Roboto, Arial, sans-serif', "Roboto:wght@400;500;600;700"],
+    opensans: ["Open Sans", '"Open Sans", Arial, sans-serif', "Open+Sans:wght@400;500;600;700"],
+    lato: ["Lato", 'Lato, Arial, sans-serif', "Lato:wght@400;700"],
+    montserrat: ["Montserrat", 'Montserrat, Arial, sans-serif', "Montserrat:wght@400;500;600;700"],
+    poppins: ["Poppins", 'Poppins, Arial, sans-serif', "Poppins:wght@400;500;600;700"],
+    inter: ["Inter", 'Inter, Arial, sans-serif', "Inter:wght@400;500;600;700"],
+    noto: ["Noto Sans", '"Noto Sans", Arial, sans-serif', "Noto+Sans:wght@400;500;600;700"],
+    raleway: ["Raleway", 'Raleway, Arial, sans-serif', "Raleway:wght@400;500;600;700"],
+    nunito: ["Nunito", 'Nunito, Arial, sans-serif', "Nunito:wght@400;500;600;700"],
     georgia: ["Georgia", 'Georgia, "Times New Roman", serif'],
+    times: ["Times New Roman", '"Times New Roman", Times, serif'],
+    palatino: ["Palatino", 'Palatino, "Palatino Linotype", "Book Antiqua", serif'],
+    merriweather: ["Merriweather", 'Merriweather, Georgia, serif', "Merriweather:wght@400;700"],
   };
+  /* A theme sets the page's colors; the chart series, percentile and diverging colors are the light or dark set the
+     page was designed with (picked by the theme's mode), so a color means the same thing in every theme. */
+  const MODE = {
+    light: { "--pos-rgb": "42, 120, 214", "--neg-rgb": "200, 50, 47",
+      "--pc-low": "#2a78d6", "--pc-mid": "#a8a69d", "--pc-high": "#c8322f", "--pc-neutral": "#6250d6",
+      "--s1": "#2a78d6", "--s2": "#eb6834", "--s3": "#1baf7a", "--s4": "#eda100", "--s5": "#e87ba4", "--s6": "#008300",
+      "--s7": "#6250d6", "--s8": "#e34948" },
+    dark: { "--pos-rgb": "57, 135, 229", "--neg-rgb": "230, 103, 103",
+      "--pc-low": "#3987e5", "--pc-mid": "#77756e", "--pc-high": "#e66767", "--pc-neutral": "#9085e9",
+      "--s1": "#3987e5", "--s2": "#d95926", "--s3": "#199e70", "--s4": "#c98500", "--s5": "#d55181", "--s6": "#00a300",
+      "--s7": "#9085e9", "--s8": "#e66767" },
+  };
+  // [name, mode, bg, surface, wash, rule, grid, ink, ink-2, muted, accent, text on accent, reference line]
+  const THEMES = {
+    "solarized-light": ["Solarized Light", "light", "#fdf6e3", "#fffcf2", "#eee8d5", "#d9d2bd", "#ece6d2", "#073642", "#4f646b", "#748486", "#2075b8", "#fff", "#dc322f"],
+    "github-light": ["GitHub Light", "light", "#f6f8fa", "#ffffff", "#eff2f5", "#d0d7de", "#eaeef2", "#1f2328", "#59636e", "#848d97", "#0969da", "#fff", "#cf222e"],
+    "gruvbox-light": ["Gruvbox Light", "light", "#fbf1c7", "#fdf7dc", "#f2e5bc", "#d5c4a1", "#ebdbb2", "#3c3836", "#5f5650", "#8f8274", "#076678", "#fff", "#9d0006"],
+    "catppuccin-latte": ["Catppuccin Latte", "light", "#eff1f5", "#f8f9fb", "#e6e9ef", "#ccd0da", "#e1e4eb", "#4c4f69", "#5c5f77", "#777a8e", "#1e66f5", "#fff", "#d20f39"],
+    "high-contrast-light": ["High contrast light", "light", "#ffffff", "#ffffff", "#ededed", "#5c5c5c", "#c4c4c4", "#000000", "#1a1a1a", "#454545", "#0040c0", "#fff", "#b00000"],
+    "solarized-dark": ["Solarized Dark", "dark", "#002b36", "#073642", "#0d3f4c", "#24525e", "#0f3e49", "#eee8d5", "#a3b0b0", "#859597", "#268bd2", "#fff", "#e0524f"],
+    "nord": ["Nord", "dark", "#272c36", "#2e3440", "#3b4252", "#4c566a", "#3a4150", "#eceff4", "#d8dee9", "#a3abba", "#88c0d0", "#2e3440", "#e0838c"],
+    "dracula": ["Dracula", "dark", "#282a36", "#303241", "#383a4a", "#4b4e63", "#373949", "#f8f8f2", "#d9d9e3", "#959dc8", "#bd93f9", "#282a36", "#ff6e6e"],
+    "monokai": ["Monokai", "dark", "#272822", "#2f302a", "#3a3b33", "#4e4d43", "#383932", "#f8f8f2", "#d4d4c8", "#a09d8a", "#66d9ef", "#272822", "#f92672"],
+    "one-dark": ["One Dark", "dark", "#21252b", "#282c34", "#2f343f", "#3e4451", "#323741", "#e6e9ef", "#b9bfca", "#8a909c", "#61afef", "#21252b", "#e06c75"],
+    "github-dark": ["GitHub Dark", "dark", "#0d1117", "#161b22", "#1c2128", "#30363d", "#21262d", "#e6edf3", "#c0c8d1", "#8b949e", "#4493f8", "#0d1117", "#f85149"],
+    "gruvbox-dark": ["Gruvbox Dark", "dark", "#282828", "#32302f", "#3c3836", "#504945", "#3a3735", "#fbf1c7", "#d5c4a1", "#a89984", "#83a598", "#282828", "#fb4934"],
+    "tokyo-night": ["Tokyo Night", "dark", "#1a1b26", "#222436", "#292e42", "#3b4261", "#2a2e42", "#c0caf5", "#a9b1d6", "#7e83a3", "#7aa2f7", "#1a1b26", "#f7768e"],
+    "catppuccin-mocha": ["Catppuccin Mocha", "dark", "#1e1e2e", "#252537", "#2c2c3f", "#45475a", "#313244", "#cdd6f4", "#bac2de", "#9399b2", "#89b4fa", "#1e1e2e", "#f38ba8"],
+    "high-contrast-dark": ["High contrast dark", "dark", "#000000", "#0a0a0a", "#1c1c1c", "#9e9e9e", "#3a3a3a", "#ffffff", "#f0f0f0", "#c8c8c8", "#6cb4ff", "#000000", "#ff6b6b"],
+  };
+  const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(", ");
+  function themeRule(id, [, mode, bg, surface, wash, rule, grid, ink, ink2, muted, accent, onAccent, ref]) {
+    const tokens = { "--bg": bg, "--surface": surface, "--wash": wash, "--rule": rule, "--grid": grid, "--ink": ink,
+      "--ink-2": ink2, "--muted": muted, "--accent": accent, "--accent-rgb": rgb(accent), "--on-accent": onAccent,
+      "--ref": ref, ...MODE[mode] };
+    const body = Object.entries(tokens).map(([k, v]) => `${k}: ${v};`).join(" ");
+    return `:root[data-theme="${id}"] { ${body} color-scheme: ${mode}; }`;
+  }
+  const style = document.createElement("style");
+  style.id = "theme-colors";
+  style.textContent = Object.entries(THEMES).map(([id, t]) => themeRule(id, t)).join("\n");
+  document.head.append(style);
+
+  const SIZE = { min: 70, max: 200, step: 5 };   // text size in percent
   const CHOICES = {
     font: { label: "Font", variable: "--body", fallback: "plex", options: SANS },
     heading: { label: "Heading font", variable: "--display", fallback: "archivo",
@@ -424,39 +498,79 @@ window.pageSettings = (() => {
         menlo: ["Menlo", "Menlo, Consolas, monospace"],
         monaco: ["Monaco", "Monaco, Consolas, monospace"],
         courier: ["Courier New", '"Courier New", Courier, monospace'],
+        robotomono: ["Roboto Mono", '"Roboto Mono", Menlo, monospace', "Roboto+Mono:wght@400;500;600;700"],
+        jetbrains: ["JetBrains Mono", '"JetBrains Mono", Menlo, monospace', "JetBrains+Mono:wght@400;500;600;700"],
+        firacode: ["Fira Code", '"Fira Code", Menlo, monospace', "Fira+Code:wght@400;500;600;700"],
+        sourcecode: ["Source Code Pro", '"Source Code Pro", Menlo, monospace', "Source+Code+Pro:wght@400;500;600;700"],
       } },
-    size: { label: "Text size", variable: "--text-scale", fallback: "s100",
-      options: { s90: ["90%", 0.9], s100: ["100%", 1], s110: ["110%", 1.1], s125: ["125%", 1.25], s140: ["140%", 1.4] } },
+    size: { label: "Text size (%)", variable: "--text-scale", fallback: 125, number: SIZE },
     theme: { label: "Theme", fallback: "system",
-      options: { system: ["Match the computer", ""], light: ["Light", "light"], dark: ["Dark", "dark"] } },
+      options: { system: ["Match the computer", ""], light: ["Light", "light"], dark: ["Dark", "dark"],
+        ...Object.fromEntries(Object.entries(THEMES).map(([id, [name]]) => [id, [name, id]])) } },
   };
+  /** A typed size as a whole step within the limits, or null when it is not a number. */
+  function cleanSize(value) {
+    if (typeof value === "string") value = value.trim().replace(/^s(?=\d+$)/, "").replace(/%$/, "");   // "s110" was v1's option key
+    const n = typeof value === "number" ? value : value === "" ? NaN : Number(value);
+    if (!Number.isFinite(n)) return null;
+    return Math.min(SIZE.max, Math.max(SIZE.min, Math.round(n / SIZE.step) * SIZE.step));
+  }
+  const valid = (name, value) => name === "size" ? cleanSize(value) : Object.hasOwn(CHOICES[name].options, value) ? value : null;
   const defaults = () => Object.fromEntries(Object.entries(CHOICES).map(([name, c]) => [name, c.fallback]));
   function load() {
     const chosen = defaults();
     try {
       const saved = JSON.parse(localStorage.getItem(KEY)) || {};
-      for (const [name, c] of Object.entries(CHOICES)) if (Object.hasOwn(c.options, saved[name])) chosen[name] = saved[name];
+      for (const name of Object.keys(CHOICES)) { const v = valid(name, saved[name]); if (v !== null) chosen[name] = v; }
     } catch (e) { /* storage unavailable or unreadable: the defaults */ }
     return chosen;
   }
   let current = load();
-  const scale = () => CHOICES.size.options[current.size][1];
+  const scale = () => current.size / 100;
+
+  /* Google fonts are added on first use; fontsLoaded() settles once their stylesheets and the chosen fonts are in. */
+  const added = new Map();   // Google family spec -> promise of its stylesheet
+  function loadGoogle(spec) {
+    if (!added.has(spec)) {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = `https://fonts.googleapis.com/css2?family=${spec}&display=swap`;
+      added.set(spec, new Promise(done => { link.onload = link.onerror = done; }));
+      document.head.append(link);
+    }
+    return added.get(spec);
+  }
+  function chosenFonts() {
+    return ["font", "heading", "mono"].map(name => CHOICES[name].options[current[name]]);
+  }
+  async function fontsLoaded() {
+    const fonts = chosenFonts().filter(option => option[2]);
+    await Promise.all(fonts.map(option => loadGoogle(option[2])));
+    await Promise.all(fonts.flatMap(option => [400, 600].map(weight =>
+      document.fonts.load(`${weight} 16px ${option[1].split(",")[0]}`).catch(() => null))));
+    await document.fonts.ready;
+  }
   function apply() {
     const root = document.documentElement;
     for (const [name, c] of Object.entries(CHOICES)) {
       if (!c.variable) continue;
       if (current[name] === c.fallback) root.style.removeProperty(c.variable);
-      else root.style.setProperty(c.variable, c.options[current[name]][1]);
+      else root.style.setProperty(c.variable, name === "size" ? String(scale()) : c.options[current[name]][1]);
     }
+    for (const option of chosenFonts()) if (option[2]) loadGoogle(option[2]);
     const step = scale() >= 1.25 ? "large" : scale() > 1 ? "medium" : "";   // layouts that need more than font sizes
     if (step) root.setAttribute("data-text", step); else root.removeAttribute("data-text");
     const theme = CHOICES.theme.options[current.theme][1];
     if (theme) root.setAttribute("data-theme", theme); else root.removeAttribute("data-theme");
   }
+  /** Keep a choice; returns the value kept (a typed size is rounded and held within its limits), or null if refused. */
   function set(name, value) {
-    current = { ...current, [name]: value };
+    const v = valid(name, value);
+    if (v === null) return null;
+    current = { ...current, [name]: v };
     try { localStorage.setItem(KEY, JSON.stringify(current)); } catch (e) { /* ignore */ }
     apply();
+    return v;
   }
   function reset() {
     current = defaults();
@@ -464,7 +578,8 @@ window.pageSettings = (() => {
     apply();
   }
   apply();
-  return { CHOICES, scale, set, reset, value: name => current[name] };
+  const usesGoogleFonts = () => chosenFonts().some(option => option[2]);
+  return { CHOICES, scale, set, reset, fontsLoaded, usesGoogleFonts, value: name => current[name] };
 })();
 </script>
 </head>
@@ -515,6 +630,11 @@ window.pageSettings = (() => {
         <label class="field grow"><span id="pc-player-label">Hitter</span><input type="search" id="pc-player" list="pc-players" placeholder="Type a name" autocomplete="off"></label>
         <label class="field season">Season<select id="pc-season"></select></label>
         <label class="field split" id="pc-hand-field" hidden>Split<select id="pc-hand"></select></label>
+      </div>
+      <div class="pc-years-line" id="pc-years-field" hidden>
+        <span class="eyebrow" id="pc-years-label">Compare seasons</span>
+        <div class="segments pc-years" id="pc-years" role="group" aria-labelledby="pc-years-label"></div>
+        <button type="button" class="link" id="pc-years-clear" hidden>Clear</button>
       </div>
       <datalist id="pc-players"></datalist>
       <details class="pc-add" id="pc-add" hidden>
@@ -2706,7 +2826,7 @@ async function exportResult(button, extension, build) {
 }
 
 // ---------------------------------------------------------------- saved queries and run history
-// Both are kept in this browser for this address (localStorage); another browser or port has its own.
+// Saved queries are shared by every server and port (the shared store below); the history is kept for this address only.
 const SAVED_KEY = "baseball-analysis-saved-v1";       // [{ name, sql, at }]
 const HISTORY_KEY = "baseball-analysis-history-v1";   // [{ sql, at, rows, columns, ms, capped }], newest first
 const LIBRARY_KEY = "baseball-analysis-library-v1";   // { open }
@@ -2718,6 +2838,120 @@ const library = {
   removed: null,    // { key, entries } that Undo puts back
 };
 
+// ---------------------------------------------------------------- shared store
+// Saved queries and the statistics added to the percentile cards are kept by dashboards/serve.py in one file
+// (/__state__), so every server and port the page is opened on sees the same lists; localStorage belongs to one
+// address. localStorage still holds a copy, and is all there is when the server keeps no store (Python's http.server).
+// Each change is sent as a change (what was added or removed) to the store's latest lists, so a tab left open on
+// another port does not put back what was since removed, nor drop what was since added.
+const CARD_KEY = "baseball-analysis-card-v1";
+const SHARED_MARK_KEY = "baseball-analysis-shared-v1";   // the id of the store this address's own lists went into
+const CARD_STAT_KEYS = ["extras", "pitcherExtras", "custom", "pitcherCustom"];   // ticked names, then own statistics
+const shared = { on: false, queue: Promise.resolve() };
+
+const readJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (e) { return fallback; } };
+const writeJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; } };
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const queryList = list => Array.isArray(list) ? list.filter(e => e && typeof e.name === "string" && typeof e.sql === "string" && typeof e.at === "string") : [];
+function cardStats(choice) {
+  const c = choice && typeof choice === "object" ? choice : {};
+  return Object.fromEntries(CARD_STAT_KEYS.map(k => [k, Array.isArray(c[k]) ? c[k] : []]));
+}
+const localQueries = () => queryList(readJson(SAVED_KEY, []));
+const localCardStats = () => cardStats(readJson(CARD_KEY, {}));
+
+async function fetchShared() {
+  const answer = await fetch("/__state__", { cache: "no-store" });
+  if (!answer.ok) throw new Error(`the store answered ${answer.status}`);
+  return answer.json();
+}
+async function putShared(name, value) {
+  const answer = await fetch(`/__state__/${name}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
+  if (!answer.ok) throw new Error(`the store answered ${answer.status}`);
+  return (await answer.json()).id;
+}
+
+/** This address's queries added to the store's: the same name and SQL once; a name kept with other SQL gets a number. */
+function mergeQueries(stored, own) {
+  const out = [...stored];
+  for (const entry of own) {
+    if (out.some(e => e.name === entry.name && e.sql === entry.sql)) continue;
+    let name = entry.name;
+    for (let n = 2; out.some(e => e.name === name); n++) name = `${entry.name} (${n})`;
+    out.push({ ...entry, name });
+  }
+  return out;
+}
+/** This address's card statistics added to the store's: ticked names by name, own statistics by id. */
+function mergeCardStats(stored, own) {
+  return Object.fromEntries(CARD_STAT_KEYS.map(k => {
+    const byId = k.endsWith("ustom"), have = new Set(stored[k].map(v => byId ? v.id : v));
+    return [k, [...stored[k], ...own[k].filter(v => !have.has(byId ? v.id : v))]];
+  }));
+}
+/** Apply one change (the list before and after it) to the store's latest list, matching entries by `idOf`. */
+function applyChange(latest, before, after, idOf) {
+  const was = new Map(before.map(v => [idOf(v), v])), now = new Map(after.map(v => [idOf(v), v]));
+  const gone = [...was.keys()].filter(id => !now.has(id));
+  const changed = after.filter(v => !was.has(idOf(v)) || !sameJson(was.get(idOf(v)), v));
+  const drop = new Set([...gone, ...changed.map(idOf)]);
+  return [...latest.filter(v => !drop.has(idOf(v))), ...changed];
+}
+const applyCardChange = (latest, before, after) => Object.fromEntries(CARD_STAT_KEYS.map(k =>
+  [k, applyChange(latest[k], before[k], after[k], k.endsWith("ustom") ? v => v.id : v => v)]));
+
+/** Bring the page's copy in line with the store. On the first visit from this address (or to a new store) this
+    address's own lists are merged in first, so nothing saved on one port alone is lost. */
+async function syncShared(state) {
+  let queries = queryList(state.values["saved-queries"]), stats = cardStats(state.values["card-statistics"]);
+  if (state.id === null || readJson(SHARED_MARK_KEY, null) !== state.id) {
+    queries = mergeQueries(queries, localQueries());
+    stats = mergeCardStats(stats, localCardStats());
+    await putShared("saved-queries", queries);
+    writeJson(SHARED_MARK_KEY, await putShared("card-statistics", stats));
+  }
+  return { queries, stats };
+}
+async function openShared() {
+  try {
+    const { queries, stats } = await syncShared(await fetchShared());
+    writeJson(SAVED_KEY, queries);
+    writeJson(CARD_KEY, { ...readJson(CARD_KEY, {}), ...stats });
+    shared.on = true;
+  } catch (e) { /* no store here (or it failed): this address's own lists */ }
+}
+/** Runs store work one step at a time; a failure is reported and leaves the page's copy as it is. */
+function sharedStep(work) {
+  shared.queue = shared.queue.then(work).catch(e => console.warn("Baseball Analysis: the shared store was not updated.", e));
+}
+function pushQueries(before, after) {
+  sharedStep(async () => {
+    const latest = queryList((await fetchShared()).values["saved-queries"]);
+    const merged = applyChange(latest, before, after, e => e.name);
+    await putShared("saved-queries", merged);
+    if (!sameJson(merged, localQueries())) { writeJson(SAVED_KEY, merged); renderLibrary(); }
+  });
+}
+function pushCardStats(before, after) {
+  sharedStep(async () => {
+    const merged = applyCardChange(cardStats((await fetchShared()).values["card-statistics"]), before, after);
+    await putShared("card-statistics", merged);
+    if (!sameJson(merged, cardStats(cardChoice))) showSharedCardStats(merged);
+  });
+}
+/** Picks up what another tab or port changed, when this tab is looked at again. */
+function refreshShared() {
+  if (!shared.on) return;
+  sharedStep(async () => {
+    const { queries, stats } = await syncShared(await fetchShared());
+    if (!sameJson(queries, localQueries())) { writeJson(SAVED_KEY, queries); renderLibrary(); }
+    if (!sameJson(stats, cardStats(cardChoice))) showSharedCardStats(stats);
+  });
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshShared(); });
+window.addEventListener("focus", refreshShared);
+await openShared();
+
 function readStored(key) {
   try {
     const list = JSON.parse(localStorage.getItem(key));
@@ -2725,7 +2959,10 @@ function readStored(key) {
   } catch (e) { return []; }
 }
 function writeStored(key, list) {
-  try { localStorage.setItem(key, JSON.stringify(list)); return true; } catch (e) { return false; }
+  const before = key === SAVED_KEY && shared.on ? localQueries() : null;
+  try { localStorage.setItem(key, JSON.stringify(list)); } catch (e) { return false; }
+  if (before) pushQueries(before, queryList(list));
+  return true;
 }
 const savedQueries = () => readStored(SAVED_KEY).filter(e => typeof e.name === "string").sort((a, b) => a.name.localeCompare(b.name));
 const runHistory = () => readStored(HISTORY_KEY);
@@ -3728,7 +3965,6 @@ document.addEventListener("scroll", () => { tip.hidden = true; }, true);
 // Reads the hitter and pitcher card tables (one row per season, player and statistic) from the
 // snapshot. On the hitter card the viewer can add its other statistics, and statistics of their own
 // from a DuckDB query on the snapshot.
-const CARD_KEY = "baseball-analysis-card-v1";
 const CARD_COLUMNS = ["season", "player_id", "player_name", "pa", "stat_order", "section", "stat", "shown_by_default", "direction", "display", "percentile", "qualified", "percentile_source"];
 const ROLES = {
   hitters: {
@@ -3780,6 +4016,9 @@ let customQueue = Promise.resolve();
 const stores = { hitters: {}, pitchers: {} };   // each: cards, columns, load, splits, splitLoad, usage, usageLoad
 let role = "hitters";
 const spec = () => ROLES[role];
+if (!Array.isArray(cardChoice.compare)) cardChoice.compare = [];   // seasons picked to sit beside the chosen one
+let comparing = false;     // whether the Split list holds the compare view's choices
+let rowSeasons = false;    // whether rows name their season in the tooltip (seasons side by side)
 const chosenPlayer = () => cardChoice[spec().choice];
 const extrasShown = () => new Set(cardChoice[spec().extrasKey]);
 const ownStats = () => cardChoice[spec().customKey];
@@ -3826,14 +4065,16 @@ function cardRow(row) {
     const color = neutral ? "var(--pc-neutral)"
       : `color-mix(in srgb, var(${pct >= 50 ? "--pc-high" : "--pc-low"}) ${Math.round(Math.abs(pct - 50) * 2)}%, var(--pc-mid))`;
     track = `<span class="pc-bar${qualified ? "" : " faded"}" style="width:${pct}%;background:${color}"></span>`;
-    if (qualified) track += `<span class="pc-dot" style="left:clamp(calc(12px * var(--text-scale)), ${pct}%, calc(100% - 12px * var(--text-scale)));border-color:${color}">${pct}</span>`;
+    if (qualified) track += `<span class="pc-dot${pct >= 100 ? " wide" : ""}" style="left:clamp(calc(12px * var(--text-scale)), ${pct}%, calc(100% - 12px * var(--text-scale)));border-color:${color}">${pct}</span>`;
     else if (row.flag) track += `<span class="pc-flag">Not qualified</span>`;
     detail = `${ordinal(pct)} percentile${neutral ? " (higher value; neither good nor bad)" : ""} · ${qualified ? "qualified" : "not qualified"} · ${source}`;
   }
   const mark = qualified && !row.note && !row.noMark && source !== "Savant's rank" ? " †" : "";
   const summary = `${value === null ? "" : `${value} · `}${detail}`;
   const remove = row.remove ? `<button type="button" class="pc-remove" data-remove="${esc(row.remove)}" aria-label="${esc(`Remove ${stat}`)}">×</button>` : "";
-  return `<div class="pc-row" tabindex="0" data-tip-title="${esc(stat)}" data-tip="${esc(summary)}" aria-label="${esc(`${stat}: ${summary}`)}">` +
+  // which column, when seasons sit side by side: "xwOBA · 2024", "xwOBA · 2024 vs LHP"
+  const title = rowSeasons && row.season ? `${stat} · ${row.season}${row.side ? ` vs ${row.side}${spec().side}` : ""}` : stat;
+  return `<div class="pc-row" tabindex="0" data-tip-title="${esc(title)}" data-tip="${esc(summary)}" aria-label="${esc(`${title}: ${summary}`)}">` +
     `<span class="pc-label">${remove}${esc(stat)}${mark}</span><span class="pc-track">${track}</span>` +
     `<span class="pc-value">${value === null ? "—" : esc(value)}</span></div>`;
 }
@@ -3845,12 +4086,12 @@ function tableRow(i) {
     source: c.percentile_source[i] === "savant" ? "Savant's rank" : "ranked by this project",
     note: c.percentile_source[i] === "none thrown" ? { text: "none thrown", detail: "No pitches of this kind this season." } : null,
     neutral: c.direction[i] === "neutral", flag: c.stat_order[i] === 1,
-    remove: shown ? null : `extra:${c.stat[i]}`,
+    remove: shown ? null : `extra:${c.stat[i]}`, season: c.season[i],
   });
 }
 
 function customRow(def, season) {
-  const base = { stat: def.label, value: null, pct: null, qualified: false, source: "ranked by this project from your query", neutral: def.direction === "neutral", remove: `custom:${def.id}` };
+  const base = { stat: def.label, value: null, pct: null, qualified: false, source: "ranked by this project from your query", neutral: def.direction === "neutral", remove: `custom:${def.id}`, season };
   const result = customResults.get(def.id);
   if (!result) return cardRow({ ...base, note: { text: "loading…", detail: "Running your query." } });
   if (result.error) return cardRow({ ...base, note: { text: "query failed", detail: result.error } });
@@ -3898,12 +4139,12 @@ function splitParts(season, hand, chosen, compact) {
   const shown = rows.filter(i => shownStat(c, i, chosen)).map(i => cardRow({
     stat: c.stat[i], value: c.display[i], pct: c.percentile[i], qualified: c.qualified[i] === "true",
     source: "ranked by this project", noMark: true, neutral: c.direction[i] === "neutral",
-    remove: c.shown_by_default[i] === "true" ? null : `extra:${c.stat[i]}`,
+    remove: c.shown_by_default[i] === "true" ? null : `extra:${c.stat[i]}`, season, side: hand,
   }));
   let own = "";
   if (ownStats().length) {
     own = `<div class="pc-section">Your statistics</div>` + ownStats().map(def => cardRow({
-      stat: def.label, value: null, pct: null, qualified: false, source: "", remove: `custom:${def.id}`,
+      stat: def.label, value: null, pct: null, qualified: false, source: "", remove: `custom:${def.id}`, season, side: hand,
       note: { text: "not split", detail: `Your own statistics are not split by ${kind.splitBy}.` },
     })).join("");
   }
@@ -3992,8 +4233,11 @@ function usageRow(c, [left, right], widest) {
     `<span class="pu-runs right">${esc(c.run_value_display[right])}</span>${bar(right, "right")}<span class="pu-share right">${esc(c.usage_display[right])}</span></div>`;
 }
 
-// The chosen pitcher's pitch usage, or nothing on a card (or snapshot) without the table.
-function usageBlock(season) {
+// The chosen pitcher's pitch usage, or nothing on a card (or snapshot) without the table. Side by
+// side, each season's block leaves its notes to the card's key (`usageNotes`).
+const usageNotes = table => ["Pitch usage run value: runs saved on the pitch against that side (higher is better)",
+  "Pitch types under 0.5% of the season’s pitches are left out", `Table: <code>${table}</code>`];
+function usageBlock(season, withKey = true) {
   const { usageTable } = spec(), store = stores[role];
   if (!usageTable || !TABLES.has(usageTable)) return "";
   const block = body => `<div class="pc-usage"><div class="pc-section">Pitch usage</div>${body}</div>`;
@@ -4007,8 +4251,7 @@ function usageBlock(season) {
   const widest = Math.max(1, ...pitches.flat().map(i => c.usage[i] ?? 0));
   return block(`<div class="pu-head" aria-hidden="true"><span>Usage vs LHB</span><span>Run value</span><span>Usage vs RHB</span></div>` +
     pitches.map(pair => usageRow(c, pair, widest)).join("") +
-    `<div class="pc-key"><span>Run value: runs saved on the pitch against that side (higher is better)</span>` +
-    `<span>Pitch types under 0.5% of the season’s pitches are left out</span><span>Table: <code>${usageTable}</code></span></div>`);
+    (withKey ? `<div class="pc-key">${usageNotes(usageTable).map(n => `<span>${n}</span>`).join("")}</div>` : ""));
 }
 
 // "three": everyone, vs right and vs left side by side. "both": the two sides. "L" or "R": one.
@@ -4043,6 +4286,99 @@ function renderSplits(rows, name, season, view) {
     cardKey(neutral, ...notes, `Tables: <code>${three ? `${kind.table}</code>, <code>` : ""}${kind.splitTable}</code>`);
 }
 
+// ---------------------------------------------------------------- seasons side by side
+// The chosen season and the picked seasons the player has a card in, oldest first; empty when
+// nothing else is picked. Every player-season card holds the same rows in the same order, so the
+// columns line up row for row.
+function comparedSeasons() {
+  const anchor = Number($("pc-season").value), player = chosenPlayer();
+  const picked = cardChoice.compare.filter(s => s !== anchor && cards.get(s)?.has(player));
+  return picked.length ? [anchor, ...picked].sort((a, b) => a - b) : [];
+}
+
+// One button per season the player has a card in; the chosen season is always on.
+function renderYears() {
+  const anchor = Number($("pc-season").value), player = chosenPlayer(), picked = new Set(cardChoice.compare);
+  const seasons = [...cards.keys()].filter(s => cards.get(s).has(player)).sort((a, b) => a - b);
+  $("pc-years-field").hidden = seasons.length < 2;
+  $("pc-years").innerHTML = seasons.map(s => s === anchor
+    ? `<button type="button" aria-pressed="true" disabled title="The season chosen above">${s}</button>`
+    : `<button type="button" data-season="${s}" aria-pressed="${picked.has(s)}">${s}</button>`).join("");
+  syncCompareMode();
+}
+
+// Comparing swaps the Split list for the compare view's (everyone first, its own choice), and back.
+function syncCompareMode() {
+  const on = comparedSeasons().length > 0;
+  $("pc-years-clear").hidden = !on;
+  if (on !== comparing) splitOptions();
+}
+
+function startYears() {
+  $("pc-years").addEventListener("click", e => {
+    const button = e.target.closest("button[data-season]");
+    if (!button) return;
+    const season = Number(button.dataset.season), on = button.getAttribute("aria-pressed") !== "true";
+    button.setAttribute("aria-pressed", String(on));
+    cardChoice.compare = on ? [...cardChoice.compare, season] : cardChoice.compare.filter(s => s !== season);
+    tip.hidden = true;
+    syncCompareMode(); saveCard(); renderCard();
+  });
+  $("pc-years-clear").addEventListener("click", () => {
+    cardChoice.compare = [];
+    renderYears(); saveCard(); renderCard();
+    $("pc-years").querySelector("button:not(:disabled)")?.focus();
+  });
+}
+
+// Seasons side by side, in a band per split: "all" (the whole-season card), "L" or "R" (the rows
+// against one side), "both" (vs L, then vs R) or "three" (all, vs R, vs L). Each band has one column
+// per season, so a split reads across the years and a season reads down its column.
+const COMPARE_BANDS = { all: ["all"], L: ["L"], R: ["R"], both: ["L", "R"], three: ["all", "R", "L"] };
+
+function compareColumn(season, band, chosen, usage) {
+  const kind = spec(), heading = `<div class="pc-title">${season}</div>`, pitches = usage ? usageBlock(season, false) : "";
+  if (band === "all") {
+    const rows = cards.get(season).get(chosenPlayer());
+    return `<div>${heading}<div class="table-meta">${cardColumns.pa[rows[0]].toLocaleString()} ${kind.short}, regular season</div>` +
+      cardScale() + overallSections(rows, season, chosen, kind.threeOrder) + pitches + `</div>`;
+  }
+  const parts = splitParts(season, band, chosen, true);
+  const rows = parts.rows ? cardScale() + sectionHeading(kind.splitSection) + parts.rows.join("") + parts.own : "";
+  return `<div>${heading}${parts.meta}${rows}${pitches}</div>`;
+}
+
+function renderCompare(name, years, view) {
+  const body = $("pc-body"), kind = spec(), chosen = extrasShown();
+  const bands = COMPARE_BANDS[view] || ["all"], hands = bands.filter(b => b !== "all");
+  if (hands.length && !stores[role].splits) {
+    body.innerHTML = `<div class="status" role="status">Loading the splits…</div>`;
+    loadSplits().then(renderCard, e => { body.innerHTML = `<div class="status error">The splits did not load: ${esc(e.message)}</div>`; });
+    return;
+  }
+  let neutral = bands.includes("all") && ownStats().some(d => d.direction === "neutral");
+  for (const season of years) {
+    if (bands.includes("all")) neutral ||= anyNeutral(cardColumns, cards.get(season).get(chosenPlayer()), chosen);
+    for (const hand of hands) neutral ||= anyNeutral(stores[role].splits.columns, splitRows(season, hand), chosen);
+  }
+  // pitch usage covers both sides, so it is drawn once: in the whole-season band, else the last band
+  const usageBand = bands.includes("all") ? "all" : bands.at(-1);
+  const bandTitle = band => band === "all" ? kind.everyone : `vs ${HAND_WORDS[band]} ${kind.opponents}`;
+  const html = bands.map(band => {
+    const columns = years.map(season => compareColumn(season, band, chosen, band === usageBand)).join("");
+    const title = bands.length > 1 ? `<div class="pc-title pc-band">${bandTitle(band)}</div>` : "";
+    return `${title}<div class="pc-panels">${columns}</div>`;
+  }).join("");
+  const against = bands.length === 1 && hands.length ? ` vs ${HAND_WORDS[hands[0]]} ${kind.opponents}` : "";
+  const notes = [];
+  if (bands.includes("all")) notes.push(...kind.overallNotes);
+  if (hands.length) notes.push(...kind.splitNotes, kind.unsplitNote);
+  const tables = [...(bands.includes("all") ? [kind.table] : []), ...(hands.length ? [kind.splitTable] : [])];
+  notes.push(`Hover a row for its detail. Table${tables.length > 1 ? "s" : ""}: ${tables.map(t => `<code>${t}</code>`).join(", ")}`);
+  if (html.includes("pu-row")) notes.push(...usageNotes(kind.usageTable));
+  body.innerHTML = `<div class="pc-title">${esc(name)} · percentile rankings by season${against}</div>` + html + cardKey(neutral, ...notes);
+}
+
 function renderCard() {
   if (!cards) return;
   const season = Number($("pc-season").value), kind = spec();
@@ -4050,9 +4386,13 @@ function renderCard() {
   if (!rows) return;
   const c = cardColumns, first = rows[0];
   const view = TABLES.has(kind.splitTable) ? $("pc-hand").value : "all";
-  $("pc-body").classList.toggle("both", view === "both");
-  $("pc-body").classList.toggle("three", view === "three");
-  $("pc-body").classList.toggle("usage", Boolean(kind.usageTable) && TABLES.has(kind.usageTable));
+  const years = comparedSeasons();
+  rowSeasons = years.length > 0;
+  $("pc-body").classList.toggle("compare", rowSeasons);
+  $("pc-body").classList.toggle("both", !rowSeasons && view === "both");
+  $("pc-body").classList.toggle("three", !rowSeasons && view === "three");
+  $("pc-body").classList.toggle("usage", !rowSeasons && Boolean(kind.usageTable) && TABLES.has(kind.usageTable));
+  if (rowSeasons) { renderCompare(c.player_name[first], years, view); return; }
   if (view !== "all") { renderSplits(rows, c.player_name[first], season, view); return; }
   const chosen = extrasShown();
   const neutral = anyNeutral(c, rows, chosen) || ownStats().some(d => d.direction === "neutral");
@@ -4080,14 +4420,34 @@ function chooseSeason() {
   $("pc-players").innerHTML = [...labels.keys()].sort((a, b) => a.localeCompare(b)).map(n => `<option value="${esc(n)}"></option>`).join("");
   if (!cards.get(season).has(chosenPlayer())) cardChoice[spec().choice] = bestPlayer(season);
   $("pc-player").value = [...labels].find(([, id]) => id === chosenPlayer())[0];
-  saveCard(); renderCard();
+  renderYears(); saveCard(); renderCard();
 }
 
 function saveCard() {
   cardChoice.season = Number($("pc-season").value);
-  cardChoice.view = $("pc-hand").value;
+  cardChoice[comparing ? "compareView" : "view"] = $("pc-hand").value;
   cardChoice.role = role;
-  try { localStorage.setItem(CARD_KEY, JSON.stringify(cardChoice)); } catch (e) { /* ignore */ }
+  const before = localCardStats(), after = cardStats(cardChoice);
+  writeJson(CARD_KEY, cardChoice);
+  if (shared.on && !sameJson(before, after)) pushCardStats(before, after);
+}
+
+/** Statistics another tab or port added or removed: new own statistics are run, and the card is drawn again. */
+function showSharedCardStats(stats) {
+  const before = new Set(CARD_STAT_KEYS.filter(k => k.endsWith("ustom")).flatMap(k => cardChoice[k].map(d => d.id)));
+  Object.assign(cardChoice, stats);
+  writeJson(CARD_KEY, cardChoice);
+  const now = new Set();
+  for (const [name, kind] of Object.entries(ROLES)) {
+    for (const def of cardChoice[kind.customKey]) {
+      now.add(def.id);
+      if (before.has(def.id) || !stores[name].cards) continue;   // a card not loaded yet runs its own when it loads
+      queueCustom(def, name).then(result => customResults.set(def.id, result), e => customResults.set(def.id, { error: queryError(e, def.sql) }))
+        .then(renderCard);
+    }
+  }
+  for (const id of before) if (!now.has(id)) customResults.delete(id);
+  if (cards) { renderExtras(); renderCard(); }
 }
 
 function choosePlayer() {
@@ -4096,7 +4456,7 @@ function choosePlayer() {
   const status = $("pc-status");
   status.hidden = Boolean(match) || !typed;
   status.textContent = match || !typed ? "" : `No ${spec().noun} named “${$("pc-player").value}” in ${season}: pick a name from the list.`;
-  if (match) { cardChoice[spec().choice] = match[1]; saveCard(); renderCard(); }
+  if (match) { cardChoice[spec().choice] = match[1]; renderYears(); saveCard(); renderCard(); }
 }
 
 // ---------------------------------------------------------------- your own statistics
@@ -4307,11 +4667,15 @@ function loadRole(name) {
   return store.load;
 }
 
+// Comparing seasons lists everyone first, and keeps its choice apart from the one-season view's.
 function splitOptions() {
   const { everyone, side } = spec();
-  const options = [["three", `All, vs R${side}, vs L${side}`], ["all", everyone], ["L", `vs L${side}`], ["R", `vs R${side}`], ["both", `vs L${side} and vs R${side}`]];
+  comparing = comparedSeasons().length > 0;
+  const options = comparing ? [["all", everyone], ["L", `vs L${side}`], ["R", `vs R${side}`], ["both", `vs L${side} and vs R${side}`], ["three", `All, vs R${side}, vs L${side}`]]
+    : [["three", `All, vs R${side}, vs L${side}`], ["all", everyone], ["L", `vs L${side}`], ["R", `vs R${side}`], ["both", `vs L${side} and vs R${side}`]];
+  const saved = comparing ? cardChoice.compareView : cardChoice.view;
   $("pc-hand").innerHTML = options.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
-  $("pc-hand").value = options.some(([v]) => v === cardChoice.view) ? cardChoice.view : "three";
+  $("pc-hand").value = options.some(([v]) => v === saved) ? saved : options[0][0];
 }
 
 async function showRole(name) {
@@ -4354,6 +4718,7 @@ async function startCard() {
   $("pc-hand").addEventListener("change", () => { tip.hidden = true; saveCard(); renderCard(); });
   $("pc-player").addEventListener("change", choosePlayer);
   $("pc-player").addEventListener("focus", () => $("pc-player").select());
+  startYears();
   startForm();
   await showRole(first);
 }
@@ -4381,12 +4746,21 @@ function renderSettings() {
   for (const [name, choice] of Object.entries(pageSettings.CHOICES)) {
     const field = document.createElement("label");
     field.className = "field";
-    const options = Object.entries(choice.options).map(([key, [text]]) => `<option value="${key}">${esc(text)}</option>`);
-    field.innerHTML = `${esc(choice.label)}<select id="set-${name}">${options.join("")}</select>`;
+    if (choice.number) {
+      const { min, max, step } = choice.number;
+      field.innerHTML = `${esc(choice.label)}<input type="number" id="set-${name}" min="${min}" max="${max}" step="${step}" inputmode="numeric"
+        title="${min} to ${max}, in steps of ${step}">`;
+    } else {
+      const options = Object.entries(choice.options).map(([key, [text]]) => `<option value="${key}">${esc(text)}</option>`);
+      field.innerHTML = `${esc(choice.label)}<select id="set-${name}">${options.join("")}</select>`;
+    }
     box.insertBefore(field, reset);
-    field.querySelector("select").addEventListener("change", e => {
-      pageSettings.set(name, e.target.value);
-      redrawForSettings(name);
+    const input = field.querySelector("input, select");
+    // A number box takes effect on Enter, on leaving it or on its arrows ("change"), not on every keystroke.
+    input.addEventListener("change", () => {
+      const kept = pageSettings.set(name, input.value);
+      input.value = pageSettings.value(name);   // a size out of range or between steps shows what was kept
+      if (kept !== null) redrawForSettings(name);
     });
   }
   showSettings();
@@ -4398,12 +4772,13 @@ function showSettings() {
 /** CSS follows by itself; the chart, the rows grid and the editors measure text, so they are redrawn. */
 async function redrawForSettings(name) {
   if (name === "theme") return;   // the theme watcher above redraws
-  await document.fonts.ready;
+  await pageSettings.fontsLoaded();
   render();
   for (const editor of sqlEditors.values()) editor.view.requestMeasure();
 }
 
 renderSettings();
+if (pageSettings.usesGoogleFonts()) redrawForSettings();   // a saved web font may arrive after the first drawing
 startAsk();
 renderControls();
 render();
