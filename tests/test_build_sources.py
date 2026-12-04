@@ -47,6 +47,7 @@ BUILDERS = (
     "src/strikeouts/strikeout_umpire_inputs.py",
     "src/strikeouts/strikeout_context_inputs.py",
     "src/mlb/fetch_schedule_info.py",
+    "src/mlb/mlb_play_by_play.py",
     "src/features/schedule_travel.py",
     "src/features/game_setting.py",
     "src/features/team_roles.py",

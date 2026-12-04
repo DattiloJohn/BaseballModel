@@ -60,6 +60,14 @@ def _contract(table: str, grain: str = "", game_key: str | None = None) -> Table
 WAREHOUSE_CONTRACTS: Final[tuple[TableContract, ...]] = (
     _contract("bronze.mlb_boxscore", "game_pk"),
     _contract("bronze.mlb_lineups", "game_pk, team_side, batting_order", game_key="game_pk"),
+    _contract("bronze.mlb_pbp_plays", "game_pk, at_bat_index", game_key="game_pk"),
+    _contract("bronze.mlb_pbp_events", "game_pk, at_bat_index, event_index", game_key="game_pk"),
+    _contract("bronze.mlb_pbp_runners", "game_pk, at_bat_index, runner_index", game_key="game_pk"),
+    _contract(
+        "bronze.mlb_pbp_credits",
+        "game_pk, at_bat_index, runner_index, credit_index",
+        game_key="game_pk",
+    ),
     _contract("bronze.statcast_pitches", "game_pk, at_bat_number, pitch_number"),
     _contract("bronze.chadwick_register", "key_uuid"),
     _contract("bronze.retro_games", "retrosheet_game_id"),

@@ -1206,6 +1206,125 @@ merge_tables(
 
 
 # ---------------------------------------------------------------------------
+# MLB Stats API play-by-play (src/mlb/mlb_play_by_play.py)
+# ---------------------------------------------------------------------------
+PBP_PLAY_KEY: Final[dict[str, str]] = {
+    "at_bat_index": "Plate appearance number in the game, counting from 0 (Statcast's at_bat_number is this plus 1).",
+}
+PBP_TIMES: Final[dict[str, str]] = {
+    "start_time": "When it began, as an instant (the API's UTC time), shown in Eastern time.",
+    "end_time": "When it ended, as an instant (the API's UTC time), shown in Eastern time.",
+}
+merge_tables(
+    "bronze.mlb_pbp_plays",
+    extra={
+        **PBP_PLAY_KEY,
+        **PBP_TIMES,
+        "inning": "Inning.",
+        "half_inning": "top (the away team bats) or bottom (the home team bats).",
+        "is_top_inning": "True in the top of the inning (the away team bats).",
+        "batter_id": "MLB (MLBAM) id of the batter at the plate when the plate appearance ended (a pinch hitter sent up mid-count, not the batter he replaced).",
+        "batter_name": "The batter's name.",
+        "bat_side": "Side the batter hit from: L or R.",
+        "pitcher_id": "MLB (MLBAM) id of the pitcher who finished the plate appearance (not always the one who began it).",
+        "pitcher_name": "The pitcher's name.",
+        "pitch_hand": "The pitcher's throwing hand: L or R.",
+        "men_on_base": "MLB's label for the runners on base when it began: Empty, Men_On, RISP, Loaded.",
+        "result_type": "The API's kind of play (atBat).",
+        "event": "Result as MLB names it (Single, Strikeout, Walk, Field Error, ...).",
+        "event_type": "Result as a code (single, strikeout, walk, field_error, ...).",
+        "description": "MLB's sentence describing the plate appearance.",
+        "rbi": "Runs batted in on the plate appearance.",
+        "away_score": "Away team's runs after the plate appearance.",
+        "home_score": "Home team's runs after the plate appearance.",
+        "is_out": "Whether the batter was out.",
+        "balls": "Balls in the final count.",
+        "strikes": "Strikes in the final count.",
+        "outs": "Outs in the inning after the plate appearance.",
+        "is_complete": "Whether the plate appearance was completed.",
+        "is_scoring_play": "Whether a run scored during it.",
+        "has_review": "Whether a replay review took place during it.",
+        "has_out": "Whether any out was recorded during it (the batter's or a runner's).",
+    },
+)
+merge_tables(
+    "bronze.mlb_pbp_events",
+    extra={
+        **PBP_PLAY_KEY,
+        **PBP_TIMES,
+        "event_index": "Order of the event within the plate appearance, counting from 0.",
+        "event_kind": "pitch, no_pitch (an automatic ball or strike, or code N), pickoff, stepoff, or action (substitutions, steals, mound visits, status changes, ...).",
+        "is_pitch": "Whether the event is a pitch thrown.",
+        "pitch_number": "Pitch number in the plate appearance (automatic balls and strikes have one; Statcast's pitch_number counts the same way).",
+        "play_id": "MLB's id of the pitch or pickoff (the id in Savant's video links).",
+        "action_play_id": "For an action that happened on a pitch (a steal, a wild pitch), the play_id of that pitch.",
+        "code": "For a pitch, the call code (B ball, C called strike, S swinging strike, F foul, X in play, *B ball in the dirt, V/VB/VP automatic ball, ...); for a pickoff, the base (1, 2, 3); PSO a pitcher step-off.",
+        "description": "MLB's description of the event (the call, or the action's sentence).",
+        "event": "For an action, what happened as MLB names it (Stolen Base 2B, Pitching Substitution, Wild Pitch, ...).",
+        "event_type": "For an action, what happened as a code (stolen_base_2b, pitching_substitution, wild_pitch, ...).",
+        "pitch_type": "MLB's pitch type code (FF four-seam, SL slider, ...); Statcast's pitch_type is the source of truth.",
+        "is_in_play": "Whether the pitch was put in play.",
+        "is_strike": "Whether the pitch counted as a strike.",
+        "is_ball": "Whether the pitch counted as a ball.",
+        "is_out": "Whether the event put someone out.",
+        "has_review": "Whether the event was reviewed on replay.",
+        "is_scoring_play": "For an action, whether a run scored on it.",
+        "away_score": "For an action, the away team's runs after it.",
+        "home_score": "For an action, the home team's runs after it.",
+        "runner_going": "Whether a runner was going on the pitch.",
+        "from_catcher": "For a pickoff, whether the catcher threw it.",
+        "disengagement_num": "The pitcher's disengagement count in the plate appearance (step-offs and pickoffs, 2023 on).",
+        "violation_type": "Kind of rule violation (pitcher_pitch_timer, batter_timeout, ...), 2023 on.",
+        "violation_player_id": "MLB (MLBAM) id of the player who committed the violation.",
+        "balls": "Balls in the count after the event.",
+        "strikes": "Strikes in the count after the event.",
+        "outs": "Outs in the inning after the event.",
+        "player_id": "For an action, MLB (MLBAM) id of the player it concerns (the substitute, the runner).",
+        "position_code": "For a substitution, the position code of the player coming in (1 pitcher ... 10 designated hitter, 11 pinch hitter, 12 pinch runner).",
+        "batting_order": "For a substitution, the API's batting-order code: slot times 100 plus the substitution number (301 replaces the starter in slot 3).",
+        "replaced_player_id": "For a substitution, MLB (MLBAM) id of the player leaving.",
+        "is_substitution": "Whether the event is a substitution.",
+        "is_base_running_play": "Whether the action moved or put out a runner between pitches (steal, caught stealing, pickoff, wild pitch, passed ball, balk, defensive indifference).",
+    },
+)
+merge_tables(
+    "bronze.mlb_pbp_runners",
+    extra={
+        **PBP_PLAY_KEY,
+        "runner_index": "Order of the movement within the plate appearance, counting from 0 (one runner can move more than once).",
+        "runner_id": "MLB (MLBAM) id of the runner (the batter, when he is the one moving).",
+        "runner_name": "The runner's name.",
+        "origin_base": "Base the runner was on when the plate appearance began (empty for the batter).",
+        "start_base": "Base the runner was on when this movement began (empty for the batter).",
+        "end_base": "Base the runner reached: 1B, 2B, 3B or score (empty when he was put out).",
+        "out_base": "Base at which the runner was put out.",
+        "is_out": "Whether the runner was put out on this movement.",
+        "out_number": "Which out of the inning it was (1, 2, 3).",
+        "event": "The event that moved him, as MLB names it (Single, Wild Pitch, Stolen Base 2B, ...).",
+        "event_type": "The event that moved him, as a code.",
+        "movement_reason": "MLB's reason code for the move (r_adv_force, r_adv_play, r_stolen_base_2b, r_force_out, r_thrown_out, ...).",
+        "responsible_pitcher_id": "MLB (MLBAM) id of the pitcher the run is charged to (set only when the runner scores).",
+        "is_scoring_event": "Whether the runner scored.",
+        "rbi": "Whether the run counts as a run batted in.",
+        "earned": "Whether the run is earned.",
+        "team_unearned": "Whether the run is unearned to the team (earned to a reliever, unearned to the team).",
+        "play_index": "event_index of the event in the plate appearance that moved him.",
+    },
+)
+merge_tables(
+    "bronze.mlb_pbp_credits",
+    extra={
+        **PBP_PLAY_KEY,
+        "runner_index": "The runner movement the credit belongs to (bronze.mlb_pbp_runners).",
+        "credit_index": "Order of the credit within the movement, counting from 0.",
+        "player_id": "MLB (MLBAM) id of the fielder credited.",
+        "position_code": "The fielder's position code (1 pitcher, 2 catcher, ... 9 right field).",
+        "credit": "Kind of credit: f_putout, f_assist, f_assist_of (outfield assist), f_fielded_ball, f_deflection, f_touch, f_throwing_error, f_fielding_error, f_error_dropped_ball, ...",
+    },
+)
+
+
+# ---------------------------------------------------------------------------
 # MLB schedule, airport weather and Savant's season leaderboards
 # ---------------------------------------------------------------------------
 AFTER_GAME = "Published after the game, so models use it only from earlier games."
