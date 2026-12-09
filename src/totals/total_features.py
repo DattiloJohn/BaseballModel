@@ -488,14 +488,18 @@ def prepare_total_frame(
     inputs: TotalInputs,
     exclude_months: Sequence[int] = EARLY_SEASON_MONTHS,
     settings: EnvironmentSettings = ENVIRONMENT_SETTINGS,
+    first_season: int = feature_sets.MODEL_FIRST_SEASON,
 ) -> pd.DataFrame:
     """The modeled games: the V2 frame plus the level, bullpen and environment inputs and the total.
 
-    The rows are the V2 frame's (March-May dropped, time order kept) without the games that were
-    not regulation games; :data:`TOTAL_COLUMN` is the target.
+    The rows are the V2 frame's (March-May dropped, time order kept, seasons from ``first_season``)
+    without the games that were not regulation games; :data:`TOTAL_COLUMN` is the target.
     """
     frame = feature_sets.prepare_model_frame(
-        inputs.game_features, inputs.lineup_features, exclude_months=exclude_months
+        inputs.game_features,
+        inputs.lineup_features,
+        exclude_months=exclude_months,
+        first_season=first_season,
     )
     index = frame.index
     availability = inputs.bullpen_availability[["game_pk", *BULLPEN_AVAILABILITY_LEVELS]]
