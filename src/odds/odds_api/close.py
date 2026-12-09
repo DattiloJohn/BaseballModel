@@ -79,7 +79,6 @@ from src.odds.odds_api.match import (
     PLAYED_STATUSES,
     REQUEST_TIMEOUT_SECONDS,
     ROLE_PRIMARY,
-    SCHEDULE_FIRST_YEAR,
     SCHEDULE_GAME_TYPES,
     SCHEDULE_LAST_YEAR,
 )
@@ -110,6 +109,11 @@ pull did not cover (the All-Star game, late postseason) have a last snapshot a d
 """
 
 FIRST_PITCH_EARLY_MINUTES: Final[float] = 5.0
+FIRST_PITCH_YEARS: Final[tuple[int, ...]] = tuple(
+    year for year in range(2000, SCHEDULE_LAST_YEAR + 1) if year != 2020
+)
+"""Years ``bronze.mlb_first_pitch`` covers: every modelled season, because
+``silver.finished_later`` reads it. Odds exist from 2024. 2020 is isolated."""
 """A first pitch this much before the scheduled time is not believed; the scheduled time is used."""
 
 MONEYLINE_OUTLIER: Final[float] = 0.05
@@ -301,7 +305,7 @@ def fetch_first_pitch(get: JsonGetter = requests.get) -> pd.DataFrame:
         ValueError: If a year comes back with no games, which means the response was incomplete.
     """
     rows: list[dict[str, object]] = []
-    for year in range(SCHEDULE_FIRST_YEAR, SCHEDULE_LAST_YEAR + 1):
+    for year in FIRST_PITCH_YEARS:
         response = get(
             SCHEDULE_URL,
             params={
@@ -317,7 +321,7 @@ def fetch_first_pitch(get: JsonGetter = requests.get) -> pd.DataFrame:
         if not year_rows:
             raise ValueError(f"the MLB schedule returned no games for {year}; nothing was written")
         rows.extend(year_rows)
-    frame = pd.DataFrame(rows)
+    frame = pd.DataFrame(rows).drop_duplicates()  # MLB lists the 2014 Sydney opener twice
     for column in ("scheduled_ts", "first_pitch_ts"):
         frame[column] = pd.to_datetime(frame[column], utc=True)
     frame["delay_minutes"] = frame["delay_minutes"].astype("Int64")
@@ -335,7 +339,9 @@ def write_first_pitch(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame
     played = int(frame["status"].isin(PLAYED_STATUSES).sum())
     if qualified_table_exists(connection, FIRST_PITCH_TABLE):
         stored = fetch_count(
-            connection, f"SELECT count(*) FROM {FIRST_PITCH_TABLE} WHERE status IN ({PLAYED_SQL})"
+            connection,
+            f"SELECT count(*) FROM (SELECT DISTINCT * FROM {FIRST_PITCH_TABLE} "
+            f"WHERE status IN ({PLAYED_SQL}))",
         )
         if played < stored:
             raise ValueError(

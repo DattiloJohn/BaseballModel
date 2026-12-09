@@ -6,7 +6,10 @@ cached payloads from 2016, 2020 and 2024 during the refactor.
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
+from typing import cast
 from unittest import mock
 
 import duckdb
@@ -61,6 +64,7 @@ def _team(
     credit_start: bool = True,
     has_pitchers: bool = True,
     has_team_stats: bool = True,
+    runs: int = 4,
 ) -> JsonObject:
     """One boxscore side: a position player, the starter and then a reliever (2.1 IP)."""
     players: JsonObject = {"ID100": _player("Center Fielder", "8")}
@@ -76,28 +80,22 @@ def _team(
         "pitchers": [starter_id, reliever_id] if has_pitchers else [],
     }
     if has_team_stats:
-        team["teamStats"] = TEAM_STATS
+        batting = {**cast(JsonObject, TEAM_STATS["batting"]), "runs": runs}
+        team["teamStats"] = {**TEAM_STATS, "batting": batting}
     return team
 
 
 def _boxscore(away: JsonObject | None = None, home: JsonObject | None = None) -> JsonObject:
     return {
         "teams": {
-            "away": away if away is not None else _team(110, 501, 502),
-            "home": home if home is not None else _team(147, 601, 602),
+            "away": away if away is not None else _team(110, 501, 502, runs=3),
+            "home": home if home is not None else _team(147, 601, 602, runs=5),
         }
     }
 
 
-LINESCORE: JsonObject = {"teams": {"away": {"runs": 3}, "home": {"runs": 5}}}
-
-
 def _record(boxscore: JsonObject) -> fmg.BoxscoreRecord:
-    return fmg.boxscore_record(
-        1,
-        fmg.BoxscoreResponse.model_validate(boxscore),
-        fmg.LinescoreResponse.model_validate(LINESCORE),
-    )
+    return fmg.boxscore_record(1, fmg.BoxscoreResponse.model_validate(boxscore))
 
 
 class TestBoxscoreRecord(unittest.TestCase):
@@ -140,6 +138,24 @@ class TestBoxscoreRecord(unittest.TestCase):
 
 
 class TestPayloadValidation(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cache = Path(directory.name)
+        patcher = mock.patch.object(
+            fmg, "boxscore_cache_path", lambda game_pk: self.cache / f"{game_pk}.json.gz"
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_game_is_requested_once(self) -> None:
+        with mock.patch.object(fmg, "fetch_json", return_value=_boxscore()) as request:
+            first = fmg.fetch_boxscore(1)
+            second = fmg.fetch_boxscore(1)
+        self.assertEqual(request.call_count, 1)
+        self.assertEqual(first, second)
+        self.assertEqual([path.name for path in self.cache.iterdir()], ["1.json.gz"])
+
     def test_missing_required_field_is_rejected(self) -> None:
         boxscore = _boxscore(home=_team(147, 601, 602, has_team_stats=False))
         with self.assertRaises(ValidationError):
@@ -150,7 +166,16 @@ class TestPayloadValidation(unittest.TestCase):
             fmg.BoxscoreResponse.model_validate(_boxscore(away=_team("110", 501, 502)))
 
     def test_unparseable_game_is_skipped(self) -> None:
-        with mock.patch.object(fmg, "fetch_json", side_effect=[{"teams": {}}, LINESCORE]):
+        with mock.patch.object(fmg, "fetch_json", return_value={"teams": {}}):
+            self.assertIsNone(fmg.fetch_boxscore(1))
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_a_game_nobody_batted_in_is_skipped(self) -> None:
+        listed = _boxscore()
+        for side in cast(dict[str, JsonObject], listed["teams"]).values():
+            stats = cast(JsonObject, side["teamStats"])
+            side["teamStats"] = {**stats, "batting": {"atBats": 0, "runs": 0}}
+        with mock.patch.object(fmg, "fetch_json", return_value=listed):
             self.assertIsNone(fmg.fetch_boxscore(1))
 
     def test_unreachable_game_is_skipped(self) -> None:

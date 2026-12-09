@@ -67,7 +67,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/mlb/mlb_api.py",
     "src/core/sql_helpers.py",
 )
-SEASONS: Final[tuple[int, ...]] = (2016, 2017, 2018, 2019, 2021, 2022, 2023, 2024, 2025, 2026)
+SEASONS: Final[tuple[int, ...]] = tuple(year for year in range(2000, 2027) if year != 2020)
 """Seasons of the modelled tables. 2020 is deliberately absent (README §1, isolated seasons)."""
 PLAYED_STATUSES: Final[frozenset[str]] = frozenset({"Final", "Completed Early"})
 """Listing statuses of a game that was played (preferred when a game is listed more than once)."""
@@ -317,7 +317,7 @@ def enforce(
         DataQualityError: If a gate fails.
     """
     rules = [
-        range_rule("rows_at_least_games", report.rows, 24_000, 26_000),
+        range_rule("rows_at_least_games", report.rows, 62_000, 66_000),
         range_rule("duplicate_games", report.duplicate_games, 0, 0),
         range_rule("games_without_row", report.games_without_row, 0, 0),
         range_rule("games_with_other_date", report.games_with_other_date, 0, 5),

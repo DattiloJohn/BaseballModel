@@ -71,6 +71,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
+    "src/statcast/coverage.py",
 )
 DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.games",

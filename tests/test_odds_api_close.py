@@ -220,14 +220,16 @@ class FakeResponse:
         return None
 
 
-def schedule_payload(first_pitch: str | None, game_type: str = "R") -> dict[str, object]:
+def schedule_payload(
+    first_pitch: str | None, game_type: str = "R", game_pk: int = 7
+) -> dict[str, object]:
     info = {"firstPitch": first_pitch, "delayDurationMinutes": 0} if first_pitch else {}
     return {
         "dates": [
             {
                 "games": [
                     {
-                        "gamePk": 7,
+                        "gamePk": game_pk,
                         "gameType": game_type,
                         "gameDate": "2025-06-02T02:10:00Z",
                         "status": {"detailedState": "Final"},
@@ -265,11 +267,20 @@ class TestFirstPitch(unittest.TestCase):
             return FakeResponse(schedule_payload(FIRST_PITCH))
 
         frame = oac.fetch_first_pitch(get)
-        self.assertEqual(
-            [c["startDate"] for c in calls], ["2024-01-01", "2025-01-01", "2026-01-01"]
-        )
+        years = [int(str(c["startDate"])[:4]) for c in calls]
+        self.assertEqual(years, list(oac.FIRST_PITCH_YEARS))
+        self.assertEqual((years[0], years[-1], 2020 in years), (2000, 2026, False))
         self.assertEqual({c["hydrate"] for c in calls}, {"gameInfo"})
-        self.assertEqual(len(frame), 3)
+        self.assertEqual(len(frame), 1)  # every year's response is the same game, kept once
+
+    def test_a_game_listed_twice_is_kept_once_and_different_games_are_kept(self) -> None:
+        def get(url: str, params: dict[str, object], timeout: int) -> FakeResponse:
+            year = int(str(params["startDate"])[:4])
+            return FakeResponse(schedule_payload(FIRST_PITCH, game_pk=7 if year < 2010 else year))
+
+        frame = oac.fetch_first_pitch(get)
+        years_after_2009 = [year for year in oac.FIRST_PITCH_YEARS if year >= 2010]
+        self.assertEqual(sorted(frame["game_pk"]), sorted([7, *years_after_2009]))
 
 
 class TestCutoff(unittest.TestCase):
@@ -1151,6 +1162,11 @@ class TestScheduleGuards(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "1 played games but bronze.mlb_first_pitch has 2"):
             oac.write_first_pitch(connection, first_pitch_frame([{}]))
         self.assertEqual(query_int(connection, "SELECT count(*) FROM bronze.mlb_first_pitch"), 2)
+
+    def test_an_exact_duplicate_in_the_stored_table_is_not_counted_twice(self) -> None:
+        connection = Warehouse([{}, {}]).connection  # the same game stored twice
+        oac.write_first_pitch(connection, first_pitch_frame([{}]))
+        self.assertEqual(query_int(connection, "SELECT count(*) FROM bronze.mlb_first_pitch"), 1)
 
     def test_a_build_without_first_pitch_times_says_so_before_touching_anything(self) -> None:
         connection = duckdb.connect(":memory:")

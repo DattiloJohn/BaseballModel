@@ -66,6 +66,7 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import FamilySpec, pivot_sides
+from src.statcast.coverage import VENUE_COORDINATES_FIRST_SEASON
 from src.strikeouts.strikeout_windows import lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
@@ -87,6 +88,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
+    "src/statcast/coverage.py",
 )
 DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.games",
@@ -522,11 +524,12 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> TravelReport:
     """The gates' inputs, read from the built table."""
     row = connection.execute(
         f"""
-        SELECT count(*), count(DISTINCT game_pk), avg((home_travel_km + away_travel_km) / 2),
+        SELECT count(*), count(DISTINCT game_pk), avg((home_travel_km + away_travel_km) / 2)
+                   FILTER (WHERE g.season >= {VENUE_COORDINATES_FIRST_SEASON}),
                max(greatest(home_tz_shift_abs, away_tz_shift_abs)),
                avg(division_game), avg(interleague), avg((dh_game_number > 0)::INT),
                avg(abs(home_playoff_margin)), avg(series_opener)
-        FROM {TABLE}
+        FROM {TABLE} JOIN silver.games g USING (game_pk)
         """
     ).fetchone()
     games = connection.execute("SELECT count(*) FROM silver.games").fetchone()

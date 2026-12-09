@@ -132,6 +132,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/sql_helpers.py",
     "src/retrosheet/config.py",
     "src/warehouse/finished_later.py",
+    "src/statcast/coverage.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.players.defense"
 FRAMING_TABLE: Final[str] = "gold.catcher_framing_game"

@@ -20,7 +20,7 @@ def late_warehouse(with_table: bool = True) -> duckdb.DuckDBPyConnection:
     connection = duckdb.connect(":memory:")
     connection.execute("CREATE SCHEMA bronze; CREATE SCHEMA silver")
     connection.execute(
-        "CREATE TABLE silver.games AS SELECT * FROM (VALUES (10), (11), (20), (21), (22)) t(game_pk)"
+        "CREATE TABLE silver.games AS SELECT * FROM (VALUES (10), (11), (20), (21), (22), (23)) t(game_pk)"
     )
     connection.execute(
         "CREATE TABLE bronze.retro_games AS SELECT * FROM (VALUES ('A', 'suspended'), "
@@ -32,9 +32,11 @@ def late_warehouse(with_table: bool = True) -> duckdb.DuckDBPyConnection:
     )
     connection.execute(
         "CREATE TABLE bronze.mlb_first_pitch AS SELECT * FROM (VALUES "
-        "(20, DATE '2024-04-11', 'Postponed'), (20, DATE '2024-08-30', 'Final'), "
-        "(21, DATE '2024-05-01', 'Final'), (21, DATE '2024-05-02', 'Final'), "
-        "(22, DATE '2024-06-01', 'Final')) t(game_pk, local_date, status)"
+        "(20, DATE '2024-04-11', 'Postponed', 1), (20, DATE '2024-08-30', 'Final', 2), "
+        "(21, DATE '2024-05-01', 'Final', 3), (21, DATE '2024-05-02', 'Final', 4), "
+        "(22, DATE '2024-06-01', 'Final', 5), "
+        "(23, DATE '2024-07-01', 'Final', 6), (23, DATE '2024-07-01', 'Final', 7)) "
+        "t(game_pk, local_date, status, scheduled_ts)"
     )
     if with_table:
         connection.execute(f"CREATE TABLE {fl.TABLE} AS {fl.finished_later_sql()}")
@@ -49,7 +51,8 @@ class TestRule(unittest.TestCase):
         finally:
             connection.close()
         # postponed-then-played and unmatched Retrosheet games are not finished later
-        self.assertEqual(rows, [(10, "retrosheet"), (21, "first_pitch")])
+        # 23 has two start times on one date (a resumption stamped with a placeholder time)
+        self.assertEqual(rows, [(10, "retrosheet"), (21, "first_pitch"), (23, "first_pitch")])
 
     def test_the_played_statuses_match_the_odds_module(self) -> None:
         self.assertEqual(fl.PLAYED_STATUSES_SQL, close.PLAYED_SQL)
@@ -65,7 +68,7 @@ class TestRule(unittest.TestCase):
         finally:
             connection.close()
         self.assertEqual(counted, [(11,), (20,), (22,)])
-        self.assertEqual(late, frozenset({10, 21}))
+        self.assertEqual(late, frozenset({10, 21, 23}))
 
     def test_without_the_table_every_game_counts(self) -> None:
         connection = late_warehouse(with_table=False)
@@ -81,7 +84,7 @@ class TestRule(unittest.TestCase):
 
         sql = total_features.history_sql()
         self.assertIn("game_status = 'suspended'", sql)
-        self.assertIn("count(DISTINCT local_date) > 1", sql)
+        self.assertIn("count(DISTINCT local_date) > 1 OR count(DISTINCT scheduled_ts) > 1", sql)
 
 
 if __name__ == "__main__":

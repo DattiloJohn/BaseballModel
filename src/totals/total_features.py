@@ -198,7 +198,8 @@ def history_sql() -> SqlText:
         WITH resumed AS (
             SELECT game_pk FROM {FIRST_PITCH_TABLE}
             WHERE status IN ({PLAYED_SQL})
-            GROUP BY game_pk HAVING count(DISTINCT local_date) > 1
+            GROUP BY game_pk
+            HAVING count(DISTINCT local_date) > 1 OR count(DISTINCT scheduled_ts) > 1
         )
         SELECT g.game_pk, CAST(g.season AS INTEGER) AS season, g.local_date,
                g.game_date AS game_start, g.home_team_id, g.away_team_id,

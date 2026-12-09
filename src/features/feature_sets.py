@@ -32,6 +32,7 @@ from src.features import umpire, weather
 from src.features.data_pipeline import DEFAULT_FEATURE_WINDOWS, ROLLING_TEAM_METRICS
 from src.pitch_metrics import swing_timing
 from src.players import bullpen_availability, defense, platoon_splits, player_slots
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS
 
 FeatureSetVersion = Literal["v1", "v2", "total", "spread", "strikeout"]
@@ -126,6 +127,11 @@ player-level registry was added. Pinned, so a new column cannot enter the baseli
 the table. Player-level columns enter only through :data:`PLAYER_GROUP_COLUMNS`."""
 
 LABEL_COLUMN: Final[str] = "is_win_home"
+MODEL_FIRST_SEASON: Final[int] = PITCHES_FIRST_SEASON
+"""First season the models train and score on by default. The 2000-2015 rows (box scores, lineups,
+play-by-play) are in the warehouse but have no pitch, weather or umpire features, so a model frame
+starts here unless a run lowers it on purpose. Kept here, not in ``statcast/coverage.py``, because
+every table built from that file would read as stale."""
 SEASON_COLUMN: Final[str] = "season_x"
 GAME_ID_COLUMN: Final[str] = "gamePk"
 MODELED_BULLPEN_WINDOW: Final[int] = 4
@@ -482,11 +488,14 @@ def prepare_model_frame(
     lineup_features: pd.DataFrame | None = None,
     exclude_months: Sequence[int] = EARLY_SEASON_MONTHS,
     bullpen_features: pd.DataFrame | None = None,
+    first_season: int = MODEL_FIRST_SEASON,
 ) -> pd.DataFrame:
     """The modeled games with the label attached.
 
-    Drops ``exclude_months`` (default March-May, whose rolling features rest on too few
-    games) and adds :data:`LABEL_COLUMN`. With ``lineup_features`` the lineup block is
+    Drops games before ``first_season`` (default :data:`~src.statcast.coverage.MODEL_FIRST_SEASON`:
+    the 2000-2015 rows have no pitch, weather or umpire features), drops ``exclude_months``
+    (default March-May, whose rolling features rest on too few games) and adds
+    :data:`LABEL_COLUMN`. With ``lineup_features`` the lineup block is
     joined by ``game_pk`` (skipped when it is already present). Ties are kept, as the notebooks
     always have; ``platinum.training_set`` excludes them. With ``bullpen_features``
     (:func:`src.players.bullpen_availability.load_game_features`) its model columns are joined by
@@ -501,6 +510,9 @@ def prepare_model_frame(
         model_frame = model_frame.merge(
             bullpen_features[bullpen_columns], on="game_pk", how="left", validate="many_to_one"
         )
-    model_frame = model_frame[~model_frame["game_date"].dt.month.isin(list(exclude_months))].copy()
+    kept = ~model_frame["game_date"].dt.month.isin(list(exclude_months)) & (
+        model_frame["game_date"].dt.year >= first_season
+    )
+    model_frame = model_frame[kept].copy()
     model_frame[LABEL_COLUMN] = (model_frame["home_score"] > model_frame["away_score"]).astype(int)
     return model_frame

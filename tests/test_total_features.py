@@ -68,7 +68,8 @@ def history_flags(
             team 2 5-4 at home.
         retro_games: ``game_pk, doubleheader, game_status, park_id`` of the games Retrosheet
             has; the others have no Retrosheet row, as in 2026.
-        first_pitch: ``game_pk, local_date, status``: one row per date MLB lists the game on.
+        first_pitch: ``game_pk, local_date, status``: one row per date MLB lists the game on,
+            given one start time per date.
     """
     connection = duckdb.connect()
     try:
@@ -86,7 +87,8 @@ def history_flags(
             retro[["game_pk", "retrosheet_game_id"]].rename(columns={"game_pk": "mlb_gamepk"}),
         )
         create_table(connection, "bronze.retro_games", retro.drop(columns="game_pk"))
-        create_table(connection, "bronze.mlb_first_pitch", first_pitch)
+        timed = first_pitch.assign(scheduled_ts=first_pitch["local_date"])
+        create_table(connection, "bronze.mlb_first_pitch", timed)
         create_table(connection, parks.SCHEDULE_TABLE, spine[["game_pk"]].assign(venue_id=3))
         return connection.execute(tf.history_sql()).df().set_index("game_pk")
     finally:

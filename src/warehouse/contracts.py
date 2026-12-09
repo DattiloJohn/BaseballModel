@@ -120,7 +120,7 @@ WAREHOUSE_CONTRACTS: Final[tuple[TableContract, ...]] = (
     TableContract(table="platinum.training_set_lineup", kind="view"),
     TableContract(table="platinum.inference_set_lineup", kind="view"),
     _contract("bronze.asos_observations"),
-    _contract("bronze.mlb_first_pitch", "game_pk, local_date"),
+    _contract("bronze.mlb_first_pitch", "game_pk, local_date, scheduled_ts"),
     _contract("bronze.mlb_schedule_games", "game_pk, local_date"),
     _contract("bronze.mlb_schedule_info", "game_pk"),
     _contract("bronze.odds_api_pitcher_prop_snapshots", "event_id, offset_minutes"),

@@ -68,7 +68,9 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from src.core.config import get_logger, get_settings
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams
 from src.core.sql_helpers import fetch_count, fetch_optional_float
+from src.retrosheet.config import FIRST_SEASON as RETROSHEET_FIRST_SEASON
 from src.retrosheet.config import LAST_SEASON as RETROSHEET_LAST_SEASON
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.warehouse.finished_later import load_finished_later
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
@@ -86,6 +88,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/lightgbm_params.py",
     "src/retrosheet/config.py",
     "src/warehouse/finished_later.py",
+    "src/statcast/coverage.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.features.umpire"
 UMPIRE_TABLE: Final[str] = "gold.umpire_game"
@@ -607,8 +610,8 @@ class UmpireQualityReport(BaseModel):
     missing_games: int
     duplicate_games: int
     games_without_umpire: int
-    """Games with no plate umpire, in seasons Retrosheet has published (through
-    ``retrosheet.config.LAST_SEASON``)."""
+    """Games with no plate umpire, in the seasons loaded from Retrosheet
+    (``retrosheet.config.FIRST_SEASON`` through ``LAST_SEASON``)."""
     games_awaiting_retrosheet: int
     """Games in later seasons, which have no umpire until Retrosheet publishes them."""
     games_without_calls: int
@@ -648,14 +651,17 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> UmpireQualityReport
         games_without_umpire=fetch_count(
             connection,
             f"SELECT count(*) FROM {UMPIRE_TABLE} "
-            f"WHERE umpire_id IS NULL AND season <= {RETROSHEET_LAST_SEASON}",
+            f"WHERE umpire_id IS NULL AND season BETWEEN {RETROSHEET_FIRST_SEASON} "
+            f"AND {RETROSHEET_LAST_SEASON}",
         ),
         games_awaiting_retrosheet=fetch_count(
             connection,
             f"SELECT count(*) FROM {UMPIRE_TABLE} WHERE season > {RETROSHEET_LAST_SEASON}",
         ),
         games_without_calls=fetch_count(
-            connection, f"SELECT count(*) FROM {UMPIRE_TABLE} WHERE taken_pitches IS NULL"
+            connection,
+            f"SELECT count(*) FROM {UMPIRE_TABLE} "
+            f"WHERE taken_pitches IS NULL AND season >= {PITCHES_FIRST_SEASON}",
         ),
         invalid_category=fetch_count(
             connection,
@@ -674,7 +680,9 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> UmpireQualityReport
             f"SELECT count(*) FROM (SELECT game_pk, is_home FROM {EDGE_TABLE} GROUP BY ALL HAVING count(*) > 1)",
         ),
         starts_without_pitches=fetch_count(
-            connection, f"SELECT count(*) FROM {EDGE_TABLE} WHERE pitches = 0"
+            connection,
+            f"SELECT count(*) FROM {EDGE_TABLE} JOIN silver.games g USING (game_pk) "
+            f"WHERE pitches = 0 AND g.season >= {PITCHES_FIRST_SEASON}",
         ),
         edge_share_out_of_range=fetch_count(
             connection, f"SELECT count(*) FROM {EDGE_TABLE} WHERE NOT edge_share BETWEEN 0 AND 1"

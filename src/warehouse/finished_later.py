@@ -3,8 +3,8 @@
 A game suspended and resumed on a later day has every pitch, the resumed innings included,
 filed under the day and time it started (Statcast's ``game_date``, ``silver.games.game_date``).
 A history ordered by first pitch would let every game played between the start and the
-resumption see innings, and a result, that had not happened yet. Thirty games are affected
-(2016–2026); six of them sat unfinished for 15 to 142 days (README §9 item 28).
+resumption see innings, and a result, that had not happened yet. Fifty-six games are affected
+(2000–2026); six of the thirty from 2016 on sat unfinished for 15 to 142 days (README §9 item 28).
 
 The rule: such a game adds nothing to any history (rolling, cumulative, career, earlier-season,
 league, park or rating), and it still gets its own pre-game values. Entering it at its finish
@@ -14,8 +14,9 @@ time instead would need each game to sit at two places in one ordered window.
 
 * ``retrosheet``: Retrosheet's ``game_status = 'suspended'``, through ``silver.game_crosswalk``;
 * ``first_pitch``: games ``bronze.mlb_first_pitch`` lists as played (``Final`` or
-  ``Completed Early``) on more than one date (2024 on; it covers seasons Retrosheet has not
-  published yet).
+  ``Completed Early``) on more than one date (2000 on; it covers seasons Retrosheet has not
+  published or the warehouse does not load). A second start time on the same date counts too:
+  before 2016 MLB stamps some resumptions with a placeholder time that lands on the start date.
 
 The SQL builders read it through :func:`counted_condition` and filter their window aggregates
 with :data:`src.core.sql_helpers.COUNTED_FILTER`; the pandas builders use :func:`load_finished_later`. When the table
@@ -62,7 +63,8 @@ def finished_later_sql() -> SqlText:
         first_pitch AS (
             SELECT game_pk FROM bronze.mlb_first_pitch
             WHERE status IN ({PLAYED_STATUSES_SQL})
-            GROUP BY game_pk HAVING count(DISTINCT local_date) > 1
+            GROUP BY game_pk
+            HAVING count(DISTINCT local_date) > 1 OR count(DISTINCT scheduled_ts) > 1
         )
         SELECT CAST(game_pk AS BIGINT) AS game_pk,
                CASE WHEN game_pk IN (SELECT game_pk FROM retrosheet)
@@ -100,8 +102,8 @@ def load_finished_later(connection: duckdb.DuckDBPyConnection) -> frozenset[int]
     )
 
 
-EXPECTED_GAMES: Final[tuple[int, int]] = (30, 40)
-"""Games the gate accepts: the 30 of 2016–2026, plus room for a few each new season."""
+EXPECTED_GAMES: Final[tuple[int, int]] = (56, 66)
+"""Games the gate accepts: the 56 of 2000–2026, plus room for a few each new season."""
 
 
 def build() -> int:

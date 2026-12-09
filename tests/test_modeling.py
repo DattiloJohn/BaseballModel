@@ -95,6 +95,20 @@ class TestFeatureSets(unittest.TestCase):
         with self.assertRaisesRegex(feature_sets.FeatureLeakageError, "lineup_woba_diff"):
             feature_sets.require_pre_game_features(feature_set, frozenset({"safe_diff"}))
 
+    def test_model_frame_starts_at_the_first_modeled_season(self) -> None:
+        game_features = pd.DataFrame(
+            {
+                "game_pk": [1, 2, 3],
+                "game_date": ["2015-07-10", "2016-07-10", "2017-07-10"],
+                "home_score": [5, 2, 3],
+                "away_score": [1, 4, 1],
+            }
+        )
+        default = feature_sets.prepare_model_frame(game_features)
+        self.assertEqual(default["game_pk"].tolist(), [2, 3])
+        history = feature_sets.prepare_model_frame(game_features, first_season=2000)
+        self.assertEqual(history["game_pk"].tolist(), [1, 2, 3])
+
     def test_model_frame_drops_early_season_and_labels_home_wins(self) -> None:
         game_features = pd.DataFrame(
             {

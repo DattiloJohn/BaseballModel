@@ -3,7 +3,9 @@
 The project predicts **MLB home-team win probability** before first pitch. It covers
 ~24,295 regular-season games from 2016 to 2026 (2020 is stored apart in the `isolated`
 schema and reaches no model, see "Isolated seasons"; 2026 still lacks its
-Retrosheet-derived weather and umpires, §9 gap 10). Models are judged by
+Retrosheet-derived weather and umpires, §9 gap 10). **The 2000–2015 history (38,870 more
+games, box scores, lineups and play-by-play only) is installed in
+`data/warehouse.duckdb` since 2026-12-09 (§9 item 44).** Models are judged by
 **Brier score** under season-by-season walk-forward validation.
 
 **DuckDB is the single source of truth.** `data/warehouse.duckdb` holds every dataset
@@ -339,7 +341,7 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 | `contracts.py` | The table contracts and the checks that run them (added 2026-12-01; read by `--validate`). `TableContract` (table or view, grain columns, and the column that must point at `silver.games`), `WAREHOUSE_CONTRACTS` (124 tables and views), and `validate_warehouse`: a table must exist and bind, be unique on its grain, and have every game key present in `silver.games` and not empty; a table in the warehouse with no contract is reported as `documented`. Three groups have a weaker contract on purpose, from the 2026-11-28 audit: the Odds API tables hold postseason and unplayed games, so no game key; `bronze.asos_observations` has 332 repeated station-times (finding L1), so no grain; and a grain column may be empty for non-starters and yes/no markets. Kept out of `warehouse.py` so that adding or changing a contract does not change the fingerprint of any table, which an edit to `warehouse.py` does for 62 (the silver tables it builds and everything built from them). **A new table needs its contract in the same change that builds it.** |
 | `warehouse_meta.py` | Build provenance (`TableBuild`, `record_build`, `materialize_table`), freshness evaluation, ingest log and data-quality gates. `restamp_moved_sources` points build records at moved source files without a rebuild (see "Freshness semantics"). Since 2026-11-10 `record_build` also writes `meta.build_state.build_seconds`: the time the process worked since it started or last recorded a build (empty for tables built earlier and for adopted tables); `python -m src.warehouse.warehouse_meta --timings` lists every table's last build, slowest first. The module is not a fingerprinted source, so editing it makes no table stale. |
 | `restamp_moved_sources.py` | One-off, after the folder move: `python -m src.warehouse.restamp_moved_sources --from-commit 5012f6f` reads every recorded source file as it was at the last commit before the move (`git show`) and points each build record at the new paths, in one transaction, with `warehouse_meta.restamp_moved_sources`. A second run changes nothing. Run on the live warehouse on 2026-10-17 (backup `data/warehouse_backup_pre_src_folders_2026-10-17.duckdb`). |
-| `finished_later.py` | `silver.finished_later` (one row per game finished on a later day, with its `source`: `retrosheet`, `first_pitch` or `both`; added 2026-10-19). Statcast files a resumed game's every pitch under the day it started, so a history ordered by first pitch would let the games played before the resumption see innings and a result that had not happened. The rule: such a game adds nothing to any history (rolling, cumulative, career, earlier-season, league, park, rating) and still gets its own pre-game values. SQL builders add a `counted` column to their per-game rows (`counted_condition(connection)`, passed to the pure `*_sql()` generators, default every game) and put `COUNTED_FILTER` (`FILTER (WHERE counted)`, in `core/sql_helpers.py`) before each window aggregate, so the game keeps its slot in an N-game window and adds nothing; pandas builders mask it with `load_finished_later(connection)`. Gate: 30–40 games, no duplicates. `python -m src.warehouse.finished_later`. |
+| `finished_later.py` | `silver.finished_later` (one row per game finished on a later day, with its `source`: `retrosheet`, `first_pitch` or `both`; added 2026-10-19). Statcast files a resumed game's every pitch under the day it started, so a history ordered by first pitch would let the games played before the resumption see innings and a result that had not happened. The rule: such a game adds nothing to any history (rolling, cumulative, career, earlier-season, league, park, rating) and still gets its own pre-game values. SQL builders add a `counted` column to their per-game rows (`counted_condition(connection)`, passed to the pure `*_sql()` generators, default every game) and put `COUNTED_FILTER` (`FILTER (WHERE counted)`, in `core/sql_helpers.py`) before each window aggregate, so the game keeps its slot in an N-game window and adds nothing; pandas builders mask it with `load_finished_later(connection)`. A game also counts when `bronze.mlb_first_pitch` lists it with more than one start time on the same date (before 2016 MLB stamps some resumptions with a placeholder time such as 03:33Z on the start date). Since 2026-12-09 `bronze.mlb_first_pitch` covers 2000–2026 (not 2020), so the table holds 56 games (25 in 2000–2015, 31 from 2016 on; 33 are in both sources, 23 in the first-pitch source only); it also caught a 2023 game the Retrosheet source and the 2024-on first-pitch table both missed (Mets–Marlins, 716404, suspended 2023-09-28, resumed 2023-10-02). Gate: 56–66 games, no duplicates. `python -m src.warehouse.finished_later`. |
 | `isolated_seasons.py` | Seasons stored for analysis and kept out of every model (2020): builds them in a scratch warehouse with the ordinary ingest steps and copies them into the schema `isolated`, with `*_all` views over modeled and isolated seasons; `check_isolation` fails if one reaches a modeled table. `python -m src.warehouse.isolated_seasons --build | --check`. See "Isolated seasons". |
 | `player_xwalk.py` | Chadwick register → `bronze.chadwick_register` → `silver.player_xwalk` (MLBAM-keyed, most complete row wins duplicates), uniqueness and coverage reports. |
 
@@ -357,7 +359,7 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 | Module | Purpose |
 |---|---|
 | `mlb_api.py` | Fixed facts about the MLB Stats API: the schedule URL and the states of a game played to an official result. |
-| `fetch_mlb_games.py` | MLB Stats API schedule + boxscore/linescore → `bronze.mlb_boxscore` for every official regular-season game (`Final` or `Completed Early`, i.e. rain-shortened). Payloads are validated by strict Pydantic models; starter = the pitcher credited with the game start (`gamesStarted`), else the first to appear — never the longest outing, which swaps in the reliever when a starter is knocked out early. Idempotent, and games already stored are skipped before any boxscore is requested. On 2026-10-18 the table's 62 legacy columns from its original CSV (the per-team Statcast block `home_team` … `away_game_date`, filled only for 2021–2024, plus the partial `season` and the `season_y` alias) were dropped from `bronze.mlb_boxscore`, `isolated.mlb_boxscore` and `platinum.game_features`; no code read them, the serving views and every kept column hashed identically before and after, and the backups from 2026-10-17 still hold them. `season_x` stays (the model's season column). |
+| `fetch_mlb_games.py` | MLB Stats API schedule + boxscore → `bronze.mlb_boxscore` for every official regular-season game (`Final` or `Completed Early`, i.e. rain-shortened). Payloads are validated by strict Pydantic models; starter = the pitcher credited with the game start (`gamesStarted`), else the first to appear — never the longest outing, which swaps in the reliever when a starter is knocked out early. Idempotent, and games already stored are skipped before any boxscore is requested. Since 2026-12-09 the final score is `teamStats.batting.runs` of the boxscore (equal to the linescore's for all 24,295 games, so the linescore request is gone), each response is kept as sent under `data/raw/mlb_boxscore/{game_pk}.json.gz` (652 MB for 38,905 games; `fetch_boxscore_payload` reads the file and requests a game only when it is missing, and only caches a response that validates), `mlb_lineups.py` reads the same files, and the default is 6 workers. A game listed `Final` that nobody batted in (35 in 2000: no score, no at-bats, no play-by-play) is skipped (`was_played`), not stored as a 0-0 tie. On 2026-10-18 the table's 62 legacy columns from its original CSV (the per-team Statcast block `home_team` … `away_game_date`, filled only for 2021–2024, plus the partial `season` and the `season_y` alias) were dropped from `bronze.mlb_boxscore`, `isolated.mlb_boxscore` and `platinum.game_features`; no code read them, the serving views and every kept column hashed identically before and after, and the backups from 2026-10-17 still hold them. `season_x` stays (the model's season column). |
 | `mlb_lineups.py` | MLB Stats API boxscore starters → `bronze.mlb_lineups` (one row per game, side and slot; a starter's `battingOrder` is a multiple of 100 and his first `allPositions` entry is where he started), kept only when both sides list nine distinct starters in slots 1–9. The project's lineup source since 2026-10-09 (`lineup_pipeline` builds `silver.lineup_actual` from it), replacing Retrosheet's, which publish a season only after it ends. `--compare` (`retrosheet_agreement`) audits it slot by slot against Retrosheet's lineups (`bronze.retro_lineups` through the game and player crosswalks): on 2016–2025 every one of 393,498 slots names the same batter, and the only position differences are Ohtani's 65 two-way starts (MLB lists him as the pitcher, Retrosheet as the DH). Statcast's batting order (first nine plate appearances) disagrees with both on 226 of 23,931 checked 2021–2025 team-games, every one a substitute batting in the starter's slot. |
 | `mlb_play_by_play.py` | MLB Stats API play-by-play (`/api/v1/game/{game_pk}/playByPlay`, added 2026-12-03) → four bronze tables: `mlb_pbp_plays` (one row per plate appearance: inning, batter, pitcher, hands, result, RBI, the score and count after it), `mlb_pbp_events` (each pitch, and what happens between pitches: pickoffs, step-offs, steals, wild pitches, substitutions with the position and the player replaced, timer violations, automatic balls), `mlb_pbp_runners` (each runner movement: start and end base, out base and out number, MLB's reason code, earned or unearned and the pitcher a run is charged to) and `mlb_pbp_credits` (each fielder's putout, assist, error or deflection on a movement). `--download` requests every `silver.games` game not yet cached (6 workers), keeping each response as sent, gzipped (about 100 KB a game, 2.3 GB for the 24,295 games of 2016–2026), under `data/raw/mlb_play_by_play/{season}/{game_pk}.json.gz`; a response without plays is not cached. `--build` rebuilds the tables from the cache alone, season by season. Values are as sent; Statcast keeps the pitch tracking (`pitchData`/`hitData` are dropped). **Conventions:** `at_bat_index` counts from 0, so `at_bat_index + 1` is Statcast's `at_bat_number`; a play's `pitcher_id` is the pitcher who *finished* it (a starter pulled during his first batter is not the first play's pitcher), and `batter_id` the batter who finished it (a pinch hitter sent up mid-count); automatic balls are `no_pitch` events with a pitch number (Statcast lists them as pitches), and `no_pitch` code `N` has none; times are UTC instants (`TIMESTAMPTZ`). **Gates** (`meta.dq_results`): every `silver.games` game of the built seasons has plays, no repeated keys, the last play's score is the final score and the runners reaching `score` are each team's runs in every game, the first play's pitcher is the box-score starter (share ≤ 0.001), no half inning past three outs, and pitches per plate appearance and the batter agree with `silver.pitches` (share ≤ 0.001 each). A 25-game pilot (2016–2026, 7 of them games finished on a later day) passed every gate but the starter (746755, Crochet pulled after four pitches and a rain delay) and the batter (3 plate appearances with a mid-count pinch hitter, 2 strikeouts and a lineout; Statcast names the replaced batter on the last pitch of one, 565534). From Statcast alone, the full data should show about 6 starter mismatches in 48,590 team-games and at most 190 batter changes in 1.84 million plate appearances, well inside both tolerances. **Full build (2026-12-03):** all 24,295 games, 1,842,923 plate appearances; every gate passed: final score and scored runs agree in every game, pitches per plate appearance agree with Statcast in all 1,842,596 shared ones, 6 starter mismatches in 48,590 team-games and 22 batter mismatches. The API has 327 plate appearances Statcast lacks, every one without a pitch (an inning ended by a pickoff or caught stealing before a pitch, balks, game advisories); Statcast's `at_bat_number` still counts them, and Statcast has none the API lacks. The build takes about 6 minutes and peaks near 5 GB of memory (it parses a season at a time); a build into a scratch file and the live build were identical row for row. **Terms:** each response carries MLB's notice limiting use to individual, non-commercial, non-bulk purposes; the user chose to pull the history anyway. 2020 is not pulled (isolated). |
 
@@ -370,6 +372,7 @@ rebuild (`warehouse/restamp_moved_sources.py`).
 | `retrosheet/parse.py` | Game logs → games, game_info, umpires, lineups, team batting/pitching/fielding, parks (event tables emitted empty). |
 | `retrosheet/validate.py` | Hard errors (ids, dates, teams) and warnings; `ValidationResult` with typed stats. |
 | `retrosheet/match.py` | Tiered Retrosheet → `game_pk` matching with greedy one-to-one assignment. A doubleheader's games are numbered by start time, not `game_pk` (the second game has the smaller id in about half of them). |
+| `statcast/coverage.py` | `PITCHES_FIRST_SEASON` (2016) and `VENUE_COORDINATES_FIRST_SEASON` (2016): the first season each kind of data exists, so a quality gate that needs pitches or ballpark coordinates is scoped to the seasons that have them (added 2026-12-09 with the 2000–2015 history). Builders that use it list it in their `SOURCES`. |
 | `retrosheet/report.py` | `MatchingStats` and the matching report. |
 | `retrosheet/pipeline.py` | Orchestrates download → parse → validate → match → report; `--from-warehouse` re-matches the stored `bronze.retro_games` when the raw game logs are gone. |
 | `retrosheet/events.py` | Event files → play-by-play, substitutions, starting lineups and weather in `bronze.retro_*`. |
@@ -1697,6 +1700,8 @@ reports undocumented tables.
 - **Order is first-pitch time, not date.** Player-grain windows order by `game_start` (the
   `silver.games` timestamp), then `game_pk`, since 2026-10-11. Ordering by the calendar date and
   `game_pk` let the earlier game of a doubleheader see the later game's result, when `game_pk`
+**Counts after the 2000–2015 load (2026-12-09, installed as `data/warehouse.duckdb`):** `bronze.mlb_boxscore` 63,165, `bronze.mlb_lineups` 1,136,970, `bronze.mlb_schedule_info` 63,347, `bronze.mlb_first_pitch` 65,286, the four `bronze.mlb_pbp_*` tables 4,835,064 / 20,245,856 / 6,577,904 / 5,669,924, `silver.games` and every per-game table 63,165 (per-team tables 126,330), `silver.finished_later` 56, `silver.lineup_actual` 1,136,970, `platinum.game_features` 63,165 and `platinum.training_set` 42,318 (16,046 before). Pitch-level tables (`silver.pitches`, Statcast, graders) are unchanged. The rows below are the pre-load file's (2016–2026).
+
   disagreed with the order played. Fixed in `sql_helpers.rolling_table_sql` and the batter, pitcher,
   bullpen and swing-decision builders. Team-level pipeline windows already sort by the boxscore
   timestamp. **Calendar dates are Eastern** (since 2026-10-11): rest, density, streak and starter rest
@@ -3489,3 +3494,88 @@ is not recomputed.
    again and pinned (`cba9e94a`, `66d5244a`; §2); the recorded totals, spread and strikeout runs
    still come from the earlier pitches.
 
+44. **2000–2015 history load (2026-12-09; built in a copy, validated, then installed as `data/warehouse.duckdb` the same day; the previous live file is kept as `data/warehouse.pre-history-2000.duckdb`, 12 GB, delete when no longer needed).**
+    The user chose box scores, schedule, lineups and play-by-play for 2000–2015 in the model tables
+    (2020 stays isolated) and to delete the 11 GB backup first. Built on branch `feat/history-2000`
+    in a copy; the live file is untouched until the differences are reviewed.
+    * **Sources.** 38,870 regular-season games (2000: 2,429 + 35 never played, then 2,426–2,431 a
+      season) from the MLB Stats API: schedule, boxscore (1 request a game, cached), play-by-play
+      (3.8 GB cached; 35 games of 2000 listed `Final` have no plays and no at-bats and were skipped),
+      and `bronze.mlb_schedule_info` / `bronze.mlb_first_pitch` for 2000–2026. About 77,800
+      play-by-play and boxscore requests, none repeated. Retrosheet (2015–2025) and Statcast
+      (2016+) were not extended, so for 2000–2015 there are no pitches, weather or umpires.
+    * **What 2000–2015 adds to the 2016+ rows.** Elo and Marcel priors now start in 2000 (the Elo
+      difference to live falls from 2.5 points in 2016 to 0.01 in 2026), career and prior-season
+      windows of box-score stats (`pa_career`, `ip_career`, park factors, fielder games), 81-game
+      windows at the start of 2016, and the umpire and framing history. Every other 2016+ column
+      is unchanged except two classes: small rounding differences (0.01 in rounded columns) and the
+      2023 suspended game above, which moves bat
+      tracking, lineup and platoon columns from late 2023 on (verified with a control: live plus
+      that one game in `silver.finished_later` reproduces the new `starter_pitch_mix` and
+      `team_timing` exactly and `batter_swing_game` apart from 0.01 rounding ties). The 19 `stuff_plus` (max 0.03) and 10
+      `location_plus` differences all fall in 2023–2024, the same pattern, but no control was run
+      on the graders, so their cause is not verified. The carried-over
+      history is checked by pattern, not by a control: those differences fall in 2016 and fade
+      with the season (Elo, `ip_career`, park factors, `pyth_resid_r81` in 2016 only), and every
+      game-level table without a carried window (pitch tunnel, swing decision, pitch sequence,
+      play-by-play) is identical on all 2016+ rows.
+    * **Code changes.** Quality gates that need pitches, Retrosheet or ballpark coordinates are
+      scoped to the seasons that have them (`src/statcast/coverage.py`: `PITCHES_FIRST_SEASON`
+      2016, `VENUE_COORDINATES_FIRST_SEASON` 2016; umpire, platoon, strikeout, team-roles,
+      starter-extras, park-ball, air-weather, weather and travel gates); the schedule-info row
+      gate is 62,000–66,000; `core/teams.py` maps the 2000–2011 names (Anaheim Angels, Montreal
+      Expos, Tampa Bay Devil Rays, Florida Marlins); `bronze.mlb_first_pitch` drops the one
+      exact duplicate (the 2014 Sydney opener) and its grain includes `scheduled_ts`.
+    * **Season constants.** `LEAGUE_SEASON_CONSTANTS` gained 2000–2014 FIP constants, derived from
+      MLB's league pitching totals (`/teams/stats`, 15 requests) as lgERA − (13 HR + 3 (BB + HBP) −
+      2 K) / IP plus 0.008; the same derivation is 0.005–0.011 below the stored 2015–2021 constants
+      (mean 0.008, all within 0.003 of it), which is the calibration. Each game's FIP uses its own
+      season's constant, so no 2016+ value depends on them; they price only the 2000–2014 rows'
+      own FIP. The league wOBA for those seasons is a placeholder (the fallback 0.317): wOBA comes
+      from pitches, and there are none before 2016. `stat_stability.WOBA_WEIGHTS` is not extended
+      for the same reason.
+      `platinum.training_set` grows from 16,046 to 42,318 rows, and its 2000–2015 rows have none
+      of the Statcast, lineup-quality or weather features: a walk-forward run now trains on
+      them unless the run is limited to 2016 on. The recorded model runs, pins and dashboards were
+      built on 2016+ and are stale until re-recorded. The legacy SBR odds tables read as stale
+      (`core/teams.py` changed) and cannot be rebuilt: their raw feed (`mlb-odds-scraper/my_data.json`)
+      is not on disk; their data is unchanged.
+    * **Installing the copy (done 2026-12-09, steps below followed in order; `src.retrosheet.pipeline --from-warehouse` ran on the installed file, then `--validate` was clean and `--check` listed only the six legacy SBR odds tables).** (1) Run `src.retrosheet.pipeline --from-warehouse`
+      against the installed file before any `warehouse --layers silver`: the copy's builds wrote
+      the shared `data/processed/retrosheet/` parquet, which was restored to live's version, and a
+      silver build that reads live's version silently turns the copy's matched 2015 crosswalk rows back to
+      `no_mlb_season` (umpires, weather and the Retrosheet source of `silver.finished_later` for
+      2015 would go with them). (2) The copy's `bronze.mlb_first_pitch` was re-fetched on
+      2026-12-09, so its 2024–2026 statuses are newer than live's (298 live rows differ: games
+      then scheduled or just finished). (3) `fetch_first_pitch` now requests 26 seasons instead of
+      3 on every run, including the daily update (about 25 seconds). (4) The
+      `bronze.mlb_schedule_info` row gate is 62,000–66,000 and has room for one more season (about
+      65,800 in 2027, over in 2028).
+    * **After the install (2026-12-09): blanks and season floors.** An independent audit found the
+      2000–2014 weather one-hots and their `*_x_elo` products, and the 2000–2015 umpire columns and
+      starter edge shares, coded as 0 (or the 0.4264 prior), not missing. `data_pipeline.add_weather`
+      and `add_umpire` now set them to NULL before `RETROSHEET_FIRST_SEASON` and
+      `PITCHES_FIRST_SEASON`; 2016+ values are identical (verified on `platinum.game_features`:
+      only `_built_at` differs). A diff of every model's run-time frame on 2016+ games against the
+      pre-history file also found that the strikeout inputs read 2000–2015 box-score starts with
+      their missing pitch counts filled with 0, which left every 2016 rate (`k_rate_shrunk_*`,
+      `league_k_rate`, `putaway_*`, `whiff_*`) NaN: `strikeout_features` now drops every input game
+      before `PITCHES_FIRST_SEASON`, and the 2016+ frame again equals the old one apart from the Elo
+      and career carry and the 716404 class. `feature_sets.MODEL_FIRST_SEASON` (2016) is the default
+      first season of the V2, totals, spread and Elo frames (`prepare_model_frame(first_season=)`);
+      a run that wants the history lowers it on purpose. The totals and spread run-rate inputs now
+      carry real 2015 run data into 2016. The previous file is kept as
+      `data/warehouse.pre-nulls.duckdb`.
+    * **Files this task changed** (the working tree also holds the player-pages work):
+      `src/mlb/{fetch_mlb_games,mlb_lineups,mlb_play_by_play,fetch_schedule_info}.py`,
+      `src/statcast/coverage.py` (new), `src/core/teams.py`, `src/odds/odds_api/close.py`,
+      `src/warehouse/{finished_later,contracts}.py`, `src/players/{player_features,
+      platoon_splits,platoon_corrected,defense}.py`, `src/features/{umpire,weather,air_weather,
+      park_ball,schedule_travel,game_setting,team_roles,starter_extras}.py`,
+      `src/strikeouts/{strikeout_matchup_inputs,strikeout_context_inputs}.py`,
+      `src/totals/total_features.py`, their tests, `docs/markdown/{README,MLB_STATS_API}.md`.
+    * **Checks.** 2,157 tests, mypy strict and ruff pass; every gate in `meta.dq_results` passes
+      on the copy (the play-by-play gates: 13 starter and 22 batter mismatches in 126,330
+      team-games and 1.84 million Statcast plate appearances, final score and scored runs agree in
+      all 63,165 games); `--validate` is clean; 56 suspended games match the schedule's resume
+      fields exactly.

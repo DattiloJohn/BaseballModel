@@ -5,6 +5,10 @@ seasons this pulls the team batting and pitching lines, the final score and both
 pitchers' lines — the box-score facts the feature pipeline consumes. Loading is idempotent: games already in
 the warehouse are skipped.
 
+Each raw boxscore response is cached, gzipped, in ``data/raw/mlb_boxscore/`` and shared with
+:mod:`src.mlb.mlb_lineups`, so a game is requested once. The final score is the sides' batting
+runs, which equalled the linescore's in all 24,295 games stored before 2026-12-08.
+
     python -m src.mlb.fetch_mlb_games --seasons 2016 2017 2018 2019
 
 API payloads are validated by the Pydantic models below (unknown fields ignored, types
@@ -15,9 +19,12 @@ reason instead of a silently wrong row.
 from __future__ import annotations
 
 import argparse
+import gzip
+import json
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Final, TypeAlias
 
 import duckdb
@@ -26,7 +33,7 @@ import requests
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic.alias_generators import to_camel
 
-from src.core.config import get_logger
+from src.core.config import get_logger, get_settings
 from src.core.http_client import RetryPolicy, with_retries
 from src.core.sql_helpers import count_rows, table_exists
 from src.mlb.mlb_api import OFFICIAL_GAME_STATES, SCHEDULE_URL
@@ -36,14 +43,14 @@ from src.warehouse.warehouse_meta import TableBuild, record_build, record_ingest
 logger = get_logger(__name__)
 
 GAME_URL: Final[str] = "https://statsapi.mlb.com/api/v1/game/{game_pk}/{endpoint}"
-"""One game's endpoint (``boxscore``, ``linescore``...)."""
+"""One game's endpoint (``boxscore``...)."""
 RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(
     attempts=3, first_wait_seconds=1.0, growth="exponential"
 )
 """Three tries, waiting 1 and then 2 seconds."""
 REQUEST_TIMEOUT_SECONDS: Final[int] = 15
-DEFAULT_WORKERS: Final[int] = 24
-"""Parallel boxscore requests."""
+DEFAULT_WORKERS: Final[int] = 6
+"""Parallel boxscore requests: few on purpose, because a history load is a bulk pull."""
 PROGRESS_EVERY_GAMES: Final[int] = 500
 """Log progress after this many boxscores."""
 
@@ -212,25 +219,6 @@ class BoxscoreResponse(StatsApiModel):
     """``/api/v1/game/{game_pk}/boxscore`` response."""
 
     teams: BoxscoreTeams
-
-
-class LinescoreSide(StatsApiModel):
-    """One side's linescore totals."""
-
-    runs: int | None = None
-
-
-class LinescoreTeams(StatsApiModel):
-    """Both sides' linescore totals."""
-
-    away: LinescoreSide
-    home: LinescoreSide
-
-
-class LinescoreResponse(StatsApiModel):
-    """``/api/v1/game/{game_pk}/linescore`` response."""
-
-    teams: LinescoreTeams
 
 
 class StartingPitcher(BaseModel):
@@ -408,31 +396,69 @@ def _side_columns(side: str, team: BoxscoreTeam) -> BoxscoreRecord:
     return columns
 
 
-def boxscore_record(
-    game_pk: int, boxscore: BoxscoreResponse, linescore: LinescoreResponse
-) -> BoxscoreRecord:
-    """Flatten one game's boxscore and linescore into a ``bronze.mlb_boxscore`` row."""
+def boxscore_record(game_pk: int, boxscore: BoxscoreResponse) -> BoxscoreRecord:
+    """Flatten one game's boxscore into a ``bronze.mlb_boxscore`` row."""
     record: BoxscoreRecord = {
         "gamePk": game_pk,
         "awayID": boxscore.teams.away.team.id,
         "homeID": boxscore.teams.home.team.id,
-        "away_score": linescore.teams.away.runs,
-        "home_score": linescore.teams.home.runs,
+        "away_score": boxscore.teams.away.team_stats.batting.runs,
+        "home_score": boxscore.teams.home.team_stats.batting.runs,
     }
     record.update(_side_columns("away", boxscore.teams.away))
     record.update(_side_columns("home", boxscore.teams.home))
     return record
 
 
-def fetch_boxscore(game_pk: int) -> BoxscoreRecord | None:
-    """The flat boxscore row for one game, or ``None`` if it cannot be fetched or parsed."""
-    boxscore_payload = fetch_json(GAME_URL.format(game_pk=game_pk, endpoint="boxscore"))
-    linescore_payload = fetch_json(GAME_URL.format(game_pk=game_pk, endpoint="linescore"))
-    if boxscore_payload is None or linescore_payload is None:
+def was_played(boxscore: BoxscoreResponse) -> bool:
+    """Whether anyone batted.
+
+    The schedule lists 35 games of 2000 as ``Final`` that never happened: no score and no
+    at-bats. Stored, each would read as a 0-0 tie.
+    """
+    return any(
+        side.team_stats.batting.at_bats for side in (boxscore.teams.away, boxscore.teams.home)
+    )
+
+
+def boxscore_cache_path(game_pk: int) -> Path:
+    """Where one game's raw boxscore response is kept."""
+    return get_settings().paths.data_dir / "raw" / "mlb_boxscore" / f"{game_pk}.json.gz"
+
+
+def fetch_boxscore_payload(game_pk: int) -> object | None:
+    """One game's boxscore response: from the cache, else requested once and cached.
+
+    A response without the expected shape is returned but not cached, so it is asked for again.
+
+    Returns:
+        The decoded body, or ``None`` when it could not be fetched.
+    """
+    path = boxscore_cache_path(game_pk)
+    if path.exists():
+        cached: object = json.loads(gzip.decompress(path.read_bytes()))
+        return cached
+    payload = fetch_json(GAME_URL.format(game_pk=game_pk, endpoint="boxscore"))
+    if payload is None:
         return None
     try:
-        boxscore = BoxscoreResponse.model_validate(boxscore_payload)
-        linescore = LinescoreResponse.model_validate(linescore_payload)
+        BoxscoreResponse.model_validate(payload)
+    except ValidationError:
+        return payload
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.{threading.get_ident()}.part")
+    partial.write_bytes(gzip.compress(json.dumps(payload).encode()))
+    partial.replace(path)
+    return payload
+
+
+def fetch_boxscore(game_pk: int) -> BoxscoreRecord | None:
+    """The flat boxscore row for one game, or ``None`` if it cannot be fetched or parsed."""
+    payload = fetch_boxscore_payload(game_pk)
+    if payload is None:
+        return None
+    try:
+        boxscore = BoxscoreResponse.model_validate(payload)
     except ValidationError as error:
         first_problem = error.errors(include_input=False, include_url=False)[0]
         logger.warning(
@@ -442,7 +468,10 @@ def fetch_boxscore(game_pk: int) -> BoxscoreRecord | None:
             first_problem["msg"],
         )
         return None
-    return boxscore_record(game_pk, boxscore, linescore)
+    if not was_played(boxscore):
+        logger.warning("  game %s: listed as final but never played; skipped", game_pk)
+        return None
+    return boxscore_record(game_pk, boxscore)
 
 
 def _fetch_boxscores(game_pks: list[int], season: int, max_workers: int) -> pd.DataFrame:

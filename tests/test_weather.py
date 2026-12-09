@@ -179,6 +179,7 @@ class TestPipelineStep(unittest.TestCase):
         game_features = pd.DataFrame(
             {
                 "game_id": [10, 20, 30],
+                "game_date": ["2024-07-01"] * 3,
                 weather.BATTING_POWER_DIFF: [0.01, 0.02, 0.0],
                 weather.PITCHING_POWER_DIFF: [0.0, 0.0, 0.0],
                 weather.FAVORITE_PROBABILITY: [0.5, 0.6, 0.55],
@@ -195,6 +196,32 @@ class TestPipelineStep(unittest.TestCase):
         self.assertEqual(added.loc[0, "weather_temp_dome"], 1)  # game_pk 7
         self.assertEqual(added.loc[1, "weather_temp_cold"], 1)  # game_pk 1
         self.assertEqual(int(added[list(weather.INDICATOR_COLUMNS)].iloc[2].sum()), 0)  # no weather
+
+    def test_add_weather_blanks_the_seasons_before_retrosheet_only(self) -> None:
+        connection = _connection()
+        weather.build_game_weather(connection)
+        raw_games = pd.DataFrame({"game_id": [10, 20, 30], "game_pk": [7, 99, 99]})
+        before = f"{retrosheet_config.FIRST_SEASON - 1}-07-01"
+        game_features = pd.DataFrame(
+            {
+                "game_id": [10, 20, 30],
+                "game_date": [before, before, "2024-07-01"],
+                weather.BATTING_POWER_DIFF: [0.01, 0.02, 0.0],
+                weather.PITCHING_POWER_DIFF: [0.0, 0.0, 0.0],
+                weather.FAVORITE_PROBABILITY: [0.5, 0.6, 0.55],
+            }
+        )
+        added = data_pipeline.add_weather(game_features, raw_games, connection)
+        connection.close()
+        blanked = [
+            *weather.INDICATOR_COLUMNS,
+            *weather.POWER_INTERACTION_COLUMNS,
+            *weather.FAVORITE_INTERACTION_COLUMNS,
+        ]
+        self.assertTrue(added.loc[:1, blanked].isna().all().all())  # no source before Retrosheet
+        indicators = added[list(weather.INDICATOR_COLUMNS)].iloc[2]
+        self.assertEqual(float(indicators.sum()), 0.0)  # a game without a record keeps its 0
+        self.assertFalse(indicators.isna().any())
 
     def test_add_weather_is_a_no_op_without_the_gold_table(self) -> None:
         connection = duckdb.connect()

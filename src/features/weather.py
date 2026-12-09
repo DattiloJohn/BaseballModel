@@ -52,6 +52,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from src.core.config import get_logger
 from src.core.sql_helpers import fetch_count, fetch_optional_float
+from src.retrosheet.config import FIRST_SEASON as RETROSHEET_FIRST_SEASON
 from src.retrosheet.config import LAST_SEASON as RETROSHEET_LAST_SEASON
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
@@ -337,7 +338,8 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> WeatherQualityRepor
         ),
         games_without_categories=fetch_count(
             connection,
-            f"SELECT count(*) FROM {TABLE} WHERE season <= {RETROSHEET_LAST_SEASON} "
+            f"SELECT count(*) FROM {TABLE} "
+            f"WHERE season BETWEEN {RETROSHEET_FIRST_SEASON} AND {RETROSHEET_LAST_SEASON} "
             "AND (temperature_category IS NULL OR wind_category IS NULL)",
         ),
         games_awaiting_retrosheet=fetch_count(

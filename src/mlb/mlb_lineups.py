@@ -35,10 +35,9 @@ from src.core.config import get_logger
 from src.core.sql_helpers import SqlText, count_rows, table_exists
 from src.mlb.fetch_mlb_games import (
     DEFAULT_WORKERS,
-    GAME_URL,
     PROGRESS_EVERY_GAMES,
     StatsApiModel,
-    fetch_json,
+    fetch_boxscore_payload,
 )
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import TableBuild, record_build, record_ingest
@@ -181,7 +180,7 @@ def game_lineups(game_pk: int, boxscore: LineupBoxscore) -> list[LineupRow]:
 
 def fetch_game_lineups(game_pk: int) -> list[LineupRow] | None:
     """One game's starters; ``None`` if the boxscore cannot be fetched or parsed."""
-    payload = fetch_json(GAME_URL.format(game_pk=game_pk, endpoint="boxscore"))
+    payload = fetch_boxscore_payload(game_pk)
     if payload is None:
         return None
     try:

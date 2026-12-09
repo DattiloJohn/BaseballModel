@@ -64,6 +64,7 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import FamilySpec, pivot_sides
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.strikeouts.strikeout_windows import lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
@@ -85,6 +86,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
+    "src/statcast/coverage.py",
 )
 DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.games",
@@ -582,10 +584,12 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> BallReport:
     row = connection.execute(
         f"""
         SELECT count(*), count(DISTINCT game_pk), avg(wall_mean_ft), max(sun_elevation_deg),
-               avg(sun_in_fielders_eyes), avg(league_carry_30d), avg((park_carry_r60 IS NOT NULL)::INT),
+               avg(sun_in_fielders_eyes), avg(league_carry_30d),
+               avg((park_carry_r60 IS NOT NULL)::INT) FILTER (WHERE g.season >= {PITCHES_FIRST_SEASON}),
                avg(park_hr_factor_lhb), avg(park_hr_factor_rhb),
                avg((home_lineup_pull_air_x_porch IS NOT NULL)::INT)
-        FROM {TABLE}
+                   FILTER (WHERE g.season >= {PITCHES_FIRST_SEASON})
+        FROM {TABLE} JOIN silver.games g USING (game_pk)
         """
     ).fetchone()
     games = connection.execute("SELECT count(*) FROM silver.games").fetchone()
