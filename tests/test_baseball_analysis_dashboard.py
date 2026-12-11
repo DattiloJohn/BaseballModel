@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -15,7 +16,135 @@ import duckdb
 
 from dashboards import baseball_analysis_definitions as definitions
 from dashboards import build_baseball_analysis_dashboard as analysis
-from dashboards.page_builder import DashboardData
+from dashboards.page_builder import DashboardData, DashboardFiles
+
+
+class TestPageFacts(unittest.TestCase):
+    def test_allowlist_and_divisions_reach_the_manifest(self) -> None:
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA meta")
+        connection.execute("CREATE TABLE meta.feature_columns (column_name VARCHAR)")
+        connection.execute("INSERT INTO meta.feature_columns VALUES ('home_elo'), ('away_elo')")
+        with mock.patch.object(analysis, "statcast_codes", return_value={"137": "SF"}):
+            facts = analysis.page_facts(connection)
+        self.assertEqual(facts["statcast_codes"], {"137": "SF"})
+        self.assertEqual(facts["pre_game_columns"], ["away_elo", "home_elo"])
+        self.assertEqual(len(facts["divisions"]), 30)
+        self.assertEqual(facts["divisions"]["147"], "AL East")
+        json.dumps(facts)
+
+    def test_statcast_codes_come_from_the_pitches(self) -> None:
+        connection = self.games_and_pitches([(1, "SF", "NYM")])
+        self.assertEqual(analysis.statcast_codes(connection), {"121": "NYM", "137": "SF"})
+
+    def test_a_team_with_two_statcast_codes_stops_the_build(self) -> None:
+        connection = self.games_and_pitches([(1, "SF", "NYM"), (2, "SFG", "NYM")])
+        with self.assertRaises(RuntimeError):
+            analysis.statcast_codes(connection)
+
+    @staticmethod
+    def games_and_pitches(games: list[tuple[int, str, str]]) -> duckdb.DuckDBPyConnection:
+        """Giants (137) at home to the Mets (121) in each game, with the given pitch codes."""
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA silver")
+        connection.execute(
+            "CREATE TABLE silver.games (game_pk BIGINT, home_team_id BIGINT, away_team_id BIGINT)"
+        )
+        connection.execute(
+            "CREATE TABLE silver.pitches (game_pk BIGINT, home_team VARCHAR, away_team VARCHAR)"
+        )
+        for game_pk, home, away in games:
+            connection.execute("INSERT INTO silver.games VALUES (?, 137, 121)", [game_pk])
+            connection.execute("INSERT INTO silver.pitches VALUES (?, ?, ?)", [game_pk, home, away])
+        return connection
+
+    def test_an_empty_allowlist_stops_the_build(self) -> None:
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA meta")
+        connection.execute("CREATE TABLE meta.feature_columns (column_name VARCHAR)")
+        with self.assertRaises(RuntimeError):
+            analysis.page_facts(connection)
+
+
+class TestGamesThrough(unittest.TestCase):
+    def test_the_latest_game_date_is_shown_and_an_empty_table_stops_the_build(self) -> None:
+        with duckdb.connect() as connection:
+            connection.execute(
+                "CREATE SCHEMA silver; CREATE TABLE silver.games (game_date TIMESTAMP)"
+            )
+            with self.assertRaisesRegex(RuntimeError, "holds no game"):
+                analysis.games_through(connection)
+            connection.execute(
+                "INSERT INTO silver.games VALUES ('2026-09-27 15:10'), ('2026-09-26 22:05')"
+            )
+            self.assertEqual(analysis.games_through(connection), "09/27/2026")
+
+
+class TestStabilityTab(unittest.TestCase):
+    NASTY_PAGE = "<!-- x --><script>const DATA = __DATA__; </script><p>é</p>"
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.stability = root / "stability.html"
+        self.files = DashboardFiles(root / "t.html", root / "p.html", root / "d.json")
+        self.files.template.write_text(
+            '<script>const DATA = __DATA__;</script><script id="s">__STABILITY_PAGE__</script>',
+            encoding="utf-8",
+        )
+
+    def test_a_page_with_script_tags_survives_inside_a_script_element(self) -> None:
+        self.stability.write_text(self.NASTY_PAGE, encoding="utf-8")
+        embedded = analysis.stability_json(self.stability)
+        self.assertNotIn("<", embedded)
+        self.assertEqual(json.loads(embedded), self.NASTY_PAGE)
+
+    def test_the_stability_page_goes_in_after_the_data(self) -> None:
+        self.stability.write_text(self.NASTY_PAGE, encoding="utf-8")
+        analysis.write_page_with_stability(
+            self.files, {"n": 1}, analysis.stability_json(self.stability)
+        )
+        page = self.files.page.read_text(encoding="utf-8")
+        self.assertIn('const DATA = {"n":1};', page)
+        embedded = page.split('<script id="s">')[1].removesuffix("</script>")
+        self.assertEqual(json.loads(embedded), self.NASTY_PAGE)
+
+    def test_a_missing_stability_page_is_reported_by_name(self) -> None:
+        with self.assertRaisesRegex(FileNotFoundError, "build_stat_stability_dashboard"):
+            analysis.stability_json(self.stability)
+
+    def test_a_missing_stability_page_stops_the_build_before_the_snapshot_is_exported(self) -> None:
+        with (
+            mock.patch.object(analysis, "stability_json", side_effect=FileNotFoundError("missing")),
+            mock.patch.object(analysis, "compute_or_reuse") as compute,
+            mock.patch("sys.argv", ["build"]),
+            self.assertRaises(FileNotFoundError),
+        ):
+            analysis.main()
+        compute.assert_not_called()
+
+    def test_every_tab_button_has_its_panel(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        names = re.findall(r'data-tab="([a-z-]+)"', template)
+        self.assertGreaterEqual(len(names), 2)
+        self.assertEqual(len(names), len(set(names)))
+        for name in names:
+            self.assertEqual(template.count(f'id="{name}-panel"'), 1, name)
+            self.assertEqual(template.count(f'id="tab-{name}"'), 1, name)
+            self.assertIn(f'aria-controls="{name}-panel"', template)
+
+    def test_the_real_template_holds_the_placeholder_once_and_the_tab_markup(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        self.assertEqual(template.count(analysis.STABILITY_PLACEHOLDER), 1)
+        for marker in ('id="stability-page"', 'id="tab-stability"', 'id="stability-panel"'):
+            self.assertEqual(template.count(marker), 1, marker)
+
+    def test_a_template_without_the_placeholder_is_refused(self) -> None:
+        self.files.template.write_text("const DATA = __DATA__;", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "exactly once"):
+            analysis.write_page_with_stability(self.files, {}, "x")
+        self.assertFalse(self.files.page.exists(), "nothing is written")
 
 
 class TestColumns(unittest.TestCase):
@@ -75,9 +204,80 @@ class TestExport(unittest.TestCase):
             )
             self.assertEqual(analysis.parquet_rows(connection, path), 0)
 
-    def test_the_isolated_and_meta_schemas_are_never_exported(self) -> None:
-        for schema in ("isolated", "meta", "archive"):
+    def test_the_meta_and_archive_schemas_are_never_exported(self) -> None:
+        for schema in ("meta", "archive"):
             self.assertNotIn(schema, analysis.SCHEMAS)
+        self.assertEqual(analysis.SCHEMAS[-1], "isolated")
+
+
+class TestIsolatedSeason(unittest.TestCase):
+    """2020 is exported apart, typed like the main tables, and the union views list both files."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.connection = duckdb.connect()
+        for statement in (
+            "CREATE SCHEMA silver",
+            "CREATE SCHEMA isolated",
+            "CREATE TABLE silver.pitches (game_pk BIGINT, game_year BIGINT, miss_distance DOUBLE)",
+            "INSERT INTO silver.pitches VALUES (1, 2019, 1.5), (2, 2021, NULL)",
+            "CREATE TABLE isolated.pitches (game_pk BIGINT, game_year BIGINT, miss_distance VARCHAR)",
+            "INSERT INTO isolated.pitches VALUES (3, 2020, NULL)",
+            "CREATE VIEW isolated.pitches_all AS (SELECT * FROM silver.pitches) "
+            "UNION ALL BY NAME (SELECT * FROM isolated.pitches)",
+        ):
+            self.connection.execute(statement)
+
+    def export(self) -> dict[str, dict[str, object]]:
+        return {
+            table: analysis.table_entry(self.connection, table, rows, self.directory)
+            for table, rows in (("silver.pitches", 2), ("isolated.pitches", 1))
+        }
+
+    def test_an_isolated_table_takes_the_main_tables_types(self) -> None:
+        entry = self.export()["isolated.pitches"]
+        types = {column["name"]: column["type"] for column in entry["columns"]}  # type: ignore[attr-defined]
+        self.assertEqual(types["miss_distance"], "DOUBLE")
+
+    def test_a_union_view_lists_both_files_and_their_sizes(self) -> None:
+        exported = self.export()
+        [entry] = analysis.union_entries(self.connection, exported)
+        self.assertEqual(entry["table"], "isolated.pitches_all")
+        self.assertEqual(entry["rows"], 3)
+        self.assertEqual(entry["files"], ["silver.pitches.parquet", "isolated.pitches.parquet"])
+        self.assertEqual(
+            [part["bytes"] for part in entry["parts"]],
+            [exported[t]["bytes"] for t in ("silver.pitches", "isolated.pitches")],
+        )
+        files = ", ".join(f"'{self.directory / name}'" for name in entry["files"])
+        read = self.connection.execute(
+            f"SELECT typeof(miss_distance), count(*) FROM read_parquet([{files}], union_by_name = true) "
+            "GROUP BY ALL"
+        ).fetchall()
+        self.assertEqual(read, [("DOUBLE", 3)])
+
+    def test_no_main_file_holds_the_isolated_season(self) -> None:
+        self.export()
+        seasons = self.connection.execute(
+            f"SELECT list(DISTINCT game_year ORDER BY game_year) FROM '{self.directory / 'silver.pitches.parquet'}'"
+        ).fetchone()
+        self.assertEqual(seasons, ([2019, 2021],))
+
+    def test_a_view_is_left_out_until_both_parts_are_exported(self) -> None:
+        exported = self.export()
+        del exported["isolated.pitches"]
+        self.assertEqual(analysis.union_entries(self.connection, exported), [])
+
+    def test_a_union_whose_rows_or_columns_disagree_stops_the_build(self) -> None:
+        exported = self.export()
+        parts = [exported["silver.pitches"], exported["isolated.pitches"]]
+        with self.assertRaises(RuntimeError):
+            analysis.union_entry("isolated.pitches_all", parts, 4)
+        renamed = {**parts[1], "columns": parts[1]["columns"][:2]}  # type: ignore[index]
+        with self.assertRaises(RuntimeError):
+            analysis.union_entry("isolated.pitches_all", [parts[0], renamed], 3)
 
 
 class TestSnapshotReplacement(unittest.TestCase):
@@ -94,9 +294,13 @@ class TestSnapshotReplacement(unittest.TestCase):
         connection = duckdb.connect()
         connection.execute("CREATE SCHEMA gold")
         connection.execute(f"CREATE TABLE gold.t AS SELECT range AS {column} FROM range({rows})")
+        connection.execute("CREATE SCHEMA meta")  # never exported; read for the pre-game allowlist
+        connection.execute("CREATE TABLE meta.feature_columns AS SELECT 'home_elo' AS column_name")
         with (
             mock.patch.object(analysis, "PARQUET_DIRECTORY", self.snapshot),
             mock.patch.object(analysis, "connect", return_value=connection),
+            mock.patch.object(analysis, "statcast_codes", return_value={}),
+            mock.patch.object(analysis, "games_through", return_value="09/27/2026"),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             return analysis.compute()
@@ -162,9 +366,15 @@ class TestDefinitions(unittest.TestCase):
     def test_every_column_in_the_saved_manifest_has_a_definition(self) -> None:
         manifest = json.loads(analysis.FILES.data.read_text(encoding="utf-8"))
         for table in manifest["tables"]:
+            # An isolated table or union view is described by the main table it mirrors.
+            name = table["table"]
+            source = (
+                analysis.ISOLATED_COUNTERPARTS.get(name)
+                or analysis.UNION_VIEWS.get(name, (name,))[0]
+            )
             for column in table["columns"]:
-                text = definitions.column_definition(table["table"], column["name"])
-                self.assertTrue(text, f"{table['table']}.{column['name']}")
+                text = definitions.column_definition(source, column["name"])
+                self.assertTrue(text, f"{name}.{column['name']}")
 
     def test_sides_and_differences_compose_with_the_stem(self) -> None:
         table = "platinum.game_features"

@@ -75,7 +75,7 @@ from src.warehouse.warehouse_meta import (
 logger = get_logger(__name__)
 
 PLAY_BY_PLAY_URL: Final[str] = "https://statsapi.mlb.com/api/v1/game/{game_pk}/playByPlay"
-SEASONS: Final[tuple[int, ...]] = (2016, 2017, 2018, 2019, 2021, 2022, 2023, 2024, 2025, 2026)
+SEASONS: Final[tuple[int, ...]] = tuple(year for year in range(2000, 2027) if year != 2020)
 """Seasons of the modelled tables. 2020 is deliberately absent (README §1, isolated seasons)."""
 SOURCES: Final[tuple[str, ...]] = (
     "src/mlb/mlb_play_by_play.py",

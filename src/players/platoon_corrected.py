@@ -66,6 +66,7 @@ from src.core.config import get_logger
 from src.core.functions import LEAGUE_WOBA_PRIOR, SLOT_PA_WEIGHTS
 from src.core.sql_helpers import SqlText, fetch_count, fetch_optional_float, table_exists
 from src.players.platoon_splits import PLAYER_TABLE
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -87,6 +88,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/lightgbm_params.py",
     "src/statcast/statcast_sql.py",
     "src/warehouse/finished_later.py",
+    "src/statcast/coverage.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.players.platoon_corrected"
 TABLE: Final[str] = "gold.platoon_corrected_inputs"
@@ -374,7 +376,7 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> CorrectedQualityRep
         null_rates_starter_share=fetch_optional_float(
             connection,
             f"SELECT avg(({' OR '.join(f'{c} IS NULL' for c in rates_sided)})::INTEGER) "
-            f"FROM {TABLE}",
+            f"FROM {TABLE} WHERE season >= {PITCHES_FIRST_SEASON}",
         ),
         mean_offset_lineup=fetch_optional_float(
             connection, f"SELECT avg({lineup_sided[2]}) FROM {TABLE}"

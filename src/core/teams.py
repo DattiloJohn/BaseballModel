@@ -125,6 +125,11 @@ def _build_fullname_to_retro() -> dict[str, str]:
             "Cleveland Guardians": "CLE",
             "Oakland Athletics": "OAK",
             "Los Angeles Angels of Anaheim": "ANA",
+            # Names used before 2016, collapsed to the franchise's current key.
+            "Anaheim Angels": "ANA",  # to 2004
+            "Montreal Expos": "WAS",  # to 2004
+            "Tampa Bay Devil Rays": "TBA",  # to 2007
+            "Florida Marlins": "MIA",  # to 2011
             # Both Athletics spellings collapse to OAK so the franchise key is stable
             # across the 2025 rename.
             "Athletics": "OAK",

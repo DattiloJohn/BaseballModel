@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import unittest
 
+import duckdb
 import numpy as np
 import pandas as pd
 
@@ -204,6 +205,50 @@ class TestMarginOfVictory(unittest.TestCase):
     def test_favourites_are_damped_and_upsets_are_not(self) -> None:
         self.assertLess(ts._margin_multiplier(3, 100.0), ts._margin_multiplier(3, 0.0))
         self.assertGreater(ts._margin_multiplier(3, -100.0), ts._margin_multiplier(3, 0.0))
+
+
+class TestVenueAndInnings(unittest.TestCase):
+    def _first_probability(self, home_edge: float, innings_scale: float = 1.0) -> float:
+        games = _games([(2016, 1, 2, 3, 1)])
+        games["home_edge"] = home_edge
+        games["innings_scale"] = innings_scale
+        return _at(ts.elo_ratings(games), 0, "elo_prob_home")
+
+    def test_missing_columns_keep_the_full_home_edge(self) -> None:
+        self.assertAlmostEqual(self._first_probability(1.0), HOME_EDGE)
+
+    def test_neutral_site_has_no_home_edge(self) -> None:
+        self.assertAlmostEqual(self._first_probability(0.0), 0.5)
+
+    def test_visitors_park_gives_the_edge_to_the_away_team(self) -> None:
+        self.assertAlmostEqual(self._first_probability(-1.0), 1 - HOME_EDGE)
+
+    def test_seven_innings_shrink_the_gap(self) -> None:
+        scale = float(np.sqrt(7 / 9))
+        expected = 1 / (1 + 10 ** (-scale * ts.ELO.home_advantage / 400))
+        self.assertAlmostEqual(self._first_probability(1.0, scale), expected)
+
+    def test_home_edges_from_the_schedule(self) -> None:
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA bronze")
+        # team 1 plays 10 home games at venue 10, team 2 10 at venue 20; then one game each
+        # at venue 10 (home park), venue 20 (the visitor's park) and venue 99 (neutral)
+        rows = [(pk, 2019, 1, 2, 10, 9) for pk in range(1, 11)]
+        rows += [(pk, 2019, 2, 1, 20, 9) for pk in range(11, 21)]
+        rows += [(21, 2019, 1, 2, 10, 7), (22, 2019, 1, 2, 20, 9), (23, 2019, 1, 2, 99, 9)]
+        connection.execute(
+            "CREATE TABLE bronze.mlb_schedule_info (game_pk INTEGER, season INTEGER, "
+            "home_team_id INTEGER, away_team_id INTEGER, venue_id INTEGER, "
+            "scheduled_innings INTEGER)"
+        )
+        connection.executemany(
+            "INSERT INTO bronze.mlb_schedule_info VALUES (?, ?, ?, ?, ?, ?)", rows
+        )
+        edges = ts.venue_home_edges(connection).set_index("game_pk")
+        self.assertEqual(edges.loc[21, "home_edge"], 1.0)
+        self.assertEqual(edges.loc[21, "scheduled_innings"], 7)
+        self.assertEqual(edges.loc[22, "home_edge"], -1.0)
+        self.assertEqual(edges.loc[23, "home_edge"], 0.0)
 
 
 if __name__ == "__main__":

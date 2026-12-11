@@ -414,6 +414,24 @@ if __name__ == "__main__":
 
 
 class TestLoading(unittest.TestCase):
+    def test_inputs_start_at_the_pitch_era(self) -> None:
+        connection = duckdb.connect(":memory:")
+        connection.execute("CREATE SCHEMA silver")
+        connection.execute(
+            "CREATE TABLE silver.games AS SELECT * FROM (VALUES (1, 2015), (2, 2016), (3, 2017)) "
+            "t(game_pk, season)"
+        )
+        empty = pd.DataFrame({"pitcher_id": [9]})
+        frames = {name: empty for name in sf.StrikeoutInputs._fields}
+        frames["start_lines"] = pd.DataFrame({"game_pk": [1, 2, 3], "strikeouts": [4, 5, 6]})
+        frames["weather"] = pd.DataFrame({"game_pk": [3, 1], "is_dome": [0.0, 1.0]})
+        restricted = sf._restrict_to_pitch_era(sf.StrikeoutInputs(**frames), connection)
+        connection.close()
+        self.assertEqual(restricted.start_lines["game_pk"].tolist(), [2, 3])
+        self.assertEqual(restricted.start_lines.index.tolist(), [0, 1])
+        self.assertEqual(restricted.weather["game_pk"].tolist(), [3])
+        self.assertEqual(restricted.births["pitcher_id"].tolist(), [9])  # no game_pk: kept
+
     def test_queries_run_on_one_thread_and_the_setting_comes_back(self) -> None:
         connection = duckdb.connect(":memory:")
         connection.execute("SET threads = 3")

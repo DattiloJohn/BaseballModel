@@ -65,6 +65,17 @@ def _pitches() -> pd.DataFrame:
     )
 
 
+class TestSeasonConstants(unittest.TestCase):
+    def test_every_loaded_season_has_a_constant_in_a_plausible_range(self) -> None:
+        self.assertEqual(
+            sorted(pf.LEAGUE_SEASON_CONSTANTS), [*range(2000, 2027)], "2020 is kept: it is isolated"
+        )
+        for season, constants in pf.LEAGUE_SEASON_CONSTANTS.items():
+            with self.subTest(season=season):
+                self.assertTrue(2.9 < constants.fip_constant < 3.3)
+                self.assertTrue(0.3 < constants.league_woba < 0.34)
+
+
 class TestBatterGameStats(unittest.TestCase):
     def setUp(self) -> None:
         self.connection = duckdb.connect()

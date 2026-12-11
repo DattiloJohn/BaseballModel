@@ -50,7 +50,11 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from src.features.feature_sets import FeatureLeakageError, load_allowed_feature_columns
+from src.features.feature_sets import (
+    MODEL_FIRST_SEASON,
+    FeatureLeakageError,
+    load_allowed_feature_columns,
+)
 from src.modeling.calibration_metrics import paired_brier_difference
 from src.modeling.run_models import Features, Labels, walk_forward_predictions
 from src.players import defense
@@ -147,7 +151,7 @@ def compact_frame_sql(extra_game_features: Sequence[str] = ()) -> str:
         LEFT JOIN {defense.GAME_TABLE} dh ON dh.game_pk = g.game_pk AND dh.is_home
         LEFT JOIN {defense.GAME_TABLE} da ON da.game_pk = g.game_pk AND NOT da.is_home
         LEFT JOIN platinum.game_odds o ON o.gamePk = g.game_pk
-        WHERE NOT g.is_tie
+        WHERE NOT g.is_tie AND g.season >= {MODEL_FIRST_SEASON}
         ORDER BY g.game_date, g.game_pk
     """
 

@@ -1,6 +1,7 @@
 # BaseballModel
 
-Predicts **MLB home-team win probability** before first pitch (2016–2026, about 24,300 games),
+Predicts **MLB home-team win probability** before first pitch (2016–2026, about 24,300 games;
+the 2000–2015 box-score history is installed in `data/warehouse.duckdb` since 2026-12-09),
 and separately the **total runs** of a game. Models are judged by **Brier score** under
 season-by-season walk-forward validation.
 

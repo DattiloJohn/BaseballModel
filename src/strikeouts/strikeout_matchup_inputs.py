@@ -60,6 +60,7 @@ from sklearn.cluster import KMeans
 
 from src.core.config import get_logger
 from src.core.sql_helpers import ALL_COUNTED, SqlText, sql_in_list
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.strikeouts.strikeout_arsenal import PA_END, STRIKEOUT_EVENT
 from src.strikeouts.strikeout_windows import SLOT_WEIGHTS, lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
@@ -84,6 +85,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/functions.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
+    "src/statcast/coverage.py",
 )
 DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.pitches",
@@ -587,9 +589,10 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> MatchupInputsReport
     row = connection.execute(
         f"""
         SELECT count(*), count(DISTINCT (game_pk, pitcher_id)),
-               avg((starter_velo_band IS NOT NULL)::INT), avg((starter_group IS NOT NULL)::INT),
+               avg((starter_velo_band IS NOT NULL)::INT) FILTER (WHERE g.season >= {PITCHES_FIRST_SEASON}),
+               avg((starter_group IS NOT NULL)::INT) FILTER (WHERE g.season >= {PITCHES_FIRST_SEASON}),
                avg(lineup_k_vs_velo_band), avg(lineup_k_vs_similar), avg(lineup_velo_band_k_gap)
-        FROM {TABLE}
+        FROM {TABLE} JOIN silver.games g USING (game_pk)
         """
     ).fetchone()
     starts = connection.execute(

@@ -98,6 +98,7 @@ from pydantic import BaseModel, ConfigDict
 from src.core.sql_helpers import ALL_COUNTED, SqlText, table_exists
 from src.features import feature_sets
 from src.odds.odds_api.close import FIRST_PITCH_TABLE
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.statcast.statcast_sql import IN_ZONE, OUT_OF_ZONE, SWING, WHIFF
 from src.strikeouts import strikeout_arsenal, strikeout_usage
 from src.strikeouts.strikeout_arsenal import ARSENAL_COLUMNS, DISCIPLINE_COLUMNS
@@ -659,9 +660,29 @@ def load_strikeout_inputs(connection: duckdb.DuckDBPyConnection) -> StrikeoutInp
     threads = int(row[0]) if row is not None else 1
     connection.execute("SET threads = 1")
     try:
-        return _read_inputs(connection)
+        return _restrict_to_pitch_era(_read_inputs(connection), connection)
     finally:
         connection.execute(f"SET threads = {threads}")
+
+
+def _restrict_to_pitch_era(
+    inputs: StrikeoutInputs, connection: duckdb.DuckDBPyConnection
+) -> StrikeoutInputs:
+    """Drop every game before the pitch era from every input, so no history is built from it.
+
+    The 2000-2015 starts have a box-score line but no pitches, and the start lines fill missing
+    pitch counts with 0: a 2016 starter's rolling rates would then divide by zero batters faced.
+    """
+    pitch_era_games = connection.execute(
+        f"SELECT game_pk FROM silver.games WHERE season >= {PITCHES_FIRST_SEASON}"
+    ).df()["game_pk"]
+    restricted = {
+        name: frame[frame["game_pk"].isin(pitch_era_games)].reset_index(drop=True)
+        if "game_pk" in frame.columns
+        else frame
+        for name, frame in inputs._asdict().items()
+    }
+    return StrikeoutInputs(**restricted)
 
 
 def _read_inputs(connection: duckdb.DuckDBPyConnection) -> StrikeoutInputs:

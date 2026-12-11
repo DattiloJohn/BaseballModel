@@ -58,7 +58,17 @@ class TestTeamMapping(unittest.TestCase):
         self.assertEqual(fullname_to_retro("Cleveland Guardians"), "CLE")
 
     def test_unknown_name_returns_none(self) -> None:
-        self.assertIsNone(fullname_to_retro("Montreal Expos"))
+        self.assertIsNone(fullname_to_retro("Brooklyn Dodgers"))
+
+    def test_names_used_before_2016_share_the_franchise_key(self) -> None:
+        for old, current in (
+            ("Anaheim Angels", "Los Angeles Angels"),
+            ("Montreal Expos", "Washington Nationals"),
+            ("Tampa Bay Devil Rays", "Tampa Bay Rays"),
+            ("Florida Marlins", "Miami Marlins"),
+        ):
+            self.assertEqual(fullname_to_retro(old), fullname_to_retro(current))
+            self.assertIsNotNone(fullname_to_retro(old))
 
     def test_both_athletics_names_and_codes_share_one_franchise_key(self) -> None:
         self.assertEqual(fullname_to_retro("Athletics"), "OAK")

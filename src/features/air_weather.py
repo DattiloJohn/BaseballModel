@@ -52,6 +52,7 @@ from src.warehouse.warehouse_meta import (
     materialize_table,
     range_rule,
 )
+from src.weather.iem_asos import FIRST_YEAR as ASOS_FIRST_YEAR
 from src.weather.iem_asos import VENUE_STATIONS
 
 logger = get_logger(__name__)
@@ -274,11 +275,13 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> AirReport:
     """The gates' inputs, including agreement with Retrosheet's temperature at first pitch."""
     row = connection.execute(
         f"""
-        SELECT count(*), count(DISTINCT a.game_pk), avg((a.air_density_kgm3 IS NOT NULL)::INT),
+        SELECT count(*), count(DISTINCT a.game_pk),
+               avg((a.air_density_kgm3 IS NOT NULL)::INT) FILTER (WHERE g.season >= {ASOS_FIRST_YEAR}),
                avg(a.air_density_kgm3), avg(a.humidity_pct), max(a.obs_age_min),
                corr(a.air_temp_f_pre, w.temperature_f) FILTER (WHERE NOT w.is_dome),
                avg(abs(a.air_temp_f_pre - w.temperature_f)) FILTER (WHERE NOT w.is_dome)
-        FROM {TABLE} a LEFT JOIN gold.game_weather w USING (game_pk)
+        FROM {TABLE} a JOIN silver.games g USING (game_pk)
+        LEFT JOIN gold.game_weather w USING (game_pk)
         """
     ).fetchone()
     games = connection.execute("SELECT count(*) FROM silver.games").fetchone()

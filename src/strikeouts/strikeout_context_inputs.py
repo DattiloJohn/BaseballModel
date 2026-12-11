@@ -67,6 +67,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
 from src.core.sql_helpers import ALL_COUNTED, SqlText
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.strikeouts.strikeout_windows import lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
@@ -87,6 +88,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
+    "src/statcast/coverage.py",
 )
 DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.games",
@@ -424,7 +426,8 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> ContextInputsReport
                count(*) FILTER (WHERE season >= 2022 AND no_dh_game = 1),
                avg(no_dh_game) FILTER (WHERE season < 2022),
                avg(is_night), avg((is_night = retro_night)::INT) FILTER (WHERE retro_night IS NOT NULL),
-               avg(twilight_start), avg((team_starter_pitches_r20 IS NOT NULL)::INT),
+               avg(twilight_start),
+               avg((team_starter_pitches_r20 IS NOT NULL)::INT) FILTER (WHERE season >= {PITCHES_FIRST_SEASON}),
                avg(team_starter_pitches_r20)
         FROM {TABLE}
         """

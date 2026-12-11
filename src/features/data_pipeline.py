@@ -61,6 +61,8 @@ from src.core.functions import (
     walks_plus_hits_per_inning,
 )
 from src.features import umpire, weather
+from src.retrosheet.config import FIRST_SEASON as RETROSHEET_FIRST_SEASON
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.statcast.statcast_aggregates import (
     BATTING_DISCIPLINE_SPLIT_COMPONENTS,
     BATTING_OFFENSE_SPLIT_COMPONENTS,
@@ -1308,6 +1310,24 @@ def add_team_strength(
     return _add_home_minus_away(game_features, TEAM_STRENGTH_METRICS)
 
 
+def _blank_before_season(
+    game_features: pd.DataFrame, columns: Sequence[str], first_season: int
+) -> pd.DataFrame:
+    """Set ``columns`` to missing for games before ``first_season`` (the source has no data).
+
+    A game without a record elsewhere keeps its 0 (the indicator of "no weather record"), so a
+    season the source covers is unchanged. Only seasons before the source began are blanked, where
+    a 0 would pass for a measurement: a model could read it as an era flag and its median fill
+    would hide the gap.
+    """
+    present = [column for column in columns if column in game_features.columns]
+    before_source = pd.to_datetime(game_features["game_date"]).dt.year < first_season
+    game_features = game_features.copy()
+    game_features[present] = game_features[present].astype("float64")
+    game_features.loc[before_source, present] = np.nan
+    return game_features
+
+
 def add_weather(
     game_features: pd.DataFrame,
     raw_games: pd.DataFrame,
@@ -1335,9 +1355,19 @@ def add_weather(
     categories = game_features.pop("temperature_category").to_frame()
     categories["wind_category"] = game_features.pop("wind_category")
     game_features = pd.concat([game_features, weather.weather_indicators(categories)], axis=1)
-    if weather.FAVORITE_PROBABILITY not in game_features.columns:
-        return game_features
-    return pd.concat([game_features, weather.weather_interactions(game_features)], axis=1)
+    if weather.FAVORITE_PROBABILITY in game_features.columns:
+        game_features = pd.concat(
+            [game_features, weather.weather_interactions(game_features)], axis=1
+        )
+    return _blank_before_season(
+        game_features,
+        [
+            *weather.INDICATOR_COLUMNS,
+            *weather.POWER_INTERACTION_COLUMNS,
+            *weather.FAVORITE_INTERACTION_COLUMNS,
+        ],
+        RETROSHEET_FIRST_SEASON,
+    )
 
 
 def add_umpire(
@@ -1385,7 +1415,8 @@ def add_umpire(
     game_features = game_features.drop(
         columns=["umpire_score", "umpire_category", "_home_edge_share", "_away_edge_share"]
     )
-    return pd.concat([game_features, features], axis=1)
+    game_features = pd.concat([game_features, features], axis=1)
+    return _blank_before_season(game_features, list(features.columns), PITCHES_FIRST_SEASON)
 
 
 def _rolling_platoon_xwoba(

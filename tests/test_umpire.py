@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from src.features import data_pipeline, feature_sets, umpire
 from src.modeling import model_experiments as me
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 
 
 def _at(frame: pd.DataFrame, row: int, column: str) -> float:
@@ -305,7 +306,9 @@ class TestFeatures(unittest.TestCase):
         )
         raw_games = pd.DataFrame({"game_id": [10, 20, 30], "game_pk": [1, 2, 3]})
         added = data_pipeline.add_umpire(
-            pd.DataFrame({"game_id": [10, 20, 30]}), raw_games, connection
+            pd.DataFrame({"game_id": [10, 20, 30], "game_date": ["2024-07-01"] * 3}),
+            raw_games,
+            connection,
         )
         connection.close()
         self.assertEqual(len(added), 3)
@@ -315,6 +318,41 @@ class TestFeatures(unittest.TestCase):
         self.assertEqual(_at(added, 1, "umpire_most_hitter_friendly"), 1.0)
         self.assertEqual(added[umpire.FLAG_COLUMN].tolist(), [1.0, 0.0, 0.0])
         self.assertEqual(float(added[list(umpire.CATEGORY_COLUMNS)].iloc[2].sum()), 0.0)
+
+    def test_add_umpire_blanks_the_seasons_before_pitches(self) -> None:
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA gold")
+        connection.execute(
+            "CREATE TABLE gold.umpire_game AS SELECT * FROM (VALUES (1, 0.0, 'neutral'), "
+            "(2, 1.0, 'pitcher_friendly')) t(game_pk, umpire_score, umpire_category)"
+        )
+        connection.execute(
+            "CREATE TABLE gold.starter_edge_share AS SELECT * FROM (VALUES (1, TRUE, 0.4264), "
+            "(1, FALSE, 0.4264), (2, TRUE, 0.45), (2, FALSE, 0.40)) "
+            "t(game_pk, is_home, edge_share)"
+        )
+        raw_games = pd.DataFrame({"game_id": [10, 20], "game_pk": [1, 2]})
+        before = f"{PITCHES_FIRST_SEASON - 1}-07-01"
+        added = data_pipeline.add_umpire(
+            pd.DataFrame(
+                {"game_id": [10, 20], "game_date": [before, f"{PITCHES_FIRST_SEASON}-07-01"]}
+            ),
+            raw_games,
+            connection,
+        )
+        connection.close()
+        columns = [
+            *umpire.CATEGORY_COLUMNS,
+            umpire.FLAG_COLUMN,
+            "home_sp_edge_share",
+            "away_sp_edge_share",
+            umpire.SCORE_COLUMN,
+            umpire.EDGE_GAP_COLUMN,
+            umpire.INTERACTION_COLUMN,
+        ]
+        self.assertTrue(added[columns].iloc[0].isna().all())  # a no-pitch season is blank, not 0
+        self.assertFalse(added[columns].iloc[1].isna().any())
+        self.assertEqual(_at(added, 1, "umpire_pitcher_friendly"), 1.0)
 
     def test_groups_are_opt_in_and_suites_share_variants(self) -> None:
         default = feature_sets.build_feature_set("v2").columns

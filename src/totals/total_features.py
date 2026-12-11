@@ -198,7 +198,8 @@ def history_sql() -> SqlText:
         WITH resumed AS (
             SELECT game_pk FROM {FIRST_PITCH_TABLE}
             WHERE status IN ({PLAYED_SQL})
-            GROUP BY game_pk HAVING count(DISTINCT local_date) > 1
+            GROUP BY game_pk
+            HAVING count(DISTINCT local_date) > 1 OR count(DISTINCT scheduled_ts) > 1
         )
         SELECT g.game_pk, CAST(g.season AS INTEGER) AS season, g.local_date,
                g.game_date AS game_start, g.home_team_id, g.away_team_id,
@@ -487,14 +488,18 @@ def prepare_total_frame(
     inputs: TotalInputs,
     exclude_months: Sequence[int] = EARLY_SEASON_MONTHS,
     settings: EnvironmentSettings = ENVIRONMENT_SETTINGS,
+    first_season: int = feature_sets.MODEL_FIRST_SEASON,
 ) -> pd.DataFrame:
     """The modeled games: the V2 frame plus the level, bullpen and environment inputs and the total.
 
-    The rows are the V2 frame's (March-May dropped, time order kept) without the games that were
-    not regulation games; :data:`TOTAL_COLUMN` is the target.
+    The rows are the V2 frame's (March-May dropped, time order kept, seasons from ``first_season``)
+    without the games that were not regulation games; :data:`TOTAL_COLUMN` is the target.
     """
     frame = feature_sets.prepare_model_frame(
-        inputs.game_features, inputs.lineup_features, exclude_months=exclude_months
+        inputs.game_features,
+        inputs.lineup_features,
+        exclude_months=exclude_months,
+        first_season=first_season,
     )
     index = frame.index
     availability = inputs.bullpen_availability[["game_pk", *BULLPEN_AVAILABILITY_LEVELS]]

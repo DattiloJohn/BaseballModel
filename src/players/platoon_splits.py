@@ -86,6 +86,7 @@ from src.core.sql_helpers import (
     table_exists,
 )
 from src.players.player_features import PRIORS, league_constants_cte
+from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
@@ -107,6 +108,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/players/batter_rates.py",
     "src/core/functions.py",
     "src/statcast/statcast_sql.py",
+    "src/statcast/coverage.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.players.platoon_splits"
 SPLITS_TABLE: Final[str] = "gold.platoon_game_splits"
@@ -672,10 +674,12 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> PlatoonQualityRepor
             f"SELECT count(*) FROM {PLAYER_TABLE} WHERE NOT (split_eb BETWEEN -0.2 AND 0.2)"
         ),
         unknown_hitter_share=value(
-            f"SELECT avg((hand IS NULL)::INTEGER) FROM {PLAYER_TABLE} WHERE role = 'batter'"
+            f"SELECT avg((hand IS NULL)::INTEGER) FROM {PLAYER_TABLE} "
+            f"WHERE role = 'batter' AND season >= {PITCHES_FIRST_SEASON}"
         ),
         unknown_starter_share=value(
-            f"SELECT avg((hand IS NULL)::INTEGER) FROM {PLAYER_TABLE} WHERE role = 'pitcher'"
+            f"SELECT avg((hand IS NULL)::INTEGER) FROM {PLAYER_TABLE} "
+            f"WHERE role = 'pitcher' AND season >= {PITCHES_FIRST_SEASON}"
         ),
         mean_hitter_xwoba_vs_sp=value(f"SELECT avg(pl_hitter_xwoba_vs_sp) FROM {GAME_TABLE}"),
         mean_sp_xwoba_vs_lineup=value(f"SELECT avg(pl_sp_xwoba_vs_lineup) FROM {GAME_TABLE}"),

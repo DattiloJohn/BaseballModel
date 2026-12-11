@@ -149,11 +149,13 @@ def prepare_spread_frame(
     inputs: SpreadInputs,
     exclude_months: Sequence[int] = EARLY_SEASON_MONTHS,
     settings: EnvironmentSettings = ENVIRONMENT_SETTINGS,
+    first_season: int = feature_sets.MODEL_FIRST_SEASON,
 ) -> pd.DataFrame:
     """The modeled games: the V2 frame plus the built inputs and the margin, regulation games only.
 
-    The rows are the model notebook's v2 frame (March-May dropped, time order kept) without the
-    games that were not regulation games; :data:`MARGIN_COLUMN` is the target.
+    The rows are the model notebook's v2 frame (March-May dropped, time order kept, seasons from
+    ``first_season``) without the games that were not regulation games; :data:`MARGIN_COLUMN` is
+    the target.
     """
     totals = inputs.totals
     frame = feature_sets.prepare_model_frame(
@@ -161,6 +163,7 @@ def prepare_spread_frame(
         totals.lineup_features,
         exclude_months=exclude_months,
         bullpen_features=totals.bullpen_availability,
+        first_season=first_season,
     )
     index = frame.index
     environment = total_features.environment_features(totals.history, totals.weather, settings)

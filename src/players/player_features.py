@@ -116,6 +116,26 @@ class LeagueSeasonConstants(BaseModel):
 LEAGUE_SEASON_CONSTANTS: Final[dict[int, LeagueSeasonConstants]] = {
     season: LeagueSeasonConstants(league_woba=league_woba, fip_constant=fip_constant)
     for season, (league_woba, fip_constant) in {
+        # 2000-2014 (added 2026-12-09): FIP constants derived from MLB's league pitching totals as
+        # lgERA - (13 HR + 3 (BB + HBP) - 2 K) / IP, plus 0.008, the mean amount by which the same
+        # derivation falls short of the stored 2015-2021 constants (all six within 0.003 of it).
+        # The league wOBA is a placeholder equal to the fallback: no pitch exists before 2016, so
+        # no wOBA is computed for these seasons.
+        2000: (0.317, 3.135),
+        2001: (0.317, 3.051),
+        2002: (0.317, 2.963),
+        2003: (0.317, 3.033),
+        2004: (0.317, 3.048),
+        2005: (0.317, 3.018),
+        2006: (0.317, 3.147),
+        2007: (0.317, 3.236),
+        2008: (0.317, 3.132),
+        2009: (0.317, 3.095),
+        2010: (0.317, 3.080),
+        2011: (0.317, 3.026),
+        2012: (0.317, 3.094),
+        2013: (0.317, 3.052),
+        2014: (0.317, 3.136),
         2015: (0.313, 3.134),
         2016: (0.318, 3.147),
         2017: (0.321, 3.158),
