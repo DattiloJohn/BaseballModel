@@ -11,6 +11,17 @@
         "8765"
       ],
       "port": 8765
+    },
+    {
+      "name": "dashboards-alt",
+      "runtimeExecutable": "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
+      "runtimeArgs": [
+        "-m",
+        "dashboards.serve",
+        "--port",
+        "8766"
+      ],
+      "port": 8766
     }
   ]
 }

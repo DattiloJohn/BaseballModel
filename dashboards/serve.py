@@ -8,13 +8,18 @@ server with single byte ranges added (``206 Partial Content``, ``Accept-Ranges: 
 for a range past the end) on a threaded server, since DuckDB makes many small requests. A request
 for several ranges at once gets the whole file, which HTTP allows.
 
-It also keeps the page's shared choices (``/__state__``): Baseball Analysis's saved queries and
-the statistics added to its percentile cards are written to one JSON file
+It also keeps the page's shared choices (``/__state__``): Baseball Analysis's saved queries, saved
+charts and the statistics added to its percentile cards are written to one JSON file
 (``data/dashboard_state/dashboard_state.json`` by default), so every server and port the page is
 opened on sees the same lists, where the browser's own storage belongs to one address. ``GET
 /__state__`` returns ``{"id": ..., "values": {...}}``; ``PUT /__state__/<name>`` stores one value
 (names in ``STATE_NAMES``) and returns the store's id, which is made with the file. A request
-from another web page (an ``Origin`` other than this server) is refused.
+from another web page (an ``Origin`` other than this server) is refused. A body that is not JSON,
+cannot be stored (a lone surrogate, ``NaN``, nesting too deep) or has a negative
+``Content-Length`` is a 400. A store file that cannot be read (damaged, not ``{"id", "values"}``,
+or holding what a PUT would have refused) is treated as empty and, on the next write, moved aside
+as ``dashboard_state.corrupt-<time>.json`` instead of being overwritten. A write holds a file lock
+(``dashboard_state.lock``) on the folder, so servers on several ports sharing it take turns.
 
 Every response says ``Cache-Control: no-store``. Python's server sends no caching headers, so a
 browser keeps files by its own rule; a cached copy of a whole Parquet file then answered DuckDB's
@@ -29,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -36,6 +42,8 @@ import sys
 import tempfile
 import threading
 import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime
 from email.utils import formatdate
 from functools import partial
 from http import HTTPStatus
@@ -50,9 +58,10 @@ DEFAULT_PORT: Final[int] = 8765
 RANGE_PATTERN: Final[re.Pattern[str]] = re.compile(r"bytes=(\d*)-(\d*)")
 STATE_PATH: Final[str] = "/__state__"
 STATE_FILE: Final[str] = "dashboard_state.json"
-STATE_NAMES: Final[frozenset[str]] = frozenset({"saved-queries", "card-statistics"})
+STATE_NAMES: Final[frozenset[str]] = frozenset({"saved-queries", "saved-charts", "card-statistics"})
 MAX_STATE_BYTES: Final[int] = 5_000_000
 STATE_LOCK: Final[threading.Lock] = threading.Lock()  # one writer at a time on a threaded server
+LOCK_FILE: Final[str] = "dashboard_state.lock"  # the same, across the servers sharing a folder
 
 
 def default_state_directory() -> Path:
@@ -60,29 +69,75 @@ def default_state_directory() -> Path:
     return get_settings().paths.data_dir / "dashboard_state"
 
 
-def read_state(directory: Path) -> dict[str, Any]:
-    """The store as ``{"id": str | None, "values": dict}``; empty when there is no file yet."""
+def storable_text(value: object) -> str:
+    """``value`` as the JSON text the store keeps; ``ValueError`` if it cannot be held.
+
+    Refuses a string that is not UTF-8 (a lone surrogate), ``NaN`` and infinities (not JSON), and
+    nesting too deep for the JSON module (its ``RecursionError`` is raised as a ``ValueError``).
+    """
     try:
-        stored = json.loads((directory / STATE_FILE).read_text(encoding="utf-8"))
+        text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        text.encode("utf-8")
+    except RecursionError as error:
+        raise ValueError("nested too deeply") from error
+    return text
+
+
+def read_state(directory: Path, *, set_aside_damaged: bool = False) -> dict[str, Any]:
+    """The store as ``{"id": str | None, "values": dict}``; empty when there is no usable file.
+
+    A file that is not valid JSON, not ``{"id": str, "values": dict}``, or holding what the store
+    could not write itself (see :func:`storable_text`) reads as empty. With
+    ``set_aside_damaged`` it is first moved to ``dashboard_state.corrupt-<time>.json`` (the next
+    write would otherwise overwrite it).
+    """
+    path = directory / STATE_FILE
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(stored["id"], str) and isinstance(stored["values"], dict):
+            storable_text(stored)
+            return {"id": stored["id"], "values": stored["values"]}
     except FileNotFoundError:
         return {"id": None, "values": {}}
-    return {"id": stored["id"], "values": stored["values"]}
+    except (ValueError, KeyError, TypeError, RecursionError):  # UnicodeDecodeError is a ValueError
+        pass
+    if set_aside_damaged:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        with contextlib.suppress(FileNotFoundError):  # another server moved it aside first
+            os.replace(path, directory / f"dashboard_state.corrupt-{stamp}.json")
+    return {"id": None, "values": {}}
+
+
+@contextlib.contextmanager
+def folder_lock(directory: Path) -> Iterator[None]:
+    """Hold an exclusive lock on the store's folder, so servers on other ports take turns."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / LOCK_FILE, "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def write_state_value(directory: Path, name: str, value: object) -> str:
     """Store one value (``None`` removes it) and return the store's id, made with the file."""
-    with STATE_LOCK:
-        state = read_state(directory)
+    with STATE_LOCK, folder_lock(directory):
+        state = read_state(directory, set_aside_damaged=True)
         state["id"] = state["id"] or uuid.uuid4().hex
         if value is None:
             state["values"].pop(name, None)
         else:
             state["values"][name] = value
-        directory.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
             "w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False
         ) as file:
-            json.dump(state, file, ensure_ascii=False, indent=1)
+            try:
+                json.dump(state, file, ensure_ascii=False, indent=1, allow_nan=False)
+            except BaseException:
+                file.close()
+                os.unlink(file.name)  # no half-written file is left behind
+                raise
         os.replace(file.name, directory / STATE_FILE)  # a reader never sees half a file
         return str(state["id"])
 
@@ -165,8 +220,14 @@ class RangeRequestHandler(SimpleHTTPRequestHandler):
             self.send_error(HTTPStatus.FORBIDDEN if self.state_dir else HTTPStatus.NOT_FOUND)
             return
         value = self.read_json_body()
-        if value is not _INVALID:
-            self.send_json({"id": write_state_value(self.state_dir, name, value)})
+        if value is _INVALID:
+            return
+        try:
+            stored_id = write_state_value(self.state_dir, name, value)
+        except (ValueError, RecursionError):  # nested just under the limit: the writer's encoder is
+            self.send_error(HTTPStatus.BAD_REQUEST, "The body is not JSON the store can hold")
+            return  # stricter than the check's, and the store is left as it was
+        self.send_json({"id": stored_id})
 
     def answer_state_get(self) -> None:
         """``{"id", "values"}`` to a page of this server."""
@@ -189,14 +250,19 @@ class RangeRequestHandler(SimpleHTTPRequestHandler):
         except ValueError:
             self.send_error(HTTPStatus.LENGTH_REQUIRED)
             return _INVALID
+        if length < 0:
+            self.send_error(HTTPStatus.BAD_REQUEST, "Content-Length must not be negative")
+            return _INVALID
         if length > MAX_STATE_BYTES:
             self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             return _INVALID
         try:
-            return json.loads(self.rfile.read(length))
-        except ValueError:
-            self.send_error(HTTPStatus.BAD_REQUEST, "The body is not JSON")
+            value = json.loads(self.rfile.read(length))
+            storable_text(value)
+        except (ValueError, RecursionError):  # not JSON, or not storable (surrogate, NaN, depth)
+            self.send_error(HTTPStatus.BAD_REQUEST, "The body is not JSON the store can hold")
             return _INVALID
+        return value
 
     def send_json(self, payload: object) -> None:
         """A 200 JSON answer."""
@@ -254,14 +320,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--bind", default="127.0.0.1")
     parser.add_argument(
-        "--state-dir", type=Path, default=None, help="where saved queries and card statistics live"
+        "--state-dir",
+        type=Path,
+        default=None,
+        help="where saved queries, saved charts and card statistics live",
     )
     arguments = parser.parse_args(argv)
     state_dir = arguments.state_dir or default_state_directory()
     handler = partial(RangeRequestHandler, directory=str(DASHBOARD_DIRECTORY), state_dir=state_dir)
     with ThreadingHTTPServer((arguments.bind, arguments.port), handler) as server:
         print(f"Serving {DASHBOARD_DIRECTORY} at http://{arguments.bind}:{arguments.port}/")
-        print(f"Saved queries and card statistics: {state_dir / STATE_FILE}")
+        print(f"Saved queries, saved charts and card statistics: {state_dir / STATE_FILE}")
         with contextlib.suppress(KeyboardInterrupt):
             server.serve_forever()
     return 0

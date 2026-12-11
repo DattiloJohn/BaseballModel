@@ -242,3 +242,7 @@ catboost_info/
 # Baseball Analysis dashboard snapshot (Parquet export of the warehouse, about 420 MB; rebuilt by its builder)
 dashboards/baseball_analysis_parquet/
 dashboards/baseball_analysis_parquet.staging/
+
+# Cloudflare Worker local state and secrets
+dashboards/hosted/.wrangler/
+dashboards/hosted/.dev.vars

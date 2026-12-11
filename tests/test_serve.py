@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import http.client
 import json
+import multiprocessing
+import sys
 import tempfile
 import threading
 import unittest
@@ -111,6 +113,18 @@ class TestStore(TestServer):
     def test_an_empty_store_has_no_id_and_no_values(self) -> None:
         self.assertEqual(self.get(), {"id": None, "values": {}})
 
+    def test_saved_charts_are_kept_like_saved_queries(self) -> None:
+        charts = [
+            {
+                "name": "Length",
+                "spec": {"table": "bronze.retro_games"},
+                "shown": True,
+                "at": "2026-12-05T00:00:00Z",
+            }
+        ]
+        self.assertEqual(self.put("saved-charts", charts), 200)
+        self.assertEqual(self.get()["values"], {"saved-charts": charts})
+
     def test_values_round_trip_and_the_id_stays_with_the_file(self) -> None:
         queries = [{"name": "ü", "sql": "SELECT 1", "at": "2026-12-02T00:00:00Z"}]
         self.assertEqual(self.put("saved-queries", queries), 200)
@@ -139,6 +153,58 @@ class TestStore(TestServer):
         self.assertEqual(self.put("saved-queries", [], own), 200)
         self.assertEqual(self.get()["values"], {"saved-queries": []})
 
+    def test_a_negative_length_or_a_lone_surrogate_is_a_400_and_leaves_nothing_behind(self) -> None:
+        negative = self.request("PUT", {"Content-Length": "-1"}, "/__state__/saved-queries")
+        self.assertEqual(negative[0], 400)
+        surrogate = json.dumps([{"name": "\ud800"}]).encode("ascii")  # JSON \ud800, not UTF-8
+        status = self.request("PUT", {}, "/__state__/saved-queries", surrogate)[0]
+        self.assertEqual(status, 400)
+        self.assertEqual(self.get(), {"id": None, "values": {}})
+        state = self.folder / "state"
+        self.assertFalse(state.exists() and list(state.iterdir()))
+
+    def test_a_damaged_store_reads_as_empty_and_is_set_aside_by_the_next_write(self) -> None:
+        state = self.folder / "state"
+        state.mkdir()
+        for damaged in (b"{not json", b"[1, 2]", b'{"id": 5, "values": {}}', b"\xff\xfe"):
+            (state / serve.STATE_FILE).write_bytes(damaged)
+            self.assertEqual(self.get(), {"id": None, "values": {}}, damaged)
+        (state / serve.STATE_FILE).write_bytes(b"{not json")
+        self.assertEqual(self.put("saved-queries", [{"name": "kept"}]), 200)
+        aside = list(state.glob("dashboard_state.corrupt-*.json"))
+        self.assertEqual([path.read_bytes() for path in aside], [b"{not json"])
+        stored = self.get()
+        self.assertEqual(stored["values"], {"saved-queries": [{"name": "kept"}]})
+        self.assertTrue(stored["id"])
+
+    def test_a_body_the_store_cannot_hold_is_a_400(self) -> None:
+        limit = sys.getrecursionlimit()  # other test modules raise it, so the depth follows it
+        deep = b"[" * (20 * limit) + b"]" * (20 * limit)
+        for body in (b"[NaN]", b"[Infinity]", deep):
+            status = self.request("PUT", {}, "/__state__/saved-queries", body)[0]
+            self.assertEqual(status, 400, body[:12])
+        self.assertEqual(self.get(), {"id": None, "values": {}})
+
+    def test_a_body_nested_near_the_recursion_limit_is_answered_never_dropped(self) -> None:
+        # the JSON reader, the check and the file writer give up at slightly different depths
+        limit = sys.getrecursionlimit()
+        for depth in (limit - 100, limit - 20, limit - 5, limit + 5):
+            body = b"[" * depth + b"]" * depth
+            status = self.request("PUT", {}, "/__state__/saved-queries", body)[0]
+            self.assertIn(status, (200, 400), depth)
+        self.assertEqual(self.request("GET", path="/__state__")[0], 200)
+
+    def test_a_file_the_store_could_not_have_written_reads_as_damaged(self) -> None:
+        state = self.folder / "state"
+        state.mkdir()
+        unencodable = '{"id": "abc", "values": {"saved-queries": [{"name": "\\ud800"}]}}'
+        for damaged in (unencodable.encode(), b"[" * 100_000, b'{"id": "abc", "values": [NaN]}'):
+            (state / serve.STATE_FILE).write_bytes(damaged)
+            self.assertEqual(self.get(), {"id": None, "values": {}}, damaged[:20])
+        self.assertEqual(self.put("saved-queries", [{"name": "ok"}]), 200)
+        self.assertEqual(self.get()["values"], {"saved-queries": [{"name": "ok"}]})
+        self.assertEqual(len(list(state.glob("dashboard_state.corrupt-*.json"))), 1)
+
 
 class TestWithoutStore(TestServer):
     state_dir = Path("/nonexistent-never-used")
@@ -152,6 +218,38 @@ class TestWithoutStore(TestServer):
     def test_a_server_without_a_store_answers_404(self) -> None:
         self.assertEqual(self.request("GET", path="/__state__")[0], 404)
         self.assertEqual(self.request("PUT", {}, "/__state__/saved-queries", b"[]")[0], 404)
+
+
+def _write_in_another_process(directory: str, name: str) -> str:
+    """Run in a worker process: one store write, as another server port would make it."""
+    return serve.write_state_value(Path(directory), name, [name])
+
+
+class TestSeveralServers(unittest.TestCase):
+    def test_processes_sharing_a_damaged_folder_set_it_aside_once_and_lose_no_write(self) -> None:
+        names = ["saved-queries", "saved-charts", "card-statistics"] * 4
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / serve.STATE_FILE).write_bytes(b"{broken")
+            with multiprocessing.get_context("spawn").Pool(4) as pool:
+                ids = pool.starmap(_write_in_another_process, [(folder, name) for name in names])
+            aside = list(Path(folder).glob("dashboard_state.corrupt-*.json"))
+            self.assertEqual([path.read_bytes() for path in aside], [b"{broken"])
+            self.assertEqual(len(set(ids)), 1)  # every write kept the one store id
+            values = serve.read_state(Path(folder))["values"]
+            self.assertEqual(sorted(values), ["card-statistics", "saved-charts", "saved-queries"])
+
+    def test_a_write_waits_while_another_server_holds_the_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            pool = multiprocessing.get_context("spawn").Pool(1)
+            self.addCleanup(pool.terminate)
+            with serve.folder_lock(Path(folder)):
+                result = pool.apply_async(_write_in_another_process, (folder, "saved-queries"))
+                result.wait(1.5)
+                self.assertFalse(result.ready(), "the write did not wait for the lock")
+            self.assertTrue(result.get(timeout=30))
+            self.assertEqual(
+                serve.read_state(Path(folder))["values"], {"saved-queries": ["saved-queries"]}
+            )
 
 
 if __name__ == "__main__":

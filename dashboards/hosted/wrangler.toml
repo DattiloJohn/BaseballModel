@@ -1,0 +1,15 @@
+# Cloudflare Worker for the hosted Baseball Analysis (README §2, dashboards/hosted/worker.js).
+# Fill in the two [vars] from your Cloudflare Access application before deploying: until they are set the
+# Worker answers 503 to everyone.
+name = "baseball-analysis"
+main = "worker.js"
+compatibility_date = "2025-01-01"   # a date the installed wrangler is sure to know
+workers_dev = true           # the Worker itself refuses any request without a valid Access token (fail closed)
+
+[[r2_buckets]]
+binding = "DATA"
+bucket_name = "baseball-analysis"
+
+[vars]
+ACCESS_TEAM_DOMAIN = "shiny-rice-9c84"   # "<team>" of https://<team>.cloudflareaccess.com
+ACCESS_AUD = "67856d41f0a02a3414dcbfb00d865208d4d6f217708e8eea49a4eaf523358dcb"   # the Access application's audience (AUD) tag
