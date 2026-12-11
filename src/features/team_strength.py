@@ -10,7 +10,9 @@ priors fill that gap, both leakage-safe by construction:
    differential, so a value exists from the first game and fades as games accumulate.
 2. **Elo with a starting-pitcher adjustment** (after FiveThirtyEight's MLB model).
    Ratings update after every game, revert one-third toward 1500 between seasons, and
-   give the home side 24 points. Each starter shifts his team's rating by
+   give the home side 24 points at its own park (none at a neutral site, and the away side
+   gets them when the game is played at the away team's park; :func:`venue_home_edges`).
+   Seven-inning games shrink the rating gap by √(7/9). Each starter shifts his team's rating by
    ``pitcher_multiplier`` × (his rolling Game Score − his team's rolling starter Game
    Score), using Tango's Game Score v2 from the box-score starter line.
 
@@ -141,6 +143,11 @@ GAME_COLUMNS: Final[tuple[str, ...]] = (
 for a game finished on a later day (:mod:`src.warehouse.finished_later`): it gets its pre-game
 values but updates nothing."""
 
+HOME_PARK_MIN_GAMES: Final[int] = 10
+"""Scheduled home games a club must play at a venue in a season for it to count as a home park
+(Dunedin and Buffalo in 2021, San Juan in 2003-04; not a one-off or an overseas series)."""
+SCHEDULED_INNINGS: Final[int] = 9
+
 
 # ---------------------------------------------------------------------------
 # Loading
@@ -183,7 +190,51 @@ def _mlb_games(
             games[f"{side}_hr"],
         )
     games["counted"] = ~games["game_pk"].isin(finished_later_games)
-    return games[list(GAME_COLUMNS)]
+    venues = venue_home_edges(connection)
+    games = games.merge(venues, on="game_pk", how="left", validate="one_to_one")
+    games["home_edge"] = games["home_edge"].fillna(1.0)
+    games["innings_scale"] = np.sqrt(games["scheduled_innings"].fillna(SCHEDULED_INNINGS) / 9)
+    return games[[*GAME_COLUMNS, "home_edge", "innings_scale"]]
+
+
+def venue_home_edges_sql() -> str:
+    """Per game: the share of the home advantage the listed home team gets, and its innings.
+
+    A club's home parks in a season are the venues where it is scheduled for at least
+    :data:`HOME_PARK_MIN_GAMES` home games. ``home_edge`` is 1 at a home park of the listed
+    home team, -1 at one of the away team's (a game moved to the visitor's park), and 0
+    elsewhere (neutral sites: overseas series, Field of Dreams, Rickwood Field, a game moved
+    to a third club's park). Venues come from the published schedule, so they are known
+    before the game; the counts use the whole season's schedule, which is set in advance
+    apart from a few relocated games, and those never reach the threshold.
+    """
+    return f"""
+        WITH schedule AS (
+            SELECT game_pk, season, home_team_id, away_team_id, venue_id, scheduled_innings
+            FROM bronze.mlb_schedule_info
+        ),
+        home_parks AS (
+            SELECT season, home_team_id AS team_id, venue_id
+            FROM schedule
+            GROUP BY ALL
+            HAVING count(*) >= {HOME_PARK_MIN_GAMES}
+        )
+        SELECT s.game_pk,
+               CASE WHEN h.team_id IS NOT NULL THEN 1.0
+                    WHEN a.team_id IS NOT NULL THEN -1.0
+                    ELSE 0.0 END AS home_edge,
+               s.scheduled_innings
+        FROM schedule s
+        LEFT JOIN home_parks h
+          ON h.season = s.season AND h.team_id = s.home_team_id AND h.venue_id = s.venue_id
+        LEFT JOIN home_parks a
+          ON a.season = s.season AND a.team_id = s.away_team_id AND a.venue_id = s.venue_id
+    """
+
+
+def venue_home_edges(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """``game_pk``, ``home_edge`` and ``scheduled_innings`` (see :func:`venue_home_edges_sql`)."""
+    return connection.execute(venue_home_edges_sql()).df()
 
 
 def _retrosheet_games(
@@ -191,7 +242,7 @@ def _retrosheet_games(
 ) -> pd.DataFrame:
     """Retrosheet results for ``seasons``, with team ids mapped through the MLB team names."""
     if not seasons:
-        return pd.DataFrame(columns=list(GAME_COLUMNS))
+        return pd.DataFrame(columns=[*GAME_COLUMNS, "home_edge", "innings_scale"])
     team_ids = {
         fullname_to_retro(name): int(team_id)
         for name, team_id in connection.execute(
@@ -212,6 +263,8 @@ def _retrosheet_games(
     unmapped = int(games[["home_team_id", "away_team_id"]].isna().sum().sum())
     if unmapped:
         raise ValueError(f"{unmapped} Retrosheet team codes have no MLB team id")
+    games["home_edge"] = 1.0
+    games["innings_scale"] = 1.0
     for column in (
         "game_pk",
         "home_sp_id",
@@ -220,7 +273,7 @@ def _retrosheet_games(
         "away_sp_game_score",
     ):
         games[column] = np.nan
-    return games[list(GAME_COLUMNS)]
+    return games[[*GAME_COLUMNS, "home_edge", "innings_scale"]]
 
 
 def load_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
@@ -255,6 +308,14 @@ def counted_games(frame: pd.DataFrame) -> pd.Series[bool]:
         return pd.Series(True, index=frame.index)
     counted: pd.Series[bool] = frame["counted"].astype(bool)
     return counted
+
+
+def _optional_column(frame: pd.DataFrame, column: str) -> pd.Series[float]:
+    """``frame[column]`` as floats, or 1.0 everywhere when the frame has no such column."""
+    if column not in frame:
+        return pd.Series(1.0, index=frame.index)
+    values: pd.Series[float] = frame[column].astype(float)
+    return values
 
 
 def team_game_rows(games: pd.DataFrame) -> pd.DataFrame:
@@ -415,6 +476,10 @@ def elo_ratings(games: pd.DataFrame, settings: EloSettings = ELO) -> pd.DataFram
     Team ratings are updated against the starter-adjusted expectation, so a team is not
     credited with a win its starter was expected to deliver. A game whose ``counted`` is False
     (finished on a later day) gets its pre-game values and updates nothing.
+
+    Two optional columns default to 1: ``home_edge`` scales the home advantage (0 at a neutral
+    site, -1 at the away team's park) and ``innings_scale`` (√(innings / 9)) shrinks the rating
+    gap of a shortened scheduled game, since the better team's edge grows with innings played.
     """
     ratings: dict[int, float] = {}
     pitcher_score: dict[int, float] = {}
@@ -424,11 +489,12 @@ def elo_ratings(games: pd.DataFrame, settings: EloSettings = ELO) -> pd.DataFram
     columns = zip(
         games["season"], games["home_team_id"], games["away_team_id"], games["home_score"],
         games["away_score"], games["home_sp_id"], games["away_sp_id"],
-        games["home_sp_game_score"], games["away_sp_game_score"], counted_games(games), strict=True,
+        games["home_sp_game_score"], games["away_sp_game_score"], counted_games(games),
+        _optional_column(games, "home_edge"), _optional_column(games, "innings_scale"), strict=True,
     )  # fmt: skip
     for row, game in enumerate(columns):
         game_season, home, away, home_runs, away_runs, home_sp, away_sp, home_gs, away_gs = game[:9]
-        counted = bool(game[9])
+        counted, home_edge, innings_scale = bool(game[9]), float(game[10]), float(game[11])
         if game_season != season:
             season = game_season
             ratings = _reverted_to_mean(ratings, settings)
@@ -439,8 +505,12 @@ def elo_ratings(games: pd.DataFrame, settings: EloSettings = ELO) -> pd.DataFram
         away_adjustment = _starter_adjustment(away, away_sp, pitcher_score, team_score, settings)
         home_rating = ratings.setdefault(home, settings.mean_rating)
         away_rating = ratings.setdefault(away, settings.mean_rating)
-        gap = (
-            home_rating + home_adjustment + settings.home_advantage - away_rating - away_adjustment
+        gap = innings_scale * (
+            home_rating
+            + home_adjustment
+            + home_edge * settings.home_advantage
+            - away_rating
+            - away_adjustment
         )
         home_probability = 1 / (1 + 10 ** (-gap / 400))
         output[row] = (home_rating, away_rating, home_adjustment, away_adjustment, home_probability)
@@ -492,6 +562,7 @@ def build_team_strength(connection: duckdb.DuckDBPyConnection) -> int:
             "silver.games",
             "silver.game_boxscore",
             "bronze.retro_games",
+            "bronze.mlb_schedule_info",
             FINISHED_LATER_TABLE,
         ),
         builder=BUILDER_COMMAND,

@@ -428,7 +428,7 @@ three folders.
 
 | Module | Tables | Notes |
 |---|---|---|
-| `team_strength.py` | `gold.team_strength` | Cross-season team strength per game, recorded before the game: a Marcel-style run-differential prior (previous three seasons weighted 5/4/3, regressed toward 0) blended with the season-to-date run differential, and FiveThirtyEight-style Elo (home +24, one-third reversion between seasons, margin-of-victory multiplier) with a starter adjustment from rolling Game Score v2. Parameters tuned on seasons ≤ 2021 (`--tune`). |
+| `team_strength.py` | `gold.team_strength` | Cross-season team strength per game, recorded before the game: a Marcel-style run-differential prior (previous three seasons weighted 5/4/3, regressed toward 0) blended with the season-to-date run differential, and FiveThirtyEight-style Elo (home +24 at the home team's own park, 0 at a neutral site, −24 at the visitor's park, from `bronze.mlb_schedule_info` venues: a home park has ≥ 10 scheduled home games that season; seven-inning games scale the gap by √(7/9); one-third reversion between seasons, margin-of-victory multiplier) with a starter adjustment from rolling Game Score v2. Parameters tuned on seasons ≤ 2021 (`--tune`). |
 | `weather.py` | `gold.game_weather` | Game-time weather per game from Retrosheet (recorded at first pitch, wind direction already field-relative): temperature category (`dome`, `cold` < 55 °F, `cool` < 70, `mild` < 80, `warm` < 90, `hot`) and wind category (`dome`, `unknown` = a varying or calm wind per MLB's record, or `out`/`in`/`across` × `light` < 10 mph / `strong`). Also the model columns' definitions: 0/1 indicators (one dome indicator, under temperature), the matchup power gap (barrel-rate differences) and each indicator × the power gap and × Elo log-odds. Tested 2026-09-30, not adopted. |
 | `umpire.py` | `gold.umpire_game`, `gold.starter_edge_share` | Plate-umpire tendency: a frozen LightGBM expected-strike model (location, zone height, hands, count; seasons ≤ 2021) gives each taken pitch's strike chance; residuals are measured against the league on earlier dates of the season (shrunk toward the previous season's mean), and an umpire's pre-game score is his recency-weighted residual per 100 taken pitches over earlier plate games (half-life 365 days), shrunk toward 0 by 1,200 taken pitches; both tuned on 2017–2021 (`--tune`), which made the scores calibrated (slope 1.02 in 2017–21, 1.03 in 2022–25, against 0.82 for the first career-equal version). Five categories on fixed thresholds (≥ +1.5 most pitcher-friendly, ≥ +0.5, ≥ −0.5 neutral, ≥ −1.5, below: most hitter-friendly). Starters' pre-game border share: career share of pitches in Savant's shadow region (67–133% of the zone half-size), shrunk toward the 2016–2021 league share (1,326 pitches). Model columns: 5 category indicators, the pitcher-friendly flag `umpire_pitcher_friendly_flag` (score ≥ +0.5), the score, the border-share gap and score × gap. Tested 2026-09-30, not adopted. |
 
@@ -3579,3 +3579,32 @@ is not recomputed.
       team-games and 1.84 million Statcast plate appearances, final score and scored runs agree in
       all 63,165 games); `--validate` is clean; 56 suspended games match the schedule's resume
       fields exactly.
+45. **200 untested ideas and 10 models (2026-12-09), none built yet.** `data/research/reports/200
+    untested ideas and 10 models 2026-12-09.md`, for the home-win model only. N1–N151 are new:
+    none is in `meta.model_experiments`, market rounds 1–5, the play-by-play screens or the three
+    earlier lists (item 30's 200 ideas, the 100 datapoints, the 100 Stuff+/Location+ features;
+    the exclusion list is `data/research/untested_ideas_2026-12-09/tested_inventory.md`).
+    N152–N200 are the 49 strongest still-untested items of item 30, re-ranked. Sections: the
+    2000–2015 history (N1–N12), rating methods (N13–N34), training design (N35–N52), calibration
+    (N53–N60), evaluation (N61–N74), starters (N75–N90), lineups (N91–N100), special games and
+    hygiene (N101–N115), bullpen (N116–N119), new data (N120–N127), rating hygiene (N128–N133),
+    regime methods (N134–N142), model variants (N143–N151). Ten model families are ranked, with
+    where each runs (score-driven GAS ratings first; NGBoost and more tabular deep nets advised
+    against). Sources come from a deep-research run whose claims were put to a three-vote check
+    (18 held, 7 refuted and not used). Twenty ideas are marked Tier 1; most others are below the
+    0.0014 Brier the test can see (item 31). Correctness fixes that need no test (counted from
+    `venue_id` against each club's usual venue): 121 seven-inning 2021 games (`scheduled_innings`
+    unused), about 44 neutral-site games in 2016–2026 and 12 games moved to the opponent's or another
+    club's park, all still given Elo's +24 home edge.
+    **Fixed 2026-12-11** (`team_strength.venue_home_edges`; built into a copy first, see below).
+    The 2000–2026 classification: 83 neutral games (56 in 2016–2026), 16 at the visitor's park
+    (5 in 2016–2026), 121 seven-inning games. Only `gold.team_strength` and
+    `platinum.game_features` changed; every game's Elo moves slightly because the ratings carry
+    forward (median change 0.00001 in probability, largest 0.072). Measured on 2017–2026
+    June–September: Elo alone 0.24068 → 0.24067; the Elo-anchored model 0.23961 → 0.23961
+    (vs Elo −0.00107 → −0.00106, 8/9 seasons either way). On the targeted 2016–2026 games
+    alone, Elo Brier went from 0.2542 to 0.2491 on the 56 neutral games, 0.3076 to 0.2654 on the
+    5 at the visitor's park and 0.2460 to 0.2453 on the seven-inning games; on the 27 neutral
+    games of 2000–2015 it got worse (0.2443 → 0.2517, home teams won 59%). These are
+    correctness fixes, too few games to test. Installed as live 2026-12-11; the previous file is
+    `data/warehouse.pre-venue-fix.duckdb` (12 GB). The pinned V2 run and saved models predate it.
