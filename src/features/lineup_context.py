@@ -325,18 +325,24 @@ def hitter_table(
         .astype(float)
         .where(out["mlb_played_first"].notna())
     )
-    born = pd.to_datetime(
-        pd.DataFrame(
-            {
-                "year": out["birth_year"],
-                "month": out["birth_month"].fillna(7),
-                "day": out["birth_day"].fillna(1),
-            }
-        ),
-        errors="coerce",
-    )
-    out["age"] = (pd.to_datetime(out["local_date"]) - born).dt.days / 365.25
+    out["age"] = (pd.to_datetime(out["local_date"]) - birth_dates(out)).dt.days / 365.25
     return out
+
+
+def birth_dates(people: pd.DataFrame) -> pd.Series[pd.Timestamp]:
+    """Each row's birth date: 1 July where only the year is known, empty where nothing is.
+
+    A player the register does not list yet (a recent debut) has no birth year at all, which
+    ``to_datetime`` rejects in a nullable integer column, hence the casts to float.
+    """
+    parts = pd.DataFrame(
+        {
+            "year": people["birth_year"].astype(float),
+            "month": people["birth_month"].astype(float).fillna(7),
+            "day": people["birth_day"].astype(float).fillna(1),
+        }
+    )
+    return pd.to_datetime(parts, errors="coerce")
 
 
 def lineup_means(hitters: pd.DataFrame, settings: LineupSettings = SETTINGS) -> pd.DataFrame:
