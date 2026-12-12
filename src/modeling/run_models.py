@@ -927,6 +927,7 @@ def build_calibrated_ensemble(
     x_cal: Features,
     y_cal: Labels,
     estimators: Mapping[str, object] | None = None,
+    calibrate: Callable[[object, Features, Labels], ProbabilityModel] | None = None,
 ) -> ProbabilityEnsemble:
     """Fit each booster, sigmoid-calibrate it on the calibration slice, weight the vote.
 
@@ -935,12 +936,17 @@ def build_calibrated_ensemble(
     (:func:`default_ensemble_estimators`, the ``stumps`` preset) and sigmoid calibration only — no per-fold search
     or isotonic option — so it estimates the ensemble approach, not the exact searched
     model. Each estimator is cloned before fitting, so the caller's objects stay unfitted.
+    ``calibrate`` replaces the sigmoid with another calibrator of the same fitted booster.
     """
     boosters = estimators if estimators is not None else default_ensemble_estimators()
     members: list[ProbabilityModel] = []
     for estimator in boosters.values():
         fitted = clone(estimator).fit(x_fit, y_fit)
-        members.append(calibrate_prefit(fitted, "sigmoid", x_cal, y_cal))
+        members.append(
+            calibrate_prefit(fitted, "sigmoid", x_cal, y_cal)
+            if calibrate is None
+            else calibrate(fitted, x_cal, y_cal)
+        )
     member_probabilities = [home_win_probability(member, x_cal) for member in members]
     weights = optimize_ensemble_weights(member_probabilities, y_cal)
     return ProbabilityEnsemble(members, weights).fit(x_cal, y_cal)

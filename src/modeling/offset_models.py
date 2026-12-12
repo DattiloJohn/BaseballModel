@@ -1,4 +1,4 @@
-"""Models that start from a fixed log-odds offset (ideas N41 and N36, README §9 item 46).
+"""Models that start from a fixed log-odds offset (ideas N41 and N36, and model 2).
 
 The offset is a number already in the features, known before first pitch, that the model
 adds to its own log-odds with coefficient 1 and no penalty; the model learns only the
@@ -7,9 +7,11 @@ home-win probability (``elo_prob_home``), turned into log-odds.
 
 * :class:`OffsetLogistic` — L2 logistic regression on the other (standardised) inputs.
 * :class:`OffsetBooster` — XGBoost, LightGBM or CatBoost boosting from the offset.
+* :class:`ResidualBooster` — LightGBM with linear trees boosting from a fitted model's own
+  log-odds (model 2 of the testing plan).
 
-Both are experiment candidates, run by the ``offset`` and ``offset_v2`` suites of
-:mod:`src.modeling.model_experiments`; neither was adopted.
+All are experiment candidates, run by the ``offset``, ``offset_v2`` and ``residual_booster``
+suites of :mod:`src.modeling.model_experiments` (README §9 items 46 and 48); none was adopted.
 """
 
 from __future__ import annotations
@@ -191,3 +193,30 @@ def offset_boosters(
         name: OffsetBooster(booster, offset_column, offset_is_probability)
         for name, booster in boosters.items()
     }
+
+
+class ResidualBooster(ClassifierMixin, BaseEstimator):  # type: ignore[misc]  # sklearn is untyped
+    """``logit p = base(x) + trees(x)``: trees boosted from a fitted base model's log-odds.
+
+    The base model is fitted on the training rows first, and its log-odds on those same rows
+    are the boosting offset. The trees see the inputs only.
+    """
+
+    def __init__(self, base: Any = None, booster: Any = None) -> None:
+        """Store the unfitted base model (with ``decision_function``) and LightGBM booster."""
+        self.base = base
+        self.booster = booster
+
+    def fit(self, features: pd.DataFrame, labels: pd.Series[int]) -> ResidualBooster:
+        """Fit the base model, then boost from its log-odds."""
+        self.base_ = clone(self.base).fit(features, labels)
+        self.booster_ = clone(self.booster).fit(
+            features, labels, init_score=self.base_.decision_function(features)
+        )
+        self.classes_ = np.array([0, 1])
+        return self
+
+    def predict_proba(self, features: pd.DataFrame) -> NDArray[np.float64]:
+        """``(n, 2)`` probabilities of the base model plus the trees."""
+        trees = self.booster_.predict(features, raw_score=True)
+        return two_class(self.base_.decision_function(features) + trees)

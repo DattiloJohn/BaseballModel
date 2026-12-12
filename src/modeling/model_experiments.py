@@ -118,16 +118,20 @@ from src.modeling.calibration_metrics import (
     calibration_summary,
     paired_brier_difference,
 )
-from src.modeling.offset_models import OffsetLogistic, offset_boosters
+from src.modeling.offset_models import OffsetLogistic, ResidualBooster, offset_boosters
+from src.modeling.post_calibrators import BetaCalibrated, VennAbersCalibrated
 from src.modeling.probability_objectives import BrierLightGBMClassifier, BrierLogisticRegression
+from src.modeling.refit_models import choose_by_earlier_seasons, refit_predictions
 from src.modeling.run_models import (
     DECISION_THRESHOLD,
+    N_JOBS,
     SEED,
     SHALLOW_CAPACITY,
     STUMP_CAPACITY,
     BoosterCapacity,
     EnsembleCapacity,
     EstimatorBuilder,
+    ProbabilityEnsemble,
     ProbabilityModel,
     build_calibrated_ensemble,
     default_ensemble_estimators,
@@ -159,6 +163,11 @@ Suite: TypeAlias = Literal[
     "defense_v2",
     "offset",
     "offset_v2",
+    "in_season",
+    "online",
+    "residual_booster",
+    "penalty",
+    "calibrators",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ALL_PERIODS: Final[tuple[Period, ...]] = ("selection", "confirmation")
@@ -274,6 +283,11 @@ SEALED_ELO_ANCHORED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
 OFFSET_PROTOCOL: Final[ValidationProtocol] = SEALED_PROTOCOL
 """The offset suites (model structure)."""
 SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
+    "in_season": SEALED_PROTOCOL,
+    "online": SEALED_PROTOCOL,
+    "residual_booster": SEALED_PROTOCOL,
+    "penalty": SEALED_PROTOCOL,
+    "calibrators": SEALED_PROTOCOL,
     "offset": OFFSET_PROTOCOL,
     "offset_v2": OFFSET_PROTOCOL,
     "compact": PROTOCOL,
@@ -1052,6 +1066,10 @@ def feature_group_builder(
 # ---------------------------------------------------------------------------
 # Catalog
 # ---------------------------------------------------------------------------
+Predictor: TypeAlias = Callable[[duckdb.DuckDBPyConnection, "ExperimentData"], pd.DataFrame]
+"""Out-of-sample predictions that need more than one fit per test season."""
+
+
 class CatalogEntry(NamedTuple):
     """A spec, how to build its model, and (V2 only) whether it trains on every month."""
 
@@ -1060,6 +1078,8 @@ class CatalogEntry(NamedTuple):
     all_months: bool = False
     v2_frame: bool = False
     """Read the V2 frame even though the suite's baseline reads the compact one."""
+    predictions: Predictor | None = None
+    """Replaces the season-by-season walk-forward of ``builder`` when set."""
 
 
 def _compact(
@@ -1217,10 +1237,160 @@ def offset_catalog(suite: Literal["offset", "offset_v2"]) -> list[CatalogEntry]:
     ]
 
 
+# ---------------------------------------------------------------------------
+# Model-structure suites of the testing plan's Phase 1 (pre-registered 2026-12-12)
+# ---------------------------------------------------------------------------
+StructureSuite: TypeAlias = Literal[
+    "in_season", "online", "residual_booster", "penalty", "calibrators"
+]
+STRUCTURE_SUITES: Final[tuple[StructureSuite, ...]] = get_args(StructureSuite)
+ONLINE_HALF_LIVES: Final[tuple[int, ...]] = (180, 720)
+"""Game dates over which a training row's weight halves (about one and four seasons)."""
+NESTED_C_GRID: Final[tuple[float, ...]] = (0.001, 0.003, 0.01, 0.03, 0.1, 1.0)
+BAGGED_C: Final[tuple[float, ...]] = (0.003, 0.01, 0.03)
+RESIDUAL_PARAMETERS: Final[dict[str, Any]] = {
+    "linear_tree": True, "n_estimators": 200, "learning_rate": 0.01, "num_leaves": 4,
+    "min_child_samples": 300, "linear_lambda": 10.0, "reg_lambda": 10.0, "subsample": 0.8,
+    "subsample_freq": 1, "colsample_bytree": 0.8, "random_state": SEED, "n_jobs": N_JOBS,
+    "verbose": -1,
+}  # fmt: skip
+CALIBRATORS: Final[tuple[str, ...]] = ("sigmoid", "beta", "venn_abers")
+
+
+def refit_predictor(block_days: int, half_life: float | None = None) -> Predictor:
+    """The Elo-anchored model refitted inside each test season (:mod:`src.modeling.refit_models`)."""
+
+    def predict(connection: duckdb.DuckDBPyConnection, data: ExperimentData) -> pd.DataFrame:
+        unfinished = connection.execute("SELECT game_pk FROM silver.finished_later").df()
+        return refit_predictions(
+            data.features, data.labels, data.seasons, data.dates, data.game_ids,
+            logistic_model(0.01), block_days=block_days, half_life=half_life,
+            unfinished=set(unfinished["game_pk"]), dropped=BOOKKEEPING_COLUMNS,
+        )  # fmt: skip
+
+    return predict
+
+
+def chosen_predictor(builders: Mapping[str, EstimatorBuilder], default: str) -> Predictor:
+    """Per test season, the builder whose predictions of earlier test seasons scored best."""
+
+    def predict(connection: duckdb.DuckDBPyConnection, data: ExperimentData) -> pd.DataFrame:
+        candidates = {name: out_of_sample(data, builder) for name, builder in builders.items()}
+        return choose_by_earlier_seasons(candidates, default, elo_model.SCORED_MONTHS)
+
+    return predict
+
+
+def bagged_builder(inverse_regularizations: tuple[float, ...]) -> EstimatorBuilder:
+    """The mean probability of the Elo-anchored model at each ``C``."""
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        members = [
+            compact_builder(logistic_model(c))(x_fit, y_fit, x_cal, y_cal)
+            for c in inverse_regularizations
+        ]
+        return ProbabilityEnsemble(members)
+
+    return build
+
+
+def residual_builder() -> EstimatorBuilder:
+    """Linear trees boosted from the Elo-anchored model's log-odds (model 2)."""
+    from lightgbm import LGBMClassifier
+
+    return compact_builder(
+        lambda: make_pipeline(
+            ResidualBooster(logistic_model(0.01)(), LGBMClassifier(**RESIDUAL_PARAMETERS))
+        )
+    )
+
+
+def calibrated_builder(calibrator: str) -> EstimatorBuilder:
+    """The V2 stumps ensemble with ``calibrator`` on each booster (``sigmoid`` is production)."""
+    if calibrator == "sigmoid":
+        return ensemble_builder("stumps")
+    calibrators: dict[str, Callable[[Any, pd.DataFrame, pd.Series[int]], ProbabilityModel]] = {
+        "beta": BetaCalibrated,
+        "venn_abers": VennAbersCalibrated,
+    }
+    calibrate = calibrators[calibrator]
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        return build_calibrated_ensemble(
+            x_fit, y_fit, x_cal, y_cal, default_ensemble_estimators("stumps"), calibrate
+        )
+
+    return build
+
+
+def structure_catalog(suite: StructureSuite) -> list[CatalogEntry]:
+    """Baseline first, then the pre-registered variants of one Phase 1 suite."""
+    compact = compact_builder(logistic_model(0.01))
+    v2 = suite == "calibrators"
+
+    def entry(
+        name: str,
+        description: str,
+        builder: EstimatorBuilder = compact,
+        predictions: Predictor | None = None,
+        **parameters: ParameterValue,
+    ) -> CatalogEntry:
+        spec = ExperimentSpec(
+            name=name, suite=suite, description=description, parameters=parameters
+        )
+        return CatalogEntry(spec, builder, v2_frame=v2, predictions=predictions)
+
+    if v2:
+        builders = {name: calibrated_builder(name) for name in CALIBRATORS}
+        return [
+            entry("V2 ensemble", "V2 stumps ensemble, sigmoid calibration (baseline)",
+                  builders["sigmoid"], calibrator="sigmoid"),
+            entry("beta calibration", "beta calibration of each booster", builders["beta"],
+                  calibrator="beta"),
+            entry("venn-abers calibration", "Venn-Abers calibration of each booster",
+                  builders["venn_abers"], calibrator="venn_abers"),
+            entry("calibrator per season", "the calibrator best on earlier test seasons",
+                  predictions=chosen_predictor(builders, "sigmoid"), calibrator="chosen"),
+        ]  # fmt: skip
+    baseline = entry("production compact model", "Elo-anchored model (baseline)", C=0.01)
+    if suite == "in_season":
+        return [
+            baseline,
+            entry("weekly refit", "refitted every 7 days of the test season",
+                  predictions=refit_predictor(7), C=0.01, block_days=7),
+        ]  # fmt: skip
+    if suite == "online":
+        return [baseline] + [
+            entry(f"daily refit, half-life {days}", f"weights halve every {days} game dates",
+                  predictions=refit_predictor(1, days), C=0.01, block_days=1, half_life=days)
+            for days in ONLINE_HALF_LIVES
+        ]  # fmt: skip
+    if suite == "residual_booster":
+        return [
+            baseline,
+            entry("linear trees on the model's log-odds", "LightGBM linear_tree on compact inputs",
+                  residual_builder(), booster="lightgbm linear_tree"),
+        ]  # fmt: skip
+    by_c = {str(c): compact_builder(logistic_model(c)) for c in NESTED_C_GRID}
+    return [
+        baseline,
+        entry("C chosen per window", "C from earlier test seasons",
+              predictions=chosen_predictor(by_c, "0.01"), C="nested"),
+        entry("C bagging", "mean over C = 0.003, 0.01, 0.03", bagged_builder(BAGGED_C),
+              C="bagged"),
+    ]  # fmt: skip
+
+
 def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
     """Every experiment of ``suite``; the first entry is the baseline."""
     if suite == "offset" or suite == "offset_v2":
         return offset_catalog(suite)
+    if suite in STRUCTURE_SUITES:
+        return structure_catalog(suite)
     if suite in FAMILY_SUITES:
         family, base_model = FAMILY_SUITES[suite]
         model: EstimatorBuilder
@@ -1804,15 +1974,18 @@ def run_suite(
         data = datasets[key]
         return with_placebo(data) if entry.spec.name == PLACEBO_NAME else data
 
-    baseline = out_of_sample(data_for(baseline_entry), baseline_entry.builder)
+    def predict(entry: CatalogEntry) -> pd.DataFrame:
+        if entry.predictions is None:
+            return out_of_sample(data_for(entry), entry.builder)
+        return entry.predictions(connection, data_for(entry))
+
+    baseline = predict(baseline_entry)
     version, run_at = code_version(), datetime.now()
     results = []
     for entry in entries:
         if only and entry.spec.name not in {*only, PLACEBO_NAME}:
             continue
-        predictions = (
-            baseline if entry is baseline_entry else out_of_sample(data_for(entry), entry.builder)
-        )
+        predictions = baseline if entry is baseline_entry else predict(entry)
         results.append(
             ExperimentResult(
                 experiment_id=uuid.uuid4().hex,
