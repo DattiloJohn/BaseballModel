@@ -55,6 +55,12 @@ Two suites exist:
     the starting catcher's framing, tonight's fielders' outs above expected, the team's own
     defence, framing with the fielders, and all three.
 
+``offset`` / ``offset_v2``
+    Elo's log-odds as a fixed offset (:mod:`src.modeling.offset_models`): in the Elo-anchored
+    logistic (coefficient 1, or fitted without penalty), and under the booster ensemble, on the
+    compact inputs and on V2's; ``offset_v2`` compares the latter with V2 itself. 2025 and 2026
+    are never predicted.
+
 Each weather, umpire, player and bullpen suite tests a :class:`FeatureFamily`: its baseline is
 the same model on the same frame with every column of the family removed.
 
@@ -70,6 +76,7 @@ CLI
     python -m src.modeling.model_experiments --suite platoon_v2        # platoon splits in V2
     python -m src.modeling.model_experiments --suite platoon_fix_v2    # corrected platoon inputs
     python -m src.modeling.model_experiments --suite defense_v2        # framing and defence in V2
+    python -m src.modeling.model_experiments --suite offset            # Elo log-odds as a fixed offset
     python -m src.modeling.model_experiments --history                 # recorded experiments
 """
 
@@ -110,6 +117,7 @@ from src.modeling.calibration_metrics import (
     calibration_slope_intercept,
     paired_brier_difference,
 )
+from src.modeling.offset_models import OffsetLogistic, offset_boosters
 from src.modeling.probability_objectives import BrierLightGBMClassifier, BrierLogisticRegression
 from src.modeling.run_models import (
     DECISION_THRESHOLD,
@@ -148,6 +156,8 @@ Suite: TypeAlias = Literal[
     "platoon_fix_v2",
     "defense_compact",
     "defense_v2",
+    "offset",
+    "offset_v2",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ParameterValue: TypeAlias = float | int | str | bool | None
@@ -247,7 +257,12 @@ ELO_ANCHORED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
 """The feature suites of the Elo-anchored logistic (``*_compact``) since 2026-11-17. The
 ``compact`` suite keeps the pre-registered rule: its candidates are other model structures
 (LightGBM, splines), whose noise spread was not measured."""
+OFFSET_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(confirmation_last_season=2024)
+"""The offset suites (model structure, so the pre-registered rule) confirm on 2022-2024: 2025
+and 2026 are kept sealed, and ``run_suite`` cuts the data to the protocol's last season."""
 SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
+    "offset": OFFSET_PROTOCOL,
+    "offset_v2": OFFSET_PROTOCOL,
     "compact": PROTOCOL,
     "v2": PROTOCOL,
     "market": MARKET_PROTOCOL,
@@ -1025,6 +1040,8 @@ class CatalogEntry(NamedTuple):
     spec: ExperimentSpec
     builder: EstimatorBuilder
     all_months: bool = False
+    v2_frame: bool = False
+    """Read the V2 frame even though the suite's baseline reads the compact one."""
 
 
 def _compact(
@@ -1068,8 +1085,124 @@ def _market(
     return CatalogEntry(spec, builder)
 
 
+# ---------------------------------------------------------------------------
+# Offset suites (ideas N41 and N36)
+# ---------------------------------------------------------------------------
+def offset_logistic_model(free_slope: bool) -> Callable[[], Pipeline]:
+    """The Elo-anchored inputs with Elo's log-odds as an offset (:class:`OffsetLogistic`)."""
+    return lambda: Pipeline([("model", OffsetLogistic(elo_model.ELO_LOGIT, 0.01, free_slope))])
+
+
+def offset_ensemble_builder(offset_column: str, offset_is_probability: bool) -> EstimatorBuilder:
+    """The ``stumps`` booster ensemble, each member boosting from Elo's log-odds."""
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        estimators = offset_boosters(
+            default_ensemble_estimators("stumps"), offset_column, offset_is_probability
+        )
+        return build_calibrated_ensemble(x_fit, y_fit, x_cal, y_cal, estimators)
+
+    return build
+
+
+def compact_ensemble_builder(offset: bool) -> EstimatorBuilder:
+    """The booster ensemble on the compact inputs, with or without the Elo offset."""
+    inner = (
+        offset_ensemble_builder(elo_model.ELO_LOGIT, offset_is_probability=False)
+        if offset
+        else ensemble_builder("stumps")
+    )
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        model = inner(without_bookkeeping(x_fit), y_fit, without_bookkeeping(x_cal), y_cal)
+        return WithoutBookkeeping(model)
+
+    return build
+
+
+def _offset(
+    suite: Suite,
+    name: str,
+    description: str,
+    builder: EstimatorBuilder,
+    v2_frame: bool = False,
+    **parameters: ParameterValue,
+) -> CatalogEntry:
+    spec = ExperimentSpec(name=name, suite=suite, description=description, parameters=parameters)
+    return CatalogEntry(spec, builder, v2_frame=v2_frame)
+
+
+def offset_catalog(suite: Literal["offset", "offset_v2"]) -> list[CatalogEntry]:
+    """Pre-registered on 2026-12-12: Elo's log-odds as a fixed offset (N41, N36)."""
+    boosted_v2 = _offset(
+        suite,
+        "V2 boosters on elo offset",
+        "V2 stumps ensemble boosting from Elo's log-odds, V2 inputs",
+        offset_ensemble_builder("elo_prob_home", offset_is_probability=True),
+        v2_frame=True,
+        booster_capacity="stumps",
+        offset="elo_prob_home",
+    )
+    if suite == "offset_v2":
+        baseline = _offset(
+            suite,
+            "V2 ensemble",
+            "V2 stumps ensemble (baseline)",
+            ensemble_builder("stumps"),
+            booster_capacity="stumps",
+        )
+        return [baseline, boosted_v2]
+    return [
+        _offset(
+            suite,
+            "production compact model",
+            "Elo-anchored model, elo_logit penalised with the rest (baseline)",
+            compact_builder(logistic_model(0.01)),
+            C=0.01,
+        ),
+        _offset(
+            suite,
+            "elo offset",
+            "elo_logit as an offset with coefficient 1, other inputs penalised",
+            compact_builder(offset_logistic_model(free_slope=False)),
+            C=0.01,
+            offset="elo_logit",
+        ),
+        _offset(
+            suite,
+            "elo free slope",
+            "elo_logit's coefficient fitted without penalty, other inputs penalised",
+            compact_builder(offset_logistic_model(free_slope=True)),
+            C=0.01,
+            offset="elo_logit, free slope",
+        ),
+        _offset(
+            suite,
+            "boosters on compact inputs, elo offset",
+            "stumps ensemble on the compact inputs, boosting from Elo's log-odds",
+            compact_ensemble_builder(offset=True),
+            booster_capacity="stumps",
+            offset="elo_logit",
+        ),
+        _offset(
+            suite,
+            "boosters on compact inputs",
+            "stumps ensemble on the compact inputs, no offset (control)",
+            compact_ensemble_builder(offset=False),
+            booster_capacity="stumps",
+        ),
+        boosted_v2,
+    ]
+
+
 def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
     """Every experiment of ``suite``; the first entry is the baseline."""
+    if suite == "offset" or suite == "offset_v2":
+        return offset_catalog(suite)
     if suite in FAMILY_SUITES:
         family, base_model = FAMILY_SUITES[suite]
         model: EstimatorBuilder
@@ -1478,6 +1611,21 @@ def v2_data(
     )  # fmt: skip
 
 
+def data_through(data: ExperimentData, last_season: int) -> ExperimentData:
+    """``data`` cut to seasons up to ``last_season``, so later games are never predicted.
+
+    A walk-forward fold trains on earlier seasons only, so no kept prediction changes.
+    """
+    kept = (data.seasons <= last_season).to_numpy()
+    return ExperimentData(
+        data.features[kept],
+        data.labels[kept],
+        data.seasons[kept],
+        data.dates[kept],
+        data.game_ids[kept],
+    )
+
+
 def out_of_sample(data: ExperimentData, builder: EstimatorBuilder) -> pd.DataFrame:
     """Walk-forward predictions keyed by game id, with season, label and date."""
     predictions = walk_forward_predictions(data.features, data.labels, data.seasons, builder)
@@ -1563,22 +1711,25 @@ def run_suite(
     """Run ``suite`` (or the named experiments of it) against its baseline."""
     catalog = experiment_catalog(suite)
     baseline_entry = catalog[0]
-    datasets: dict[bool, ExperimentData] = {}
+    datasets: dict[tuple[bool, bool], ExperimentData] = {}
+    protocol = SUITE_PROTOCOLS[suite]
+    v2_suite = suite in ("v2", "offset_v2") or FAMILY_SUITES.get(suite, (None, ""))[1] == "v2"
 
     def data_for(entry: CatalogEntry) -> ExperimentData:
-        if entry.all_months not in datasets:
+        key = (v2_suite or entry.v2_frame, entry.all_months)
+        if key not in datasets:
             family_columns = FAMILY_SUITES[suite][0].columns if suite in FAMILY_SUITES else ()
-            if suite == "v2" or FAMILY_SUITES.get(suite, (None, ""))[1] == "v2":
-                datasets[entry.all_months] = v2_data(connection, entry.all_months, family_columns)
+            if key[0]:
+                data = v2_data(connection, entry.all_months, family_columns)
             else:
-                datasets[entry.all_months] = compact_data(
+                data = compact_data(
                     connection,
                     include_market=suite == "market",
                     extra_game_features=family_columns,
                 )
-        return datasets[entry.all_months]
+            datasets[key] = data_through(data, protocol.confirmation_last_season)
+        return datasets[key]
 
-    protocol = SUITE_PROTOCOLS[suite]
     baseline = out_of_sample(data_for(baseline_entry), baseline_entry.builder)
     version, run_at = code_version(), datetime.now()
     results = []

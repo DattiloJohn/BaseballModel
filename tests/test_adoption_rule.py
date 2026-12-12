@@ -71,8 +71,13 @@ class TestSuiteRules(unittest.TestCase):
             protocol = me.SUITE_PROTOCOLS[suite]
             calibrated = suite.endswith("_compact")
             self.assertEqual(protocol.adoption_rule.kind == "calibrated_two_stage", calibrated)
-            # the periods themselves are unchanged
-            reference = me.MARKET_PROTOCOL if suite == "market" else me.PROTOCOL
+            # the periods themselves are unchanged (the offset suites stop at 2024 on purpose)
+            own_periods = {
+                "market": me.MARKET_PROTOCOL,
+                "offset": me.OFFSET_PROTOCOL,
+                "offset_v2": me.OFFSET_PROTOCOL,
+            }
+            reference = own_periods.get(suite, me.PROTOCOL)
             self.assertEqual(
                 protocol.model_copy(update={"adoption_rule": reference.adoption_rule}), reference
             )
