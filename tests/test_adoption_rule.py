@@ -77,6 +77,7 @@ class TestSuiteRules(unittest.TestCase):
                 "offset": me.OFFSET_PROTOCOL,
                 "offset_v2": me.OFFSET_PROTOCOL,
                 **dict.fromkeys(me.STRUCTURE_SUITES, me.SEALED_PROTOCOL),
+                **dict.fromkeys(me.RATING_SUITES, me.SEALED_PROTOCOL),
             }
             reference = own_periods.get(suite, me.PROTOCOL)
             self.assertEqual(

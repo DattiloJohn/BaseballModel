@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 from typing import Any
 
+import duckdb
 import numpy as np
 import pandas as pd
 from lightgbm import LGBMClassifier
@@ -20,6 +21,7 @@ from src.modeling.offset_models import ResidualBooster
 from src.modeling.post_calibrators import BetaCalibrated, VennAbersCalibrated, venn_abers
 from src.modeling.refit_models import choose_by_earlier_seasons, refit_predictions, refit_weights
 from src.modeling.run_models import (
+    ProbabilityEnsemble,
     build_calibrated_ensemble,
     calibrate_prefit,
     default_ensemble_estimators,
@@ -235,6 +237,89 @@ class Residual(unittest.TestCase):
         )
         self.assertEqual(model.booster_.n_features_in_, 2)
         self.assertGreater(np.abs(trees).max(), 0)
+
+
+class Wiring(unittest.TestCase):
+    """The suites hand the methods the arguments the pre-registration names."""
+
+    def split(self) -> tuple[me.ExperimentData, tuple[Any, ...], pd.DataFrame]:
+        data = games()
+        frame = data.features.assign(other=data.features["other"].fillna(0.0))
+        arguments = (
+            frame.iloc[:300], data.labels.iloc[:300], frame.iloc[300:360], data.labels.iloc[300:360]
+        )  # fmt: skip
+        return data, arguments, frame
+
+    def variant(self, suite: me.Suite, name: str) -> me.CatalogEntry:
+        (entry,) = [e for e in me.experiment_catalog(suite) if e.spec.name == name]
+        return entry
+
+    def test_the_residual_trees_start_from_the_base_log_odds(self) -> None:
+        data = games()
+        frame = data.features[["signal", "other"]].fillna(0.0)
+        base = make_pipeline(StandardScaler(), LogisticRegression(C=0.01))
+        parameters = {**me.RESIDUAL_PARAMETERS, "min_child_samples": 20}
+        model = ResidualBooster(base, LGBMClassifier(**parameters)).fit(frame, data.labels)
+        offset = model.base_.decision_function(frame)
+        expected = LGBMClassifier(**parameters).fit(frame, data.labels, init_score=offset)
+        np.testing.assert_allclose(
+            model.booster_.predict(frame, raw_score=True), expected.predict(frame, raw_score=True)
+        )
+
+    def test_the_online_variants_pass_their_half_life_and_the_unfinished_games(self) -> None:
+        data = games()
+        late = (data.seasons == 2018) & (data.dates == pd.Timestamp("2018-06-02"))
+        ids = data.game_ids[late].tolist()
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA silver")
+        connection.register("frame", pd.DataFrame({"game_pk": ids}))
+        connection.execute("CREATE TABLE silver.finished_later AS SELECT * FROM frame")
+        for name, half_life in (
+            ("daily refit, half-life 180", 180),
+            ("daily refit, half-life 720", 720),
+        ):
+            predict = self.variant("online", name).predictions
+            assert predict is not None
+            got = predict(connection, data)
+            expected = refit(data, block_days=1, half_life=half_life, unfinished=ids)
+            pd.testing.assert_frame_equal(got, expected)
+        predict = self.variant("in_season", "weekly refit").predictions
+        assert predict is not None
+        weekly = predict(connection, data)
+        pd.testing.assert_frame_equal(weekly, refit(data, block_days=7, unfinished=ids))
+
+    def test_c_bagging_averages_the_three_penalties(self) -> None:
+        _, arguments, frame = self.split()
+        builder = self.variant("penalty", "C bagging").builder
+        assert builder is not None
+        bagged = builder(*arguments)
+        each = [
+            me.compact_builder(me.logistic_model(c))(*arguments).predict_proba(frame)
+            for c in (0.003, 0.01, 0.03)
+        ]
+        np.testing.assert_allclose(bagged.predict_proba(frame), np.mean(each, axis=0))
+
+    def test_each_calibrator_variant_uses_its_calibrator(self) -> None:
+        _, arguments, frame = self.split()
+        columns = ["signal", "other"]
+        arguments = tuple(a[columns] if isinstance(a, pd.DataFrame) else a for a in arguments)
+        for name, calibrator in (
+            ("beta calibration", BetaCalibrated),
+            ("venn-abers calibration", VennAbersCalibrated),
+        ):
+            builder = self.variant("calibrators", name).builder
+            assert builder is not None
+            got = builder(*arguments)
+            x_fit, y_fit, x_cal, y_cal = arguments
+            expected = build_calibrated_ensemble(
+                x_fit, y_fit, x_cal, y_cal, default_ensemble_estimators("stumps"), calibrator
+            )
+            np.testing.assert_allclose(
+                got.predict_proba(frame[columns]), expected.predict_proba(frame[columns])
+            )
+            assert isinstance(got, ProbabilityEnsemble)
+            assert got.members is not None
+            self.assertTrue(all(isinstance(m, calibrator) for m in got.members), name)
 
 
 class Catalog(unittest.TestCase):

@@ -121,6 +121,7 @@ from src.modeling.calibration_metrics import (
 from src.modeling.offset_models import OffsetLogistic, ResidualBooster, offset_boosters
 from src.modeling.post_calibrators import BetaCalibrated, VennAbersCalibrated
 from src.modeling.probability_objectives import BrierLightGBMClassifier, BrierLogisticRegression
+from src.modeling.rating_inputs import RATING_SETTINGS, rating_table
 from src.modeling.refit_models import choose_by_earlier_seasons, refit_predictions
 from src.modeling.run_models import (
     DECISION_THRESHOLD,
@@ -168,6 +169,14 @@ Suite: TypeAlias = Literal[
     "residual_booster",
     "penalty",
     "calibrators",
+    "pi_ratings",
+    "dixon_coles",
+    "gas",
+    "segment_elo",
+    "starter_gas",
+    "state_space",
+    "rating_stack",
+    "dma",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ALL_PERIODS: Final[tuple[Period, ...]] = ("selection", "confirmation")
@@ -288,6 +297,14 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "residual_booster": SEALED_PROTOCOL,
     "penalty": SEALED_PROTOCOL,
     "calibrators": SEALED_PROTOCOL,
+    "pi_ratings": SEALED_PROTOCOL,
+    "dixon_coles": SEALED_PROTOCOL,
+    "gas": SEALED_PROTOCOL,
+    "segment_elo": SEALED_PROTOCOL,
+    "starter_gas": SEALED_PROTOCOL,
+    "state_space": SEALED_PROTOCOL,
+    "rating_stack": SEALED_PROTOCOL,
+    "dma": SEALED_PROTOCOL,
     "offset": OFFSET_PROTOCOL,
     "offset_v2": OFFSET_PROTOCOL,
     "compact": PROTOCOL,
@@ -1385,8 +1402,145 @@ def structure_catalog(suite: StructureSuite) -> list[CatalogEntry]:
     ]  # fmt: skip
 
 
+# ---------------------------------------------------------------------------
+# Rating suites of the testing plan's Phase 2 (pre-registered 2026-12-12)
+# ---------------------------------------------------------------------------
+RatingSuite: TypeAlias = Literal[
+    "pi_ratings", "dixon_coles", "gas", "segment_elo", "starter_gas", "state_space",
+    "rating_stack", "dma",
+]  # fmt: skip
+RATING_SUITES: Final[tuple[RatingSuite, ...]] = get_args(RatingSuite)
+RatingInputs: TypeAlias = Mapping[str, tuple[str, ...]]
+"""Input name to the :func:`~src.modeling.rating_inputs.rating_table` columns it adds up."""
+_STACK: Final[tuple[str, ...]] = ("pi", "gas", "dixon_coles")
+_EVERY_RATING: Final[tuple[str, ...]] = (
+    *_STACK, "early", "late", "starter_gas", "kalman", "bradley_terry", "trueskill",
+    "trueskill_spread",
+)  # fmt: skip
+
+
+def with_ratings(
+    data: ExperimentData, table: pd.DataFrame, inputs: RatingInputs, *, replace_elo: bool
+) -> ExperimentData:
+    """``data`` with rating inputs joined on game id, optionally in place of ``elo_logit``.
+
+    Raises:
+        ValueError: If a game has no rating.
+    """
+    rows = table.reindex(data.game_ids.to_numpy())
+    added = pd.DataFrame(
+        {name: rows[list(columns)].sum(axis=1, min_count=len(columns)).to_numpy()
+         for name, columns in inputs.items()},
+        index=data.features.index,
+    )  # fmt: skip
+    if added.isna().to_numpy().any():
+        raise ValueError("some games have no rating")
+    dropped = [elo_model.ELO_LOGIT] if replace_elo else []
+    features = pd.concat([data.features.drop(columns=dropped), added], axis=1)
+    return data._replace(features=features)
+
+
+class RatingVariant(NamedTuple):
+    """One pre-registered variant: the inputs it adds and whether they replace ``elo_logit``."""
+
+    name: str
+    inputs: RatingInputs
+    replaces_elo: bool = False
+
+
+def _beside(name: str, *columns: str) -> RatingVariant:
+    return RatingVariant(name, {column: (column,) for column in columns})
+
+
+def _against_elo(system: str, label: str) -> tuple[RatingVariant, ...]:
+    """In place of Elo (with Elo's starter shift added back), and beside Elo."""
+    replaced = {"rating_logit": (system, "starter_shift")}
+    return (
+        RatingVariant(f"{label} in place of elo", replaced, replaces_elo=True),
+        _beside(f"{label} beside elo", system),
+    )
+
+
+RATING_VARIANTS: Final[Mapping[RatingSuite, tuple[RatingVariant, ...]]] = {
+    "pi_ratings": _against_elo("pi", "pi"),
+    "dixon_coles": _against_elo("dixon_coles", "dixon_coles"),
+    "gas": _against_elo("gas", "gas"),
+    "segment_elo": (
+        RatingVariant(
+            "segment elo in place of elo",
+            {"early_logit": ("early", "starter_shift"), "late_logit": ("late",)},
+            replaces_elo=True,
+        ),
+        _beside("segment elo beside elo", "early", "late"),
+    ),
+    # already an Elo rating with its own starters, so no shift is added back
+    "starter_gas": (
+        RatingVariant(
+            "score-driven starters in place of elo",
+            {"rating_logit": ("starter_gas",)},
+            replaces_elo=True,
+        ),
+        _beside("score-driven starters beside elo", "starter_gas"),
+    ),
+    "state_space": (
+        _beside("kalman beside elo", "kalman"),
+        _beside("bradley-terry beside elo", "bradley_terry"),
+        _beside("trueskill beside elo", "trueskill", "trueskill_spread"),
+    ),
+    "rating_stack": (
+        _beside("elo, pi, gas, dixon-coles", *_STACK),
+        _beside("elo and every rating", *_EVERY_RATING),
+    ),
+    "dma": tuple(
+        RatingVariant(
+            f"model averaging {number} in place of elo",
+            {"rating_logit": (f"dma_{number}",)},
+            replaces_elo=True,
+        )
+        for number in (1, 2)
+    ),
+}
+
+
+def rating_catalog(suite: RatingSuite) -> list[CatalogEntry]:
+    """Baseline first, then the pre-registered variants of one rating suite."""
+    tables: dict[str, pd.DataFrame] = {}
+    builder = compact_builder(logistic_model(0.01))
+
+    def entry(variant: RatingVariant) -> CatalogEntry:
+        def predict(connection: duckdb.DuckDBPyConnection, data: ExperimentData) -> pd.DataFrame:
+            if not tables:
+                tables["ratings"] = rating_table(connection, RATING_SETTINGS)
+            augmented = with_ratings(
+                data, tables["ratings"], variant.inputs, replace_elo=variant.replaces_elo
+            )
+            return out_of_sample(augmented, builder)
+
+        spec = ExperimentSpec(
+            name=variant.name,
+            suite=suite,
+            description="in place of elo_logit" if variant.replaces_elo else "beside elo_logit",
+            parameters={
+                "inputs": ",".join(variant.inputs),
+                "replaces_elo": variant.replaces_elo,
+                "C": 0.01,
+            },
+        )
+        return CatalogEntry(spec, builder, predictions=predict)
+
+    baseline = ExperimentSpec(
+        name="production compact model",
+        suite=suite,
+        description="Elo-anchored model (baseline)",
+        parameters={"C": 0.01},
+    )
+    return [CatalogEntry(baseline, builder), *(entry(v) for v in RATING_VARIANTS[suite])]
+
+
 def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
     """Every experiment of ``suite``; the first entry is the baseline."""
+    if suite in RATING_SUITES:
+        return rating_catalog(suite)
     if suite == "offset" or suite == "offset_v2":
         return offset_catalog(suite)
     if suite in STRUCTURE_SUITES:

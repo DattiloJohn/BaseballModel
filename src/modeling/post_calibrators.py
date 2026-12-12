@@ -30,7 +30,11 @@ def _beta_terms(scores: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 class BetaCalibrated:
-    """``logit p = c + a ln s - b ln(1 - s)``, fitted without penalty (Kull et al., 2017)."""
+    """``logit p = c + a ln s - b ln(1 - s)``, fitted without penalty.
+
+    Unlike Kull et al. (2017), ``a`` and ``b`` are not held non-negative, so the map need not be
+    monotone. Kept as run (README §9 item 48); constrain them before reusing it.
+    """
 
     def __init__(self, estimator: Any, x_cal: pd.DataFrame, y_cal: pd.Series[int]) -> None:
         """Fit the three coefficients on the fitted ``estimator``'s calibration scores."""

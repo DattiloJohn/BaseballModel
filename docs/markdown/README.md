@@ -474,6 +474,8 @@ three folders.
 | `offset_models.py` | Models that start from Elo's log-odds as a fixed offset (2026-12-12, §9 item 46; neither adopted): `OffsetLogistic` (L2 on the other inputs only; the offset's coefficient fixed at 1, or fitted without penalty) and `OffsetBooster` (XGBoost, LightGBM or CatBoost boosting from the offset, which each library drops at prediction unless it is added back). `ResidualBooster` (§9 item 48) adds linear trees to a fitted logistic's log-odds. Run by the suites `offset` (against the Elo-anchored model) and `offset_v2` (against the V2 ensemble) of `model_experiments.py`, which confirm on 2022–2024 and cut the data there, so 2025 and 2026 are never predicted. |
 | `refit_models.py` | Predictions that need more than one fit per test season (§9 item 48; experiments only): `refit_predictions` refits the Elo-anchored logistic inside each test season on every game dated before the predicted day, optionally with exponential weights counted in game dates; games finished on a later day never enter current-season training. `choose_by_earlier_seasons` takes, per test season, the candidate that predicted the earlier test seasons best. |
 | `post_calibrators.py` | Beta calibration and inductive Venn–Abers for a fitted booster, on the walk-forward's calibration slice, in place of the sigmoid (§9 item 48; experiments only). |
+| `rating_systems.py` | Team rating systems tried against Elo (§9 item 49; experiments only): pi-ratings, score-driven run ratings, time-weighted Poisson attack and defence (Dixon–Coles), segment Elo, score-driven starter ratings in a copy of the Elo pass, a Kalman margin rating, dynamic Bradley–Terry with starters, TrueSkill and dynamic model averaging. Each reads a game before updating on it; anything one game moves for other clubs updates once a day. |
+| `rating_inputs.py` | The data behind `rating_systems.py` (Elo's game set plus inning scores and each starter's runs and batters), the settings tuned on 2001–2015 and frozen in `RATING_SETTINGS`, and `rating_table`: every rating's pre-game log-odds per game, computed through 2024 only. |
 | `model_runs.py` | Saved model runs: `record_run` writes one walk-forward run in a single transaction to `meta.model_runs` (pooled Brier, log loss, AUC and accuracy; the configuration and environment as JSON; `input_hash`, a SHA-256 of the training matrix in row order; the git commit, with a digest of the uncommitted changes when the tree is dirty; the build of each data table read), `meta.model_run_seasons` (season-by-season folds) and `meta.model_run_predictions` (every out-of-sample probability by `game_pk`). Opt-in only: the model notebook's `RECORD_RUN` flag (off by default). Fitted models are saved by `model_store.py`; a run is reproduced from its commit, seed and `input_hash`. `python -m src.modeling.model_runs --history`. |
 | `model_store.py` | Saved fitted models: `save_model(connection, FittedModel(estimator, feature_columns, medians), …)` writes the estimator with the feature columns in fit order and the training medians to `data/models/<artifact_id>.joblib` (gitignored) and indexes it in `meta.model_artifacts`: the file's SHA-256 and size, the library versions, the code version and data builds, the training seasons and rows, the base rate and the holdout scores (`holdout_metrics`: games, Brier, log loss, AUC and accuracy, the metrics a recorded run stores). `load_model` checks the SHA-256 and the library versions before unpickling (refuses a mismatch unless `allow_version_mismatch=True`); `home_win_probabilities` fills, orders and scores raw feature rows as the notebook does and raises on a missing column. Saved on every run of the model notebook (`SAVE_MODEL`, on by default). The adopted V2 model is pinned as `ADOPTED_V2_ARTIFACT_ID` (`8dbfb0bb…`, the MLP search winner, since 2026-10-18). `python -m src.modeling.model_store --list`. |
 | `probability_objectives.py` | Brier-score training objectives: `BrierLogisticRegression`, the LightGBM custom objective and `BrierLightGBMClassifier` (tested 2026-09-27: no gain over log loss). |
@@ -1645,6 +1647,7 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_offset_models.py` | The offset logistic against an independent Newton solver (fixed and free slope); each booster library against its own prediction with the offset handed back; the trees not relearning the offset; the offset suites never predicting 2025 or 2026. |
 | `test_sealed_runs.py` | A sealed suite never predicts 2025 or later; the selection-only gate stops at 2021 and cannot adopt; the placebo column reaches only its own model and is the same on every run; the sealed protocols score 2017–2024; a constant model has one calibration bin. |
 | `test_phase1_models.py` | The in-season refit reproduces the season-by-season prediction before a season's first refit, never sees a result from the predicted day or later, keeps unfinished games out and matches a direct weighted fit; per-season choice uses earlier seasons only; Venn–Abers against a refit with each label; beta calibration on a known distortion; the sigmoid stays the default; the residual booster adds its trees to the base log-odds; each Phase 1 suite has its baseline first and at most three variants. |
+| `test_rating_systems.py` | No rating moves for a result on its own day or later, and an uncounted game moves nothing; the Elo copy reproduces Elo; pi against a hand calculation; the Kalman filter against the exact Gaussian posterior; TrueSkill against numerical integration; the Poisson fit against a general optimiser; model averaging against Bayesian averaging; calibration reads the tuning years only; ratings join on game id. |
 | `test_model_experiments.py`, `test_probability_objectives.py` | Protocol periods, recency weights, catalog builders (valid probabilities, season helper ignored), scoring and adoption, calibration line, tracking round-trip, the ridge candidate (probabilities kept inside the floor, the fit using the calibration rows, its catalog entry), the V2 frame's leak guard (allowlisted game features, lineup-table columns, bullpen columns from their own table only); Brier gradient/Hessian vs finite differences, Brier logistic fit, weighted rows, LightGBM Brier classifier. |
 | `test_team_strength.py` | Game Score v2, Marcel weights/regression, a season never informing its own prior, lag-1 blend, Elo zero-sum updates, home edge, reversion, pre-game values unaffected by the game's own result, starter adjustment sign. |
 | `test_weather.py` | Category boundaries (each lower edge belongs to the warmer / stronger category), dome override, unknown direction, unmatched games, quality gates, indicator and interaction arithmetic, the pipeline join, opt-in feature groups, and that a weather experiment never sees the groups it leaves out. |
@@ -1950,6 +1953,7 @@ $PY -m src.modeling.model_experiments --suite v2 --record   # run and record an 
 $PY -m src.modeling.model_experiments --history   # every recorded experiment
 $PY -m src.modeling.model_experiments --suite offset   # Elo log-odds as a fixed offset (offset_v2: under the V2 boosters); 2017-2024 only
 $PY -m src.modeling.model_experiments --suite NAME --selection-only --placebo   # first gate: 2017-2021 only, plus a noise column
+$PY -m src.modeling.rating_inputs --tune           # rating settings on 2001-2015 (reads only, ~5 minutes)
 $PY -m src.statcast.savant_leaderboards           # Savant leaderboards from the cached files (--refresh: download again; --report: gates)
 $PY -m src.players.batter_card                    # the hitter percentile card and its hand splits, after the line above (--report: gates)
 $PY -m src.players.pitcher_card                   # the pitcher percentile card and its splits (--report: gates)
@@ -3797,8 +3801,35 @@ is not recomputed.
     * Refitting the Elo-anchored model inside the season moved Brier by −0.00009 (weekly) and −0.00009 / −0.00013
       (daily, half-life 180 / 720 game days), every interval spanning 0. Note that a suite of this kind also needs a
       decision before adoption: §4 trains on earlier seasons only.
-    * Choosing or averaging `C` moved it by at most 0.00004. Linear trees boosted from the logistic: +0.00016.
+    * Choosing or averaging `C` moved it by at most 0.00004 (a fixed `C` of 0.001 to 1 spans −0.00009 to +0.00036
+      against 0.01). The half-life 180 gain is mostly its stronger effective penalty: −0.00002 with that held level.
+      Linear trees boosted from the logistic: +0.00016.
     * On the V2 ensemble, beta calibration (+0.00001), Venn–Abers (+0.00009) and choosing the calibrator per season
       (+0.00016) did not beat the sigmoid; a noise column there cost 0.00018.
+    * Known defect, left as run: beta calibration does not force Kull's slopes to be non-negative, so the saved N54
+      artifact is not monotone at low scores. Do not reuse it.
     * Penalty by input reliability (N143) and SIMEX (N37) were not run: the main rate inputs are already shrunk at
       their source and the others have no measured error variance.
+49. **Phase 2 of the testing plan: rating systems against Elo (2026-12-12). Nothing passed.** Pi-ratings, score-driven
+    run ratings (GAS), Dixon–Coles, segment Elo, score-driven starter ratings, a Kalman margin rating, dynamic
+    Bradley–Terry, TrueSkill, rating stacks and dynamic model averaging: eight suites, pre-registered in
+    `data/research/phase2_2026-12-12/` (outside git), settings tuned on 2001–2015, screened on 2017–2021. No variant
+    passed, so none was scored on 2022–2024.
+    * Best against the Elo-anchored model: the Elo + pi + GAS + Dixon–Coles stack −0.00008 and pi beside Elo −0.00006
+      (3 of 4 seasons each, intervals span 0).
+    * Alone, no rating beat Elo (0.23826): score-driven starters 0.23828, model averaging 0.23856, pi 0.23878. Elo's
+      settings were tuned on these years and theirs were not.
+    * The ratings' log-odds correlate 0.94–0.99 with Elo's (segment ratings 0.78–0.89), which is why they add little.
+    * The rule matters for two of them: under the calibrated rule used for feature suites, pi beside Elo (z −1.64) and
+      the four-rating stack (z −1.37) would have gone on to 2022–2024. The pre-registered rule was kept.
+    * Known defects, left as run and none changing a verdict: segment ratings scale seven-inning games twice; model
+      averaging skips Raftery's extra forgetting step; batters faced counts caught-stealing entries.
+    * Items 48 and 49 were checked by two independent reviews (2026-12-12): no leak found and every 2017–2021
+      figure reproduced. Findings and what was done: `data/research/validation_2026-12-12/RESOLUTION.md`.
+50. **The V2 ensemble's weights are in practice equal (found 2026-12-12, open).** `run_models.optimize_ensemble_weights`
+    minimises a Brier score that changes so little between weights that SLSQP stops at its starting point (one third
+    each) and reports success; all three saved ensembles hold exactly that. So V2 experiment comparisons are of an
+    equal-weight ensemble. The saved pinned V2 model is a single Gradient Boosting model, not this ensemble; whether its
+    model search compared candidates with the ensemble was not checked. Left unchanged: an independent check found exact
+    weights score slightly worse out of sample (0.24011 against 0.24005 on 2017–2021), and a fix would move every V2
+    baseline.
