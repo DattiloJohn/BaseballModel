@@ -98,7 +98,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
-from scipy.special import expit
+from scipy.special import expit, ndtri
 from scipy.stats import norm
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression, RidgeCV
@@ -115,6 +115,7 @@ from src.modeling import elo_model
 from src.modeling.calibration_metrics import (
     PairedBrierComparison,
     calibration_slope_intercept,
+    calibration_summary,
     paired_brier_difference,
 )
 from src.modeling.offset_models import OffsetLogistic, offset_boosters
@@ -160,6 +161,7 @@ Suite: TypeAlias = Literal[
     "offset_v2",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
+ALL_PERIODS: Final[tuple[Period, ...]] = ("selection", "confirmation")
 ParameterValue: TypeAlias = float | int | str | bool | None
 
 SEASON_HELPER: Final[str] = "_training_season"
@@ -257,9 +259,20 @@ ELO_ANCHORED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
 """The feature suites of the Elo-anchored logistic (``*_compact``) since 2026-11-17. The
 ``compact`` suite keeps the pre-registered rule: its candidates are other model structures
 (LightGBM, splines), whose noise spread was not measured."""
-OFFSET_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(confirmation_last_season=2024)
-"""The offset suites (model structure, so the pre-registered rule) confirm on 2022-2024: 2025
-and 2026 are kept sealed, and ``run_suite`` cuts the data to the protocol's last season."""
+SEALED_LAST_SEASON: Final[int] = 2024
+"""2025 and 2026 are kept for a final check: new suites confirm on 2022-2024, and ``run_suite``
+cuts the data to the protocol's last season, so the sealed games are never predicted."""
+SEALED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
+    confirmation_last_season=SEALED_LAST_SEASON
+)
+"""For new suites under the pre-registered rule (model structure and ratings)."""
+SEALED_ELO_ANCHORED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
+    adoption_rule=ELO_ANCHORED_RULE, confirmation_last_season=SEALED_LAST_SEASON
+)
+"""For new ``*_compact`` feature suites. The rule's noise spreads (1.0, 1.03) were measured on
+2022-2026; on 2022-2024 they came out at or below that (power re-measure of 2026-12-12)."""
+OFFSET_PROTOCOL: Final[ValidationProtocol] = SEALED_PROTOCOL
+"""The offset suites (model structure)."""
 SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "offset": OFFSET_PROTOCOL,
     "offset_v2": OFFSET_PROTOCOL,
@@ -309,6 +322,10 @@ class PeriodResult(BaseModel):
     accuracy: float
     calibration_slope: float
     calibration_intercept: float
+    reliability: float
+    """Murphy decomposition over ten quantile bins: miscalibration (lower is better) and
+    how far the bins spread from the base rate (higher is better)."""
+    resolution: float
     brier_difference: float
     """Candidate − baseline Brier on identical games (0 for the baseline itself)."""
     ci_low: float
@@ -335,7 +352,8 @@ class ExperimentResult(BaseModel):
     @property
     def adopted(self) -> bool:
         """The rule holds on both the selection and the confirmation period."""
-        return all(result.meets_rule for result in self.periods.values())
+        both = set(self.periods) == set(ALL_PERIODS)
+        return both and all(result.meets_rule for result in self.periods.values())
 
 
 class ExperimentData(NamedTuple):
@@ -1645,6 +1663,7 @@ def period_result(
     """All metrics for one period's games; ``passes`` is the period's adoption rule."""
     comparison = paired_brier_difference(labels, baseline, candidate, dates, seasons)
     line = calibration_slope_intercept(labels, candidate)
+    parts = calibration_summary(labels, candidate).iloc[0]
     return PeriodResult(
         games=len(labels),
         brier=float(((candidate - labels) ** 2).mean()),
@@ -1653,6 +1672,8 @@ def period_result(
         accuracy=float(((candidate >= DECISION_THRESHOLD).astype(int) == labels).mean()),
         calibration_slope=line.slope,
         calibration_intercept=line.intercept,
+        reliability=float(parts["reliability"]),
+        resolution=float(parts["resolution"]),
         brier_difference=comparison.mean_difference,
         ci_low=comparison.ci_low,
         ci_high=comparison.ci_high,
@@ -1663,7 +1684,10 @@ def period_result(
 
 
 def score_experiment(
-    candidate: pd.DataFrame, baseline: pd.DataFrame, protocol: ValidationProtocol = PROTOCOL
+    candidate: pd.DataFrame,
+    baseline: pd.DataFrame,
+    protocol: ValidationProtocol = PROTOCOL,
+    scored_periods: tuple[Period, ...] = ALL_PERIODS,
 ) -> dict[Period, PeriodResult]:
     """Score ``candidate`` against ``baseline`` on the scored games both predict."""
     joined = baseline[["label", "probability", "date", "season"]].join(
@@ -1674,7 +1698,7 @@ def score_experiment(
     joined = joined.dropna(subset=["probability", "candidate"])
     periods = protocol.period_of(joined["season"])
     results: dict[Period, PeriodResult] = {}
-    for period in ("selection", "confirmation"):
+    for period in scored_periods:
         rows = joined[periods == period]
         results[period] = period_result(
             rows["label"], rows["candidate"], rows["probability"], rows["date"], rows["season"],
@@ -1705,14 +1729,63 @@ def code_version() -> str:
     return f"{commit}-dirty" if dirty else commit  # fmt: skip
 
 
-def run_suite(
-    connection: duckdb.DuckDBPyConnection, suite: Suite, only: list[str] | None = None
-) -> list[ExperimentResult]:
-    """Run ``suite`` (or the named experiments of it) against its baseline."""
+PLACEBO_NAME: Final[str] = "placebo noise column"
+PLACEBO_COLUMN: Final[str] = "placebo_noise"
+
+
+def with_placebo(data: ExperimentData, seed: int = SEED) -> ExperimentData:
+    """``data`` with one more input: standard-normal noise keyed on the game id.
+
+    A game gets the same value wherever it appears: in either gate, in any suite and in
+    either frame, however the rows are ordered or cut.
+    """
+    hashed = pd.util.hash_array(data.game_ids.to_numpy(dtype=np.int64) ^ seed)
+    noise = ndtri(((hashed >> np.uint64(11)) + 0.5) / 2.0**53)
+    return data._replace(features=data.features.assign(**{PLACEBO_COLUMN: noise}))
+
+
+def placebo_entry(baseline: CatalogEntry) -> CatalogEntry:
+    """The baseline's model under the placebo's name (it is run on :func:`with_placebo` data)."""
+    spec = baseline.spec.model_copy(
+        update={
+            "name": PLACEBO_NAME,
+            "description": "the baseline plus one column of noise",
+            "parameters": {**baseline.spec.parameters, "placebo_seed": SEED},
+        }
+    )
+    return baseline._replace(spec=spec)
+
+
+def suite_entries(suite: Suite, only: list[str] | None, placebo: bool) -> list[CatalogEntry]:
+    """The baseline first, then the experiments to score (the placebo last, if asked for)."""
     catalog = experiment_catalog(suite)
-    baseline_entry = catalog[0]
+    chosen = [entry for entry in catalog[1:] if not only or entry.spec.name in only]
+    if placebo:
+        chosen.append(placebo_entry(catalog[0]))
+    return [catalog[0], *chosen]
+
+
+def run_suite(
+    connection: duckdb.DuckDBPyConnection,
+    suite: Suite,
+    only: list[str] | None = None,
+    selection_only: bool = False,
+    placebo: bool = False,
+) -> list[ExperimentResult]:
+    """Run ``suite`` (or the named experiments of it) against its baseline.
+
+    With ``selection_only`` (the first gate) the data stop at the selection period, so no
+    confirmation game is predicted and no result can count as adopted. With ``placebo``, the
+    baseline plus a noise column is scored too.
+    """
+    entries = suite_entries(suite, only, placebo)
+    baseline_entry = entries[0]
     datasets: dict[tuple[bool, bool], ExperimentData] = {}
     protocol = SUITE_PROTOCOLS[suite]
+    last_season = (
+        protocol.selection_last_season if selection_only else protocol.confirmation_last_season
+    )
+    scored_periods: tuple[Period, ...] = ("selection",) if selection_only else ALL_PERIODS
     v2_suite = suite in ("v2", "offset_v2") or FAMILY_SUITES.get(suite, (None, ""))[1] == "v2"
 
     def data_for(entry: CatalogEntry) -> ExperimentData:
@@ -1727,14 +1800,15 @@ def run_suite(
                     include_market=suite == "market",
                     extra_game_features=family_columns,
                 )
-            datasets[key] = data_through(data, protocol.confirmation_last_season)
-        return datasets[key]
+            datasets[key] = data_through(data, last_season)
+        data = datasets[key]
+        return with_placebo(data) if entry.spec.name == PLACEBO_NAME else data
 
     baseline = out_of_sample(data_for(baseline_entry), baseline_entry.builder)
     version, run_at = code_version(), datetime.now()
     results = []
-    for entry in catalog:
-        if only and entry.spec.name not in only:
+    for entry in entries:
+        if only and entry.spec.name not in {*only, PLACEBO_NAME}:
             continue
         predictions = (
             baseline if entry is baseline_entry else out_of_sample(data_for(entry), entry.builder)
@@ -1748,7 +1822,7 @@ def run_suite(
                 baseline=baseline_entry.spec.name,
                 seed=SEED,
                 protocol=protocol,
-                periods=score_experiment(predictions, baseline, protocol),
+                periods=score_experiment(predictions, baseline, protocol, scored_periods),
             )
         )
     return results
@@ -1773,6 +1847,10 @@ def ensure_experiment_table(connection: duckdb.DuckDBPyConnection) -> None:
             ci_high DOUBLE, seasons_improved INTEGER, seasons INTEGER, meets_rule BOOLEAN,
             adopted BOOLEAN
         )""")
+    for column in ("reliability", "resolution"):  # added 2026-12-12; earlier rows stay NULL
+        connection.execute(
+            f"ALTER TABLE {EXPERIMENTS_TABLE} ADD COLUMN IF NOT EXISTS {column} DOUBLE"
+        )
 
 
 def result_rows(results: list[ExperimentResult]) -> pd.DataFrame:
@@ -1833,13 +1911,20 @@ def format_results(results: list[ExperimentResult]) -> str:
 def main(argv: list[str] | None = None) -> int:
     """Run a pre-registered experiment suite and print its comparison table.
 
-    ``--only`` runs some of its experiments, ``--record`` stores the results in the
+    ``--only`` runs some of its experiments, ``--selection-only`` stops at the selection
+    period, ``--placebo`` adds a noise column, ``--record`` stores the results in the
     warehouse, and ``--history`` lists the recorded ones.
     """
     parser = argparse.ArgumentParser(description="Pre-registered model experiments")
     parser.add_argument("--suite", choices=get_args(Suite))
     parser.add_argument("--only", nargs="+", help="run only these experiment names")
     parser.add_argument("--record", action="store_true", help="record results in the warehouse")
+    parser.add_argument(
+        "--selection-only",
+        action="store_true",
+        help="first gate: stop at the selection period, predicting no confirmation game",
+    )
+    parser.add_argument("--placebo", action="store_true", help="also score a noise column")
     parser.add_argument("--history", action="store_true", help="print recorded experiments")
     args = parser.parse_args(argv)
     if args.history:
@@ -1851,7 +1936,7 @@ def main(argv: list[str] | None = None) -> int:
     # the suite only reads; the write lock (which shuts every other process out of the
     # warehouse) is taken just long enough to record the finished results
     with connect(read_only=True) as connection:
-        results = run_suite(connection, args.suite, args.only)
+        results = run_suite(connection, args.suite, args.only, args.selection_only, args.placebo)
     print(format_results(results))
     if args.record:
         with connect(read_only=False) as connection:

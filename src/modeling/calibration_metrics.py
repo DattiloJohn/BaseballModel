@@ -98,6 +98,8 @@ def _bin_edges(
         edges: NDArray[np.float64] = np.unique(
             np.quantile(probabilities, np.linspace(0, 1, bin_count + 1))
         )
+        if len(edges) == 1:  # every probability equal: one bin holding them all
+            return np.repeat(edges, 2)
         return edges
     if strategy == "uniform":
         return np.linspace(0.0, 1.0, bin_count + 1).astype(np.float64)
