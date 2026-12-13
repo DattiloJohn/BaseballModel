@@ -500,6 +500,112 @@ three folders.
 | `strikeout_bayes.py` | A Bayesian hierarchical strikeout model fitted with PyMC (added 2026-11-02; an experiment, nothing in the adopted model, the saved runs or the dashboards uses it): a negative-binomial regression on the twelve compact inputs with a pooled level for each pitcher and each opposing team (`BayesStrikeoutSettings`, `strikeout_bayes_model`, `fit_bayes_strikeouts`). The posterior is kept as `BayesMean`: its expected count is the mean over draws of `exp(mean + variance / 2)`, so a pitcher never fitted is drawn around zero and not under-predicted by the log link, and `line_probabilities` mixes the negative binomial of every kept draw. `BayesStrikeoutBuilder` is a `TotalBuilder` (it fits the fit and calibration slices together and keeps each fit's `FitDiagnostics`: r-hat, effective sample size, divergences, seconds); `walk_forward_bayes`, `walk_forward_offset` (the levels on top of another model's prediction), `season_comparison`, `paired_periods` and `over_brier` compare it with another walk-forward. `effect_form="walk"` and `season_noise` keep the variants that lost (see "Bayesian strikeout model"). Samples with nutpie, four chains, capped at `BASEBALL_N_JOBS`. Used by notebook section 11. |
 | `strikeout_twopart.py` | The strikeout model as **batters faced times strikeouts per batter** (added 2026-11-03; tested, not yet adopted): the two are uncorrelated (0.001), so the expected count is their product. `TwoPartBuilder` (a `TotalBuilder`) fits the batters-faced count with the totals recipe (`build_total_ensemble` on the `batters` column, `default_batters_estimators`), fits each rate member to strikeouts per batter weighted by batters faced (`fit_rate_member`, a Poisson fit with batters faced as the exposure; `default_rate_estimators`), recalibrates and blends the products (`ProductMean`) on the calibration slice and fits the negative-binomial size around the blend. The start's own batters faced is in the features (`twopart_inputs`) only as a target and a weight; the model reads just the numeric inputs, and a test scrambles it. `walk_forward_twopart`, `batters_walk_forward` (the first part alone), `compact_estimators` (a GLM for each part on the twelve compact inputs). Used by notebook section 12. |
 
+### Play-by-play winner model (`src/pbp_winner/`, added 2026-12-08)
+
+A home-win model whose inputs come only from `bronze.mlb_pbp_*`. `silver.games` supplies the
+schedule (teams, first-pitch time) and `silver.finished_later` the games that count in no history.
+It stands apart from the V2 and Elo-anchored models: nothing else reads it.
+
+| Module | Purpose |
+|---|---|
+| `features.py` | One row per game, built in temporary tables (a read-only connection will do). 13 inputs, home minus away: the project's Elo and run-differential prior fed with play-by-play scores and starter lines; batting wOBA (fixed weights), strikeout and walk rates over the last 162 team games and wOBA over the last 15; the starter's career wOBA allowed and K−BB rate, batters per start (last 10) and days of rest; the bullpen's wOBA and K−BB rate and its batters faced in the last 3 days. Thin samples are shrunk toward fixed league values. `UpcomingGame` adds an unplayed game. |
+| `model.py` | Season-by-season walk-forward of five candidates (three logistic strengths, boosted stumps, a small neural network) against the training home-win rate and Elo alone. The model is chosen by Brier on 2017–2021 and reported on 2022–2024; **2025–2026 are neither scored nor trained on**. Saves the winner (`meta.model_artifacts`, `models/` beside the warehouse) and predicts one unplayed game. |
+
+**Result (2026-12-08):** L2 logistic regression, `C = 0.01`.
+
+| Brier | Selection 2017–2021 (9,719 games) | Confirmation 2022–2024 (7,289 games) |
+|---|---|---|
+| Chosen model | 0.24088 | 0.24132 |
+| Elo alone | 0.24041 | 0.24203 |
+| Training home-win rate | 0.24888 | 0.24942 |
+| Neural network | 0.24475 | 0.24237 |
+
+On 2022–2024: accuracy 57.9%, ROC AUC 0.604, log loss 0.6755, calibration slope 0.93. Against Elo
+alone it is −0.00071 Brier (95% −0.00144 to +0.00003, better in 3 of 3 seasons) there, but worse on
+the selection seasons, so most of the signal is team strength. The Elo settings were tuned on
+2017–2021, which flatters Elo and the model alike in those seasons.
+
+**Modern AI models tested and not adopted (2026-12-09).** On the frozen 2016–2024 frame, under
+a rule written before any result (one-sided test at 0.10 against the logistic on 2017–2021; only a
+passer is scored on 2022–2024):
+
+| Model | Brier 2017–2021 | Minus the logistic (95%) |
+|---|---|---|
+| Logistic (current) | 0.24088 | |
+| TabICL v2, pretrained tabular foundation model, 13 inputs | 0.24149 | +0.00061 (+0.00012 to +0.00109) |
+| TabICL v2, 24 inputs (each side's own values) | 0.24139 | +0.00051 (−0.00007 to +0.00112) |
+| TabM, deep tabular ensemble | 0.24196 | +0.00108 (+0.00041 to +0.00173) |
+
+All three were worse in 4 of 4 seasons, so 2022–2024 was not scored for them. Their predictions
+correlate 0.96–0.97 with the logistic's, and even refitting their calibration on the scored games
+(a flattering diagnostic) left them behind (0.24118–0.24143), which is consistent with the inputs,
+not the model, being the limit. TabM ran at the library's default size, untuned, and stopped after
+1–5 epochs (it overfits almost at once here), so this does not rule out a smaller one. Scripts and outputs are in `data/research/pbp_winner_sota_2026-12-09/`; they run in
+a separate environment (`~/venvs/sota`), and `requirements.txt` is unchanged.
+
+**Raw-play transformer tested and not adopted (2026-12-09, user chose it as "another model").**
+It reads each side's last 192 team plate appearances, last 96 reliever plate appearances and the
+starter's last 160 (event, inning, outs, runners, batter and pitcher hand, run batted in, days
+ago; no player identities and no score), instead of the 13 summaries. Sequences passed the
+leakage checks (corrupting every later game moved 0 of 843 million earlier values; truncated and
+independently recomputed sequences matched; two planted leaks were caught), and a planted-signal
+control reached 0.98 AUC, so a loss is not a broken model. Rule and design were written before
+training (`PREREGISTRATION.md`), 27,874 parameters, three seeds averaged, CPU:
+
+| Variant | Brier 2017–2021 | Minus the logistic (95%) | Better seasons |
+|---|---|---|---|
+| Logistic (current) | 0.24088 | | |
+| Transformer on top of the logistic's log-odds | 0.24095 | +0.00006 (−0.00012 to +0.00025) | 1/4 |
+| Transformer alone | 0.24626 | +0.00538 (+0.00388 to +0.00692) | 0/4 |
+
+Neither passed, so 2022–2024 was not scored. Alone, it is far below Elo (AUC 0.556 against
+0.603 for Elo and 0.602 for the logistic on the same 9,719 games). Too few games to learn from raw
+plays what 13 summaries give is the likely reason (training sets were 2,427 to 9,717 games; size was
+not varied, so this is untested). Scripts and
+outputs are in `data/research/pbp_winner_transformer_2026-12-09/`. Retested with 2000–2015
+history below; it still did not hold.
+
+**Every model retested from 2000 (2026-12-09 to 2026-12-11, user asked), not adopted.** Same
+models and settings, only the first training season moved from 2016 to 2000 (58,300 labelled
+games; frame stops at 2024, 2025–2026 still sealed). The 13 inputs and the raw-play sequences were
+rebuilt from 2000 and both passed the leakage checks again (12 cutoffs, 2001–2021; 0 earlier values
+moved; truncated and recomputed games matched; planted leaks caught). Each scored season is one
+fold trained on every earlier season. Rule and design were written first (`PREREGISTRATION.md`),
+reference = the current logistic trained from 2016, single best passer scored once on 2022–2024:
+
+| Trained from 2000 | Brier 2017–2021 | Minus current (95%) | Better seasons | Rule |
+|---|---|---|---|---|
+| Transformer on the logistic | 0.24001 | −0.00087 (−0.00146 to −0.00033) | 4/4 | PASS, best |
+| Logistic C=1 / 0.1 / 0.01 | 0.24006 | −0.00083 to −0.00082 | 4/4 | PASS |
+| TabICL, 24 inputs | 0.24006 | −0.00082 | 3/4 | PASS |
+| TabICL, 13 inputs | 0.24014 | −0.00075 | 3/4 | PASS |
+| Elo alone | 0.24036 | −0.00052 | 2/4 | fail |
+| Neural network / boosted stumps / TabM | 0.24055–0.24073 | −0.00033 to −0.00016 | 2–3/4 | fail |
+| Transformer alone | 0.24493 | +0.00404 | 0/4 | fail |
+
+On 2022–2024 (7,289 games) the transformer on the logistic scored 0.24142 against 0.24132 for the
+current model: +0.00010 (−0.00022 to +0.00042), better in 1/3 seasons (2022 +0.00033, 2023 +0.00011,
+2024 −0.00014), so it fails and the pre-registered rule stops there. Its lead over the plain
+logistic from 2000 on 2017–2021 was 0.00005, noise, and several of its seeds stopped at 0 epochs
+(that fit is the logistic itself): the 2017–2021 gain came from the extra seasons, not the model.
+At the user's request (2026-12-11) a second look scored the current logistic (C=0.01) trained from 2000, chosen in writing before scoring: 0.24140, +0.00008 (−0.00023 to +0.00039), better in 1/3 seasons (2022 +0.00024, 2023 +0.00010, 2024 −0.00010), also a fail. Training from 2000 does not improve this model on 2022–2024. TabICL's
+pre-registered fallback was not needed (the 24-input run ended silently once, then finished with
+8 estimators at a 33 GB peak). Scripts, decisions and outputs are in
+`data/research/pbp_winner_history_2026-12-09/`.
+
+**Leakage.** Every window ends at the previous game, ordered by `silver.games.game_date` then
+`game_pk`. The one fact read from the predicted game is who threw first
+(`features.starters_sql`). Checked on the real tables (scripts and output in
+`data/research/pbp_winner_2026-12-08/`): corrupting every result from eight first-pitch cutoffs
+moved none of 1,223,885 earlier values; 100 games predicted from data truncated at their first
+pitch reproduced the backtest exactly; an independent pass over the games reproduced the eleven
+starter, batting and bullpen inputs for all 24,295; and four planted errors were all caught.
+
+**Limits.** The derived starter differs from the box score on 5 of 48,590 sides, all where the
+box-score starter has no plate appearance; in one of them (game 746755) he left during the first
+batter with no substitution event, so his replacement is used. Posted lineups, injuries, parks and
+weather are not inputs. Histories start in 2016 and skip 2020.
+
 ### Analysis (`src/analysis/`)
 
 | Module | Purpose |
@@ -1580,7 +1686,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* is in `isolated` only; 2021's priors reach back to 2019.
 
 
-### Tests (`tests/`, 1,988 tests)
+### Tests (`tests/`, 2,069 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -1601,6 +1707,7 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_pitch_tunnel.py` | Trajectory reconstruction, the plate position at the front of the plate from 2026, rolling SQL, deterministic tie-breaks, pipeline join, frozen scale and percentiles. |
 | `test_swing_decision.py` | Decision SQL, per-game aggregation and plus scale, rolling SQL, lineup aggregate and thin-lineup guard, pipeline join, frozen models and scale. |
 | `test_mlb_lineups.py` | Starters picked by `battingOrder` (substitutes and non-batters ignored), the starting position from `allPositions`, a raw non-numeric position code kept, a side without nine clean slots dropping the game, unknown payload fields ignored, idempotent loading, and the per-season agreement counts. |
+| `test_pbp_winner.py` | A synthetic four-team league: no input sees its own or a later result; predicting from truncated data equals the backtest; a game finished later enters no history; first-game priors and a hand-computed starter value; the starter is whoever threw first; ties, unplayed games and 2025 on are never labelled; the choice uses only the selection seasons; fit and predict; name lookup. |
 | `test_mlb_play_by_play.py` | A hand-built three-play response: rows and keys of the four tables, nested and missing values, pitch tracking dropped, empty or index-less responses refused; the cache (as sent, gzipped, no partial file, failed or empty responses not cached, only uncached games requested); the typed build (UTC instants) and the gates passing on an agreeing game and catching a wrong score, scored runs, starter, pitch count and an unbuilt season. |
 | `test_lineup_pipeline.py`, `test_player_xwalk.py` | Lineups built from the MLB API rows (Retrosheet team codes, the two-way DH rule, retro ids from the player crosswalk), the completeness gate and features, the Statcast agreement check (a swapped crosswalk link is flagged; home vs away leadoff); crosswalk conform, dedup, coverage and ingest. |
 | `test_fetch_mlb_games.py`, `test_odds_join.py`, `test_retrosheet.py` | Payload models, starter identification, `Completed Early` games kept, stored games never re-downloaded, idempotent loads; odds flatten/consensus/doubleheader match; Retrosheet parse/validate/match (doubleheaders numbered by start time)/events/verification, crosswalk from the warehouse. |
@@ -1900,6 +2007,8 @@ $PY -m src.warehouse.warehouse --validate          # contracts: existence, grain
 $PY -m src.warehouse.warehouse --list              # tables and row counts
 $PY -m src.mlb.mlb_play_by_play --download          # cache the play-by-play of games not cached yet (--seasons, --limit, --workers)
 $PY -m src.mlb.mlb_play_by_play --build             # the four bronze.mlb_pbp_* tables from the cache, with their gates (--report: gates only)
+$PY -m src.pbp_winner.model                         # play-by-play winner model: walk-forward report, then save (--no-save)
+$PY -m src.pbp_winner.model --predict --home Yankees --away "Red Sox" --home-starter "Gerrit Cole" --away-starter "Garrett Crochet" --start 2027-04-01T19:05
 $PY -m src.sequencing.pipeline                     # pitch sequencing tables (gold.pitch_sequence + the two history tables)
 $PY -m src.sequencing.next_pitch --seasons 2022 2023 2024 2025 2026   # next-pitch walk-forward scores (see §2, Pitch sequencing)
 $PY -m src.warehouse.warehouse --layers all        # rebuild the layers warehouse.py owns
