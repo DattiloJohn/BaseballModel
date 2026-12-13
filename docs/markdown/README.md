@@ -645,6 +645,11 @@ box-score starter has no plate appearance; in one of them (game 746755) he left 
 batter with no substitution event, so his replacement is used. Posted lineups, injuries, parks and
 weather are not inputs. Histories start in 2016 and skip 2020.
 
+**A rerun today trains from 2000** (noted 2026-12-13): neither `features.py` nor `labelled_games`
+filters by first season, and the 2000–2015 history installed on 2026-12-09 is now in
+`silver.games` and the play-by-play. A rerun therefore does not reproduce the table above, which
+was computed on histories from 2016; the retest from 2000 above is the closer guide.
+
 ### Analysis (`src/analysis/`)
 
 | Module | Purpose |
@@ -1725,7 +1730,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* is in `isolated` only; 2021's priors reach back to 2019.
 
 
-### Tests (`tests/`, 2,069 tests)
+### Tests (`tests/`, 2,343 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
