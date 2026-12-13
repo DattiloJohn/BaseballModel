@@ -55,6 +55,12 @@ Two suites exist:
     the starting catcher's framing, tonight's fielders' outs above expected, the team's own
     defence, framing with the fielders, and all three.
 
+``offset`` / ``offset_v2``
+    Elo's log-odds as a fixed offset (:mod:`src.modeling.offset_models`): in the Elo-anchored
+    logistic (coefficient 1, or fitted without penalty), and under the booster ensemble, on the
+    compact inputs and on V2's; ``offset_v2`` compares the latter with V2 itself. 2025 and 2026
+    are never predicted.
+
 Each weather, umpire, player and bullpen suite tests a :class:`FeatureFamily`: its baseline is
 the same model on the same frame with every column of the family removed.
 
@@ -70,6 +76,8 @@ CLI
     python -m src.modeling.model_experiments --suite platoon_v2        # platoon splits in V2
     python -m src.modeling.model_experiments --suite platoon_fix_v2    # corrected platoon inputs
     python -m src.modeling.model_experiments --suite defense_v2        # framing and defence in V2
+    python -m src.modeling.model_experiments --suite offset            # Elo log-odds as a fixed offset
+    python -m src.modeling.model_experiments --suite park_compact --selection-only  # a Phase 5 bundle
     python -m src.modeling.model_experiments --history                 # recorded experiments
 """
 
@@ -91,7 +99,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
-from scipy.special import expit
+from scipy.special import expit, ndtri
 from scipy.stats import norm
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression, RidgeCV
@@ -104,21 +112,35 @@ from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.features import feature_sets
 from src.features.datapoint_common import load_family_columns
 from src.features.datapoint_registry import load_specs
-from src.modeling import elo_model
+from src.modeling import club_prior, comps, elo_model, opener_elo, rapm
+from src.modeling.bundles.suites import (
+    BUNDLE_COLUMNS,
+    BUNDLE_SUITES,
+    BundleSuite,
+    bundle_table,
+    noise_names,
+)
 from src.modeling.calibration_metrics import (
     PairedBrierComparison,
     calibration_slope_intercept,
+    calibration_summary,
     paired_brier_difference,
 )
+from src.modeling.offset_models import OffsetLogistic, ResidualBooster, offset_boosters
+from src.modeling.post_calibrators import BetaCalibrated, VennAbersCalibrated
 from src.modeling.probability_objectives import BrierLightGBMClassifier, BrierLogisticRegression
+from src.modeling.rating_inputs import RATING_SETTINGS, rating_table
+from src.modeling.refit_models import choose_by_earlier_seasons, refit_predictions
 from src.modeling.run_models import (
     DECISION_THRESHOLD,
+    N_JOBS,
     SEED,
     SHALLOW_CAPACITY,
     STUMP_CAPACITY,
     BoosterCapacity,
     EnsembleCapacity,
     EstimatorBuilder,
+    ProbabilityEnsemble,
     ProbabilityModel,
     build_calibrated_ensemble,
     default_ensemble_estimators,
@@ -148,8 +170,38 @@ Suite: TypeAlias = Literal[
     "platoon_fix_v2",
     "defense_compact",
     "defense_v2",
+    "offset",
+    "offset_v2",
+    "in_season",
+    "online",
+    "residual_booster",
+    "penalty",
+    "calibrators",
+    "pi_ratings",
+    "dixon_coles",
+    "gas",
+    "segment_elo",
+    "starter_gas",
+    "state_space",
+    "rating_stack",
+    "dma",
+    "openers",
+    "club_debut_compact",
+    "rapm_compact",
+    "comps_compact",
+    "starter_splits_compact",
+    "starter_talent_compact",
+    "starter_change_compact",
+    "lineup_use_compact",
+    "hitter_talent_compact",
+    "matchup_compact",
+    "bullpen_more_compact",
+    "calendar_compact",
+    "park_compact",
+    "people_compact",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
+ALL_PERIODS: Final[tuple[Period, ...]] = ("selection", "confirmation")
 ParameterValue: TypeAlias = float | int | str | bool | None
 
 SEASON_HELPER: Final[str] = "_training_season"
@@ -247,7 +299,41 @@ ELO_ANCHORED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
 """The feature suites of the Elo-anchored logistic (``*_compact``) since 2026-11-17. The
 ``compact`` suite keeps the pre-registered rule: its candidates are other model structures
 (LightGBM, splines), whose noise spread was not measured."""
+SEALED_LAST_SEASON: Final[int] = 2024
+"""2025 and 2026 are kept for a final check: new suites confirm on 2022-2024, and ``run_suite``
+cuts the data to the protocol's last season, so the sealed games are never predicted."""
+SEALED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
+    confirmation_last_season=SEALED_LAST_SEASON
+)
+"""For new suites under the pre-registered rule (model structure and ratings)."""
+SEALED_ELO_ANCHORED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
+    adoption_rule=ELO_ANCHORED_RULE, confirmation_last_season=SEALED_LAST_SEASON
+)
+"""For new ``*_compact`` feature suites. The rule's noise spreads (1.0, 1.03) were measured on
+2022-2026; on 2022-2024 they came out at or below that (power re-measure of 2026-12-12)."""
+OFFSET_PROTOCOL: Final[ValidationProtocol] = SEALED_PROTOCOL
+"""The offset suites (model structure)."""
 SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
+    "in_season": SEALED_PROTOCOL,
+    "online": SEALED_PROTOCOL,
+    "residual_booster": SEALED_PROTOCOL,
+    "penalty": SEALED_PROTOCOL,
+    "calibrators": SEALED_PROTOCOL,
+    "pi_ratings": SEALED_PROTOCOL,
+    "dixon_coles": SEALED_PROTOCOL,
+    "gas": SEALED_PROTOCOL,
+    "segment_elo": SEALED_PROTOCOL,
+    "starter_gas": SEALED_PROTOCOL,
+    "state_space": SEALED_PROTOCOL,
+    "rating_stack": SEALED_PROTOCOL,
+    "dma": SEALED_PROTOCOL,
+    "openers": SEALED_PROTOCOL,
+    "club_debut_compact": SEALED_ELO_ANCHORED_PROTOCOL,
+    "rapm_compact": SEALED_ELO_ANCHORED_PROTOCOL,
+    "comps_compact": SEALED_ELO_ANCHORED_PROTOCOL,
+    **{suite: SEALED_ELO_ANCHORED_PROTOCOL for suite in BUNDLE_SUITES},
+    "offset": OFFSET_PROTOCOL,
+    "offset_v2": OFFSET_PROTOCOL,
     "compact": PROTOCOL,
     "v2": PROTOCOL,
     "market": MARKET_PROTOCOL,
@@ -294,6 +380,10 @@ class PeriodResult(BaseModel):
     accuracy: float
     calibration_slope: float
     calibration_intercept: float
+    reliability: float
+    """Murphy decomposition over ten quantile bins: miscalibration (lower is better) and
+    how far the bins spread from the base rate (higher is better)."""
+    resolution: float
     brier_difference: float
     """Candidate − baseline Brier on identical games (0 for the baseline itself)."""
     ci_low: float
@@ -320,7 +410,8 @@ class ExperimentResult(BaseModel):
     @property
     def adopted(self) -> bool:
         """The rule holds on both the selection and the confirmation period."""
-        return all(result.meets_rule for result in self.periods.values())
+        both = set(self.periods) == set(ALL_PERIODS)
+        return both and all(result.meets_rule for result in self.periods.values())
 
 
 class ExperimentData(NamedTuple):
@@ -1019,12 +1110,20 @@ def feature_group_builder(
 # ---------------------------------------------------------------------------
 # Catalog
 # ---------------------------------------------------------------------------
+Predictor: TypeAlias = Callable[[duckdb.DuckDBPyConnection, "ExperimentData"], pd.DataFrame]
+"""Out-of-sample predictions that need more than one fit per test season."""
+
+
 class CatalogEntry(NamedTuple):
     """A spec, how to build its model, and (V2 only) whether it trains on every month."""
 
     spec: ExperimentSpec
     builder: EstimatorBuilder
     all_months: bool = False
+    v2_frame: bool = False
+    """Read the V2 frame even though the suite's baseline reads the compact one."""
+    predictions: Predictor | None = None
+    """Replaces the season-by-season walk-forward of ``builder`` when set."""
 
 
 def _compact(
@@ -1068,8 +1167,495 @@ def _market(
     return CatalogEntry(spec, builder)
 
 
+# ---------------------------------------------------------------------------
+# Offset suites (ideas N41 and N36)
+# ---------------------------------------------------------------------------
+def offset_logistic_model(free_slope: bool) -> Callable[[], Pipeline]:
+    """The Elo-anchored inputs with Elo's log-odds as an offset (:class:`OffsetLogistic`)."""
+    return lambda: Pipeline([("model", OffsetLogistic(elo_model.ELO_LOGIT, 0.01, free_slope))])
+
+
+def offset_ensemble_builder(offset_column: str, offset_is_probability: bool) -> EstimatorBuilder:
+    """The ``stumps`` booster ensemble, each member boosting from Elo's log-odds."""
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        estimators = offset_boosters(
+            default_ensemble_estimators("stumps"), offset_column, offset_is_probability
+        )
+        return build_calibrated_ensemble(x_fit, y_fit, x_cal, y_cal, estimators)
+
+    return build
+
+
+def compact_ensemble_builder(offset: bool) -> EstimatorBuilder:
+    """The booster ensemble on the compact inputs, with or without the Elo offset."""
+    inner = (
+        offset_ensemble_builder(elo_model.ELO_LOGIT, offset_is_probability=False)
+        if offset
+        else ensemble_builder("stumps")
+    )
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        model = inner(without_bookkeeping(x_fit), y_fit, without_bookkeeping(x_cal), y_cal)
+        return WithoutBookkeeping(model)
+
+    return build
+
+
+def _offset(
+    suite: Suite,
+    name: str,
+    description: str,
+    builder: EstimatorBuilder,
+    v2_frame: bool = False,
+    **parameters: ParameterValue,
+) -> CatalogEntry:
+    spec = ExperimentSpec(name=name, suite=suite, description=description, parameters=parameters)
+    return CatalogEntry(spec, builder, v2_frame=v2_frame)
+
+
+def offset_catalog(suite: Literal["offset", "offset_v2"]) -> list[CatalogEntry]:
+    """Pre-registered on 2026-12-12: Elo's log-odds as a fixed offset (N41, N36)."""
+    boosted_v2 = _offset(
+        suite,
+        "V2 boosters on elo offset",
+        "V2 stumps ensemble boosting from Elo's log-odds, V2 inputs",
+        offset_ensemble_builder("elo_prob_home", offset_is_probability=True),
+        v2_frame=True,
+        booster_capacity="stumps",
+        offset="elo_prob_home",
+    )
+    if suite == "offset_v2":
+        baseline = _offset(
+            suite,
+            "V2 ensemble",
+            "V2 stumps ensemble (baseline)",
+            ensemble_builder("stumps"),
+            booster_capacity="stumps",
+        )
+        return [baseline, boosted_v2]
+    return [
+        _offset(
+            suite,
+            "production compact model",
+            "Elo-anchored model, elo_logit penalised with the rest (baseline)",
+            compact_builder(logistic_model(0.01)),
+            C=0.01,
+        ),
+        _offset(
+            suite,
+            "elo offset",
+            "elo_logit as an offset with coefficient 1, other inputs penalised",
+            compact_builder(offset_logistic_model(free_slope=False)),
+            C=0.01,
+            offset="elo_logit",
+        ),
+        _offset(
+            suite,
+            "elo free slope",
+            "elo_logit's coefficient fitted without penalty, other inputs penalised",
+            compact_builder(offset_logistic_model(free_slope=True)),
+            C=0.01,
+            offset="elo_logit, free slope",
+        ),
+        _offset(
+            suite,
+            "boosters on compact inputs, elo offset",
+            "stumps ensemble on the compact inputs, boosting from Elo's log-odds",
+            compact_ensemble_builder(offset=True),
+            booster_capacity="stumps",
+            offset="elo_logit",
+        ),
+        _offset(
+            suite,
+            "boosters on compact inputs",
+            "stumps ensemble on the compact inputs, no offset (control)",
+            compact_ensemble_builder(offset=False),
+            booster_capacity="stumps",
+        ),
+        boosted_v2,
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Model-structure suites of the testing plan's Phase 1 (pre-registered 2026-12-12)
+# ---------------------------------------------------------------------------
+StructureSuite: TypeAlias = Literal[
+    "in_season", "online", "residual_booster", "penalty", "calibrators"
+]
+STRUCTURE_SUITES: Final[tuple[StructureSuite, ...]] = get_args(StructureSuite)
+ONLINE_HALF_LIVES: Final[tuple[int, ...]] = (180, 720)
+"""Game dates over which a training row's weight halves (about one and four seasons)."""
+NESTED_C_GRID: Final[tuple[float, ...]] = (0.001, 0.003, 0.01, 0.03, 0.1, 1.0)
+BAGGED_C: Final[tuple[float, ...]] = (0.003, 0.01, 0.03)
+RESIDUAL_PARAMETERS: Final[dict[str, Any]] = {
+    "linear_tree": True, "n_estimators": 200, "learning_rate": 0.01, "num_leaves": 4,
+    "min_child_samples": 300, "linear_lambda": 10.0, "reg_lambda": 10.0, "subsample": 0.8,
+    "subsample_freq": 1, "colsample_bytree": 0.8, "random_state": SEED, "n_jobs": N_JOBS,
+    "verbose": -1,
+}  # fmt: skip
+CALIBRATORS: Final[tuple[str, ...]] = ("sigmoid", "beta", "venn_abers")
+
+
+def refit_predictor(block_days: int, half_life: float | None = None) -> Predictor:
+    """The Elo-anchored model refitted inside each test season (:mod:`src.modeling.refit_models`)."""
+
+    def predict(connection: duckdb.DuckDBPyConnection, data: ExperimentData) -> pd.DataFrame:
+        unfinished = connection.execute("SELECT game_pk FROM silver.finished_later").df()
+        return refit_predictions(
+            data.features, data.labels, data.seasons, data.dates, data.game_ids,
+            logistic_model(0.01), block_days=block_days, half_life=half_life,
+            unfinished=set(unfinished["game_pk"]), dropped=BOOKKEEPING_COLUMNS,
+        )  # fmt: skip
+
+    return predict
+
+
+def chosen_predictor(builders: Mapping[str, EstimatorBuilder], default: str) -> Predictor:
+    """Per test season, the builder whose predictions of earlier test seasons scored best."""
+
+    def predict(connection: duckdb.DuckDBPyConnection, data: ExperimentData) -> pd.DataFrame:
+        candidates = {name: out_of_sample(data, builder) for name, builder in builders.items()}
+        return choose_by_earlier_seasons(candidates, default, elo_model.SCORED_MONTHS)
+
+    return predict
+
+
+def bagged_builder(inverse_regularizations: tuple[float, ...]) -> EstimatorBuilder:
+    """The mean probability of the Elo-anchored model at each ``C``."""
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        members = [
+            compact_builder(logistic_model(c))(x_fit, y_fit, x_cal, y_cal)
+            for c in inverse_regularizations
+        ]
+        return ProbabilityEnsemble(members)
+
+    return build
+
+
+def residual_builder() -> EstimatorBuilder:
+    """Linear trees boosted from the Elo-anchored model's log-odds (model 2)."""
+    from lightgbm import LGBMClassifier
+
+    return compact_builder(
+        lambda: make_pipeline(
+            ResidualBooster(logistic_model(0.01)(), LGBMClassifier(**RESIDUAL_PARAMETERS))
+        )
+    )
+
+
+def calibrated_builder(calibrator: str) -> EstimatorBuilder:
+    """The V2 stumps ensemble with ``calibrator`` on each booster (``sigmoid`` is production)."""
+    if calibrator == "sigmoid":
+        return ensemble_builder("stumps")
+    calibrators: dict[str, Callable[[Any, pd.DataFrame, pd.Series[int]], ProbabilityModel]] = {
+        "beta": BetaCalibrated,
+        "venn_abers": VennAbersCalibrated,
+    }
+    calibrate = calibrators[calibrator]
+
+    def build(
+        x_fit: pd.DataFrame, y_fit: pd.Series[int], x_cal: pd.DataFrame, y_cal: pd.Series[int]
+    ) -> ProbabilityModel:
+        return build_calibrated_ensemble(
+            x_fit, y_fit, x_cal, y_cal, default_ensemble_estimators("stumps"), calibrate
+        )
+
+    return build
+
+
+def structure_catalog(suite: StructureSuite) -> list[CatalogEntry]:
+    """Baseline first, then the pre-registered variants of one Phase 1 suite."""
+    compact = compact_builder(logistic_model(0.01))
+    v2 = suite == "calibrators"
+
+    def entry(
+        name: str,
+        description: str,
+        builder: EstimatorBuilder = compact,
+        predictions: Predictor | None = None,
+        **parameters: ParameterValue,
+    ) -> CatalogEntry:
+        spec = ExperimentSpec(
+            name=name, suite=suite, description=description, parameters=parameters
+        )
+        return CatalogEntry(spec, builder, v2_frame=v2, predictions=predictions)
+
+    if v2:
+        builders = {name: calibrated_builder(name) for name in CALIBRATORS}
+        return [
+            entry("V2 ensemble", "V2 stumps ensemble, sigmoid calibration (baseline)",
+                  builders["sigmoid"], calibrator="sigmoid"),
+            entry("beta calibration", "beta calibration of each booster", builders["beta"],
+                  calibrator="beta"),
+            entry("venn-abers calibration", "Venn-Abers calibration of each booster",
+                  builders["venn_abers"], calibrator="venn_abers"),
+            entry("calibrator per season", "the calibrator best on earlier test seasons",
+                  predictions=chosen_predictor(builders, "sigmoid"), calibrator="chosen"),
+        ]  # fmt: skip
+    baseline = entry("production compact model", "Elo-anchored model (baseline)", C=0.01)
+    if suite == "in_season":
+        return [
+            baseline,
+            entry("weekly refit", "refitted every 7 days of the test season",
+                  predictions=refit_predictor(7), C=0.01, block_days=7),
+        ]  # fmt: skip
+    if suite == "online":
+        return [baseline] + [
+            entry(f"daily refit, half-life {days}", f"weights halve every {days} game dates",
+                  predictions=refit_predictor(1, days), C=0.01, block_days=1, half_life=days)
+            for days in ONLINE_HALF_LIVES
+        ]  # fmt: skip
+    if suite == "residual_booster":
+        return [
+            baseline,
+            entry("linear trees on the model's log-odds", "LightGBM linear_tree on compact inputs",
+                  residual_builder(), booster="lightgbm linear_tree"),
+        ]  # fmt: skip
+    by_c = {str(c): compact_builder(logistic_model(c)) for c in NESTED_C_GRID}
+    return [
+        baseline,
+        entry("C chosen per window", "C from earlier test seasons",
+              predictions=chosen_predictor(by_c, "0.01"), C="nested"),
+        entry("C bagging", "mean over C = 0.003, 0.01, 0.03", bagged_builder(BAGGED_C),
+              C="bagged"),
+    ]  # fmt: skip
+
+
+# ---------------------------------------------------------------------------
+# Rating suites of the testing plan's Phase 2 (pre-registered 2026-12-12)
+# ---------------------------------------------------------------------------
+RatingSuite: TypeAlias = Literal[
+    "pi_ratings", "dixon_coles", "gas", "segment_elo", "starter_gas", "state_space",
+    "rating_stack", "dma",
+]  # fmt: skip
+RATING_SUITES: Final[tuple[RatingSuite, ...]] = get_args(RatingSuite)
+RatingInputs: TypeAlias = Mapping[str, tuple[str, ...]]
+"""Input name to the :func:`~src.modeling.rating_inputs.rating_table` columns it adds up."""
+_STACK: Final[tuple[str, ...]] = ("pi", "gas", "dixon_coles")
+_EVERY_RATING: Final[tuple[str, ...]] = (
+    *_STACK, "early", "late", "starter_gas", "kalman", "bradley_terry", "trueskill",
+    "trueskill_spread",
+)  # fmt: skip
+
+
+def with_ratings(
+    data: ExperimentData, table: pd.DataFrame, inputs: RatingInputs, *, replace_elo: bool
+) -> ExperimentData:
+    """``data`` with rating inputs joined on game id, optionally in place of ``elo_logit``.
+
+    Raises:
+        ValueError: If a game has no rating.
+    """
+    rows = table.reindex(data.game_ids.to_numpy())
+    added = pd.DataFrame(
+        {name: rows[list(columns)].sum(axis=1, min_count=len(columns)).to_numpy()
+         for name, columns in inputs.items()},
+        index=data.features.index,
+    )  # fmt: skip
+    if added.isna().to_numpy().any():
+        raise ValueError("some games have no rating")
+    dropped = [elo_model.ELO_LOGIT] if replace_elo else []
+    features = pd.concat([data.features.drop(columns=dropped), added], axis=1)
+    return data._replace(features=features)
+
+
+class RatingVariant(NamedTuple):
+    """One pre-registered variant: the inputs it adds and whether they replace ``elo_logit``."""
+
+    name: str
+    inputs: RatingInputs
+    replaces_elo: bool = False
+
+
+def _beside(name: str, *columns: str) -> RatingVariant:
+    return RatingVariant(name, {column: (column,) for column in columns})
+
+
+def _against_elo(system: str, label: str) -> tuple[RatingVariant, ...]:
+    """In place of Elo (with Elo's starter shift added back), and beside Elo."""
+    replaced = {"rating_logit": (system, "starter_shift")}
+    return (
+        RatingVariant(f"{label} in place of elo", replaced, replaces_elo=True),
+        _beside(f"{label} beside elo", system),
+    )
+
+
+RATING_VARIANTS: Final[Mapping[RatingSuite, tuple[RatingVariant, ...]]] = {
+    "pi_ratings": _against_elo("pi", "pi"),
+    "dixon_coles": _against_elo("dixon_coles", "dixon_coles"),
+    "gas": _against_elo("gas", "gas"),
+    "segment_elo": (
+        RatingVariant(
+            "segment elo in place of elo",
+            {"early_logit": ("early", "starter_shift"), "late_logit": ("late",)},
+            replaces_elo=True,
+        ),
+        _beside("segment elo beside elo", "early", "late"),
+    ),
+    # already an Elo rating with its own starters, so no shift is added back
+    "starter_gas": (
+        RatingVariant(
+            "score-driven starters in place of elo",
+            {"rating_logit": ("starter_gas",)},
+            replaces_elo=True,
+        ),
+        _beside("score-driven starters beside elo", "starter_gas"),
+    ),
+    "state_space": (
+        _beside("kalman beside elo", "kalman"),
+        _beside("bradley-terry beside elo", "bradley_terry"),
+        _beside("trueskill beside elo", "trueskill", "trueskill_spread"),
+    ),
+    "rating_stack": (
+        _beside("elo, pi, gas, dixon-coles", *_STACK),
+        _beside("elo and every rating", *_EVERY_RATING),
+    ),
+    "dma": tuple(
+        RatingVariant(
+            f"model averaging {number} in place of elo",
+            {"rating_logit": (f"dma_{number}",)},
+            replaces_elo=True,
+        )
+        for number in (1, 2)
+    ),
+}
+
+
+def table_catalog(
+    suite: Suite,
+    table: Callable[[duckdb.DuckDBPyConnection], pd.DataFrame],
+    variants: tuple[RatingVariant, ...],
+) -> list[CatalogEntry]:
+    """Baseline first, then each variant's inputs from ``table`` (one row per ``game_pk``)."""
+    tables: dict[str, pd.DataFrame] = {}
+    builder = compact_builder(logistic_model(0.01))
+
+    def entry(variant: RatingVariant) -> CatalogEntry:
+        def predict(connection: duckdb.DuckDBPyConnection, data: ExperimentData) -> pd.DataFrame:
+            if not tables:
+                tables["inputs"] = table(connection)
+            augmented = with_ratings(
+                data, tables["inputs"], variant.inputs, replace_elo=variant.replaces_elo
+            )
+            return out_of_sample(augmented, builder)
+
+        spec = ExperimentSpec(
+            name=variant.name,
+            suite=suite,
+            description="in place of elo_logit" if variant.replaces_elo else "beside elo_logit",
+            parameters={
+                "inputs": ",".join(variant.inputs),
+                "replaces_elo": variant.replaces_elo,
+                "C": 0.01,
+            },
+        )
+        return CatalogEntry(spec, builder, predictions=predict)
+
+    baseline = ExperimentSpec(
+        name="production compact model",
+        suite=suite,
+        description="Elo-anchored model (baseline)",
+        parameters={"C": 0.01},
+    )
+    return [CatalogEntry(baseline, builder), *(entry(v) for v in variants)]
+
+
+def rating_catalog(suite: RatingSuite) -> list[CatalogEntry]:
+    """Baseline first, then the pre-registered variants of one rating suite."""
+    return table_catalog(
+        suite,
+        lambda connection: rating_table(connection, RATING_SETTINGS),
+        RATING_VARIANTS[suite],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Player suites of the testing plan's Phase 3 (pre-registered 2026-12-12)
+# ---------------------------------------------------------------------------
+PlayerSuite: TypeAlias = Literal["openers", "club_debut_compact", "rapm_compact", "comps_compact"]
+PLAYER_SUITES: Final[tuple[PlayerSuite, ...]] = get_args(PlayerSuite)
+
+
+def _in_place_of_elo(name: str, column: str) -> RatingVariant:
+    return RatingVariant(name, {"rating_logit": (column,)}, replaces_elo=True)
+
+
+PLAYER_VARIANTS: Final[Mapping[PlayerSuite, tuple[RatingVariant, ...]]] = {
+    "openers": (
+        _in_place_of_elo("opener neutral", "opener_neutral"),
+        _in_place_of_elo("opener neutral, bulk line", "opener_bulk"),
+        _in_place_of_elo("score per batter faced", "per_batter"),
+    ),
+    "club_debut_compact": (
+        _beside("club debut prior", "club_prior_diff"),
+        _beside("club debut prior and flag", "club_prior_diff", "thin_diff"),
+    ),
+    "rapm_compact": (
+        _beside("margin ratings beside elo", "margin"),
+        _beside("player effects over elo beside elo", "effects"),
+    ),
+    "comps_compact": (
+        _beside("comparable hitters", "hitters_diff"),
+        _beside("comparable starters", "starters_diff"),
+        _beside("comparable hitters and starters", "hitters_diff", "starters_diff"),
+    ),
+}
+PLAYER_TABLES: Final[
+    Mapping[PlayerSuite, Callable[[duckdb.DuckDBPyConnection, int], pd.DataFrame]]
+] = {
+    "openers": opener_elo.opener_table,
+    "club_debut_compact": club_prior.club_table,
+    "rapm_compact": rapm.rapm_table,
+    "comps_compact": comps.comps_table,
+}
+"""Each suite's per-game inputs from the warehouse, through a last season."""
+
+
+def player_catalog(suite: PlayerSuite) -> list[CatalogEntry]:
+    """Baseline first, then the pre-registered variants of one Phase 3 suite."""
+    return table_catalog(
+        suite,
+        lambda connection: PLAYER_TABLES[suite](connection, SEALED_LAST_SEASON),
+        PLAYER_VARIANTS[suite],
+    )
+
+
+def bundle_catalog(suite: BundleSuite) -> list[CatalogEntry]:
+    """Baseline, the whole bundle, and as many noise columns as the bundle has (Phase 5)."""
+    variants = tuple(
+        RatingVariant(name, {column: (column,) for column in columns}, replaces_elo=False)
+        for name, columns in (
+            ("bundle", BUNDLE_COLUMNS[suite]),
+            ("placebo: noise columns", noise_names(suite)),
+        )
+    )
+    return table_catalog(
+        suite,
+        lambda connection: bundle_table(connection, suite, SEALED_LAST_SEASON, SEED),
+        variants,
+    )
+
+
 def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
     """Every experiment of ``suite``; the first entry is the baseline."""
+    if suite in RATING_SUITES:
+        return rating_catalog(suite)
+    if suite in PLAYER_SUITES:
+        return player_catalog(suite)
+    if suite in BUNDLE_SUITES:
+        return bundle_catalog(suite)
+    if suite == "offset" or suite == "offset_v2":
+        return offset_catalog(suite)
+    if suite in STRUCTURE_SUITES:
+        return structure_catalog(suite)
     if suite in FAMILY_SUITES:
         family, base_model = FAMILY_SUITES[suite]
         model: EstimatorBuilder
@@ -1478,6 +2064,21 @@ def v2_data(
     )  # fmt: skip
 
 
+def data_through(data: ExperimentData, last_season: int) -> ExperimentData:
+    """``data`` cut to seasons up to ``last_season``, so later games are never predicted.
+
+    A walk-forward fold trains on earlier seasons only, so no kept prediction changes.
+    """
+    kept = (data.seasons <= last_season).to_numpy()
+    return ExperimentData(
+        data.features[kept],
+        data.labels[kept],
+        data.seasons[kept],
+        data.dates[kept],
+        data.game_ids[kept],
+    )
+
+
 def out_of_sample(data: ExperimentData, builder: EstimatorBuilder) -> pd.DataFrame:
     """Walk-forward predictions keyed by game id, with season, label and date."""
     predictions = walk_forward_predictions(data.features, data.labels, data.seasons, builder)
@@ -1497,6 +2098,7 @@ def period_result(
     """All metrics for one period's games; ``passes`` is the period's adoption rule."""
     comparison = paired_brier_difference(labels, baseline, candidate, dates, seasons)
     line = calibration_slope_intercept(labels, candidate)
+    parts = calibration_summary(labels, candidate).iloc[0]
     return PeriodResult(
         games=len(labels),
         brier=float(((candidate - labels) ** 2).mean()),
@@ -1505,6 +2107,8 @@ def period_result(
         accuracy=float(((candidate >= DECISION_THRESHOLD).astype(int) == labels).mean()),
         calibration_slope=line.slope,
         calibration_intercept=line.intercept,
+        reliability=float(parts["reliability"]),
+        resolution=float(parts["resolution"]),
         brier_difference=comparison.mean_difference,
         ci_low=comparison.ci_low,
         ci_high=comparison.ci_high,
@@ -1515,7 +2119,10 @@ def period_result(
 
 
 def score_experiment(
-    candidate: pd.DataFrame, baseline: pd.DataFrame, protocol: ValidationProtocol = PROTOCOL
+    candidate: pd.DataFrame,
+    baseline: pd.DataFrame,
+    protocol: ValidationProtocol = PROTOCOL,
+    scored_periods: tuple[Period, ...] = ALL_PERIODS,
 ) -> dict[Period, PeriodResult]:
     """Score ``candidate`` against ``baseline`` on the scored games both predict."""
     joined = baseline[["label", "probability", "date", "season"]].join(
@@ -1526,7 +2133,7 @@ def score_experiment(
     joined = joined.dropna(subset=["probability", "candidate"])
     periods = protocol.period_of(joined["season"])
     results: dict[Period, PeriodResult] = {}
-    for period in ("selection", "confirmation"):
+    for period in scored_periods:
         rows = joined[periods == period]
         results[period] = period_result(
             rows["label"], rows["candidate"], rows["probability"], rows["date"], rows["season"],
@@ -1557,37 +2164,93 @@ def code_version() -> str:
     return f"{commit}-dirty" if dirty else commit  # fmt: skip
 
 
-def run_suite(
-    connection: duckdb.DuckDBPyConnection, suite: Suite, only: list[str] | None = None
-) -> list[ExperimentResult]:
-    """Run ``suite`` (or the named experiments of it) against its baseline."""
+PLACEBO_NAME: Final[str] = "placebo noise column"
+PLACEBO_COLUMN: Final[str] = "placebo_noise"
+
+
+def with_placebo(data: ExperimentData, seed: int = SEED) -> ExperimentData:
+    """``data`` with one more input: standard-normal noise keyed on the game id.
+
+    A game gets the same value wherever it appears: in either gate, in any suite and in
+    either frame, however the rows are ordered or cut.
+    """
+    hashed = pd.util.hash_array(data.game_ids.to_numpy(dtype=np.int64) ^ seed)
+    noise = ndtri(((hashed >> np.uint64(11)) + 0.5) / 2.0**53)
+    return data._replace(features=data.features.assign(**{PLACEBO_COLUMN: noise}))
+
+
+def placebo_entry(baseline: CatalogEntry) -> CatalogEntry:
+    """The baseline's model under the placebo's name (it is run on :func:`with_placebo` data)."""
+    spec = baseline.spec.model_copy(
+        update={
+            "name": PLACEBO_NAME,
+            "description": "the baseline plus one column of noise",
+            "parameters": {**baseline.spec.parameters, "placebo_seed": SEED},
+        }
+    )
+    return baseline._replace(spec=spec)
+
+
+def suite_entries(suite: Suite, only: list[str] | None, placebo: bool) -> list[CatalogEntry]:
+    """The baseline first, then the experiments to score (the placebo last, if asked for)."""
     catalog = experiment_catalog(suite)
-    baseline_entry = catalog[0]
-    datasets: dict[bool, ExperimentData] = {}
+    chosen = [entry for entry in catalog[1:] if not only or entry.spec.name in only]
+    if placebo:
+        chosen.append(placebo_entry(catalog[0]))
+    return [catalog[0], *chosen]
+
+
+def run_suite(
+    connection: duckdb.DuckDBPyConnection,
+    suite: Suite,
+    only: list[str] | None = None,
+    selection_only: bool = False,
+    placebo: bool = False,
+) -> list[ExperimentResult]:
+    """Run ``suite`` (or the named experiments of it) against its baseline.
+
+    With ``selection_only`` (the first gate) the data stop at the selection period, so no
+    confirmation game is predicted and no result can count as adopted. With ``placebo``, the
+    baseline plus a noise column is scored too.
+    """
+    entries = suite_entries(suite, only, placebo)
+    baseline_entry = entries[0]
+    datasets: dict[tuple[bool, bool], ExperimentData] = {}
+    protocol = SUITE_PROTOCOLS[suite]
+    last_season = (
+        protocol.selection_last_season if selection_only else protocol.confirmation_last_season
+    )
+    scored_periods: tuple[Period, ...] = ("selection",) if selection_only else ALL_PERIODS
+    v2_suite = suite in ("v2", "offset_v2") or FAMILY_SUITES.get(suite, (None, ""))[1] == "v2"
 
     def data_for(entry: CatalogEntry) -> ExperimentData:
-        if entry.all_months not in datasets:
+        key = (v2_suite or entry.v2_frame, entry.all_months)
+        if key not in datasets:
             family_columns = FAMILY_SUITES[suite][0].columns if suite in FAMILY_SUITES else ()
-            if suite == "v2" or FAMILY_SUITES.get(suite, (None, ""))[1] == "v2":
-                datasets[entry.all_months] = v2_data(connection, entry.all_months, family_columns)
+            if key[0]:
+                data = v2_data(connection, entry.all_months, family_columns)
             else:
-                datasets[entry.all_months] = compact_data(
+                data = compact_data(
                     connection,
                     include_market=suite == "market",
                     extra_game_features=family_columns,
                 )
-        return datasets[entry.all_months]
+            datasets[key] = data_through(data, last_season)
+        data = datasets[key]
+        return with_placebo(data) if entry.spec.name == PLACEBO_NAME else data
 
-    protocol = SUITE_PROTOCOLS[suite]
-    baseline = out_of_sample(data_for(baseline_entry), baseline_entry.builder)
+    def predict(entry: CatalogEntry) -> pd.DataFrame:
+        if entry.predictions is None:
+            return out_of_sample(data_for(entry), entry.builder)
+        return entry.predictions(connection, data_for(entry))
+
+    baseline = predict(baseline_entry)
     version, run_at = code_version(), datetime.now()
     results = []
-    for entry in catalog:
-        if only and entry.spec.name not in only:
+    for entry in entries:
+        if only and entry.spec.name not in {*only, PLACEBO_NAME}:
             continue
-        predictions = (
-            baseline if entry is baseline_entry else out_of_sample(data_for(entry), entry.builder)
-        )
+        predictions = baseline if entry is baseline_entry else predict(entry)
         results.append(
             ExperimentResult(
                 experiment_id=uuid.uuid4().hex,
@@ -1597,7 +2260,7 @@ def run_suite(
                 baseline=baseline_entry.spec.name,
                 seed=SEED,
                 protocol=protocol,
-                periods=score_experiment(predictions, baseline, protocol),
+                periods=score_experiment(predictions, baseline, protocol, scored_periods),
             )
         )
     return results
@@ -1622,6 +2285,10 @@ def ensure_experiment_table(connection: duckdb.DuckDBPyConnection) -> None:
             ci_high DOUBLE, seasons_improved INTEGER, seasons INTEGER, meets_rule BOOLEAN,
             adopted BOOLEAN
         )""")
+    for column in ("reliability", "resolution"):  # added 2026-12-12; earlier rows stay NULL
+        connection.execute(
+            f"ALTER TABLE {EXPERIMENTS_TABLE} ADD COLUMN IF NOT EXISTS {column} DOUBLE"
+        )
 
 
 def result_rows(results: list[ExperimentResult]) -> pd.DataFrame:
@@ -1682,13 +2349,20 @@ def format_results(results: list[ExperimentResult]) -> str:
 def main(argv: list[str] | None = None) -> int:
     """Run a pre-registered experiment suite and print its comparison table.
 
-    ``--only`` runs some of its experiments, ``--record`` stores the results in the
+    ``--only`` runs some of its experiments, ``--selection-only`` stops at the selection
+    period, ``--placebo`` adds a noise column, ``--record`` stores the results in the
     warehouse, and ``--history`` lists the recorded ones.
     """
     parser = argparse.ArgumentParser(description="Pre-registered model experiments")
     parser.add_argument("--suite", choices=get_args(Suite))
     parser.add_argument("--only", nargs="+", help="run only these experiment names")
     parser.add_argument("--record", action="store_true", help="record results in the warehouse")
+    parser.add_argument(
+        "--selection-only",
+        action="store_true",
+        help="first gate: stop at the selection period, predicting no confirmation game",
+    )
+    parser.add_argument("--placebo", action="store_true", help="also score a noise column")
     parser.add_argument("--history", action="store_true", help="print recorded experiments")
     args = parser.parse_args(argv)
     if args.history:
@@ -1700,7 +2374,7 @@ def main(argv: list[str] | None = None) -> int:
     # the suite only reads; the write lock (which shuts every other process out of the
     # warehouse) is taken just long enough to record the finished results
     with connect(read_only=True) as connection:
-        results = run_suite(connection, args.suite, args.only)
+        results = run_suite(connection, args.suite, args.only, args.selection_only, args.placebo)
     print(format_results(results))
     if args.record:
         with connect(read_only=False) as connection:
