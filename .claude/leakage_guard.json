@@ -1,0 +1,20 @@
+{
+  "include": [
+    "^src/(features|players|pitch_metrics|sequencing|strikeouts|totals|spreads)/[^/]+[.]py$",
+    "^src/core/(functions|sql_helpers)[.]py$",
+    "^src/modeling/(backtest|datapoint_inputs|datapoint_ablation|elo_model|mean_search|model_experiments|run_models|tune_windows)[.]py$"
+  ],
+  "exclude": ["^dashboards/"],
+  "rules": [
+    "Rolling and cumulative windows exclude the current game: SQL frames end at 1 PRECEDING (never CURRENT ROW), pandas uses shift(1) or closed='left'. Earlier-season sums are fine.",
+    "Games are ordered by first-pitch time (game_start, then game_pk), never by calendar date and game_pk alone: in a doubleheader that lets the earlier game see the later game's result.",
+    "game_start / silver.games.game_date is a naive TIMESTAMP in Eastern wall-clock time. pd.to_datetime(..., utc=True) relabels it as UTC, which is fine for sorting but wrong as an instant: storing a relabelled time, or comparing it with a TIMESTAMPTZ value, odds snapshot or cutoff that was not converted the same way, is a leak risk. Calendar dates are Eastern.",
+    "Games finished on a later day (silver.finished_later) count in no history: every new SQL window or cumulative aggregate needs FILTER (WHERE counted), and pandas windows must mask those rows before rolling. A new history that omits this leaks the resumed game's result.",
+    "Empirical-Bayes priors and league or park reference levels come from EARLIER seasons or earlier dates only; the current season's league average is not known until the season ends.",
+    "2020 lives only in the isolated schema; joining isolated.* into a modeled or feature table is a violation.",
+    "Closing lines and every market column (moneyline, spread_close*, spread_open*, total close/open, odds snapshots) are benchmarks and backtest prices, never model inputs.",
+    "Raw box-score columns describe the finished game and are not features; meta.feature_columns is a provenance allowlist, and training code must call feature_sets.require_pre_game_features. Bypassing or loosening that check is a leak risk.",
+    "The graders (Stuff+/Location+, Swing Decision+, tunneling, umpire model) are fit on seasons <= 2021 (lightgbm_params.GRADER_LAST_TRAINING_SEASON). Fitting them, or any reference statistic they use, on later seasons is a leak.",
+    "Walk-forward trains on earlier seasons only; imputation medians, scalers and calibration come from the training slice, never the test season."
+  ]
+}
