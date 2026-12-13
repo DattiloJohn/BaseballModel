@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from src.modeling import model_experiments as me
+from src.modeling.bundles.suites import BUNDLE_SUITES
 from src.modeling.calibration_metrics import PairedBrierComparison, paired_brier_difference
 
 
@@ -82,6 +83,7 @@ class TestSuiteRules(unittest.TestCase):
                 "club_debut_compact": me.SEALED_ELO_ANCHORED_PROTOCOL,
                 "rapm_compact": me.SEALED_ELO_ANCHORED_PROTOCOL,
                 "comps_compact": me.SEALED_ELO_ANCHORED_PROTOCOL,
+                **dict.fromkeys(BUNDLE_SUITES, me.SEALED_ELO_ANCHORED_PROTOCOL),
             }
             reference = own_periods.get(suite, me.PROTOCOL)
             self.assertEqual(

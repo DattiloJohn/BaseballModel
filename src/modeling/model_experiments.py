@@ -77,6 +77,7 @@ CLI
     python -m src.modeling.model_experiments --suite platoon_fix_v2    # corrected platoon inputs
     python -m src.modeling.model_experiments --suite defense_v2        # framing and defence in V2
     python -m src.modeling.model_experiments --suite offset            # Elo log-odds as a fixed offset
+    python -m src.modeling.model_experiments --suite park_compact --selection-only  # a Phase 5 bundle
     python -m src.modeling.model_experiments --history                 # recorded experiments
 """
 
@@ -112,6 +113,13 @@ from src.features import feature_sets
 from src.features.datapoint_common import load_family_columns
 from src.features.datapoint_registry import load_specs
 from src.modeling import club_prior, comps, elo_model, opener_elo, rapm
+from src.modeling.bundles.suites import (
+    BUNDLE_COLUMNS,
+    BUNDLE_SUITES,
+    BundleSuite,
+    bundle_table,
+    noise_names,
+)
 from src.modeling.calibration_metrics import (
     PairedBrierComparison,
     calibration_slope_intercept,
@@ -181,6 +189,16 @@ Suite: TypeAlias = Literal[
     "club_debut_compact",
     "rapm_compact",
     "comps_compact",
+    "starter_splits_compact",
+    "starter_talent_compact",
+    "starter_change_compact",
+    "lineup_use_compact",
+    "hitter_talent_compact",
+    "matchup_compact",
+    "bullpen_more_compact",
+    "calendar_compact",
+    "park_compact",
+    "people_compact",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ALL_PERIODS: Final[tuple[Period, ...]] = ("selection", "confirmation")
@@ -313,6 +331,7 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "club_debut_compact": SEALED_ELO_ANCHORED_PROTOCOL,
     "rapm_compact": SEALED_ELO_ANCHORED_PROTOCOL,
     "comps_compact": SEALED_ELO_ANCHORED_PROTOCOL,
+    **{suite: SEALED_ELO_ANCHORED_PROTOCOL for suite in BUNDLE_SUITES},
     "offset": OFFSET_PROTOCOL,
     "offset_v2": OFFSET_PROTOCOL,
     "compact": PROTOCOL,
@@ -1609,12 +1628,30 @@ def player_catalog(suite: PlayerSuite) -> list[CatalogEntry]:
     )
 
 
+def bundle_catalog(suite: BundleSuite) -> list[CatalogEntry]:
+    """Baseline, the whole bundle, and as many noise columns as the bundle has (Phase 5)."""
+    variants = tuple(
+        RatingVariant(name, {column: (column,) for column in columns}, replaces_elo=False)
+        for name, columns in (
+            ("bundle", BUNDLE_COLUMNS[suite]),
+            ("placebo: noise columns", noise_names(suite)),
+        )
+    )
+    return table_catalog(
+        suite,
+        lambda connection: bundle_table(connection, suite, SEALED_LAST_SEASON, SEED),
+        variants,
+    )
+
+
 def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
     """Every experiment of ``suite``; the first entry is the baseline."""
     if suite in RATING_SUITES:
         return rating_catalog(suite)
     if suite in PLAYER_SUITES:
         return player_catalog(suite)
+    if suite in BUNDLE_SUITES:
+        return bundle_catalog(suite)
     if suite == "offset" or suite == "offset_v2":
         return offset_catalog(suite)
     if suite in STRUCTURE_SUITES:
