@@ -470,6 +470,7 @@ three folders.
 | `run_models.py` | `ModelSpec` registry (LDA, Logistic, XGBoost, LightGBM, CatBoost, RF, GBM, HGB, AdaBoost, MLP), `run_all_models → ModelSearchResult` (search → calibrate → Brier-weighted booster ensemble → shrinkage → selection-slice pick; one calibration point, `calibrate_prefit`), `walk_forward_validation`, per-game `walk_forward_predictions`, `season_table` (its season metrics), `build_calibrated_ensemble` with `default_ensemble_estimators(capacity)` (`stumps` = depth-1 trees, default since 2026-09-27; `shallow` and `deep` = earlier presets; `BoosterCapacity` sizes the regularised boosters). `season_folds`, `fold_slices` and `concat_folds` (2026-11-10) are the expanding-window folds and the fit/calibration split that the home-win, totals and spread walk-forwards share. |
 | `calibration_metrics.py` | Reliability tables with counts and binomial SEs; Brier decomposition, ECE and MCE; `paired_brier_difference` (game-by-game comparison of two models on identical games, bootstrap by date, pre-registered adoption rule, and since 2026-11-17 `z_score`: the difference in standard errors read off the 95% interval, optionally inflated by a measured noise spread); `calibration_slope_intercept` (logistic calibration line). |
 | `elo_model.py` | Elo-anchored compact model: an L2 logistic regression (C = 0.01, chosen on 2017–2021) on Elo's log-odds plus thirteen pre-game differences (blended run differential, lineup wOBA/xwOBA and matchup, starters' shrunk xwOBA allowed, K−BB% and career Stuff+, innings, bullpen FIP, rest, and since 2026-10-19 tonight's fielders' outs above expected, `def_lineup_outs_diff` from `gold.defense_game`, §9 item 27). Walk-forward by season (fit on all months of earlier seasons), scored June–September; inputs from `platinum.game_features` are checked against the pre-game allowlist. `python -m src.modeling.elo_model` prints the evaluation. `MarketPriorLogistic` uses the no-vig opening line as a fixed offset (tested 2026-09-27: does not beat the opening line alone; not adopted). |
+| `market_verdict.py` | The pre-registered test of a home-win model against the closing line (fixed 2026-12-03, before any play-by-play model work): every decided game with an Odds API close in a season (`platinum.game_odds.close_home_prob_novig`), model Brier minus close Brier, a calendar-day paired bootstrap (10,000 resamples, seed 20261203), and the pass rule *upper 95% bound below zero*. A model must predict every game (`compare_to_close` refuses gaps, duplicates and probabilities of 0 or 1). `--development` scores 2024, which model choices that need the market may use freely; `--final` scores the sealed 2025–2026 (no Brier of any kind on them before then), needs a clean working tree and appends the result, commit and a hash of the predictions to `data/research/market_verdict_log.jsonl`. Starting point on 2024: Elo-anchored +0.00146 (interval +0.00013 to +0.00276), Elo alone +0.00266; V2 predicts June–September only, so it cannot take the test. |
 | `model_experiments.py` | Pre-registered experiments with tracking: Pydantic `ExperimentSpec`/`ValidationProtocol`/`ExperimentResult`, the `compact` (Elo-anchored model variants), `v2` (booster presets, leaf sizes, all-months training) `market` (opening line alone / as a feature / as a prior, scored 2022–2025) and the feature-family suites (`FeatureFamily`: the same model with and without a block of optional columns) `weather_compact` / `weather_v2` (weather categories alone, + power interactions, + Elo interactions, + both) and `umpire_compact` / `umpire_v2` (umpire categories, the pitcher-friendly flag, border-pitcher terms, categories + border) catalogs, walk-forward scoring on June–September (choose on 2017–2021, confirm on 2022–2026 (`CONFIRMATION_LAST_SEASON`; the suites recorded before the 2026 season was ingested on 2026-10-09 were confirmed on 2022–2025), adoption rule in both), results in `meta.model_experiments`. `python -m src.modeling.model_experiments --suite compact|v2|market|weather_compact|weather_v2|umpire_compact|umpire_v2 [--only NAME …] [--record]`, `--history`. Suite `player_v2` (added 2026-10-11): ten pre-registered variants of the V2 ensemble that add batting-slot groups, the platoon matchup and the starter extension to the pinned baseline (`python -m src.modeling.model_experiments --suite player_v2`). Added 2026-10-19: the suites `platoon_compact` / `platoon_v2` (same/opposite-hand splits and platoon groups from `gold.platoon_game`, joined like the bullpen columns; §9 item 25). Also 2026-10-19: replacement families (`FeatureFamily.replaces`): a kept group's columns are copied over the model columns they replace (same name and position) and dropped, so the candidate sees the baseline's layout with new values; suites `platoon_fix_compact` / `platoon_fix_v2` (corrected platoon inputs from `gold.platoon_corrected_inputs`; §9 item 26). Added 2026-10-13: `ridge linear model` in the `v2` suite (a standardised ridge regression of the 0/1 label on the 139 inputs, strength chosen by leave-one-out inside each training fold, output kept inside 0.01–0.99; `--suite v2 --only "ridge linear model"`), and the suites `bullpen_compact` / `bullpen_v2` (bullpen rest, roster quality, available quality, and all three, added to the Elo-anchored model and to the V2 ensemble). The bullpen columns come from their own table: `with_bullpen_availability` joins them by `game_pk`, accepts only that table's model columns, and `v2_data` / `compact_data` keep every other extra column on the `meta.feature_columns` allowlist. Since 2026-11-10 the CLI reads the suite on a read-only connection and opens the warehouse for writing only to record the finished results, so a running suite no longer locks other processes out. Since 2026-11-17 each `ValidationProtocol` carries its `AdoptionRule` (stored in the row's `protocol` JSON): the seven Elo-anchored feature suites (`*_compact`, `ELO_ANCHORED_PROTOCOL`) use `ELO_ANCHORED_RULE`, a one-sided test at p < 0.10 in each period on z with the noise spreads the power calculator measured (1.0 and 1.03); `compact`, `market` and every V2 suite keep the pre-registered rule (§9 item 31). Added 2026-12-12: the suites `offset` / `offset_v2` (Elo's log-odds as a fixed offset, §9 item 46; 2017–2024 only). Since 2026-12-12 new suites use `SEALED_PROTOCOL` or `SEALED_ELO_ANCHORED_PROTOCOL` (confirm on 2022–2024; 2025–26 are never predicted). Also 2026-12-12: the Phase 3 suites `openers`, `club_debut_compact`, `rapm_compact` and `comps_compact` (`PLAYER_SUITES`; inputs computed in memory by the modules of §9 item 51). Added 2026-12-13: the ten Phase 5 bundle suites (`BUNDLE_SUITES`, `starter_splits_compact` … `people_compact`; §9 item 52), each the whole bundle against the Elo-anchored model, with as many noise columns as a placebo. `--selection-only` is the first gate (data stop at 2021, nothing can count as adopted), `--placebo` adds a noise column to the baseline, and every period also records the Murphy `reliability` and `resolution`. |
 | `offset_models.py` | Models that start from Elo's log-odds as a fixed offset (2026-12-12, §9 item 46; neither adopted): `OffsetLogistic` (L2 on the other inputs only; the offset's coefficient fixed at 1, or fitted without penalty) and `OffsetBooster` (XGBoost, LightGBM or CatBoost boosting from the offset, which each library drops at prediction unless it is added back). `ResidualBooster` (§9 item 48) adds linear trees to a fitted logistic's log-odds. Run by the suites `offset` (against the Elo-anchored model) and `offset_v2` (against the V2 ensemble) of `model_experiments.py`, which confirm on 2022–2024 and cut the data there, so 2025 and 2026 are never predicted. |
 | `refit_models.py` | Predictions that need more than one fit per test season (§9 item 48; experiments only): `refit_predictions` refits the Elo-anchored logistic inside each test season on every game dated before the predicted day, optionally with exponential weights counted in game dates; games finished on a later day never enter current-season training. `choose_by_earlier_seasons` takes, per test season, the candidate that predicted the earlier test seasons best. |
@@ -1958,6 +1959,7 @@ $PY -m src.players.lineup_pipeline --features-only
 $PY -m src.retrosheet.verify_crosswalk   # audit the game crosswalk
 $PY -m src.modeling.tune_windows --dims rolling sp
 $PY -m src.modeling.elo_model                     # Elo-anchored model: walk-forward vs Elo alone
+$PY -m src.modeling.market_verdict --development --predictions p.parquet   # a model vs the 2024 close (--final: the sealed 2025-26 verdict, logged)
 $PY -m src.modeling.model_experiments --suite v2 --record   # run and record an experiment suite
 $PY -m src.modeling.model_experiments --history   # every recorded experiment
 $PY -m src.modeling.model_experiments --suite offset   # Elo log-odds as a fixed offset (offset_v2: under the V2 boosters); 2017-2024 only
@@ -3621,6 +3623,361 @@ is not recomputed.
    this item were computed on the earlier pitches. The home-win run and model were then recorded
    again and pinned (`cba9e94a`, `66d5244a`; §2); the recorded totals, spread and strikeout runs
    still come from the earlier pitches.
+
+38. **Play-by-play against the market: phase 1 and phase 2 screens both failed, project
+   stopped (2026-12-03).** The goal (the user's) was a home-win model built with the MLB play-by-play
+   (`bronze.mlb_pbp_*`, §2 `mlb_play_by_play.py`) that beats the Odds API close on Brier, with no
+   market input. The test was fixed first (`src/modeling/market_verdict.py`, commit 1f389e4): the
+   Elo-anchored model starts +0.00146 behind the 2024 close (V2 cannot take the test: it predicts
+   June–September only). Phase 1 was four feature families; phase 2, a run-value model, was to
+   follow only if a family was adopted (the user's gate).
+
+   *Prior evidence.* Team steal attempts were already tested in `lineup_context` (item 29: no
+   gain), baserunning is 2.2% of the run margin's variance (win explainer), and team histories of
+   the baserunning and fielding pieces added no margin signal there. So, at the user's choice, the
+   families were screened in a throwaway script before any table was built
+   (`data/research/pbp_family_screen_2026-12-03/`), with a pass mark of −0.0003 Brier.
+
+   *Screen.* Each game's home-minus-away values from earlier games only (frames end at
+   `1 PRECEDING` by first pitch; games finished on a later day count in no history), shrunk to
+   2016 league rates: **lineup baserunning** (tonight's nine starters: steal attempts per time on
+   first with second open, k = 50; steal success, k = 10; extra bases taken on singles and
+   doubles, k = 20; outs on the bases per time on base, k = 100); **running-game control**
+   (tonight's catcher and starter: attempts against per opportunity, k = 100; caught-stealing
+   rate, k = 30; pickoff throws per opportunity, k = 100; the catcher from Statcast's
+   `fielder_2`); **defence from the scoring** (team errors and unearned runs per game over the
+   previous 162 games); **bullpen inherited runners** (the share of runners on base when a
+   reliever entered who scored, previous 162 team games, k = 30). Look-ahead test: with every
+   pitch and play from 2019-07-01 on deleted, the 8,544 earlier games were identical (largest
+   difference 0.0, same missing values) and 15,737 later games changed. Scored on 2017–2021
+   June–September (6,381 games) against the Elo-anchored model without the family; 2022–2026
+   never entered the screen.
+
+   | family | Brier change | 95% interval | seasons better | 2017 | 2018 | 2019 | 2021 |
+   |---|---|---|---|---|---|---|---|
+   | lineup baserunning | +0.00015 | −0.00016 … +0.00046 | 1/4 | −0.00049 | +0.00061 | +0.00026 | +0.00023 |
+   | running-game control | +0.00021 | −0.00019 … +0.00060 | 2/4 | −0.00033 | +0.00091 | +0.00031 | −0.00005 |
+   | defence from scoring | +0.00027 | +0.00008 … +0.00046 | 0/4 | +0.00085 | +0.00020 | +0.00002 | +0.00001 |
+   | bullpen inherited runners | +0.00005 | −0.00003 … +0.00014 | 1/4 | +0.00003 | +0.00000 | −0.00005 | +0.00022 |
+   | all four | +0.00067 | +0.00013 … +0.00118 | 0/4 | +0.00027 | +0.00145 | +0.00057 | +0.00039 |
+
+   Every family makes the model worse. The most favourable end of any interval is about −0.0002,
+   against the roughly −0.0025 the model would need to beat the close, so even a family the screen
+   measured badly could not close a tenth of the gap. The screen's approximations (an error is
+   credited on each runner movement it touches, so one error can count twice; a play's pitcher is
+   the one who finished it, which blurs inherited-runner attribution) are far too small to turn
+   +0.0007 into −0.0025. **The gate stopped the project at this point: no family table was
+   built, and `market_verdict --final` was never run.** 2025–2026 remain unscored and
+   sealed for any later attempt; no verdict log exists.
+
+   *Phase 2, by the user's override.* After the phase 1 result, and before any phase 2 result
+   existed, the user chose to build phase 2 anyway. Its design, variants and stop rule were
+   written down before the first feature was built
+   (`data/research/pbp_run_value_screen_2026-12-03/PREREGISTRATION.md`). Run expectancy for the 24
+   base-out states (Statcast states per plate appearance; innings 1–8, the game's last
+   half-inning dropped) and event values were fitted once on 2016–2019 and 2021, so 2017–2019 and
+   2021 use values fitted on their own seasons (the grader convention). Batting events are valued
+   by their mean RE24, centred on the average plate appearance (home run +1.38, double +0.77,
+   single +0.46, walk +0.32, strikeout −0.27, ground-ball double play −0.82); running events from
+   the play-by-play by the RE change of plate appearances with exactly one of them (steal of
+   second +0.15, caught stealing at second −0.52, wild pitch +0.18, pickoff at first −0.42).
+   Three lag-1 career ratings, home minus away: **lineup runs** (each listed starter's batting
+   runs plus their own steal, caught-stealing and pickoff runs, per PA, k = 200; mean of the
+   nine); **starter runs allowed** (batting and running events while on the mound, per batter
+   faced, k = 300); **bullpen runs allowed** (the team's non-starters, previous 162 team games,
+   k = 300). Look-ahead test as in phase 1: the 8,544 games before 2019-07-01 were unchanged
+   (largest difference 3e-17), 15,737 later games changed. An independent pandas recomputation
+   matched every game (largest difference 1e-13, same missing values). Correlation with the
+   input each overlaps, 2017–2021: lineup runs with lineup wOBA 0.93; starter with starter xwOBA
+   allowed −0.68; bullpen with bullpen FIP −0.60 (the signs follow each input's direction).
+
+   Scored like phase 1 (2017–2021 June–September, 6,381 games, the Elo-anchored model with and
+   without the variant), under the Elo-anchored adoption rule (`ELO_ANCHORED_RULE`, one-sided
+   α = 0.10):
+
+   | variant | Brier change | 95% interval | z | seasons better | 2017 | 2018 | 2019 | 2021 |
+   |---|---|---|---|---|---|---|---|---|
+   | lineup runs | +0.00000 | −0.00013 … +0.00012 | 0.00 | 3/4 | +0.00020 | −0.00001 | −0.00009 | −0.00011 |
+   | starter + bullpen runs allowed | +0.00032 | −0.00007 … +0.00072 | 1.60 | 0/4 | +0.00026 | +0.00025 | +0.00056 | +0.00021 |
+   | all three | +0.00033 | −0.00009 … +0.00075 | 1.52 | 0/4 | +0.00048 | +0.00026 | +0.00045 | +0.00011 |
+
+   No variant passes, so by the pre-registered stop rule nothing was scored on 2022–2024, no
+   variant was tried after the result, and `market_verdict --development` and `--final` were not
+   run. The lineup rating repeats lineup wOBA (it adds exactly nothing); the pitching ratings,
+   which overlap the existing inputs least, make the model worse in every season. None of the four
+   phase 1 families or the three career run-value ratings improves the Elo-anchored model, and the
+   gap to the close stays +0.00146 on 2024. **2025–2026 remain sealed.**
+39. **Beat-the-market research, round 1: 14 candidates, none passed (2026-12-03).** The user's
+   goal is to try as many models and features as it takes to beat the Odds API close on the
+   home-win moneyline. Their choices:
+   - The target is the moneyline only, scored by the fixed test of item 38
+     (`market_verdict.py`).
+   - No market inputs.
+   - Exactly one finalist will ever see the sealed 2025–2026 seasons.
+   - Round 1 is a wide, cheap screen.
+
+   *Choosing the candidates.* They come from the 200-idea list (item 30). Anything already in
+   `meta.model_experiments` was excluded: the booster classes, the Brier objective, the C grid,
+   splines, interactions, recency weighting and stacking. Ideas the gap atlas (item 33) points
+   at, where the model has little data, were favoured.
+
+   *Pre-registration.* The 15 candidates, every constant and the stop rule were written down
+   before any feature existed
+   (`data/research/market_round1_2026-12-03/PREREGISTRATION.md`). Two amendments were made, both
+   before any value existed:
+   - Bullpen Stuff+ (#74/#104) was dropped. Stuff+ is graded for starters only, so the bullpen
+     version would need a new grader.
+   - The schedule adjustment's sign was corrected.
+
+   *Setup.* Each candidate was added to the Elo-anchored model, or changed the way it is fitted,
+   and was walk-forward scored on 2017–2021 June–September (6,381 games) against the unchanged
+   model under `ELO_ANCHORED_RULE` (one-sided α = 0.10, z below −1.28). The season-phase
+   candidate was declared in advance as aimed at the early season and scored on all months.
+   The harness's base model reproduces `compact_logistic` exactly.
+
+   | # | candidate | Brier change | 95% interval | z | seasons better | Mar–May change |
+   |---|---|---|---|---|---|---|
+   | R1 | offence/defence ratings → Pythagenpat log-odds | +0.00020 | −0.00001 … +0.00042 | +1.80 | 1/4 | +0.00010 |
+   | R2 | the same from BaseRuns (deserved runs) | +0.00020 | +0.00005 … +0.00034 | +2.68 | 1/4 | −0.00002 |
+   | R4 | the home team's own home edge (3 seasons, shrunk) | +0.00001 | −0.00012 … +0.00014 | +0.13 | 1/4 | +0.00003 |
+   | R5 | BaseRuns differential per game, last 162 | −0.00000 | −0.00008 … +0.00007 | −0.11 | 3/4 | −0.00001 |
+   | R6 | schedule-adjusted run differential | +0.00001 | −0.00002 … +0.00003 | +0.64 | 3/4 | +0.00003 |
+   | R7 | lineup continuity from last season | +0.00009 | −0.00004 … +0.00022 | +1.33 | 2/4 | −0.00018 |
+   | S5 | Elo × starters' low information | +0.00002 | −0.00003 … +0.00007 | +0.60 | 2/4 | +0.00004 |
+   | P3 | expected starter depth × (starter − bullpen run value) | +0.00017 | −0.00011 … +0.00045 | +1.17 | 1/4 | +0.00050 |
+   | P4 | tonight's lineup wOBA minus the team's usual | +0.00026 | −0.00008 … +0.00061 | +1.49 | 1/4 | +0.00022 |
+   | S7 | Elo and run differential × early-season weight (all months) | +0.00019 | +0.00008 … +0.00031 | +3.17 | 1/4 | +0.00047 |
+   | S1 | trained on BaseRuns win chance instead of 0/1 | +0.00181 | +0.00099 … +0.00260 | +4.41 | 0/4 | +0.00066 |
+   | S4 | one penalty per input family (nested leave-one-season-out) | −0.00001 | −0.00013 … +0.00011 | −0.15 | 2/4 | −0.00020 |
+   | S6 | 25 season-bootstrap fits averaged | +0.00003 | −0.00003 … +0.00008 | +1.01 | 2/4 | +0.00006 |
+   | M1 | Elo as a fixed offset | +0.00008 | −0.00045 … +0.00061 | +0.29 | 1/4 | +0.00023 |
+
+   **No candidate passes.** The best z is −0.15, against −1.28 needed. Per the stop rule:
+   - nothing was scored on 2022–2024;
+   - no candidate was changed after its result;
+   - `market_verdict` was not run;
+   - **2025–2026 remain sealed.**
+
+   As item 31 predicted, the screen sees no effect of 0.0002 or less, and none of these comes
+   near the roughly 0.0025 the model would need. Several candidates are worse in 2017, the year
+   with only one training season.
+
+   The deserved-outcome label (S1) is clearly harmful. Fitting to a smoother label makes the
+   logistic over-confident against the real outcomes.
+
+   Separate team, offence/defence and schedule ratings add nothing beyond Elo and the
+   run-differential strength input. The early-season and uncertainty adjustments do not help
+   March–May either.
+
+   The survivor checks (a look-ahead test and an independent recomputation) were not needed.
+   A round 2 needs its own pre-registration.
+40. **Beat-the-market research, round 2: one candidate cleared selection and failed
+   confirmation (2026-12-03).** This round followed item 39, at the user's request.
+
+   *Pre-registration.* Nine candidates were written down before any value existed
+   (`data/research/market_round2_2026-12-03/PREREGISTRATION.md`). Two candidates were dropped
+   before building:
+   - a decayed version of the item 38 run-value ratings, because it was a variant proposed
+     after that result;
+   - real bullpen Stuff+, because Stuff+ is graded for starters only.
+
+   Three changes were made before any value existed:
+   - the joint model's inputs to the base are out-of-fold;
+   - the joint model's same-game results are training helpers only. Scrambling the test season's
+     runs and innings moves its predictions by exactly 0;
+   - its Poisson penalty was matched to the base's, since the written alpha was about 120 times
+     too strong.
+
+   Building also caught a column-name collision in the odds-ratio matchup that switched off its
+   shrinkage. It was fixed before the screen.
+
+   *Selection* was scored on 2017–2021 June–September against the Elo-anchored model under
+   `ELO_ANCHORED_RULE`. J1a and J2 have no 2016 values, so they were scored on 2018–2021.
+
+   | # | candidate | Brier change | 95% interval | z | seasons better |
+   |---|---|---|---|---|---|
+   | J1a | joint Poisson runs model, its log-odds as an input | −0.00013 | −0.00055 … +0.00026 | −0.63 | 2/3 |
+   | J1b | the joint runs model alone | +0.00179 | +0.00047 … +0.00306 | +2.71 | 0/4 |
+   | J2 | the spread (margin) model's win chance as an input | −0.00095 | −0.00163 … −0.00029 | −2.78 | 3/3 |
+   | J3 | equal mean of the base and J1b | +0.00008 | −0.00057 … +0.00072 | +0.26 | 2/4 |
+   | P5 | bullpen CSW% weighted by 30-day use | +0.00005 | −0.00024 … +0.00033 | +0.34 | 1/4 |
+   | P6 | starter fastball velocity, last start against his own baseline | +0.00006 | −0.00003 … +0.00016 | +1.26 | 0/4 |
+   | P7 | lineup EV90 (power) | +0.00020 | −0.00013 … +0.00051 | +1.23 | 1/4 |
+   | P9 | event-level odds-ratio matchup with the starter, in runs | +0.00021 | −0.00004 … +0.00048 | +1.61 | 1/4 |
+   | P10 | starter age, weighted by how little he has pitched | +0.00006 | −0.00006 … +0.00018 | +0.94 | 2/4 |
+
+   *Checking J2.* J2 read the stored walk-forward spread run (`196f01d2`, 158 inputs, no
+   market input). Three problems came up:
+   - **Confound.** That run predicts only June–October games not called short. The base
+     trained on the same rows, without the spread input, already gained −0.00035. Part of that
+     is outcome-based: rain-shortened games are only known afterwards.
+   - **Reproduction.** Refitting the stored configuration did not reproduce the run exactly
+     (mean |Δp| 0.005). No spread, totals or feature code has changed since the run. Seven of
+     its input tables were rebuilt later on 2026-11-29, after the full pitch re-pull (item 37).
+   - **Disclosure.** Checking the stored run showed the spread model's own 2022–24 win Brier:
+     an indirect look at the confirmation seasons.
+
+   J2 was therefore refitted to predict every game in every month, trained as configured on
+   earlier seasons only, and scored again. It still passed selection (2018–2021, all 4,756
+   games): −0.00059 (−0.00107 … −0.00010), z −2.38, 3/3 seasons.
+
+   It **failed confirmation** on 2022–2024 (4,758 games, scored once): −0.00004
+   (−0.00040 … +0.00030), z −0.20. By season: 2022 +0.00019, 2023 −0.00006, 2024 −0.00026.
+
+   **Nothing adopted.** There is no finalist, so `market_verdict` was not run, and
+   **2025–2026 remain sealed.** Looks at 2022–2024 across rounds: 2, the indirect one and J2's
+   confirmation.
+
+   A model trained on run margin, blended with the Elo-anchored model, helped through 2021 and
+   not after. With about 23 candidates screened across rounds 1–2, one false pass in selection
+   was expected. The best confirmation season, 2024 at −0.00026, is about a sixth of the
+   +0.00146 gap to the close.
+41. **Beat-the-market research, round 3: 7 candidates, none passed (2026-12-03).** This round
+   followed item 40, at the user's request.
+
+   *Pre-registration.* Written before any value existed
+   (`data/research/market_round3_2026-12-03/PREREGISTRATION.md`). It adds two rules:
+   - **At most one model per round is scored on 2022-2024.** Those seasons had already been
+     looked at twice.
+   - **The expected false passes are written down:** about 0.7 among 7 candidates at the
+     one-sided 10% level.
+
+   **Correction.** Items 39 and 40 dropped bullpen Stuff+ because "Stuff+ is graded for starters
+   only". That was wrong.
+   - `pitch_plus.grade_pitcher_games` grades every pitch, relief included; only
+     `pitcher_game_plus_sql` keeps starters.
+   - Regraded with the frozen graders, starters match `gold.pitcher_game_plus` to within its
+     rounding (≤ 0.005). 208,707 pitcher-games were graded.
+
+   *Selection* was scored on 2017–2021 June–September against the Elo-anchored model under
+   `ELO_ANCHORED_RULE`. C1 has no 2016 values, so it was scored on 2018–2021.
+
+   | # | candidate | Brier change | 95% interval | z | seasons better |
+   |---|---|---|---|---|---|
+   | T1 | base trained on June–October games only | −0.00005 | −0.00044 … +0.00036 | −0.24 | 3/4 |
+   | T1 | the same, scored on all months | +0.00001 | −0.00031 … +0.00034 | +0.08 | 1/4 |
+   | E1 | inputs divided by the previous season's spread | +0.00006 | −0.00009 … +0.00021 | +0.75 | 2/4 |
+   | B1 | bullpen Stuff+ and Location+, weighted by 30-day use | −0.00004 | −0.00052 … +0.00044 | −0.16 | 2/4 |
+   | F1 | lineup's earlier plate appearances against the starter | +0.00011 | −0.00012 … +0.00033 | +0.99 | 2/4 |
+   | G1 | ground-ball starter × fly-ball lineup | −0.00001 | −0.00020 … +0.00018 | −0.09 | 2/4 |
+   | W1 | lineup's consecutive days started | +0.00003 | −0.00003 … +0.00010 | +1.07 | 2/4 |
+   | C1 | starter runs-per-batter composite (ridge, from starts) | −0.00014 | −0.00052 … +0.00023 | −0.71 | 2/3 |
+
+   **Nothing passed, and the round stopped.** No model was scored on 2022–2024, which stays
+   at 2 looks. `market_verdict` was not run. **2025–2026 remain sealed.**
+
+   T1 tested the training-row effect seen with J2 in item 40 using the month alone. It did
+   not carry over: the −0.00035 found there came from also dropping games called short,
+   which are known only afterwards.
+
+   C1's composite is fitted on earlier seasons' starts only. Scrambling a test season's runs
+   and batters faced moved its predictions by exactly 0.
+
+   Across rounds 1–3, 30 candidates have been screened. Every effect was 0.0003 or smaller,
+   apart from J2, which did not hold. The base still trails the 2024 close by 0.00146.
+42. **Beat-the-market research, round 4: a ceiling on talent, and a team-strength forecast
+   that did not hold (2026-12-03).** The user asked for the research to continue until the
+   goal is met. Files are in `data/research/market_round4_2026-12-03/`.
+
+   *Oracle bound (diagnostic, leaky by design, never a candidate).* Columns built from games
+   played *after* the one predicted, within the same season, were added to the Elo-anchored
+   model and scored on 2017–2021.
+
+   | Oracle added | June–Sept | All months | April–May |
+   |---|---|---|---|
+   | Rest-of-season xwOBA of the lineup, the starter and the bullpen | −0.00030 | −0.00043 | −0.00072 |
+   | Rest-of-season team run differential per game | −0.00092 | −0.00100 | −0.00122 |
+   | Both | −0.00079 | −0.00090 | −0.00119 |
+   | Full-season team run differential without the game itself | −0.00055 | −0.00083 | — |
+
+   - A looser penalty (C = 0.1 to 100) does not raise it; the base's C = 0.01 does best.
+   - **This is a lower bound, not a ceiling.** A rest-of-season average is a noisy proxy for
+     talent. A split-half test (`oracle_reliability.py`) was run after the entry first
+     said "at most":
+     - rest-of-season run differential from alternate later games correlates only 0.33
+       between halves;
+     - the full proxy gains −0.00059 and each half −0.00038 (all months);
+     - that implies a reliability of about 0.45, and a noise-free team-strength value of
+       roughly −0.0013. Scaled to the shrunk oracle above, about −0.002.
+   - **Perfect knowledge of current team strength would be worth about the size of the gap**
+     to the close (0.00146 on 2024, 0.0020 on 2021, item 33). Player-level talent is worth
+     much less. The market's edge is therefore consistent with a better estimate of each
+     team's current strength, which the warehouse's pre-game data has not produced: rounds
+     1–4 and phase 2 tried more than ten team ratings.
+
+   *Round 4 tested that team-level part with a fair comparator: the base trained on exactly
+   the same rows.* Two candidates were pre-registered after the oracle; the oracle's 2017–2021
+   look chose the direction, as the pre-registration discloses. Both are ridge regressions,
+   fitted on earlier seasons only, that forecast each team's rest-of-season strength from
+   pre-game state (Elo, prior, season-to-date run differential and xwOBA, games played):
+   - **D1** forecasts run differential per game.
+   - **D2** forecasts the xwOBA difference per plate appearance.
+
+   Checks run before the screen:
+   - scrambling a test season's targets moved its forecasts by exactly 0;
+   - a 2019-07-01 cutoff left all earlier rows unchanged;
+   - a pandas recomputation of D1's rows matched to 9e-13, and a planted error was caught.
+
+   | # | 2018–2021 (selection) | z | 2022–2024 (confirmation) | z |
+   |---|---|---|---|---|
+   | D1 | −0.00005 (−0.00012 … +0.00002), 2/3 | −1.30, passes | +0.00005 (−0.00007 … +0.00016), 0/3 | +0.79, fails |
+   | D2 | −0.00005 (−0.00013 … +0.00003), 2/3 | −1.15, fails | — | — |
+
+   **Nothing adopted.** 2022–2024 has now been looked at 3 times. `market_verdict` was not
+   run, and **2025–2026 remain sealed.**
+
+   **Correction to item 41.** It said round 2's −0.00035 "came from" dropping games called
+   short. That overstates it.
+   - Trained on June–October by month alone (T1), 2018–2021 was about −0.00015 (2018
+     −0.00023, 2019 −0.00015, 2021 −0.00008).
+   - The round 2 figure was scored on different, outcome-selected rows.
+   - Part of the effect may be the month restriction. T1 still failed selection on 2017–2021.
+43. **Beat-the-market research, round 5: projections and roster strength, none passed
+   (2026-12-04).** Files are in `data/research/market_round5_2026-12-04/`.
+
+   Item 42 found that current team strength is worth about the gap, so this round rebuilt
+   strength from the players actually present. It used Marcel-style projections of each
+   player's xwOBA (as hitter, or allowed as pitcher):
+   - the current season to the previous game, weight 6, plus the three most recent held
+     seasons, weights 5/4/3 (2021 uses 2019–2017);
+   - regressed to the previous season's league with 2,400 (batters) or 3,000 (pitchers)
+     weighted PA;
+   - Marcel ageing.
+
+   Nothing before had used recency-weighted multi-season projections with ageing. The four
+   candidates:
+   - M1: tonight's lineup.
+   - M2: tonight's starter.
+   - M3: the bullpen, weighted by relief pitches in the last 30 days.
+   - R1: a roster strength. Batting projection weighted by each batter's PA for the team in
+     the last 30 days, minus pitching projection weighted by batters faced.
+
+   Rebuilding with a 2019-07-01 cutoff left all 8,544 earlier games unchanged, and 15,739 of
+   15,746 later games changed.
+
+   | # | 2017–2021 June–Sept | 95% interval | z | seasons better |
+   |---|---|---|---|---|
+   | M1 | −0.00012 | −0.00039 … +0.00017 | −0.81 | 3/4 |
+   | M2 | +0.00013 | +0.00001 … +0.00026 | +2.07 | 0/4 |
+   | M3 | +0.00002 | −0.00010 … +0.00016 | +0.38 | 2/4 |
+   | R1 | −0.00000 | −0.00023 … +0.00023 | −0.02 | 3/4 |
+
+   **Nothing passed, and the round stopped.** 2022–2024 stays at 3 looks. `market_verdict`
+   was not run, and **2025–2026 remain sealed.**
+
+   The starter projection was worse in every season. The base's empirical-Bayes starter rates
+   plus Stuff+ already carry the starter better than a pooled xwOBA projection does.
+
+   **Where the research stands after items 38–43.** About 36 candidates have been screened,
+   and none was adopted. Two passed 2017–2021 and failed 2022–2024 (J2, D1).
+   - Perfect knowledge of current team strength would be worth about the gap (item 42).
+   - Every way of estimating it from the warehouse's pre-game data has fallen short: team
+     ratings, run-value ratings, learned forecasts, projections and roster strength.
+   - What the closing price knows beyond that is most likely roster and health news:
+     injured-list moves, call-ups, trades, rest days. The warehouse does not hold it.
+   - The obvious source is the MLB Stats API transactions endpoint, which raises the same
+     terms question as the draft data declined in item 34. The other option is capturing
+     news from 2027 on.
 
 44. **2000–2015 history load (2026-12-09; built in a copy, validated, then installed as `data/warehouse.duckdb` the same day; the previous live file is kept as `data/warehouse.pre-history-2000.duckdb`, 12 GB, delete when no longer needed).**
     The user chose box scores, schedule, lineups and play-by-play for 2000–2015 in the model tables
