@@ -111,7 +111,7 @@ from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.features import feature_sets
 from src.features.datapoint_common import load_family_columns
 from src.features.datapoint_registry import load_specs
-from src.modeling import elo_model
+from src.modeling import club_prior, comps, elo_model, opener_elo, rapm
 from src.modeling.calibration_metrics import (
     PairedBrierComparison,
     calibration_slope_intercept,
@@ -177,6 +177,10 @@ Suite: TypeAlias = Literal[
     "state_space",
     "rating_stack",
     "dma",
+    "openers",
+    "club_debut_compact",
+    "rapm_compact",
+    "comps_compact",
 ]
 Period: TypeAlias = Literal["selection", "confirmation"]
 ALL_PERIODS: Final[tuple[Period, ...]] = ("selection", "confirmation")
@@ -305,6 +309,10 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "state_space": SEALED_PROTOCOL,
     "rating_stack": SEALED_PROTOCOL,
     "dma": SEALED_PROTOCOL,
+    "openers": SEALED_PROTOCOL,
+    "club_debut_compact": SEALED_ELO_ANCHORED_PROTOCOL,
+    "rapm_compact": SEALED_ELO_ANCHORED_PROTOCOL,
+    "comps_compact": SEALED_ELO_ANCHORED_PROTOCOL,
     "offset": OFFSET_PROTOCOL,
     "offset_v2": OFFSET_PROTOCOL,
     "compact": PROTOCOL,
@@ -1502,17 +1510,21 @@ RATING_VARIANTS: Final[Mapping[RatingSuite, tuple[RatingVariant, ...]]] = {
 }
 
 
-def rating_catalog(suite: RatingSuite) -> list[CatalogEntry]:
-    """Baseline first, then the pre-registered variants of one rating suite."""
+def table_catalog(
+    suite: Suite,
+    table: Callable[[duckdb.DuckDBPyConnection], pd.DataFrame],
+    variants: tuple[RatingVariant, ...],
+) -> list[CatalogEntry]:
+    """Baseline first, then each variant's inputs from ``table`` (one row per ``game_pk``)."""
     tables: dict[str, pd.DataFrame] = {}
     builder = compact_builder(logistic_model(0.01))
 
     def entry(variant: RatingVariant) -> CatalogEntry:
         def predict(connection: duckdb.DuckDBPyConnection, data: ExperimentData) -> pd.DataFrame:
             if not tables:
-                tables["ratings"] = rating_table(connection, RATING_SETTINGS)
+                tables["inputs"] = table(connection)
             augmented = with_ratings(
-                data, tables["ratings"], variant.inputs, replace_elo=variant.replaces_elo
+                data, tables["inputs"], variant.inputs, replace_elo=variant.replaces_elo
             )
             return out_of_sample(augmented, builder)
 
@@ -1534,13 +1546,75 @@ def rating_catalog(suite: RatingSuite) -> list[CatalogEntry]:
         description="Elo-anchored model (baseline)",
         parameters={"C": 0.01},
     )
-    return [CatalogEntry(baseline, builder), *(entry(v) for v in RATING_VARIANTS[suite])]
+    return [CatalogEntry(baseline, builder), *(entry(v) for v in variants)]
+
+
+def rating_catalog(suite: RatingSuite) -> list[CatalogEntry]:
+    """Baseline first, then the pre-registered variants of one rating suite."""
+    return table_catalog(
+        suite,
+        lambda connection: rating_table(connection, RATING_SETTINGS),
+        RATING_VARIANTS[suite],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Player suites of the testing plan's Phase 3 (pre-registered 2026-12-12)
+# ---------------------------------------------------------------------------
+PlayerSuite: TypeAlias = Literal["openers", "club_debut_compact", "rapm_compact", "comps_compact"]
+PLAYER_SUITES: Final[tuple[PlayerSuite, ...]] = get_args(PlayerSuite)
+
+
+def _in_place_of_elo(name: str, column: str) -> RatingVariant:
+    return RatingVariant(name, {"rating_logit": (column,)}, replaces_elo=True)
+
+
+PLAYER_VARIANTS: Final[Mapping[PlayerSuite, tuple[RatingVariant, ...]]] = {
+    "openers": (
+        _in_place_of_elo("opener neutral", "opener_neutral"),
+        _in_place_of_elo("opener neutral, bulk line", "opener_bulk"),
+        _in_place_of_elo("score per batter faced", "per_batter"),
+    ),
+    "club_debut_compact": (
+        _beside("club debut prior", "club_prior_diff"),
+        _beside("club debut prior and flag", "club_prior_diff", "thin_diff"),
+    ),
+    "rapm_compact": (
+        _beside("margin ratings beside elo", "margin"),
+        _beside("player effects over elo beside elo", "effects"),
+    ),
+    "comps_compact": (
+        _beside("comparable hitters", "hitters_diff"),
+        _beside("comparable starters", "starters_diff"),
+        _beside("comparable hitters and starters", "hitters_diff", "starters_diff"),
+    ),
+}
+PLAYER_TABLES: Final[
+    Mapping[PlayerSuite, Callable[[duckdb.DuckDBPyConnection, int], pd.DataFrame]]
+] = {
+    "openers": opener_elo.opener_table,
+    "club_debut_compact": club_prior.club_table,
+    "rapm_compact": rapm.rapm_table,
+    "comps_compact": comps.comps_table,
+}
+"""Each suite's per-game inputs from the warehouse, through a last season."""
+
+
+def player_catalog(suite: PlayerSuite) -> list[CatalogEntry]:
+    """Baseline first, then the pre-registered variants of one Phase 3 suite."""
+    return table_catalog(
+        suite,
+        lambda connection: PLAYER_TABLES[suite](connection, SEALED_LAST_SEASON),
+        PLAYER_VARIANTS[suite],
+    )
 
 
 def experiment_catalog(suite: Suite) -> list[CatalogEntry]:
     """Every experiment of ``suite``; the first entry is the baseline."""
     if suite in RATING_SUITES:
         return rating_catalog(suite)
+    if suite in PLAYER_SUITES:
+        return player_catalog(suite)
     if suite == "offset" or suite == "offset_v2":
         return offset_catalog(suite)
     if suite in STRUCTURE_SUITES:
