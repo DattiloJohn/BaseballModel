@@ -7358,6 +7358,15 @@ const FENCE_ANGLES = [-45, -22.5, 0, 22.5, 45];
 const feetAt = (feet, degrees) => ({ x: feet * Math.sin(degrees * Math.PI / 180), y: feet * Math.cos(degrees * Math.PI / 180) });
 const fencePoints = park => park.feet.map((feet, i) => (feet ? { ...feetAt(feet, FENCE_ANGLES[i]), feet } : null)).filter(Boolean);
 
+/** Home, first, second and third base, 90 ft apart, in the chart's feet. */
+const BASES_XY = [{ x: 0, y: 0 }, feetAt(90, 45), { x: 0, y: 90 * Math.SQRT2 }, feetAt(90, -45)];
+/** Chart.js plugin: each fence distance written just outside its point. */
+const fenceLabels = park => ({ id: "fenceLabels", afterDatasetsDraw({ ctx: c, scales: { x, y } }) {
+  c.save(); c.fillStyle = token("--ink-2"); c.font = `11px ${token("--mono") || "monospace"}`; c.textAlign = "center"; c.textBaseline = "middle";
+  for (const p of fencePoints(park)) c.fillText(`${p.feet} ft`, x.getPixelForValue(p.x * 1.07), y.getPixelForValue(p.y * 1.07));
+  c.restore();
+} });
+
 /** The ballpark a hitter batted in most as the home team that season, with its fence distances
  *  (null when none is recorded, as in 2020). */
 async function homePark(ctx) {
@@ -7394,6 +7403,8 @@ async function drawSpray(ctx) {
   const line = data => ({ label: "", data, type: "line", borderColor: token("--rule"), borderWidth: 1.5, pointRadius: 0 });
   if (park) datasets.push({ ...line([{ x: 0, y: 0 }, ...fencePoints(park), { x: 0, y: 0 }]), borderColor: token("--ink-2") });
   else datasets.push(...[-45, 45].map(a => line([{ x: 0, y: 0 }, feetAt(325, a)])));
+  datasets.push({ ...line([...BASES_XY, BASES_XY[0]]), borderColor: token("--ink-2"), borderWidth: 1, pointStyle: "rectRot", pointRadius: [5, 5, 5, 5, 0],
+    pointHoverRadius: [5, 5, 5, 5, 0], pointHitRadius: 0, pointBackgroundColor: token("--ink") });
   const t = tally(shown);
   if (ppOption("spray.view", "chart") === "field") {   // canvas features: the same balls on a drawn field
     const legend = OUTCOMES.map(([key, label, color]) => `<span><i style="background:${token(color)}"></i>${label} ${shown.filter(r => (BASES[r.events] ? r.events : "out") === key).length}</span>`).join("");
@@ -7408,7 +7419,7 @@ async function drawSpray(ctx) {
       parkNote(park, ctx.season),
       "The count is the one the ball was hit in. Table: <code>silver.pitches</code>"))) return;
   mountChart({ type: "scatter", data: { datasets }, options: chartOptions(axis("Feet from home plate, toward right field", { min: -300, max: 300 }),
-    axis("Feet toward centre field", { min: -20, max: 480 })) });
+    axis("Feet toward centre field", { min: -20, max: 480 })), plugins: park ? [fenceLabels(park)] : [] });
 }
 
 // ---- zone heatmaps over plate_x and plate_z, catcher's view
@@ -7976,6 +7987,8 @@ function drawSprayField(ctx, shown, point, park) {
     c.strokeStyle = token("--ink-2"); c.lineWidth = 1; c.beginPath();   // the bases, 90 ft apart
     const base = 90 / Math.SQRT2;
     c.moveTo(X(0), Y(0)); c.lineTo(X(base), Y(base)); c.lineTo(X(0), Y(2 * base)); c.lineTo(X(-base), Y(base)); c.closePath(); c.stroke();
+    c.fillStyle = token("--ink");
+    for (const b of BASES_XY) { c.save(); c.translate(X(b.x), Y(b.y)); c.rotate(Math.PI / 4); c.fillRect(-4, -4, 8, 8); c.restore(); }
     c.setLineDash([3, 5]); c.strokeStyle = token("--muted"); c.fillStyle = token("--muted"); c.font = `${11}px ${token("--mono") || "monospace"}`;   // reference distances from home plate, not park walls
     for (const feet of park ? [] : [250, 300, 350, 400]) {
       c.beginPath();
@@ -7986,7 +7999,7 @@ function drawSprayField(ctx, shown, point, park) {
     c.setLineDash([]);
     if (park) {   // each listed distance beside its point of the fence
       c.fillStyle = token("--ink-2"); c.textAlign = "center";
-      for (const p of fence) c.fillText(`${p.feet}`, X(p.x * 1.055), Y(p.y * 1.055));
+      for (const p of fence) c.fillText(`${p.feet} ft`, X(p.x * 1.07), Y(p.y * 1.07));
       c.textAlign = "left";
     }
     let inside = 0;
