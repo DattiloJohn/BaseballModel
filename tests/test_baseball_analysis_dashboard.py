@@ -17,6 +17,7 @@ import duckdb
 from dashboards import baseball_analysis_definitions as definitions
 from dashboards import build_baseball_analysis_dashboard as analysis
 from dashboards.page_builder import DashboardData, DashboardFiles
+from src.mlb import fetch_schedule_info
 
 
 class TestPageFacts(unittest.TestCase):
@@ -133,6 +134,19 @@ class TestStabilityTab(unittest.TestCase):
             self.assertEqual(template.count(f'id="{name}-panel"'), 1, name)
             self.assertEqual(template.count(f'id="tab-{name}"'), 1, name)
             self.assertIn(f'aria-controls="{name}-panel"', template)
+
+    def test_the_spray_fence_reads_columns_the_schedule_table_has(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        used = set(re.findall(r"s\.([a-z_]+_ft)\b", template))
+        self.assertEqual(len(used), 5)
+        self.assertLessEqual(used, set(fetch_schedule_info.COLUMNS))
+
+    def test_the_percentile_card_is_on_its_own_tab(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        card_panel = template.index('id="card-panel"')
+        self.assertLess(card_panel, template.index('id="player-card"'))
+        self.assertLess(template.index('id="player-card"'), template.index('id="stability-panel"'))
+        self.assertLess(template.index('id="games-card"'), card_panel)
 
     def test_the_real_template_holds_the_placeholder_once_and_the_tab_markup(self) -> None:
         template = analysis.FILES.template.read_text(encoding="utf-8")

@@ -734,6 +734,7 @@ window.pageSettings = (() => {
 
 <div class="tabs" id="tabs" role="tablist" aria-label="Dashboard sections" hidden>
   <button type="button" role="tab" id="tab-explorer" data-tab="explorer" aria-controls="explorer-panel" aria-selected="true">Explorer</button>
+  <button type="button" role="tab" id="tab-card" data-tab="card" aria-controls="card-panel" aria-selected="false">Percentile card</button>
   <button type="button" role="tab" id="tab-stability" data-tab="stability" aria-controls="stability-panel" aria-selected="false">Stat stability</button>
 </div>
 <!-- The stability dashboard's whole page, as one JSON string (the builder puts it here). -->
@@ -766,56 +767,6 @@ window.pageSettings = (() => {
   </aside>
 
   <section class="stage">
-    <details class="card" id="player-card" open hidden>
-      <summary><h2>Player percentile card</h2></summary>
-      <div class="pc-controls">
-        <label class="field role" id="pc-role-field" hidden>Players<select id="pc-role"><option value="hitters">Hitters</option><option value="pitchers">Pitchers</option></select></label>
-        <label class="field grow"><span id="pc-player-label">Hitter</span><input type="search" id="pc-player" list="pc-players" placeholder="Type a name" autocomplete="off"></label>
-        <label class="field season">Season<select id="pc-season"></select></label>
-        <label class="field split" id="pc-hand-field" hidden>Split<select id="pc-hand"></select></label>
-        <label class="field pool">Rank against<select id="pc-pool"></select></label>
-        <label class="field grow">Side by side with<input type="search" id="pc-other" list="pc-players" placeholder="Another player" autocomplete="off"></label>
-      </div>
-      <div class="pc-years-line" id="pc-years-field" hidden>
-        <span class="eyebrow" id="pc-years-label">Compare seasons</span>
-        <div class="segments pc-years" id="pc-years" role="group" aria-labelledby="pc-years-label"></div>
-        <button type="button" class="link" id="pc-years-clear" hidden>Clear</button>
-      </div>
-      <datalist id="pc-players"></datalist>
-      <details class="pc-add" id="pc-add" hidden>
-        <summary>Add statistics</summary>
-        <div class="eyebrow" id="pc-extras-title">Ready-made statistics</div>
-        <div class="pc-extras" id="pc-extras"></div>
-        <form id="pc-form" class="pc-form">
-          <div class="eyebrow">Your own statistic</div>
-          <p class="def" id="pc-hint"></p>
-          <div class="pc-line">
-            <label class="field">Table<select id="pc-t-table"></select></label>
-            <label class="field">Column<select id="pc-t-column"></select></label>
-            <label class="field">Per season<select id="pc-t-agg"></select></label>
-            <button type="button" class="ghost" id="pc-t-write">Write query</button>
-          </div>
-          <div class="def" id="pc-t-def"></div>
-          <textarea id="pc-sql" class="sql-input" spellcheck="false" aria-label="Query for your statistic"></textarea>
-          <div class="pc-line">
-            <label class="field">Name<input type="text" id="pc-label" maxlength="40"></label>
-            <label class="field">Which is better<select id="pc-direction"><option value="higher">Higher</option><option value="lower">Lower</option><option value="neutral">Neither</option></select></label>
-            <label class="field">Decimals<input type="number" id="pc-decimals" min="0" max="4" value="1"></label>
-            <button type="submit" class="primary" id="pc-add-button">Add to card</button>
-          </div>
-          <div class="status" id="pc-form-status" role="status"></div>
-        </form>
-      </details>
-      <div class="pp-head" id="pp-head"></div>
-      <div class="pc" id="pc-body"></div>
-      <div class="pc-share" id="pc-share"><button type="button" class="ghost" id="pc-share-png">Download card image</button><button type="button" class="ghost" id="pc-share-copy">Copy card image</button><span class="def" id="pc-share-note" role="status"></span></div>
-      <div class="status" id="pc-status" role="status">Loading the cards…</div>
-      <div class="pp" id="pp" hidden>
-        <div class="pp-bar"><div class="segments pp-tabs" id="pp-tabs" role="group" aria-label="Player page panels"></div><button type="button" class="link" id="pp-link">Copy link to this player</button></div>
-        <div class="pp-controls" id="pp-controls"></div>
-        <div id="pp-body"></div>
-      </div>
-    </details>
     <details class="card" id="games-card" open hidden>
       <summary><h2>Games, teams and pitches</h2></summary>
       <div class="segments gt-groups" id="gt-groups" role="group" aria-label="What to look at"></div>
@@ -957,6 +908,60 @@ window.pageSettings = (() => {
     </details>
   </section>
 </main>
+</div>
+<div id="card-panel" role="tabpanel" aria-labelledby="tab-card" hidden>
+  <div class="stage">
+    <details class="card" id="player-card" open hidden>
+      <summary><h2>Player percentile card</h2></summary>
+      <div class="pc-controls">
+        <label class="field role" id="pc-role-field" hidden>Players<select id="pc-role"><option value="hitters">Hitters</option><option value="pitchers">Pitchers</option></select></label>
+        <label class="field grow"><span id="pc-player-label">Hitter</span><input type="search" id="pc-player" list="pc-players" placeholder="Type a name" autocomplete="off"></label>
+        <label class="field season">Season<select id="pc-season"></select></label>
+        <label class="field split" id="pc-hand-field" hidden>Split<select id="pc-hand"></select></label>
+        <label class="field pool">Rank against<select id="pc-pool"></select></label>
+        <label class="field grow">Side by side with<input type="search" id="pc-other" list="pc-players" placeholder="Another player" autocomplete="off"></label>
+      </div>
+      <div class="pc-years-line" id="pc-years-field" hidden>
+        <span class="eyebrow" id="pc-years-label">Compare seasons</span>
+        <div class="segments pc-years" id="pc-years" role="group" aria-labelledby="pc-years-label"></div>
+        <button type="button" class="link" id="pc-years-clear" hidden>Clear</button>
+      </div>
+      <datalist id="pc-players"></datalist>
+      <details class="pc-add" id="pc-add" hidden>
+        <summary>Add statistics</summary>
+        <div class="eyebrow" id="pc-extras-title">Ready-made statistics</div>
+        <div class="pc-extras" id="pc-extras"></div>
+        <form id="pc-form" class="pc-form">
+          <div class="eyebrow">Your own statistic</div>
+          <p class="def" id="pc-hint"></p>
+          <div class="pc-line">
+            <label class="field">Table<select id="pc-t-table"></select></label>
+            <label class="field">Column<select id="pc-t-column"></select></label>
+            <label class="field">Per season<select id="pc-t-agg"></select></label>
+            <button type="button" class="ghost" id="pc-t-write">Write query</button>
+          </div>
+          <div class="def" id="pc-t-def"></div>
+          <textarea id="pc-sql" class="sql-input" spellcheck="false" aria-label="Query for your statistic"></textarea>
+          <div class="pc-line">
+            <label class="field">Name<input type="text" id="pc-label" maxlength="40"></label>
+            <label class="field">Which is better<select id="pc-direction"><option value="higher">Higher</option><option value="lower">Lower</option><option value="neutral">Neither</option></select></label>
+            <label class="field">Decimals<input type="number" id="pc-decimals" min="0" max="4" value="1"></label>
+            <button type="submit" class="primary" id="pc-add-button">Add to card</button>
+          </div>
+          <div class="status" id="pc-form-status" role="status"></div>
+        </form>
+      </details>
+      <div class="pp-head" id="pp-head"></div>
+      <div class="pc" id="pc-body"></div>
+      <div class="pc-share" id="pc-share"><button type="button" class="ghost" id="pc-share-png">Download card image</button><button type="button" class="ghost" id="pc-share-copy">Copy card image</button><span class="def" id="pc-share-note" role="status"></span></div>
+      <div class="status" id="pc-status" role="status">Loading the cards…</div>
+      <div class="pp" id="pp" hidden>
+        <div class="pp-bar"><div class="segments pp-tabs" id="pp-tabs" role="group" aria-label="Player page panels"></div><button type="button" class="link" id="pp-link">Copy link to this player</button></div>
+        <div class="pp-controls" id="pp-controls"></div>
+        <div id="pp-body"></div>
+      </div>
+    </details>
+  </div>
 </div>
 <section id="stability-panel" role="tabpanel" aria-labelledby="tab-stability" hidden></section>
 
@@ -3648,22 +3653,24 @@ new MutationObserver(rerender).observe(document.documentElement, { attributes: t
 
 // ---------------------------------------------------------------- tabs
 // Every tab after "Explorer" registers a build function, called the first time its tab opens. It may return
-// { show, hide }, called each time the tab is shown or left. The address is #tab=<name> (the explorer's own
-// address, #player=…, is left as it was).
+// { show, hide }, called each time the tab is shown or left. The address is #tab=<name>; the percentile card's is
+// #player=… once a player is drawn, and the explorer has none.
 const tabs = (() => {
   const builders = new Map(), controls = new Map();
   let current = "explorer";
 
   const buttons = () => Object.fromEntries([...document.querySelectorAll("#tabs [role=tab]")].map(b => [b.dataset.tab, b]));
   const panel = name => $(`${name}-panel`);
-  /** The tab an address names (the explorer for any other address). */
+  /** The tab an address names: #tab=<name>, the card for a #player=… address, otherwise the explorer. */
   const named = () => {
-    const name = new URLSearchParams(location.hash.slice(1)).get("tab");
+    const params = new URLSearchParams(location.hash.slice(1));
+    const name = params.get("tab") ?? (params.has("player") ? "card" : "explorer");
     return builders.has(name) ? name : "explorer";
   };
-  /** The explorer's own address (empty before its player card is ready). */
-  function explorerAddress() {
-    try { return $("player-card").hidden ? "" : cardAddress(); } catch (e) { return ""; }   // the card starts after the page loads
+  /** The address that reopens a tab. The card has no season until its players have loaded. */
+  function addressOf(name) {
+    if (name === "explorer") return "";
+    return name === "card" && $("pc-season").value ? cardAddress() : `#tab=${name}`;
   }
   function show(name, writeAddress) {
     controls.get(current)?.hide?.();
@@ -3674,14 +3681,15 @@ const tabs = (() => {
     }
     if (name !== "explorer" && !controls.has(name)) controls.set(name, builders.get(name)(panel(name)) ?? {});   // after unhiding: a hidden canvas has no layout to draw
     if (writeAddress) {
-      const address = name === "explorer" ? explorerAddress() : `#tab=${name}`;
+      const address = addressOf(name);
       if (location.hash !== address) history.pushState(null, "", address || location.pathname + location.search);
     }
     if (name === "explorer") window.dispatchEvent(new Event("resize"));   // charts measured while hidden
     else controls.get(name).show?.();
   }
   return {
-    isExplorer: () => current === "explorer",
+    isCard: () => current === "card",
+    open: name => show(name, false),   // for a link that has already written the address
     register: (name, build) => builders.set(name, build),
     /** Wire the tab bar and open the tab the address names; call once every tab is registered. */
     start() {
@@ -6284,7 +6292,7 @@ function saveCard() {
   const before = localCardStats(), after = cardStats(cardChoice);
   writeJson(CARD_KEY, cardChoice);
   const address = cardAddress();
-  if (location.hash !== address && tabs.isExplorer()) history.replaceState(null, "", address);
+  if (location.hash !== address && tabs.isCard()) history.replaceState(null, "", address);
   if (shared.on && !sameJson(before, after)) pushCardStats(before, after);
 }
 
@@ -7345,9 +7353,33 @@ function countMatches(filter, r) {
     || (filter === "even" && r.balls === r.strikes) || (filter === "behind" && r.balls < r.strikes) || (filter === "two" && r.strikes === 2);
 }
 
+/** Where the five listed distances are placed: degrees from dead center, left field negative (MLB gives no angles). */
+const FENCE_ANGLES = [-45, -22.5, 0, 22.5, 45];
+const feetAt = (feet, degrees) => ({ x: feet * Math.sin(degrees * Math.PI / 180), y: feet * Math.cos(degrees * Math.PI / 180) });
+const fencePoints = park => park.feet.map((feet, i) => (feet ? { ...feetAt(feet, FENCE_ANGLES[i]), feet } : null)).filter(Boolean);
+
+/** The ballpark a hitter batted in most as the home team that season, with its fence distances
+ *  (null when none is recorded, as in 2020). */
+async function homePark(ctx) {
+  const [row] = await cached(`home-park|${ctx.id}|${ctx.season}`, () => gtRows(`SELECT max(s.venue_name) AS name, max(s.left_line_ft) AS a, max(s.left_center_ft) AS b,
+  max(s.center_ft) AS c, max(s.right_center_ft) AS d, max(s.right_line_ft) AS e
+FROM (SELECT DISTINCT game_pk FROM silver.pitches WHERE game_year = ${ctx.season} AND batter = ${ctx.id} AND inning_topbot = 'Bot') AS p
+JOIN bronze.mlb_schedule_info AS s ON s.game_pk = p.game_pk GROUP BY s.venue_id ORDER BY count(*) DESC, s.venue_id LIMIT 1`));
+  if (!row) return null;
+  const park = { name: row.name, feet: [row.a, row.b, row.c, row.d, row.e].map(v => (v == null ? null : Number(v))) };
+  return fencePoints(park).length ? park : null;
+}
+
+function parkNote(park, season) {
+  if (!park) return "No park is recorded for this hitter’s home games in this season, so no fence is drawn.";
+  const distances = fencePoints(park).map(p => p.feet).join(", ");
+  return `Fence: <b>${esc(park.name)}</b>, ${season} (where they batted in most of their home games), ${distances} ft from the left-field line to the right-field line. MLB lists distances only, so the angles between the two lines are assumed, the corners are joined straight and wall heights are not shown: a ball past the line is not necessarily a home run.`;
+}
+
 async function drawSpray(ctx) {
   const rows = await needPitches(ctx, "spray chart");
   if (!rows) return;
+  const park = await homePark(ctx);
   const balls = rows.filter(r => r.description === "hit_into_play" && isNum(r.hc_x) && isNum(r.hc_y));
   const types = [...groupBy(balls, r => r.pitch_type)].sort((a, b) => b[1].length - a[1].length);
   const type = ppOption("spray.type", "all"), count = ppOption("spray.count", "all"), hand = ppOption("spray.hand", "all");
@@ -7359,19 +7391,21 @@ async function drawSpray(ctx) {
   const point = r => ({ x: (r.hc_x - 125.42) * 2.5, y: (198.27 - r.hc_y) * 2.5 });
   const datasets = OUTCOMES.map(([key, label, color]) => ({ label: `${label} (${shown.filter(r => (BASES[r.events] ? r.events : "out") === key).length})`,
     data: shown.filter(r => (BASES[r.events] ? r.events : "out") === key).map(point), backgroundColor: alpha(token(color), key === "out" ? 0.45 : 0.8), borderWidth: 0, pointRadius: 3 }));
-  const line = side => ({ label: "", data: [{ x: 0, y: 0 }, { x: side * 230, y: 230 }], type: "line", borderColor: token("--rule"), borderWidth: 1.5, pointRadius: 0 });
-  datasets.push(line(-1), line(1));
+  const line = data => ({ label: "", data, type: "line", borderColor: token("--rule"), borderWidth: 1.5, pointRadius: 0 });
+  if (park) datasets.push({ ...line([{ x: 0, y: 0 }, ...fencePoints(park), { x: 0, y: 0 }]), borderColor: token("--ink-2") });
+  else datasets.push(...[-45, 45].map(a => line([{ x: 0, y: 0 }, feetAt(325, a)])));
   const t = tally(shown);
   if (ppOption("spray.view", "chart") === "field") {   // canvas features: the same balls on a drawn field
     const legend = OUTCOMES.map(([key, label, color]) => `<span><i style="background:${token(color)}"></i>${label} ${shown.filter(r => (BASES[r.events] ? r.events : "out") === key).length}</span>`).join("");
     if (!setBody(ctx, `<div class="cv-legend">${legend}</div><div class="cv-host" id="cv-spray-host"><canvas></canvas></div><div class="cv-tip" id="cv-spray-tip" role="status">Hover a ball for its detail.</div>` +
       notes(`${shown.length} balls in play · AVG on them ${rate3(ratio(t.h, shown.length))} · xwOBA ${rate3(t.xwobaRate)}. Plotted from Statcast’s hit coordinates (about 2.5 ft a unit), so distances are approximate.`,
-        "The dotted arcs are reference distances from home plate (250, 300, 350, 400 ft), not park walls: the snapshot holds no park dimensions. The count is the one the ball was hit in. Table: <code>silver.pitches</code>"))) return;
-    drawSprayField(ctx, shown, point);
+        parkNote(park, ctx.season), `${park ? "" : "The dotted arcs are reference distances from home plate (250, 300, 350, 400 ft), not park walls. "}The count is the one the ball was hit in. Table: <code>silver.pitches</code>`))) return;
+    drawSprayField(ctx, shown, point, park);
     return;
   }
   if (!setBody(ctx, chartHolder(true, `${ctx.name} spray chart ${ctx.season}`) +
     notes(`${shown.length} balls in play · AVG on them ${rate3(ratio(t.h, shown.length))} · xwOBA ${rate3(t.xwobaRate)}. Plotted from Statcast’s hit coordinates (about 2.5 ft a unit), so distances are approximate.`,
+      parkNote(park, ctx.season),
       "The count is the one the ball was hit in. Table: <code>silver.pitches</code>"))) return;
   mountChart({ type: "scatter", data: { datasets }, options: chartOptions(axis("Feet from home plate, toward right field", { min: -300, max: 300 }),
     axis("Feet toward centre field", { min: -20, max: 480 })) });
@@ -7921,7 +7955,7 @@ function startCardShare() {
 // ---- 2. the spray field: the same filtered balls as the chart, on a drawn field, with the ball under the pointer described
 /** The field in feet from home plate (x toward right field, y toward centre), the window the chart's axes show. */
 const SPRAY_WINDOW = { left: -300, right: 300, bottom: -20, top: 480 };
-function drawSprayField(ctx, shown, point) {
+function drawSprayField(ctx, shown, point, park) {
   const holder = $("cv-spray-host"), tip = $("cv-spray-tip");
   const balls = shown.map(r => ({ r, ...point(r), kind: BASES[r.events] ? r.events : "out" }));
   const colors = Object.fromEntries(OUTCOMES.map(([key, , color]) => [key, token(color)]));
@@ -7932,23 +7966,29 @@ function drawSprayField(ctx, shown, point) {
     const X = x => (x - SPRAY_WINDOW.left) * s, Y = y => height - (y - SPRAY_WINDOW.bottom) * s;
     c.fillStyle = token("--surface"); c.fillRect(0, 0, width, height);
     const grass = cvsRgb(token("--pc-low")), dirt = cvsRgb(token("--pc-high"));
-    c.beginPath(); c.moveTo(X(0), Y(0));   // fair territory: the wedge between the foul lines out to 420 ft
-    for (let a = -45; a <= 45; a += 1.5) c.lineTo(X(420 * Math.sin(a * Math.PI / 180)), Y(420 * Math.cos(a * Math.PI / 180)));
+    const fence = park ? fencePoints(park) : Array.from({ length: 61 }, (_, i) => feetAt(420, -45 + 1.5 * i));
+    c.beginPath(); c.moveTo(X(0), Y(0));   // fair territory: inside the foul lines and the fence (420 ft when no park is known)
+    for (const p of fence) c.lineTo(X(p.x), Y(p.y));
     c.closePath(); c.fillStyle = `rgba(${grass.join(",")},0.10)`; c.fill();
-    c.strokeStyle = token("--rule"); c.lineWidth = 1.5; c.stroke();
+    c.strokeStyle = token(park ? "--ink-2" : "--rule"); c.lineWidth = 1.5; c.stroke();
     c.save(); c.beginPath(); c.moveTo(X(0), Y(0)); c.lineTo(X(-420 * Math.SQRT1_2), Y(420 * Math.SQRT1_2)); c.lineTo(X(420 * Math.SQRT1_2), Y(420 * Math.SQRT1_2)); c.closePath(); c.clip();
     c.beginPath(); c.arc(X(0), Y(60.5), 95 * s, 0, 2 * Math.PI); c.fillStyle = `rgba(${dirt.join(",")},0.14)`; c.fill(); c.restore();   // the infield dirt: 95 ft around the mound
     c.strokeStyle = token("--ink-2"); c.lineWidth = 1; c.beginPath();   // the bases, 90 ft apart
     const base = 90 / Math.SQRT2;
     c.moveTo(X(0), Y(0)); c.lineTo(X(base), Y(base)); c.lineTo(X(0), Y(2 * base)); c.lineTo(X(-base), Y(base)); c.closePath(); c.stroke();
     c.setLineDash([3, 5]); c.strokeStyle = token("--muted"); c.fillStyle = token("--muted"); c.font = `${11}px ${token("--mono") || "monospace"}`;   // reference distances from home plate, not park walls
-    for (const feet of [250, 300, 350, 400]) {
+    for (const feet of park ? [] : [250, 300, 350, 400]) {
       c.beginPath();
       for (let a = -45; a <= 45; a += 1.5) { const px = X(feet * Math.sin(a * Math.PI / 180)), py = Y(feet * Math.cos(a * Math.PI / 180)); if (a === -45) c.moveTo(px, py); else c.lineTo(px, py); }
       c.stroke();
       c.fillText(`${feet} ft`, X(0) + 4, Y(feet) - 3);
     }
     c.setLineDash([]);
+    if (park) {   // each listed distance beside its point of the fence
+      c.fillStyle = token("--ink-2"); c.textAlign = "center";
+      for (const p of fence) c.fillText(`${p.feet}`, X(p.x * 1.055), Y(p.y * 1.055));
+      c.textAlign = "left";
+    }
     let inside = 0;
     balls.forEach((b, k) => {
       const px = X(b.x), py = Y(b.y);
@@ -8794,6 +8834,7 @@ async function startGames() {
     else if (player) {
       const [roleName, season, id] = player.dataset.player.split("|");
       location.hash = `#player=${id}&role=${roleName}&season=${season}`;
+      tabs.open("card");
       $("player-card").open = true;
       $("player-card").scrollIntoView({ behavior: "smooth", block: "start" });
     }
@@ -9906,7 +9947,8 @@ startBoard();
 startStructure();
 startLibrary();
 startCompare();
-startCard();
+if (Object.values(ROLES).some(r => TABLES.has(r.table))) tabs.register("card", () => { startCard(); return {}; });
+else $("tab-card").remove();
 startCardShare();
 startGames();
 startEditors();
