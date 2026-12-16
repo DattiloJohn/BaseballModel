@@ -29,7 +29,7 @@ decisions, §8 commands and dashboards, §9 known gaps.
   commands run as modules (`$PY -m src.pitch_metrics.pitch_plus`).
 - Notebooks are thin: all logic lives in `src/`. `src/notebooks/BaseballModel.ipynb` serves both
   feature sets through `FEATURE_SET_VERSION` (`"v1"` or `"v2"`, default `"v2"`).
-- 2020 lives only in the `isolated` schema and must never reach a modeled table.
+- 2020 (60 games per team) is a normal season in every table and model since 2026-12-16.
 - Since 2026-10-12, `platinum.game_odds` and `platinum.game_spread_total` hold only the Odds API
   closing lines (2024–2026). The SBR odds are frozen in the `archive` schema.
 

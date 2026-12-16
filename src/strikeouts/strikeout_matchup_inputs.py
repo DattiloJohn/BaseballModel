@@ -434,7 +434,7 @@ def batter_rates(
 def league_k_rate(
     per_game: pd.DataFrame, counts: pd.DataFrame, settings: MatchupSettings
 ) -> pd.Series[float]:
-    """The previous season's league strikeouts per plate appearance, per row (2020 skipped)."""
+    """The previous season's league strikeouts per plate appearance, per row."""
     totals = counts.groupby(per_game["season"])[["k", "pa"]].sum()
     seasons = sorted(totals.index)
     rate = {

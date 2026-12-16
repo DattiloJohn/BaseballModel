@@ -18,8 +18,12 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
-from src.retrosheet.config import PROCESSED_DIR
-from src.retrosheet.match import CONFIDENCE_EXACT, SUSPENDED_GAME_MAX_GAP_DAYS, load_mlb_games
+from src.retrosheet.config import PROCESSED_DIR, SIDES_SWAPPED_METHOD
+from src.retrosheet.match import (
+    CONFIDENCE_EXACT,
+    SUSPENDED_GAME_MAX_GAP_DAYS,
+    load_mlb_games,
+)
 from src.warehouse.warehouse import connect
 
 logger = get_logger("retrosheet.verify", timestamped=True)
@@ -93,12 +97,14 @@ def verify(connection: duckdb.DuckDBPyConnection) -> CrosswalkVerification:
     mlb_game_pks = set(mlb_games["gamePk"])
 
     round_trip = _round_trip(matched, retro_games, mlb_games)
-    teams_agree = (round_trip["r_home"] == round_trip["m_home"]) & (
-        round_trip["r_away"] == round_trip["m_away"]
-    )
-    scores_agree = (round_trip["r_hs"] == round_trip["m_hs"]) & (
-        round_trip["r_as"] == round_trip["m_as"]
-    )
+    # where the sources list the sides the other way round, compare Retrosheet's home with MLB's away
+    swapped = round_trip["matching_method"] == SIDES_SWAPPED_METHOD
+    teams_agree = (
+        round_trip["r_home"] == round_trip["m_home"].where(~swapped, round_trip["m_away"])
+    ) & (round_trip["r_away"] == round_trip["m_away"].where(~swapped, round_trip["m_home"]))
+    scores_agree = (
+        round_trip["r_hs"] == round_trip["m_hs"].where(~swapped, round_trip["m_as"])
+    ) & (round_trip["r_as"] == round_trip["m_as"].where(~swapped, round_trip["m_hs"]))
     date_gap = (
         pd.to_datetime(round_trip["m_date"]) - pd.to_datetime(round_trip["r_date"])
     ).dt.days.abs()

@@ -53,7 +53,6 @@ For bit-reproducible values on the window builders, use `BASEBALL_DUCKDB_THREADS
   (do not hand-write a list), compare row counts, and run `EXCEPT ALL` both ways per table.
   Expect changes only in the tables you meant to change; explain every other difference
   (rounding-tie flips are known, README §9 gap 6).
-- **Isolation:** `$PY -m src.warehouse.isolated_seasons --check` (2020 must not leak).
 - Run `$PY -m pytest -q` if code changed.
 
 Report the diff to the user (tables changed, rows changed, why) before swapping.

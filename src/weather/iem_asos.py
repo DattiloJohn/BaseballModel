@@ -10,8 +10,6 @@ The site asks for light use: this is :data:`STATIONS` requests in all, run one a
 :func:`quality_report` checks every pairing against the venue's coordinates (the gate allows
 :data:`MAX_DISTANCE_KM`) and against Retrosheet's temperature at first pitch.
 
-The 2020 season is dropped before anything is stored (README §1, isolated seasons).
-
 CLI
 ---
     python -m src.weather.iem_asos             # build the table from the cached files
@@ -52,7 +50,6 @@ SOURCES: Final[tuple[str, ...]] = ("src/weather/iem_asos.py", "src/core/sql_help
 URL: Final[str] = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py"
 FIRST_YEAR: Final[int] = 2016
 LAST_YEAR: Final[int] = 2026
-SKIPPED_SEASON: Final[int] = 2020
 RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(
     attempts=3, first_wait_seconds=5.0, growth="exponential"
 )
@@ -138,7 +135,7 @@ def download(directory: Path, get: Getter = requests.get, refresh: bool = False)
 
 
 def parse_station(text: str, station: str) -> pd.DataFrame:
-    """One station's observations as :data:`COLUMNS` rows (no 2020; reports without a time dropped)."""
+    """One station's observations as :data:`COLUMNS` rows (reports without a time dropped)."""
     raw = pd.read_csv(io.StringIO(text), na_values=["", "M"], low_memory=False)
     raw["valid_utc"] = pd.to_datetime(raw["valid"], utc=True, errors="coerce").dt.tz_localize(None)
     out = pd.DataFrame(
@@ -154,8 +151,7 @@ def parse_station(text: str, station: str) -> pd.DataFrame:
             "longitude": pd.to_numeric(raw["lon"], errors="coerce"),
         }
     )
-    kept = out["valid_utc"].notna() & (out["valid_utc"].dt.year != SKIPPED_SEASON)
-    return out[kept].reset_index(drop=True)
+    return out[out["valid_utc"].notna()].reset_index(drop=True)
 
 
 def read_cache(directory: Path) -> pd.DataFrame:
@@ -202,7 +198,6 @@ class AsosReport(BaseModel):
 
     stations: int
     min_observations: int
-    observations_in_2020: int
     far_venues: int
     uncovered_venues: int
     mean_temp_f: float
@@ -210,7 +205,7 @@ class AsosReport(BaseModel):
 
 
 def quality_report(connection: duckdb.DuckDBPyConnection) -> AsosReport:
-    """The gates' inputs: coverage, 2020 absent, and every venue within range of its station."""
+    """The gates' inputs: coverage and every venue within range of its station."""
     row = connection.execute(
         f"""
         SELECT count(DISTINCT station), min(n), avg(t), avg(p)
@@ -219,10 +214,7 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> AsosReport:
               FROM {TABLE} GROUP BY station)
         """
     ).fetchone()
-    in_2020 = connection.execute(
-        f"SELECT count(*) FROM {TABLE} WHERE year(valid_utc) = {SKIPPED_SEASON}"
-    ).fetchone()
-    assert row is not None and in_2020 is not None
+    assert row is not None
     pairs = ", ".join(f"({venue}, '{station}')" for venue, station in VENUE_STATIONS.items())
     distances = connection.execute(
         f"""
@@ -240,7 +232,7 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> AsosReport:
     ).fetchone()
     assert distances is not None
     return AsosReport(
-        stations=int(row[0]), min_observations=int(row[1]), observations_in_2020=int(in_2020[0]),
+        stations=int(row[0]), min_observations=int(row[1]),
         far_venues=int(distances[0]), uncovered_venues=int(distances[1]),
         mean_temp_f=float(row[2]), pressure_filled_share=float(row[3]),
     )  # fmt: skip
@@ -257,7 +249,6 @@ def enforce(
     rules = [
         range_rule("stations", report.stations, len(STATIONS), len(STATIONS)),
         range_rule("min_observations", report.min_observations, 20_000, 400_000),
-        range_rule("observations_in_2020", report.observations_in_2020, 0, 0),
         range_rule("far_venues", report.far_venues, 0, 0),
         range_rule("uncovered_venues", report.uncovered_venues, 0, 0),
         range_rule("mean_temp_f", report.mean_temp_f, 45.0, 75.0),

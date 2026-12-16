@@ -28,7 +28,7 @@ Groups (:func:`build_total_feature_set`):
     rule in both periods (README §9 item 29). Empty when that table is not built.
 
 The target is ``home_score + away_score`` of regulation games: a game called before the home
-team had pitched nine innings (rain, and the 2021 seven-inning doubleheaders) is dropped, as
+team had pitched nine innings (rain, and the 2020-2021 seven-inning doubleheaders) is dropped, as
 sportsbooks void totals on it; extra innings count, as they do for a bet. The one tie is dropped.
 
 Leakage: every value comes from games that started earlier (the league level from earlier
@@ -192,7 +192,7 @@ def history_sql() -> SqlText:
     A game finished on a later day is one Retrosheet marks ``game_status = 'suspended'``, or one
     ``bronze.mlb_first_pitch`` lists as played on more than one date (it lists such a game once
     per day it was played; it starts in 2024). The second rule is what catches them in 2026,
-    which has no Retrosheet file yet; the seven-inning rule only concerns 2021.
+    which has no Retrosheet file yet; the seven-inning rule only concerns 2020-2021.
     """
     return f"""
         WITH resumed AS (
@@ -206,10 +206,10 @@ def history_sql() -> SqlText:
                g.home_score, g.away_score, g.is_tie,
                (coalesce(r.game_status = 'suspended', FALSE) OR m.game_pk IS NOT NULL)
                    AS was_suspended,
-               coalesce(g.season = 2021 AND r.doubleheader IN (1, 2), FALSE) AS seven_innings,
+               coalesce(g.season IN (2020, 2021) AND r.doubleheader IN (1, 2), FALSE) AS seven_innings,
                (b."homePitchingIP" >= {REGULATION_INNINGS} AND NOT g.is_tie
                 AND NOT coalesce(r.game_status = 'suspended', FALSE) AND m.game_pk IS NULL
-                AND NOT coalesce(g.season = 2021 AND r.doubleheader IN (1, 2), FALSE)
+                AND NOT coalesce(g.season IN (2020, 2021) AND r.doubleheader IN (1, 2), FALSE)
                ) AS is_regulation,
                r.park_id, v.venue_id
         FROM silver.games g

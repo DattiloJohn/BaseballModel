@@ -940,7 +940,6 @@ class DefenseQualityReport(BaseModel):
     duplicate_sides: int
     sides_missing: int
     """Game sides of ``silver.games`` without a row in :data:`GAME_TABLE`."""
-    rows_2020: int
     debuts_not_zero: int
     """A first game's score must be exactly 0 (no history), for catchers, fielders and teams."""
     sides_without_catcher: int
@@ -958,7 +957,7 @@ class DefenseQualityReport(BaseModel):
 
 QUALITY_ZERO_CHECKS: Final[tuple[str, ...]] = (
     "duplicate_catcher_games", "duplicate_fielder_games", "duplicate_sides", "sides_missing",
-    "rows_2020", "debuts_not_zero", "shares_not_one", "thin_bins",
+    "debuts_not_zero", "shares_not_one", "thin_bins",
 )  # fmt: skip
 
 
@@ -980,11 +979,6 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> DefenseQualityRepor
         duplicate_sides=duplicates(GAME_TABLE, "game_pk, is_home"),
         sides_missing=count(
             f"SELECT 2 * (SELECT count(*) FROM silver.games) - (SELECT count(*) FROM {GAME_TABLE})"
-        ),
-        rows_2020=count(
-            f"SELECT (SELECT count(*) FROM {FRAMING_TABLE} WHERE season = 2020) "
-            f"+ (SELECT count(*) FROM {FIELDER_TABLE} WHERE season = 2020) "
-            f"+ (SELECT count(*) FROM {GAME_TABLE} WHERE season = 2020)"
         ),
         debuts_not_zero=count(
             f"SELECT (SELECT count(*) FROM {FRAMING_TABLE} WHERE prior_games = 0 AND framing_score <> 0) "

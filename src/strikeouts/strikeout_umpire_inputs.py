@@ -139,7 +139,7 @@ def game_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
 # Rates above expected
 # ---------------------------------------------------------------------------
 def league_rates(lines: pd.DataFrame, settings: UmpireSettings = SETTINGS) -> pd.DataFrame:
-    """``k``, ``bb``: the previous season's league rates per plate appearance, per row (2020 skipped)."""
+    """``k``, ``bb``: the previous season's league rates per plate appearance, per row."""
     counted = lines[lines["counted"].fillna(True).astype(bool)]
     totals = counted.groupby("season")[["game_k", "game_bb", "game_pa"]].sum()
     seasons = sorted(int(season) for season in totals.index)

@@ -6,7 +6,7 @@ the resulting DataFrames and do no I/O.
 
 ``plate_x`` and ``plate_z`` come back at the **front** of the plate in every season
 (:func:`src.statcast.pitch_trajectory.plate_at_front_sql`): from 2026 Statcast measures them at
-the middle of the plate. 2020 is read only with ``include_isolated=True`` and only for analysis.
+the middle of the plate.
 """
 
 from __future__ import annotations
@@ -62,7 +62,6 @@ class PitchQuery(BaseModel):
     seasons: tuple[int, ...] = ()
     start_date: date | None = None
     end_date: date | None = None
-    include_isolated: bool = False
     whole_games: bool = False
     """Return every pitch of the games the other filters match, not only the matching pitches.
 
@@ -89,11 +88,7 @@ def pitch_query_sql(query: PitchQuery) -> SqlText:
     Games are ordered by first-pitch time (``silver.games.game_date``), then ``game_pk``, then
     the pitch's place in the game, never by calendar date alone.
     """
-    pitches, games = (
-        ("isolated.pitches_all", "isolated.games_all")
-        if query.include_isolated
-        else ("silver.pitches", "silver.games")
-    )
+    pitches, games = "silver.pitches", "silver.games"
     selected = [
         f"{plate_at_front_sql('p', _FRONT_PLATE_AXES[column])} AS {column}"  # type: ignore[arg-type]
         if column in _FRONT_PLATE_AXES

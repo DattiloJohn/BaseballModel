@@ -310,7 +310,6 @@ class CorrectedQualityReport(BaseModel):
     duplicate_games: int
     games_missing: int
     """Games of ``gold.pitcher_game_stats`` without a row."""
-    rows_2020: int
     null_lineup_values: int
     """Rows with a NULL lineup column (every hitter always has a value)."""
     null_offset_starter_values: int
@@ -326,7 +325,6 @@ class CorrectedQualityReport(BaseModel):
 QUALITY_ZERO_CHECKS: Final[tuple[str, ...]] = (
     "duplicate_games",
     "games_missing",
-    "rows_2020",
     "null_lineup_values",
     "null_offset_starter_values",
     "lineup_out_of_range",
@@ -364,7 +362,6 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> CorrectedQualityRep
             "SELECT count(DISTINCT game_pk) FROM gold.pitcher_game_stats "
             f"WHERE game_pk NOT IN (SELECT game_pk FROM {TABLE})",
         ),
-        rows_2020=count("season = 2020"),
         null_lineup_values=count(" OR ".join(f"{c} IS NULL" for c in lineup)),
         null_offset_starter_values=count(" OR ".join(f"{c} IS NULL" for c in offset_starter)),
         lineup_out_of_range=count(

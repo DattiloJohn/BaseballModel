@@ -221,7 +221,7 @@ class TestSpring(unittest.TestCase):
         few = se.spring_features(self.starts("2022-04-20"), thin, regular, first_day, SMALL).iloc[0]
         self.assertTrue(math.isnan(float(few["spring_velo_delta"])))
 
-    def test_2021_reads_the_2019_regular_season(self) -> None:
+    def test_2021_reads_the_2020_regular_season(self) -> None:
         spring = pd.DataFrame(
             {
                 "pitcher_id": [9],
@@ -233,7 +233,7 @@ class TestSpring(unittest.TestCase):
             }
         )
         regular = pd.DataFrame(
-            {"pitcher_id": [9, 9], "season": [2019, 2020], "regular_speed": [94.0, 80.0]}
+            {"pitcher_id": [9, 9], "season": [2019, 2020], "regular_speed": [80.0, 94.0]}
         )
         first_day = pd.DataFrame({"season": [2021], "first_day": [pd.Timestamp("2021-04-01")]})
         starts = starts_frame().assign(season=2021, local_date=pd.Timestamp("2021-04-10"))

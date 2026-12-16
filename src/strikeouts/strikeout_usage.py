@@ -33,9 +33,7 @@ Not built (no source in the warehouse): rehab-start pitch counts (item 24), mino
 Leakage (README §4). Every value uses appearances that began before this one (first-pitch order,
 ``game_start`` then ``game_pk``); the game's own pitches and batters never enter. An appearance in
 a game finished on a later day keeps its slot and adds nothing (no pitches, batters, start or date).
-Season totals come from earlier seasons only. 2015 and 2020 are not in the main tables (2020 lives
-in schema ``isolated``), so a value that needs either season is missing, and a career high counts
-seasons from 2016 on.
+Season totals come from earlier seasons only. A career high counts seasons from 2016 on.
 """
 
 from __future__ import annotations

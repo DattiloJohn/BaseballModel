@@ -128,3 +128,10 @@ def ensure_dirs() -> None:
     """Create the raw, processed and report directories (idempotent)."""
     for directory in (RAW_DIR, PROCESSED_DIR, REPORTS_DIR):
         directory.mkdir(parents=True, exist_ok=True)
+
+
+SIDES_SWAPPED_METHOD: Final[str] = "sides_swapped"
+"""Crosswalk ``matching_method`` of a game matched with home and away exchanged (same date and
+scores): 28 games of 2020 played in the other club's park, where MLB lists the team batting last
+as home and Retrosheet the park's team. Anything reading a Retrosheet *team side* through the
+crosswalk must flip it for these rows."""

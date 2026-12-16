@@ -510,7 +510,6 @@ class TestGates(unittest.TestCase):
         connection = gate_warehouse()
         try:
             connection.execute(f"UPDATE {d.FRAMING_TABLE} SET framing_score = 1 WHERE game_pk = 1")
-            connection.execute(f"UPDATE {d.FIELDER_TABLE} SET season = 2020 WHERE fielder_id = 33")
             connection.execute(f"DELETE FROM {d.GAME_TABLE} WHERE game_pk = 2 AND is_home")
             connection.execute(
                 f"INSERT INTO {d.GAME_TABLE} SELECT * FROM {d.GAME_TABLE} WHERE game_pk = 1"
@@ -520,7 +519,6 @@ class TestGates(unittest.TestCase):
             )
             report = d.quality_report(connection)
             self.assertEqual(report.debuts_not_zero, 2)
-            self.assertEqual(report.rows_2020, 4)  # fielder 33 in two games, two sides
             self.assertEqual(report.duplicate_sides, 2)
             self.assertEqual(report.sides_missing, -1)
             self.assertEqual(report.shares_not_one, 1)

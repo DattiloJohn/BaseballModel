@@ -37,7 +37,6 @@ MOVED_TO_FOLDER: Final[Mapping[str, str]] = {
     # src/warehouse/: the DuckDB warehouse, its provenance and the player crosswalk
     "warehouse": "warehouse",
     "warehouse_meta": "warehouse",
-    "isolated_seasons": "warehouse",
     "player_xwalk": "warehouse",
     # src/statcast/: Baseball Savant pitch data and the shared Statcast SQL
     "statcast_download": "statcast",

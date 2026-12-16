@@ -44,7 +44,7 @@ item 97                         ``catcher_start_share_r20``: the share of the te
 adds nothing. Hitters' xwOBA and OBP are the pre-game values of ``gold.batter_game_stats``; a
 non-starter's value is his value in the latest earlier game he *started* (his lineup row; a
 pinch-hit appearance does not count). Savant leaderboards of the previous
-completed season only (2021 uses 2019: 2020 lives in the ``isolated`` schema).
+completed season only.
 
 CLI
 ---
@@ -69,6 +69,7 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import FamilySpec, pivot_sides
+from src.retrosheet.config import SIDES_SWAPPED_METHOD
 from src.strikeouts.strikeout_windows import lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
@@ -90,6 +91,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
+    "src/retrosheet/config.py",
 )
 DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.games",
@@ -108,11 +110,8 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
 
 Timelines = dict[int, tuple[NDArray[np.datetime64], NDArray[np.float64]]]
 
-PRIOR_SEASON: Final[dict[int, int]] = {
-    2016: 2015, 2017: 2016, 2018: 2017, 2019: 2018, 2021: 2019, 2022: 2021, 2023: 2022,
-    2024: 2023, 2025: 2024, 2026: 2025,
-}  # fmt: skip
-"""The leaderboard season each game season reads: the latest completed one (2020 is skipped)."""
+PRIOR_SEASON: Final[dict[int, int]] = {season: season - 1 for season in range(2016, 2027)}
+"""The leaderboard season each game season reads: the previous one."""
 SIDE_COLUMNS: Final[tuple[str, ...]] = (
     "lineup_sprint_speed", "team_sb_attempts_r30", "catcher_pop_2b", "bench_xwoba",
     "regulars_missing", "lineup_regular_share", "lineup_rookie_share", "lineup_hot_cold",
@@ -231,9 +230,13 @@ def bullpen_hand_sql() -> SqlText:
 
 
 def steals_sql() -> SqlText:
-    """Steal attempts (SB + CS) per (game, side) from Retrosheet's team lines (2016-2025)."""
-    return """
-        SELECT x.mlb_gamepk AS game_pk, (b.team_side = 'home') AS is_home,
+    """Steal attempts (SB + CS) per (game, side) from Retrosheet's team lines (2016-2025).
+
+    ``is_home`` follows ``silver.games``, also where Retrosheet lists the sides the other way.
+    """
+    return f"""
+        SELECT x.mlb_gamepk AS game_pk,
+               ((b.team_side = 'home') <> (x.matching_method = '{SIDES_SWAPPED_METHOD}')) AS is_home,
                b.SB + b.CS AS attempts
         FROM bronze.retro_batting b
         JOIN silver.game_crosswalk x USING (retrosheet_game_id)

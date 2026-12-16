@@ -39,6 +39,7 @@ from src.mlb.fetch_mlb_games import (
     StatsApiModel,
     fetch_boxscore_payload,
 )
+from src.retrosheet.config import SIDES_SWAPPED_METHOD
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import TableBuild, record_build, record_ingest
 
@@ -313,9 +314,13 @@ def retrosheet_lineups_sql() -> SqlText:
 
     The project's lineup source before 2026-10-09, kept to audit ``bronze.mlb_lineups``.
     """
-    return """
+    return f"""
         WITH resolved AS (
-            SELECT g.game_pk, g.season, l.team_side,
+            SELECT g.game_pk, g.season,
+                   -- where the crosswalk exchanged home and away, so does the side
+                   CASE WHEN cw.matching_method = '{SIDES_SWAPPED_METHOD}'
+                        THEN CASE l.team_side WHEN 'home' THEN 'away' ELSE 'home' END
+                        ELSE l.team_side END AS team_side,
                    CAST(l.batting_order AS TINYINT) AS batting_order,
                    x.mlbam_id, l.player_name,
                    CAST(l.fielding_position AS TINYINT) AS fielding_pos

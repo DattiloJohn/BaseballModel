@@ -1,7 +1,7 @@
 """Play-by-play from the MLB Stats API: every plate appearance, event, runner move and credit.
 
 One request per game (``/api/v1/game/{game_pk}/playByPlay``) for every game in ``silver.games``
-(2016-2019 and 2021-2026; 2020 is left out because it lives only in the ``isolated`` schema,
+(2016-2019 and 2021-2026; 2020 was not downloaded,
 README §1). Each response is cached as it was sent, gzipped, under
 ``data/raw/mlb_play_by_play/{season}/{game_pk}.json.gz`` (about 90 KB a game). A cached game is
 never requested again, and the tables are built from the cache alone, so a rebuild makes no
@@ -76,7 +76,7 @@ logger = get_logger(__name__)
 
 PLAY_BY_PLAY_URL: Final[str] = "https://statsapi.mlb.com/api/v1/game/{game_pk}/playByPlay"
 SEASONS: Final[tuple[int, ...]] = tuple(year for year in range(2000, 2027) if year != 2020)
-"""Seasons of the modelled tables. 2020 is deliberately absent (README §1, isolated seasons)."""
+"""Seasons with cached play-by-play. 2020 was not downloaded (README §9)."""
 SOURCES: Final[tuple[str, ...]] = (
     "src/mlb/mlb_play_by_play.py",
     "src/core/sql_helpers.py",

@@ -261,7 +261,6 @@ def test_pitch_query_sql_filters_and_orders() -> None:
     assert "p.game_year IN (2024, 2025)" in sql
     assert "silver.pitches" in sql
     assert "ORDER BY g.game_date, p.game_pk, p.at_bat_number, p.pitch_number" in sql
-    assert "isolated.pitches_all" in pitch_query_sql(PitchQuery(include_isolated=True))
     # 2026 plate location is moved back to the front of the plate
     assert "game_year >= 2026" in sql
 

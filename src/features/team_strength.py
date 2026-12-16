@@ -17,7 +17,7 @@ priors fill that gap, both leakage-safe by construction:
    Score), using Tango's Game Score v2 from the box-score starter line.
 
 Results come from ``silver.games`` (2016 onward, with the box-score starters) plus
-Retrosheet for the seasons the warehouse has no MLB games for (2015 and 2020), so the
+Retrosheet for the seasons the warehouse has no MLB games for (none at present), so the
 priors see every season. Values are recorded *before* each game updates them.
 
 ``gold.team_strength``  one row per MLB game: each side's prior and blended run
@@ -294,7 +294,12 @@ def load_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         ).fetchall()
     }
     missing = sorted(season for season in retro_seasons - mlb_seasons if season <= max(mlb_seasons))
-    games = pd.concat([mlb, _retrosheet_games(connection, missing)], ignore_index=True)
+    # concatenating an empty frame would turn every numeric column into ``object``
+    games = (
+        pd.concat([mlb, _retrosheet_games(connection, missing)], ignore_index=True)
+        if missing
+        else mlb
+    )
     games["start_time"] = pd.to_datetime(games["start_time"])
     return games.sort_values(["start_time", "game_pk"], kind="mergesort").reset_index(drop=True)
 

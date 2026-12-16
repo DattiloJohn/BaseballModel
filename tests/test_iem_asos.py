@@ -33,11 +33,11 @@ class FakeResponse:
 
 
 class TestParse(unittest.TestCase):
-    def test_rows_are_typed_and_2020_is_dropped(self) -> None:
+    def test_rows_are_typed(self) -> None:
         frame = ia.parse_station(HEADER + ROWS, "BOS")
         self.assertEqual(list(frame.columns), list(ia.COLUMNS))
-        self.assertEqual(len(frame), 3)  # the 2020 row is gone
-        self.assertEqual(frame["valid_utc"].dt.year.tolist(), [2019, 2019, 2021])
+        self.assertEqual(len(frame), 4)
+        self.assertEqual(frame["valid_utc"].dt.year.tolist(), [2019, 2019, 2020, 2021])
         self.assertEqual(frame["tmpf"].iloc[0], 67.0)
         self.assertEqual(frame["alti_inhg"].iloc[1], 29.78)
         self.assertEqual(frame["latitude"].iloc[0], 42.3606)
@@ -45,12 +45,12 @@ class TestParse(unittest.TestCase):
     def test_missing_markers_become_nan(self) -> None:
         frame = ia.parse_station(HEADER + ROWS, "BOS")
         self.assertTrue(math.isnan(float(frame["mslp_hpa"].iloc[1])))
-        self.assertTrue(math.isnan(float(frame["tmpf"].iloc[2])))  # 'M'
-        self.assertEqual(float(frame["alti_inhg"].iloc[2]), 29.95)
+        self.assertTrue(math.isnan(float(frame["tmpf"].iloc[3])))  # 'M'
+        self.assertEqual(float(frame["alti_inhg"].iloc[3]), 29.95)
 
     def test_a_report_without_a_time_is_dropped(self) -> None:
         text = HEADER + ROWS + "BOS,,-71.0,42.3,60.0,50.0,70.0,29.9,\n"
-        self.assertEqual(len(ia.parse_station(text, "BOS")), 3)
+        self.assertEqual(len(ia.parse_station(text, "BOS")), 4)
 
 
 class TestStations(unittest.TestCase):
@@ -102,7 +102,6 @@ class TestFetchAndCache(unittest.TestCase):
             self.assertEqual(len(asked), 2 * len(ia.STATIONS))
             frame = ia.read_cache(Path(folder))
             self.assertEqual(set(frame["station"]), set(ia.STATIONS))
-            self.assertTrue((frame["valid_utc"].dt.year != 2020).all())
 
     def test_a_missing_station_file_is_an_error(self) -> None:
         with tempfile.TemporaryDirectory() as folder, self.assertRaises(FileNotFoundError):

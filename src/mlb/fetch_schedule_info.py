@@ -67,8 +67,8 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/mlb/mlb_api.py",
     "src/core/sql_helpers.py",
 )
-SEASONS: Final[tuple[int, ...]] = tuple(year for year in range(2000, 2027) if year != 2020)
-"""Seasons of the modelled tables. 2020 is deliberately absent (README §1, isolated seasons)."""
+SEASONS: Final[tuple[int, ...]] = tuple(range(2000, 2027))
+"""Seasons of the modelled tables."""
 PLAYED_STATUSES: Final[frozenset[str]] = frozenset({"Final", "Completed Early"})
 """Listing statuses of a game that was played (preferred when a game is listed more than once)."""
 HYDRATE: Final[str] = "gameInfo,venue(location,fieldInfo,timezone)"

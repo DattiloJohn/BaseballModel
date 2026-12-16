@@ -346,7 +346,11 @@ class TestStatcastAgreement(unittest.TestCase):
             connection,
             "silver.game_crosswalk",
             pd.DataFrame(
-                {"retrosheet_game_id": list(crosswalk), "mlb_gamepk": list(crosswalk.values())}
+                {
+                    "retrosheet_game_id": list(crosswalk),
+                    "mlb_gamepk": list(crosswalk.values()),
+                    "matching_method": "exact_key",
+                }
             ),
         )
         return connection

@@ -53,6 +53,7 @@ from src.players.player_slots import (
     slot_column,
     slot_pivot_sql,
 )
+from src.retrosheet.config import SIDES_SWAPPED_METHOD
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     QualityRule,
@@ -71,6 +72,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/functions.py",
     "src/core/teams.py",
     "src/core/sql_helpers.py",
+    "src/retrosheet/config.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.players.lineup_pipeline"
 
@@ -137,8 +139,8 @@ LINEUP_ACTUAL_DDL: Final[SqlText] = """
     )"""
 
 
-UNIVERSAL_DH_SEASON: Final[int] = 2022
-"""First season with the DH in both leagues. A pitcher in a lineup from then on is a two-way
+UNIVERSAL_DH_SEASONS_SQL: Final[str] = "g.season = 2020 OR g.season >= 2022"
+"""Seasons with the DH in both leagues. A pitcher in a lineup in them is a two-way
 player batting as the DH: MLB lists Ohtani's 65 such starts under his first position (P),
 Retrosheet as the DH (10), and the DH is what he was in the batting order."""
 
@@ -165,7 +167,7 @@ def lineup_actual_sql() -> SqlText:
                    {_team_code_sql(team_name)} AS team_code,
                    CAST(m.batting_order AS TINYINT) AS batting_order,
                    m.mlbam_id, x.retro_id, m.player_name,
-                   CAST(CASE WHEN m.fielding_pos = 1 AND g.season >= {UNIVERSAL_DH_SEASON}
+                   CAST(CASE WHEN m.fielding_pos = 1 AND ({UNIVERSAL_DH_SEASONS_SQL})
                              THEN 10 ELSE m.fielding_pos END AS TINYINT) AS fielding_pos,
                    'mlb_api' AS source
             FROM bronze.mlb_lineups m
@@ -505,7 +507,7 @@ STATCAST_AGREEMENT_ZERO_CHECKS: Final[tuple[str, ...]] = (
 
 def _statcast_agreement_sql() -> SqlText:
     """One row per team-game: stored leadoff and starters next to Statcast's first batter/pitcher."""
-    return """
+    return f"""
         WITH firsts AS (
             SELECT game_pk, inning_topbot = 'Bot' AS is_home,
                    arg_min(batter, at_bat_number * 1000 + pitch_number) AS first_batter
@@ -532,7 +534,8 @@ def _statcast_agreement_sql() -> SqlText:
             JOIN bronze.retro_games r USING (retrosheet_game_id)
             CROSS JOIN (VALUES (TRUE), (FALSE)) s(is_home)
             JOIN silver.player_xwalk p
-              ON p.retro_id = CASE WHEN s.is_home THEN r.home_sp_id ELSE r.away_sp_id END
+              ON p.retro_id = CASE WHEN s.is_home <> (x.matching_method = '{SIDES_SWAPPED_METHOD}')
+                                  THEN r.home_sp_id ELSE r.away_sp_id END
             WHERE x.mlb_gamepk IS NOT NULL
         )
         SELECT l.game_pk, l.is_home, l.leadoff, f.first_batter, fp.first_pitcher,

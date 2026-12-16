@@ -10,6 +10,8 @@ Confidence tiers
  90  high      date + home + away + doubleheader agree, scores differ (or ±N days, scores agree)
  80  possible  date + home + away agree only
  70  review    anything weaker
+
+A game listed with home and away exchanged, scores agreeing, is 90 (``sides_swapped``).
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import pandas as pd
 
 from src.core.config import get_logger
 from src.core.teams import fullname_to_retro, retro_franchise_code
+from src.retrosheet.config import SIDES_SWAPPED_METHOD
 from src.warehouse.warehouse import connect
 
 logger = get_logger("retrosheet.match", timestamped=True)
@@ -221,6 +224,27 @@ def date_window_candidates(
     return candidates
 
 
+def swapped_side_candidates(retro: pd.DataFrame, mlb: pd.DataFrame) -> pd.DataFrame:
+    """Candidates whose home and away are exchanged between the sources (same date and scores)."""
+    exchanged = mlb.rename(
+        columns={
+            "home_code": "away_code",
+            "away_code": "home_code",
+            "home_score": "away_score",
+            "away_score": "home_score",
+        }
+    )
+    keys = ["local_date", "home_code", "away_code", "home_score", "away_score"]
+    candidates = retro.merge(exchanged, on=keys, how="inner", suffixes=("_r", "_m"))
+    if candidates.empty:
+        return candidates
+    candidates["confidence"] = CONFIDENCE_HIGH
+    candidates["matching_method"] = SIDES_SWAPPED_METHOD
+    candidates["matched_fields"] = "date|home_score|away_score"
+    candidates["date_gap"] = 0
+    return candidates
+
+
 def greedy_assign(candidates: pd.DataFrame) -> pd.DataFrame:
     """One-to-one assignment: no Retrosheet game or ``gamePk`` is used twice.
 
@@ -308,8 +332,9 @@ def build_crosswalk(
 ) -> pd.DataFrame:
     """Build the Retrosheet → MLB crosswalk for every Retrosheet game.
 
-    Candidates come from three passes — the exact key, the same date ignoring the
-    doubleheader number, and a date window with an exact score for suspended games — and
+    Candidates come from four passes — the exact key, the same date ignoring the
+    doubleheader number, a date window with an exact score for suspended games, and home and
+    away exchanged — and
     are resolved by :func:`greedy_assign` so each ``gamePk`` maps to at most one game.
     """
     mlb = load_mlb_games() if mlb_games is None else mlb_games
@@ -349,6 +374,7 @@ def build_crosswalk(
                 retro_in_mlb_era, mlb_keyed, ["local_date", "home_code", "away_code"], same_date=True
             ),
             date_window_candidates(retro_in_mlb_era, mlb_keyed),
+            swapped_side_candidates(retro_in_mlb_era, mlb_keyed),
         ],
         ignore_index=True,
     )  # fmt: skip

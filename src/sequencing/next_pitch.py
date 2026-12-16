@@ -72,7 +72,7 @@ from src.warehouse.warehouse import connect
 
 logger = get_logger(__name__)
 
-SELECTION_SEASONS: Final[tuple[int, ...]] = (2017, 2018, 2019, 2021)
+SELECTION_SEASONS: Final[tuple[int, ...]] = (2017, 2018, 2019, 2020, 2021)
 CONFIRMATION_SEASONS: Final[tuple[int, ...]] = (2022, 2023, 2024, 2025, 2026)
 ALL_SEASONS: Final[tuple[int, ...]] = (2016, *SELECTION_SEASONS, *CONFIRMATION_SEASONS)
 ROLLING_BASELINES: Final[dict[str, str]] = {

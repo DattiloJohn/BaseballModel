@@ -150,7 +150,7 @@ class TestFetchAndCache(unittest.TestCase):
         self.assertEqual(len(attempts), 2)
         self.assertIn("Locastro", text)
 
-    def test_every_board_and_season_is_asked_for_once_and_2020_never(self) -> None:
+    def test_every_board_and_season_is_asked_for_once(self) -> None:
         asked: list[str] = []
 
         def get(url: str, timeout: int) -> Any:
@@ -166,7 +166,6 @@ class TestFetchAndCache(unittest.TestCase):
             self.assertEqual(len(asked), files)
             self.assertEqual(sleep.call_count, files - 1)  # a pause between two requests
             self.assertEqual(len(set(asked)), files)
-            self.assertFalse(any("2020" in url for url in asked))
             sl.download(Path(folder), get)
             self.assertEqual(len(asked), files)  # nothing asked twice
             sl.download(Path(folder), get, refresh=True)

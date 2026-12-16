@@ -32,7 +32,7 @@ def at(frame: pd.DataFrame, key: object, column: str) -> float:
 
 
 class TestLeaderboardSeason(unittest.TestCase):
-    def test_a_game_reads_the_previous_completed_season_and_2021_reads_2019(self) -> None:
+    def test_a_game_reads_the_previous_season(self) -> None:
         lineup = pd.DataFrame({"season": [2016, 2021, 2022, 2026], "mlbam_id": [1, 1, 1, 1]})
         board = pd.DataFrame(
             {
@@ -42,7 +42,7 @@ class TestLeaderboardSeason(unittest.TestCase):
             }
         )
         out = lc.prior_leaderboard(lineup, board, "player_id", "sprint_speed")
-        self.assertEqual(out.tolist(), [27.0, 28.0, 29.0, 30.0])
+        self.assertEqual(out.tolist(), [27.0, 99.0, 29.0, 30.0])
 
     def test_a_player_not_on_the_board_is_empty(self) -> None:
         lineup = pd.DataFrame({"season": [2017, 2017], "mlbam_id": [1, 2]})
@@ -52,10 +52,9 @@ class TestLeaderboardSeason(unittest.TestCase):
         self.assertTrue(math.isnan(float(out.iloc[1])))
         self.assertEqual(out.index.tolist(), lineup.index.tolist())
 
-    def test_the_mapping_skips_2020(self) -> None:
-        self.assertNotIn(2020, lc.PRIOR_SEASON)
-        self.assertNotIn(2020, lc.PRIOR_SEASON.values())
-        self.assertEqual(lc.PRIOR_SEASON[2021], 2019)
+    def test_the_mapping_reads_2020(self) -> None:
+        self.assertEqual(lc.PRIOR_SEASON[2020], 2019)
+        self.assertEqual(lc.PRIOR_SEASON[2021], 2020)
 
 
 class TestLeftShare(unittest.TestCase):

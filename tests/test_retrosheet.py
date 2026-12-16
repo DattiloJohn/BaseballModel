@@ -225,6 +225,14 @@ class TestMatching(unittest.TestCase):
         )
         self.assertEqual(crosswalk["validation_status"].tolist(), ["no_mlb_data"])
 
+    def test_a_game_with_home_and_away_exchanged_is_matched(self) -> None:
+        # Retrosheet lists the park's team as home; MLB listed the other side
+        retro = _games([_gamelog_row(away="CHN", home="PIT", away_score="3", home_score="5")])
+        crosswalk = match.build_crosswalk(retro, _mlb_games())
+        self.assertEqual(crosswalk["mlb_gamepk"].tolist(), [1001])
+        self.assertEqual(crosswalk["matching_method"].tolist(), ["sides_swapped"])
+        self.assertEqual(crosswalk["validation_status"].tolist(), ["matched"])
+
     def test_classification_tiers(self) -> None:
         self.assertEqual(match.classify_candidate(True, True, True, same_date=True).confidence, 100)
         self.assertEqual(match.classify_candidate(False, True, True, same_date=True).confidence, 95)

@@ -27,7 +27,7 @@ item 100                        ``spring_velo_delta``: the pitcher's mean fastba
 order, ``game_start`` then ``game_pk``); a game finished on a later day
 (``silver.finished_later``) adds nothing. A spring row counts only if it precedes the pitcher's
 first game of the season, so none is dated on or after a game that uses it; the previous completed
-season's speed is used (2021 reads 2019: 2020 lives in the ``isolated`` schema). **Coverage:** spring
+season's speed is used. **Coverage:** spring
 Statcast is held for 2019 and 2021-2026 only (about ten late-March days a year, and about half the
 pitches carry a speed), so 2017-2018 are empty (2016 holds 252 rows of one day, 3 April, filed as
 spring, which give 14 team-sides a spring strikeout rate and no speed) and spring values need at least
@@ -78,6 +78,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
     "src/statcast/coverage.py",
+    "src/retrosheet/config.py",
 )
 DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.games",
@@ -358,7 +359,7 @@ def spring_features(
     ]
     merged = teams.merge(spring, on=["pitcher_id", "season"], how="left")
     speeds = regular.rename(columns={"season": "prior_season", "regular_speed": "prior_speed"})
-    merged["prior_season"] = merged["season"].map(PRIOR_SEASON)  # 2021 reads 2019: 2020 is isolated
+    merged["prior_season"] = merged["season"].map(PRIOR_SEASON)
     merged = merged.merge(speeds, on=["pitcher_id", "prior_season"], how="left")
     merged = merged.merge(first_day, on="season", how="left")
     days = (pd.to_datetime(merged["local_date"]) - pd.to_datetime(merged["first_day"])).dt.days

@@ -176,7 +176,6 @@ class TestFetchAndCache(unittest.TestCase):
 
             fs.download(directory, get)
             self.assertEqual(asked, list(fs.SEASONS))
-            self.assertNotIn(2020, asked)
             fs.download(directory, get)
             self.assertEqual(len(asked), len(fs.SEASONS))  # nothing asked twice
             fs.download(directory, get, refresh=True)

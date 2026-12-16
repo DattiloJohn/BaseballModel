@@ -236,7 +236,7 @@ def gate_rules(report: SequenceReport) -> list[QualityRule]:
                 "unmapped_results",
             ),
         ),
-        range_rule("rows", float(report.rows), 7.0e6, 7.3e6),
+        range_rule("rows", float(report.rows), 7.0e6, 7.6e6),
         range_rule("swing_rate", report.swing_rate, 0.44, 0.50),
         range_rule("whiff_per_swing", report.whiff_per_swing, 0.20, 0.30),
         range_rule("chase_rate", report.chase_rate, 0.25, 0.33),

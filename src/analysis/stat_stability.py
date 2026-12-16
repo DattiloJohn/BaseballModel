@@ -35,7 +35,7 @@ Fisher-z 95% interval, between a stat measured over a window and a target stat o
 horizon. The window is the player's first *K* games of a season and the horizon the next
 *N* games of the same season (windows and horizons never share a game), or the window is a
 whole season and the horizon the next one (``"next_season"``; consecutive seasons only, so
-2019 has no partner while 2020 is absent). :class:`TopPercent` replaces the mean by the
+2020 is a 60-game season). :class:`TopPercent` replaces the mean by the
 mean of a player's top *p*% of events ("best speed"); :func:`threshold_curve` sweeps *p*.
 
 The plotting functions return matplotlib figures in the style of FanGraphs' charts. Nothing
@@ -210,6 +210,7 @@ WOBA_WEIGHTS: Final[dict[int, WobaWeights]] = {
     2017: WobaWeights(walk=0.692, hit_by_pitch=0.748, single=0.878, double=1.235, triple=1.540, home_run=1.977),
     2018: WobaWeights(walk=0.693, hit_by_pitch=0.704, single=0.885, double=1.245, triple=1.618, home_run=2.019),
     2019: WobaWeights(walk=0.695, hit_by_pitch=0.740, single=0.865, double=1.235, triple=1.546, home_run=1.935),
+    2020: WobaWeights(walk=0.698, hit_by_pitch=0.737, single=0.883, double=1.231, triple=1.580, home_run=1.957),
     2021: WobaWeights(walk=0.688, hit_by_pitch=0.724, single=0.880, double=1.238, triple=1.571, home_run=2.011),
     2022: WobaWeights(walk=0.688, hit_by_pitch=0.712, single=0.884, double=1.262, triple=1.623, home_run=2.066),
     2023: WobaWeights(walk=0.693, hit_by_pitch=0.729, single=0.885, double=1.232, triple=1.579, home_run=2.008),
@@ -230,6 +231,8 @@ Median gap to Savant's published wOBA: 0.0004–0.0006 in 2021–2025 (within it
 rounding) and 0.0011–0.0020 in 2016–2019, against 0.007–0.017 for Statcast's per-pitch
 ``woba_value``, whose weights never change. Add a row when a season is ingested; the
 wOBA-family stats refuse a season without one.
+
+2020 was added on 2026-12-16 the same way, from 310 hitters (median gap 0.0010).
 
 2026 was added on 2026-10-09 the same way, from all 465 hitters (median gap 0.0008). Savant
 rounds wOBA to three decimals, so the fit is only so precise: refitting 2023-2025 on the

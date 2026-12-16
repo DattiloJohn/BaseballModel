@@ -269,7 +269,7 @@ class TestFirstPitch(unittest.TestCase):
         frame = oac.fetch_first_pitch(get)
         years = [int(str(c["startDate"])[:4]) for c in calls]
         self.assertEqual(years, list(oac.FIRST_PITCH_YEARS))
-        self.assertEqual((years[0], years[-1], 2020 in years), (2000, 2026, False))
+        self.assertEqual((years[0], years[-1], 2020 in years), (2000, 2026, True))
         self.assertEqual({c["hydrate"] for c in calls}, {"gameInfo"})
         self.assertEqual(len(frame), 1)  # every year's response is the same game, kept once
 

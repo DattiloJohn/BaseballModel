@@ -109,11 +109,9 @@ pull did not cover (the All-Star game, late postseason) have a last snapshot a d
 """
 
 FIRST_PITCH_EARLY_MINUTES: Final[float] = 5.0
-FIRST_PITCH_YEARS: Final[tuple[int, ...]] = tuple(
-    year for year in range(2000, SCHEDULE_LAST_YEAR + 1) if year != 2020
-)
+FIRST_PITCH_YEARS: Final[tuple[int, ...]] = tuple(range(2000, SCHEDULE_LAST_YEAR + 1))
 """Years ``bronze.mlb_first_pitch`` covers: every modelled season, because
-``silver.finished_later`` reads it. Odds exist from 2024. 2020 is isolated."""
+``silver.finished_later`` reads it. Odds exist from 2024."""
 """A first pitch this much before the scheduled time is not believed; the scheduled time is used."""
 
 MONEYLINE_OUTLIER: Final[float] = 0.05

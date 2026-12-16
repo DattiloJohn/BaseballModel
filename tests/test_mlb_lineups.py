@@ -156,7 +156,13 @@ class TestLoadAndCompare(unittest.TestCase):
         create_table(
             self.connection,
             "silver.game_crosswalk",
-            pd.DataFrame({"retrosheet_game_id": ["R1", "R3"], "mlb_gamepk": [1, 3]}),
+            pd.DataFrame(
+                {
+                    "retrosheet_game_id": ["R1", "R3"],
+                    "mlb_gamepk": [1, 3],
+                    "matching_method": "exact_key",
+                }
+            ),
         )
         ids = sorted(set(retro["mlbam_id"]))
         create_table(

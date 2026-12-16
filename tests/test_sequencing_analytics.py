@@ -224,8 +224,7 @@ class TestProtocol(unittest.TestCase):
     def test_a_season_trains_only_on_earlier_seasons(self) -> None:
         for season in next_pitch.ALL_SEASONS:
             self.assertTrue(all(s < season for s in next_pitch.training_seasons(season)))
-        self.assertEqual(next_pitch.training_seasons(2021), [2016, 2017, 2018, 2019])
-        self.assertNotIn(2020, next_pitch.ALL_SEASONS)
+        self.assertEqual(next_pitch.training_seasons(2021), [2016, 2017, 2018, 2019, 2020])
 
     def test_selection_precedes_confirmation(self) -> None:
         self.assertLess(max(next_pitch.SELECTION_SEASONS), min(next_pitch.CONFIRMATION_SEASONS))

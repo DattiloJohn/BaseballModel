@@ -24,7 +24,7 @@ The compact model (:data:`COMPACT_SPREAD_COLUMNS`) reads the Elo-anchored model'
 The rows are the totals' regulation games (:func:`src.totals.total_features.history_sql`): a game
 called before the home team pitched nine innings is dropped (sportsbooks void run-line bets on
 it, as on totals: a run line needs nine innings, or eight and a half with the home team ahead,
-which is what ``homePitchingIP >= 9`` measures), as are the tie, the 2021 seven-inning
+which is what ``homePitchingIP >= 9`` measures), as are the tie, the 2020-2021 seven-inning
 doubleheaders and the games finished on a later day. Extra innings count. A regulation game never
 ends level, so the margin is never 0.
 

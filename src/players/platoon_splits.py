@@ -595,7 +595,6 @@ class PlatoonQualityReport(BaseModel):
     """Game sides of ``silver.games`` without a row in :data:`GAME_TABLE`."""
     rows_seen_in_their_own_game: int
     """Player rows whose latest counted game is not earlier than the row's own game."""
-    rows_2020: int
     lineups_not_nine: int
     advantage_counts_wrong: int
     """Sides whose advantage, same-hand and unknown counts do not add up to nine."""
@@ -618,7 +617,6 @@ QUALITY_ZERO_CHECKS: Final[tuple[str, ...]] = (
     "duplicate_sides",
     "sides_missing",
     "rows_seen_in_their_own_game",
-    "rows_2020",
     "lineups_not_nine",
     "advantage_counts_wrong",
     "group_counts_wrong",
@@ -655,10 +653,6 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> PlatoonQualityRepor
         ),
         rows_seen_in_their_own_game=count(
             f"SELECT count(*) FROM {PLAYER_TABLE} WHERE last_seq >= game_seq"
-        ),
-        rows_2020=count(
-            f"SELECT (SELECT count(*) FROM {PLAYER_TABLE} WHERE season = 2020) "
-            f"+ (SELECT count(*) FROM {GAME_TABLE} WHERE season = 2020)"
         ),
         lineups_not_nine=count(f"SELECT count(*) FROM {GAME_TABLE} WHERE hitters <> 9"),
         advantage_counts_wrong=count(

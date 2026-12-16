@@ -9,9 +9,6 @@ Source: README §1 "Adding a season" (what 2026 needed, 2026-10-09) and the runb
 names. Read both before starting. `Y` = the new season.
 `PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`.
 
-Never load 2020 or any other isolated season into the main tables; isolated seasons go
-through `src.warehouse.isolated_seasons` only.
-
 ## Checklist
 
 1. **Back up** `data/warehouse.duckdb` (README §9 gap 8) and note the backup path.
