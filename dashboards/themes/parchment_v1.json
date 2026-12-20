@@ -1,0 +1,70 @@
+{
+  "id": "parchment",
+  "name": "Parchment",
+  "mode": "light",
+  "saved": "2026-12-14",
+  "colors": {
+    "bg": "#ece0a9",
+    "surface": "#f2f3c3",
+    "wash": "#e9dc9c",
+    "rule": "#cdb565",
+    "grid": "#e2dc9f",
+    "ink": "#100e00",
+    "ink_2": "#3f3200",
+    "muted": "#66571c",
+    "accent": "#865a0c",
+    "on_accent": "#fffbe0",
+    "ref": "#b3261e"
+  },
+  "single_series": "#9a6500",
+  "google_fonts": [],
+  "fonts": {
+    "headings": "\"Times New Roman\", Times, serif",
+    "body_and_tables": "the Settings choice (IBM Plex by default)"
+  },
+  "css": [
+    ":root[data-theme=\"parchment\"] { --single: #9a6500; }",
+    ":root[data-theme=\"parchment\"]:not([style*=\"--display\"]) :is(h1, h2, h3) { font-family: \"Times New Roman\", Times, serif; font-weight: 700; }",
+    ":root[data-theme=\"parchment\"] h1 { color: #554000; font-size: calc(32px * var(--text-scale)); }",
+    ":root[data-theme=\"parchment\"] h2 { color: #9a6b00; font-size: calc(20px * var(--text-scale)); }",
+    ":root[data-theme=\"parchment\"] h3 { color: var(--accent); font-size: calc(16px * var(--text-scale)); }",
+    ":root[data-theme=\"parchment\"] .masthead { justify-items: center; text-align: center; border-bottom: 0; }",
+    ":root[data-theme=\"parchment\"] .masthead :is(.facts, .facts .times) { justify-content: center; justify-items: center; }",
+    ":root[data-theme=\"parchment\"] .masthead :is(.settings, .left-out) { justify-self: center; text-align: left; }",
+    ":root[data-theme=\"parchment\"] .masthead::after {",
+    "  content: \"\u25c7\"; justify-self: stretch; color: var(--accent); line-height: 1;",
+    "  background: linear-gradient(90deg, transparent, #a08a4d) left center / calc(50% - 24px) 2px no-repeat,",
+    "    linear-gradient(270deg, transparent, #a08a4d) right center / calc(50% - 24px) 2px no-repeat;",
+    "}",
+    ":root[data-theme=\"parchment\"] .tabs button {",
+    "  display: inline-flex; align-items: center; gap: 8px; border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0;",
+    "}",
+    ":root[data-theme=\"parchment\"] .tabs button[aria-selected=\"true\"] { background: var(--surface); border-color: var(--rule); }",
+    ":root[data-theme=\"parchment\"] .tabs svg {",
+    "  display: inline-block; width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;",
+    "}",
+    ":root[data-theme=\"parchment\"] .rail .card { background: var(--bg); }",
+    ":root[data-theme=\"parchment\"] .rail .eyebrow { color: var(--accent); font-weight: 700; }",
+    ":root[data-theme=\"parchment\"] input { accent-color: var(--accent); }"
+  ],
+  "also_in_template": [
+    "the icons in the tab buttons (markup)",
+    "syncTheme copies these colors into the Stat stability frame",
+    "series colors 1-8 are the light set every light theme shares"
+  ],
+  "note": "Parchment before the 2026-12-14 design review",
+  "data_colors": {
+    "pc_low": "#2a78d6",
+    "pc_mid": "#a8a69d",
+    "pc_high": "#c8322f",
+    "pc_neutral": "#6250d6",
+    "s1": "#2a78d6",
+    "s2": "#eb6834",
+    "s3": "#1baf7a",
+    "s4": "#eda100",
+    "s5": "#e87ba4",
+    "s6": "#008300",
+    "s7": "#6250d6",
+    "s8": "#e34948"
+  }
+}

@@ -1,7 +1,7 @@
 // Tests for dashboards/hosted/worker.js, run by tests/test_hosted_worker.py with `node --test`.
 import assert from "node:assert/strict";
 import test from "node:test";
-import worker, { accessAllowed, byteRange, handle, keyOf, teamOf } from "../dashboards/hosted/worker.js";
+import worker, { ASK_MODELS, accessAllowed, askInput, byteRange, handle, keyOf, teamOf } from "../dashboards/hosted/worker.js";
 
 const TEAM = "acme", AUD = "aud-123", NOW = 1_800_000_000_000;
 const ENV_BASE = { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD };
@@ -279,4 +279,63 @@ test("a storage failure is a bare 502 and the body is streamed, not read into me
   assert.equal(response.status, 200);
   assert.equal(pulled, 0, "handle() returned before reading any of a 1 GB object");
   await response.body.cancel();
+});
+
+const QUESTION = { model: "@cf/qwen/qwen3.8-27b", messages: [{ role: "system", content: "tables" }, { role: "user", content: "longest games?" }], temperature: 0 };
+function makeModel(answer = { response: "SELECT 1", usage: { completion_tokens: 3 } }) {
+  const calls = [];
+  return { calls, run: async (model, input) => { calls.push({ model, input }); if (answer instanceof Error) throw answer; return answer; } };
+}
+async function post(body, { AI = makeModel(), origin = "https://example.org", type = "application/json", signed = true, method = "POST" } = {}) {
+  const headers = {};
+  if (origin) headers.Origin = origin;
+  if (type) headers["Content-Type"] = type;
+  if (signed) headers["Cf-Access-Jwt-Assertion"] = await token();
+  const sent = method === "POST" ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {};
+  const response = await handle(new Request("https://example.org/api/ask", { method, headers, ...sent }), { ...ENV_BASE, AI }, options);
+  return { status: response.status, body: await response.text(), calls: AI?.calls };
+}
+
+test("a listed model answers a signed-in question from this page, with its reply length fixed here", async () => {
+  const [thinker, coder] = ASK_MODELS;
+  for (const [model, limits] of [[thinker, { max_completion_tokens: 2000, reasoning_effort: "low" }], [coder, { max_tokens: 600 }]]) {
+    const asked = await post({ ...QUESTION, model: model.id, max_tokens: 99_999, reasoning_effort: "xhigh" });
+    assert.equal(asked.status, 200);
+    assert.deepEqual(JSON.parse(asked.body), { content: "SELECT 1", cut: false });
+    assert.deepEqual(asked.calls, [{ model: model.id, input: { messages: QUESTION.messages, temperature: 0, ...limits } }]);
+  }
+  const answered = async (out, model = thinker) => JSON.parse((await post({ ...QUESTION, model: model.id }, { AI: makeModel(out) })).body);
+  assert.equal((await answered({ response: "SELECT", usage: { completion_tokens: 600 } }, coder)).cut, true);
+  assert.equal((await answered({ choices: [{ message: { content: "SELECT" }, finish_reason: "length" }] })).cut, true);
+  assert.deepEqual(await answered({ choices: [{ message: { content: "<think>\nSELECT 9\n</think>\n\nSELECT 2" } }], usage: { completion_tokens: 600 } }),
+    { content: "SELECT 2", cut: false });
+  const named = await post(null, { method: "GET", origin: null, type: null });
+  assert.deepEqual(JSON.parse(named.body), { models: ASK_MODELS.map(({ id, use }) => ({ id, use })) });
+  assert.equal(thinker.id, "@cf/qwen/qwen3.8-27b");   // the page's default
+});
+
+test("the model is never run for a stranger, another site, or a body that is not a short chat", async () => {
+  for (const [options_, status] of [[{ signed: false }, 403], [{ origin: "https://evil.example" }, 403], [{ origin: null }, 403],
+    [{ type: "text/plain" }, 403], [{ method: "PUT" }, 405]]) {
+    const refused = await post(QUESTION, options_);
+    assert.equal(refused.status, status, JSON.stringify(options_));
+    assert.deepEqual(refused.calls, [], JSON.stringify(options_));
+  }
+  const many = Array.from({ length: 7 }, () => ({ role: "user", content: "x" }));
+  const chat = messages => ({ model: QUESTION.model, messages });
+  for (const body of ["not json", "null", {}, chat([]), chat(many), chat([{ role: "tool", content: "x" }]),
+    chat([{ role: "user", content: 5 }]), chat([{ role: "user", content: "x".repeat(60_000) }]),
+    { messages: QUESTION.messages }, { ...QUESTION, model: "@cf/dearer/model" }]) {
+    const refused = await post(body);
+    assert.equal(refused.status, 400, JSON.stringify(body).slice(0, 60));
+    assert.deepEqual(refused.calls, []);
+  }
+  assert.equal(askInput(JSON.stringify({ ...QUESTION, temperature: 7 })).input.temperature, 1);
+});
+
+test("a model failure says why and a Worker without the model says so", async () => {
+  const spent = await post(QUESTION, { AI: makeModel(new Error("daily allocation used up")) });
+  assert.equal(spent.status, 502);
+  assert.match(JSON.parse(spent.body).error, /daily allocation used up/);
+  assert.equal((await post(QUESTION, { AI: null })).status, 503);
 });

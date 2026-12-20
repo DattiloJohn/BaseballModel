@@ -18,7 +18,7 @@ The page is local only: it fetches the files from beside itself, so open it thro
 at http://localhost:8765/baseball_analysis_dashboard.html. It is not published as an artifact,
 because artifacts do not serve Parquet files.
 
-A file over :data:`RANGE_READ_BYTES` (the pitch-level tables) is marked ``range_read`` in the
+A file over :data:`RANGE_READ_BYTES` (pitch and play-by-play tables) is marked ``range_read`` in the
 manifest: the page then reads only the parts of it a chart or query needs, through byte-range
 requests, instead of loading the whole file. ``http.server`` does not answer those, which is why
 the page needs :mod:`dashboards.serve`.
@@ -44,6 +44,8 @@ for the standings).
 
     python -m dashboards.build_baseball_analysis_dashboard            # export and build
     python -m dashboards.build_baseball_analysis_dashboard --reuse    # rebuild the page only
+
+Either way the data health facts (:mod:`dashboards.data_health`) are read from the warehouse anew.
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ from typing import Any, Final, Literal
 import duckdb
 
 from dashboards.baseball_analysis_definitions import table_definitions
+from dashboards.data_health import read_health
 from dashboards.page_builder import (
     DASHBOARD_DIRECTORY,
     DashboardData,
@@ -111,7 +114,7 @@ UNION_VIEWS: Final[Mapping[str, tuple[str, str]]] = {
     },
 }
 """The warehouse views that union a main table with its isolated copy (``UNION ALL BY NAME``)."""
-RANGE_READ_BYTES: Final[int] = 100_000_000
+RANGE_READ_BYTES: Final[int] = 95_000_000
 """Files larger than this are read by the page in byte ranges, never loaded whole."""
 DROPPED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
     "bronze.odds_api_snapshots": ("snapshot",),
@@ -457,7 +460,9 @@ def main() -> None:
     """Build the page from the warehouse, or from the saved data with ``--reuse``."""
     arguments = reuse_argument_parser(__doc__).parse_args()
     embedded = stability_json()  # first: a missing stability page must not cost a snapshot export
-    write_page_with_stability(FILES, compute_or_reuse(FILES, arguments.reuse, compute), embedded)
+    data = compute_or_reuse(FILES, arguments.reuse, compute)
+    data["health"] = read_health(data["tables"]).model_dump(mode="json")
+    write_page_with_stability(FILES, data, embedded)
 
 
 if __name__ == "__main__":

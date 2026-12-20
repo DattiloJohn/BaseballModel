@@ -47,6 +47,7 @@ section { display: flex; flex-direction: column; gap: 14px; }
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .field > label, .field > span.lab { font-size: 11px; font-family: var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 select, .seg button, .chip, th button { font: inherit; color: var(--ink); }
+input[type="number"] { width: 96px; font: inherit; font-family: var(--mono); color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 6px 8px; }
 select { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 7px 10px; max-width: 100%; }
 .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; background: var(--surface); }
 .seg button { border: 0; background: transparent; padding: 7px 13px; cursor: pointer; }
@@ -104,7 +105,7 @@ footer { border-top: 1px solid var(--rule); padding-top: 14px; font-size: 12px; 
   <header class="top">
     <span class="eyebrow" id="eyebrow"></span>
     <h1>Stat Stability Explorer</h1>
-    <p class="lede">How many events a stat needs before it reflects the player and not noise, and how well a stat predicts what comes next. Every number comes from <code>src/analysis/stat_stability.py</code>, the same calls the StatStability notebook makes.</p>
+    <p class="lede">How many events a stat needs before it reflects the player and not noise, and how well a stat predicts what comes next.</p>
   </header>
 
   <section aria-labelledby="h-rel">
@@ -117,7 +118,7 @@ footer { border-top: 1px solid var(--rule); padding-top: 14px; font-size: 12px; 
       <div class="field"><span class="lab">Measure</span>
         <div class="seg" id="seg-method"><button type="button" data-v="alpha">Cronbach's alpha</button><button type="button" data-v="split_half">Split-half</button></div></div>
       <div class="field"><label for="rng-x">Sample size shown, up to</label>
-        <div style="display:flex;align-items:center;gap:10px"><input type="range" id="rng-x" min="0" max="10" value="10"><span class="rangeval" id="rng-x-val"></span></div></div>
+        <div style="display:flex;align-items:center;gap:10px"><input type="range" id="rng-x" min="0" max="10" value="10"><input type="number" id="num-x" min="1" step="1" aria-label="Largest sample size shown, typed"><span class="rangeval" id="rng-x-val"></span></div></div>
     </div>
     <div class="field">
       <span class="lab" id="chips-lab">Stats to chart</span>
@@ -192,6 +193,7 @@ const UNIT = {
   taken: "Taken pitches", in_zone: "In-zone pitches", out_zone: "Out-of-zone pitches",
   first_pitch: "First pitches", game: "Games",
 };
+const UNIT_SHORT = { pa: "PA", ab: "AB", bip: "BIP", pitch: "pitches", swing: "swings", taken: "taken", in_zone: "in zone", out_zone: "out of zone", first_pitch: "first pitches", game: "games" };
 const UNIT_ORDER = ["pa", "ab", "bip", "pitch", "swing", "taken", "in_zone", "out_zone", "first_pitch", "game"];
 const DEFAULTS = {
   batter: { pa: ["k_pct", "bb_pct", "woba", "xwoba"], bip: ["launch_speed", "launch_angle", "babip", "hard_hit_pct"], swing: ["good_timing_pct", "early_timing_pct", "late_timing_pct", "bat_speed"] },
@@ -214,6 +216,12 @@ function unitsFor(entity) {
 function statsFor(entity, unit) {
   return Object.keys(DATA.curves[entity]).filter((s) => DATA.stats[s].unit === unit);
 }
+const unitOf = (stat) => DATA.stats[stat].unit;
+// units the page lists: the one chosen in the menu plus every unit a charted stat is counted in
+function involvedUnits() { const set = new Set([state.unit, ...state.picked.map((p) => unitOf(p.stat))]); return UNIT_ORDER.filter((u) => set.has(u)); }
+// units the reliability chart's x axis counts in: only those of the charted stats
+function chartUnits() { const set = new Set(state.picked.map((p) => unitOf(p.stat))); return set.size ? UNIT_ORDER.filter((u) => set.has(u)) : [state.unit]; }
+const seriesName = (stat) => (chartUnits().length > 1 ? `${label(stat)} · ${UNIT_SHORT[unitOf(stat)]}` : label(stat));
 function series(stat) {
   const curve = DATA.curves[state.entity][stat];
   const points = [];
@@ -336,14 +344,15 @@ const crossingDots = {
 };
 function renderReliability() {
   const all = state.picked.map((p) => ({ ...p, points: series(p.stat) }));
-  const fullMax = Math.max(1, ...statsFor(state.entity, state.unit).map((s) => Math.max(...DATA.curves[state.entity][s].n)));
+  const units = chartUnits(), mixed = units.length > 1, fullMax = Math.max(1, ...units.flatMap((u) => statsFor(state.entity, u)).map((s) => Math.max(...DATA.curves[state.entity][s].n)));
   const range = document.getElementById("rng-x");
   range.max = fullMax; range.min = Math.min(fullMax, Math.max(5, Math.round(fullMax / 40))); range.step = Math.max(1, Math.round(fullMax / 200));
-  if (state.xmax == null || state.xmax > fullMax) state.xmax = fullMax;
-  range.value = state.xmax;
-  document.getElementById("rng-x-val").textContent = `${Math.round(state.xmax).toLocaleString("en-US")} ${UNIT[state.unit].toLowerCase()}`;
+  if (state.xmax == null) state.xmax = fullMax;   // a typed value may go past the data: the axis then has room to spare
+  range.value = Math.min(state.xmax, fullMax);
+  const typed = document.getElementById("num-x"); if (document.activeElement !== typed) typed.value = Math.round(state.xmax);
+  document.getElementById("rng-x-val").textContent = `${mixed ? "of each stat's own count" : UNIT[units[0]].toLowerCase()} · the data reaches ${fullMax.toLocaleString("en-US")}`;
   const lowest = Math.min(0, ...all.flatMap((s) => s.points.filter((pt) => pt.x <= state.xmax).map((pt) => pt.y)));
-  const options = baseOptions(UNIT[state.unit], METHOD_LABEL[state.method]);
+  const options = baseOptions(units.map((u) => UNIT[u]).join(" / "), METHOD_LABEL[state.method]);
   options.scales.x.min = 0; options.scales.x.max = state.xmax;
   options.scales.y.min = Math.floor(lowest * 10) / 10; options.scales.y.max = 1;
   mount("c-rel", {
@@ -351,35 +360,42 @@ function renderReliability() {
     data: { datasets: all.map((s) => ({ data: s.points, borderColor: css(`--s${s.slot}`), borderWidth: 2, pointRadius: 0, tension: 0 })) },
     options,
     plugins: [refLines, crossingDots, crosshair("tip-rel",
-      (x) => all.map((s) => ({ name: label(s.stat), color: css(`--s${s.slot}`), v: interpolate(s.points, x) }))
+      (x) => all.map((s) => ({ name: seriesName(s.stat), color: css(`--s${s.slot}`), v: interpolate(s.points, x) }))
         .filter((r) => r.v != null).sort((p, q) => q.v - p.v).map((r) => ({ ...r, value: r.v.toFixed(3) })),
-      (x) => `${Math.round(x).toLocaleString("en-US")} ${UNIT[state.unit].toLowerCase()}`)],
+      (x) => `${Math.round(x).toLocaleString("en-US")} ${mixed ? "(each stat in its own count)" : UNIT[units[0]].toLowerCase()}`)],
   });
   const legend = document.getElementById("legend"); legend.replaceChildren();
-  all.forEach((s) => legend.append(legendRow(css(`--s${s.slot}`), label(s.stat), `0.5 at ${fmtN(crossing(s.stat, 0.5))} · 0.7 at ${fmtN(crossing(s.stat, 0.7))}`, DATA.stats[s.stat].definition)));
+  all.forEach((s) => legend.append(legendRow(css(`--s${s.slot}`), seriesName(s.stat), [0.5, 0.7].map((level) => { const n = crossing(s.stat, level); return `${level} at ${fmtN(n)}${mixed && n != null ? " " + UNIT_SHORT[unitOf(s.stat)] : ""}`; }).join(" · "), DATA.stats[s.stat].definition)));
   if (!all.length) legend.append(el("span", { className: "hint" }, "Pick a stat above to draw its curve."));
 }
 function renderChips() {
   const full = state.picked.length >= MAX_SERIES;
   [["chips", "chips-hint"], ["chips-2", "chips-hint-2"]].forEach(([boxId, hintId]) => {
     const box = document.getElementById(boxId); box.replaceChildren();
-    statsFor(state.entity, state.unit).forEach((stat) => {
+    const others = state.picked.map((p) => p.stat).filter((s) => unitOf(s) !== state.unit);
+    [...statsFor(state.entity, state.unit), ...others].forEach((stat) => {
       const chosen = state.picked.find((p) => p.stat === stat);
       const chip = el("button", { type: "button", className: "chip" });
       chip.dataset.defn = DATA.stats[stat].definition;
       chip.setAttribute("aria-pressed", chosen ? "true" : "false");
       const key = el("i"); if (chosen) key.style.background = css(`--s${chosen.slot}`);
-      chip.append(key, document.createTextNode(label(stat)));
+      chip.append(key, document.createTextNode(unitOf(stat) === state.unit ? label(stat) : `${label(stat)} · ${UNIT_SHORT[unitOf(stat)]}`));
       chip.disabled = !chosen && full;
       chip.addEventListener("click", () => { pick(stat); renderAll(); });
       box.append(chip);
     });
-    document.getElementById(hintId).textContent = (full ? "Seven is the most the chart can tell apart. Remove one to add another." : `${state.picked.length} of up to ${MAX_SERIES} charted.`) + " Hover a stat for its definition.";
+    [["Clear all", () => { state.picked = []; state.xmax = null; }], [`Defaults for ${UNIT[state.unit].toLowerCase()}`, () => resetPicks()]].forEach(([text, action]) => {
+      const shortcut = el("button", { type: "button", className: "chip" }, text);
+      shortcut.setAttribute("aria-pressed", "false"); shortcut.style.fontStyle = "italic";
+      shortcut.addEventListener("click", () => { action(); renderAll(); });
+      box.append(shortcut);
+    });
+    document.getElementById(hintId).textContent = (full ? "Seven is the most the chart can tell apart. Remove one to add another." : `${state.picked.length} of up to ${MAX_SERIES} charted.`) + " Change the sample unit to add stats counted in another unit; they stay on the chart. Hover a stat for its definition.";
   });
 }
 function renderTable() {
   const table = document.getElementById("tbl");
-  const stats = Object.keys(DATA.curves[state.entity]).filter((s) => state.showAll || DATA.stats[s].unit === state.unit);
+  const involved = involvedUnits(), stats = Object.keys(DATA.curves[state.entity]).filter((s) => state.showAll || involved.includes(unitOf(s)));
   const rows = stats.map((stat) => {
     const curve = DATA.curves[state.entity][stat];
     let last = -1; curve[state.method].forEach((v, i) => { if (v != null) last = i; });
@@ -413,10 +429,9 @@ function renderTable() {
     [r.p5, r.p7].forEach((v) => tr.append(el("td", { className: "num" + (v == null ? " never" : "") }, fmtN(v))));
     tr.append(el("td", { className: "num" }, r.maxn == null ? "–" : r.maxn.toLocaleString("en-US")), el("td", { className: "num" }, fmtR(r.atmax)),
       el("td", { className: "num" }, r.players == null ? "–" : r.players.toLocaleString("en-US")));
-    const cell = el("td"); const sameUnit = DATA.stats[r.stat].unit === state.unit;
+    const cell = el("td");
     const button = el("button", { type: "button", className: "plotbtn" }, chosen ? "Remove" : "Chart");
-    button.disabled = !sameUnit || (!chosen && state.picked.length >= MAX_SERIES);
-    button.title = sameUnit ? "" : "Counted in a different unit than the chart";
+    button.disabled = !chosen && state.picked.length >= MAX_SERIES;
     button.addEventListener("click", () => { pick(r.stat); renderAll(); });
     cell.append(button); tr.append(cell); body.append(tr);
   });
@@ -535,7 +550,7 @@ function renderPredTable() {
   const settings = DATA.next_games_settings[state.entity], pitcher = state.entity === "pitcher";
   const tableTarget = state.target === "same" ? DATA.season_target.stat : state.target, targetName = targetLabel(tableTarget);
   const table = document.getElementById("ptbl");
-  const stats = Object.keys(DATA.curves[state.entity]).filter((s) => state.showAllPred || DATA.stats[s].unit === state.unit);
+  const involved = involvedUnits(), stats = Object.keys(DATA.curves[state.entity]).filter((s) => state.showAllPred || involved.includes(unitOf(s)));
   const rows = stats.map((stat) => {
     const row = { stat, name: label(stat), unit: UNIT[DATA.stats[stat].unit] };
     (DATA.next_games[state.entity][stat] || []).forEach((r) => { row[`w${r.window}`] = r.r; });
@@ -573,10 +588,9 @@ function renderPredTable() {
     tr.append(cell(r.same), cell(r.xwoba));
     settings.windows.forEach((w) => tr.append(cell(r[`w${w}`])));
     tr.append(el("td", { className: "num" + (r.players == null ? " never" : "") }, r.players == null ? "–" : r.players.toLocaleString("en-US")));
-    const last = el("td"); const sameUnit = DATA.stats[r.stat].unit === state.unit;
+    const last = el("td");
     const button = el("button", { type: "button", className: "plotbtn" }, chosen ? "Remove" : "Chart");
-    button.disabled = !sameUnit || (!chosen && state.picked.length >= MAX_SERIES);
-    button.title = sameUnit ? "" : "Counted in a different unit than the charts";
+    button.disabled = !chosen && state.picked.length >= MAX_SERIES;
     button.addEventListener("click", () => { pick(r.stat); renderAll(); });
     last.append(button); tr.append(last); body.append(tr);
   });
@@ -617,9 +631,12 @@ function boot() {
   document.querySelectorAll("#seg-entity button, #seg-entity-2 button").forEach((b) => b.addEventListener("click", () => {
     state.entity = b.dataset.v; if (!unitsFor(state.entity).includes(state.unit)) state.unit = unitsFor(state.entity)[0]; resetPicks(); renderAll(); }));
   document.querySelectorAll("#seg-method button").forEach((b) => b.addEventListener("click", () => { state.method = b.dataset.v; renderAll(); }));
-  ["sel-unit", "sel-unit-2"].forEach((id) => document.getElementById(id).addEventListener("change", (e) => { state.unit = e.target.value; resetPicks(); renderAll(); }));
+  ["sel-unit", "sel-unit-2"].forEach((id) => document.getElementById(id).addEventListener("change", (e) => { state.unit = e.target.value; state.xmax = null; if (!state.picked.length) resetPicks(); renderAll(); }));
   document.getElementById("chk-all-2").addEventListener("change", (e) => { state.showAllPred = e.target.checked; renderPredTable(); });
   document.getElementById("rng-x").addEventListener("input", (e) => { state.xmax = Number(e.target.value); renderReliability(); });
+  const typedMax = document.getElementById("num-x");
+  typedMax.addEventListener("input", () => { const v = Number(typedMax.value); if (Number.isFinite(v) && v >= 1) { state.xmax = v; renderReliability(); } });
+  typedMax.addEventListener("change", () => { typedMax.value = Math.round(state.xmax); });
   document.getElementById("chk-all").addEventListener("change", (e) => { state.showAll = e.target.checked; renderTable(); });
   document.getElementById("sel-target").addEventListener("change", (e) => { state.target = e.target.value; renderNextSeason(); renderPredTable(); });
   resetPicks(); renderAll();

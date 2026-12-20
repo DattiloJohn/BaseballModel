@@ -10,6 +10,9 @@ workers_dev = true           # the Worker itself refuses any request without a v
 binding = "DATA"
 bucket_name = "baseball-analysis"
 
+[ai]   # Workers AI runs the model behind the page's "Ask AI" box (worker.js, /api/ask)
+binding = "AI"
+
 [vars]
 ACCESS_TEAM_DOMAIN = "shiny-rice-9c84"   # "<team>" of https://<team>.cloudflareaccess.com
 ACCESS_AUD = "67856d41f0a02a3414dcbfb00d865208d4d6f217708e8eea49a4eaf523358dcb"   # the Access application's audience (AUD) tag

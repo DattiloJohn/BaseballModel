@@ -5,8 +5,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -147,6 +149,292 @@ class TestStabilityTab(unittest.TestCase):
         self.assertLess(card_panel, template.index('id="player-card"'))
         self.assertLess(template.index('id="player-card"'), template.index('id="stability-panel"'))
         self.assertLess(template.index('id="games-card"'), card_panel)
+
+    def test_the_query_and_table_structure_are_on_the_data_tab(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        data_panel = template[template.index('id="data-panel"') : template.index('id="card-panel"')]
+        for marker in ('id="query-card"', 'id="structure-card"'):
+            self.assertIn(marker, data_panel)
+        self.assertNotIn('id="chart-card"', data_panel)
+        self.assertNotIn("Out or error", template)
+        self.assertIn('"Out/Error"', template)
+
+    def test_parchment_is_the_default_theme_and_ember_is_still_offered(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        self.assertIn('"parchment": ["Parchment", "light"', template)
+        self.assertIn('label: "Theme", fallback: "parchment"', template)
+        self.assertIn('"ember": ["Ember", "dark"', template)
+
+    def test_the_saved_ember_theme_matches_the_template(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        saved_path = analysis.FILES.template.parent / "themes" / "ember.json"
+        saved = json.loads(saved_path.read_text(encoding="utf-8"))
+        row = re.search(r'^    "ember": (\[.*\]),$', template, re.MULTILINE)
+        assert row is not None
+        colors = list(saved["colors"].values())
+        self.assertEqual(json.loads(row.group(1)), [saved["name"], saved["mode"], *colors])
+        for line in saved["css"]:
+            self.assertIn(line, template)
+
+    def test_a_lone_chart_series_is_orange_only_in_ember(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        self.assertIn("--single: var(--s1);", template)
+        self.assertIn(':root[data-theme="ember"] { --single: #ee6c14; }', template)
+        self.assertIn('token(count === 1 ? "--single"', template)
+
+    def test_charts_fit_the_screen_and_no_chart_keeps_a_tall_height(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        self.assertIn(
+            ".chart-box { position: relative; height: min(460px, var(--chart-fit));", template
+        )
+        reset = 'surface.canvas.parentElement.style.height = "";'
+        self.assertIn(reset, template[template.index("function showSurface(kind)") :][:200])
+        self.assertNotIn("surface.box.style.height", template)
+
+    def test_the_stability_frame_is_as_wide_as_the_other_tabs(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        self.assertIn(
+            'Object.assign(page.style, { maxWidth: "none", paddingInline: "0" });', template
+        )
+
+    def test_a_hosted_page_asks_its_server_and_a_local_copy_asks_ollama(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        self.assertIn('const CLOUD = !["", "localhost", "127.0.0.1", "[::1]"]', template)
+        self.assertIn(
+            'if (CLOUD) return requestJson("/api/ask", { model, messages, temperature }', template
+        )
+        worker = (analysis.FILES.template.parent / "hosted" / "worker.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('const ASK_PATH = "/api/ask";', worker)
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_a_script_is_split_at_semicolons_outside_strings_names_and_comments(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        start = template.index("const SQL_PIECES =")
+        code = template[start : template.index("/** What Run runs", start)]
+        cases = {
+            "SELECT 1": ["SELECT 1"],
+            "SELECT 1;\nSELECT 2;": ["SELECT 1", "SELECT 2"],
+            "SELECT ';' AS s; SELECT \"a;b\" FROM t": ["SELECT ';' AS s", 'SELECT "a;b" FROM t'],
+            "-- one; two\nSELECT 1 /* ; */; -- done": ["-- one; two\nSELECT 1 /* ; */"],
+            "SELECT $$;$$ AS d; SELECT 6-2, 8/4": ["SELECT $$;$$ AS d", "SELECT 6-2, 8/4"],
+            "SELECT 'it''s; fine'": ["SELECT 'it''s; fine'"],
+            "  ; -- only a comment\n;": [],
+        }
+        script = (
+            f"{code}\nconsole.log(JSON.stringify({json.dumps(list(cases))}.map(splitStatements)))"
+        )
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), list(cases.values()))
+
+    def test_a_play_that_is_only_a_runners_is_not_a_plate_appearance(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        start = template.index("const PLAY_EVENT = `") + len("const PLAY_EVENT = `")
+        expression = template[start : template.index("`", start)]
+        kept = ["single", "strikeout_double_play", "sac_bunt", "field_error"]
+        dropped = ["caught_stealing_2b", "pickoff_1b", "stolen_base_2b", "wild_pitch", "other_out"]
+        rows = duckdb.connect().execute(
+            f"SELECT {expression} FROM (SELECT unnest(?) AS event_type) AS p", [kept + dropped]
+        )
+        self.assertEqual([row[0] for row in rows.fetchall()], kept + [None] * len(dropped))
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_a_player_name_links_to_a_card_only_in_a_season_that_has_cards(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        start = template.index("const FIRST_PITCH_SEASON")
+        code = template[start : template.index("\n\n", start)]
+        script = (
+            "const esc = String, personName = String;\n"
+            f"{code}\nconsole.log(JSON.stringify([2015, 2016].map("
+            'season => playerButton(7, season, "hitters", "Ray"))))'
+        )
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before, since = json.loads(result.stdout)
+        self.assertEqual(before, "Ray")
+        self.assertIn('data-player="hitters|2016|7"', since)
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_the_shape_chart_layouts_fill_their_space_without_overlap(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        start = template.index("// layout:begin")
+        code = template[start : template.index("// layout:end", start)]
+        script = (
+            "const finite = v => typeof v === 'number' && Number.isFinite(v);\n"
+            f"{code}\n"
+            "const values = [6, 6, 4, 3, 2, 2, 1];\n"
+            "const radii = [30, 24, 20, 20, 12, 9, 9];\n"
+            "const sankey = layoutSankey([[5, 3], [3, 5]], [{column: 0, from: 0, to: 0, value: 3},"
+            " {column: 0, from: 0, to: 1, value: 2}, {column: 0, from: 1, to: 1, value: 3}], 400, 200);\n"
+            "console.log(JSON.stringify({"
+            "tree: squarify(values, 0, 0, 6, 4), waffle: waffleCells([5, 3, 2]),"
+            " waffleThirds: waffleCells([1, 1, 1]), spots: packCircles(radii),"
+            " words: placeWords(Array.from({length: 12}, (_, i) => ({w: 60 - 3 * i, h: 18})), 400, 200),"
+            " limits: controlLimits([10, 12, 11, 13, 12, 10, 11, 12]), sankey}))"
+        )
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        values = [6, 6, 4, 3, 2, 2, 1]
+        for rect, value in zip(out["tree"], values, strict=True):
+            self.assertAlmostEqual(rect["w"] * rect["h"], value, places=6)
+            self.assertGreaterEqual(rect["x"], -1e-9)
+            self.assertGreaterEqual(rect["y"], -1e-9)
+            self.assertLessEqual(rect["x"] + rect["w"], 6 + 1e-9)
+            self.assertLessEqual(rect["y"] + rect["h"], 4 + 1e-9)
+        self.assertEqual(out["waffle"], [50, 30, 20])
+        self.assertEqual(sum(out["waffleThirds"]), 100)
+        self.assertEqual(sorted(out["waffleThirds"]), [33, 33, 34])
+        radii = [30, 24, 20, 20, 12, 9, 9]
+        for i, a in enumerate(out["spots"]):
+            for j in range(i):
+                b = out["spots"][j]
+                self.assertGreaterEqual(
+                    math.hypot(a["x"] - b["x"], a["y"] - b["y"]), radii[i] + radii[j]
+                )
+        placed = [w for w in out["words"] if w is not None]
+        self.assertGreaterEqual(len(placed), 10)
+        for i, a in enumerate(placed):
+            self.assertTrue(
+                a["x"] >= 0 and a["x"] + a["w"] <= 400 and a["y"] >= 0 and a["y"] + a["h"] <= 200
+            )
+            for b in placed[:i]:
+                apart = a["x"] >= b["x"] + b["w"] or b["x"] >= a["x"] + a["w"]
+                apart = apart or a["y"] >= b["y"] + b["h"] or b["y"] >= a["y"] + a["h"]
+                self.assertTrue(apart)
+        # sigma is the average moving range over 1.128
+        ranges = [2, 1, 2, 1, 2, 1, 1]
+        sigma = sum(ranges) / len(ranges) / 1.128
+        self.assertAlmostEqual(out["limits"]["sigma"], sigma, places=9)
+        self.assertAlmostEqual(
+            out["limits"]["upper"], out["limits"]["centre"] + 3 * sigma, places=9
+        )
+        nodes, ribbons = out["sankey"]["nodes"], out["sankey"]["ribbons"]
+        for column in nodes:
+            for node in column:
+                self.assertAlmostEqual(
+                    node["out"] if node["column"] == 0 else node["into"], node["h"], places=9
+                )
+        for ribbon in ribbons:
+            source, target = (
+                nodes[ribbon["column"]][ribbon["from"]],
+                nodes[ribbon["column"] + 1][ribbon["to"]],
+            )
+            self.assertGreaterEqual(ribbon["y0"], source["y"] - 1e-9)
+            self.assertLessEqual(ribbon["y0"] + ribbon["h"], source["y"] + source["h"] + 1e-9)
+            self.assertGreaterEqual(ribbon["y1"], target["y"] - 1e-9)
+            self.assertLessEqual(ribbon["y1"] + ribbon["h"], target["y"] + target["h"] + 1e-9)
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_a_data_model_query_joins_renames_and_computes_in_duckdb(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        start = template.index("// model:begin")
+        code = template[start : template.index("// model:end", start)]
+        script = (
+            f'const q = n => `"${{n}}"`;\n{code}\n'
+            "const columns = {'silver.games': ['game_pk', 'score'], 'platinum.game_odds': ['gamePk', 'Score']};\n"
+            "const columnsOf = t => columns[t];\n"
+            "const spec = {name: 'm', base: 'silver.games', joins: [{table: 'platinum.game_odds', how: 'left',"
+            " on: [['game_pk', 'gamePk']], columns: ['Score']}],"
+            " calcs: [{name: 'gap', expr: 'score - game_odds_Score -- note'},"
+            " {name: 'double gap', expr: 'gap * 2'}]};\n"
+            "console.log(JSON.stringify({built: modelSql(spec, columnsOf), keys: likelyKeys(columns['silver.games'],"
+            " columns['platinum.game_odds']), problems: [modelProblem(spec, columnsOf),"
+            " modelProblem({...spec, calcs: [{name: 'SCORE', expr: '1'}]}, columnsOf),"
+            " modelProblem({...spec, joins: [], calcs: []}, columnsOf),"
+            " modelProblem({...spec, calcs: [{name: 'x', expr: '1; select 2'}]}, columnsOf),"
+            " modelProblem({...spec, joins: [{...spec.joins[0], on: [['undefined', 'gamePk']]}]},"
+            " columnsOf)]}))"
+        )
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["keys"], [["game_pk", "gamePk"]])
+        self.assertEqual(
+            [o["name"] for o in out["built"]["origin"]], ["game_pk", "score", "game_odds_Score"]
+        )
+        ok, duplicate, empty, semicolon, unmatched_key = out["problems"]
+        self.assertIn("match on a column", unmatched_key)
+        self.assertEqual(ok, "")
+        self.assertIn("already a column", duplicate)
+        self.assertIn("first", empty)
+        self.assertIn("semicolon", semicolon)
+        with duckdb.connect() as connection:
+            connection.execute("CREATE SCHEMA silver; CREATE SCHEMA platinum")
+            connection.execute("CREATE TABLE silver.games AS SELECT 1 AS game_pk, 5 AS score")
+            connection.execute(
+                'CREATE TABLE platinum.game_odds AS SELECT 1 AS "gamePk", 2 AS "Score"'
+            )
+            rows = connection.execute(out["built"]["sql"]).fetchall()
+        self.assertEqual(rows, [(1, 5, 2, 3, 6)])
+
+    def test_each_tab_is_removed_only_when_its_own_content_is_missing(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        for flag, name in (("stabilityPage", "stability"), ("DATA.health", "health")):
+            self.assertRegex(
+                template,
+                rf'if \({re.escape(flag)}\) tabs\.register\("{name}", \w+\);\n'
+                rf'else \{{ \$\("tab-{name}"\)\.remove\(\);',
+            )
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_a_stored_chart_names_the_columns_its_table_lost(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        start = template.index("function missingColumns(spec)")
+        code = template[start : template.index("async function drawSpec", start)]
+        script = (
+            "const TABLES = new Map([['model.m', {columns: [{name: 'season'}, {name: 'm2'}]}]]);\n"
+            "const CHARTS = {bar: {fields: [{id: 'x', kind: 'column'}, {id: 'y', kind: 'column'},"
+            " {id: 'group', kind: 'group'}, {id: 'agg', kind: 'select'}]}};\n"
+            f"{code}\n"
+            "const spec = y => ({table: 'model.m', chart: 'bar', filters: [],"
+            " fields: {x: 'season', y, group: [], agg: 'mean'}});\n"
+            "console.log(JSON.stringify([missingColumns(spec('m')), missingColumns(spec('m2'))]))"
+        )
+        result = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [["m"], []])
+
+    def test_every_chart_type_in_the_picker_has_a_drawing_function(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        more = template[
+            template.index("const MORE_CHARTS = {") : template.index("const SHAPE_CHARTS = {")
+        ]
+        end = template.index("Object.assign(MORE_CHARTS, SHAPE_CHARTS)")
+        shapes = template[template.index("const SHAPE_CHARTS = {") : end]
+        keys = re.findall(r"^  (\w+): \{ label:", more + shapes, flags=re.M)
+        self.assertGreaterEqual(len(keys), 37)
+        drawn = template[template.index("Object.assign(DRAW, { stacked") :]
+        drawn += template[template.index("Object.assign(DRAW, { treemap") :]
+        for key in keys:
+            self.assertRegex(drawn, rf"\b{key}: ")
 
     def test_the_real_template_holds_the_placeholder_once_and_the_tab_markup(self) -> None:
         template = analysis.FILES.template.read_text(encoding="utf-8")
