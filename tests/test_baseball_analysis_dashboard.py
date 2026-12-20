@@ -159,11 +159,42 @@ class TestStabilityTab(unittest.TestCase):
         self.assertNotIn("Out or error", template)
         self.assertIn('"Out/Error"', template)
 
-    def test_parchment_is_the_default_theme_and_ember_is_still_offered(self) -> None:
+    def test_parchment_dark_is_the_default_theme_and_the_others_are_still_offered(self) -> None:
         template = analysis.FILES.template.read_text(encoding="utf-8")
         self.assertIn('"parchment": ["Parchment", "light"', template)
-        self.assertIn('label: "Theme", fallback: "parchment"', template)
+        self.assertIn('label: "Theme", fallback: "parchment-dark"', template)
         self.assertIn('"ember": ["Ember", "dark"', template)
+
+    def test_parchment_dark_follows_parchment_in_settings_and_is_readable(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        row = re.search(r'^    "parchment-dark": (\[.*\]),$', template, re.MULTILINE)
+        assert row is not None
+        name, mode, bg, surface, wash, _rule, _grid, ink, ink_2, muted, accent, on_accent, ref = (
+            json.loads(row.group(1))
+        )
+        self.assertEqual((name, mode), ("Parchment dark", "dark"))
+        self.assertLess(
+            template.index('"parchment": ["Parchment"'), template.index('"parchment-dark": [')
+        )
+        self.assertLess(template.index('"parchment-dark": ['), template.index('"ember": ["Ember"'))
+        self.assertIn(
+            ':root[data-theme^="parchment"] .masthead {', template
+        )  # the layout is shared
+
+        def luminance(color: str) -> float:
+            channels = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+            linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+        def contrast(first: str, second: str) -> float:
+            high, low = sorted((luminance(first), luminance(second)), reverse=True)
+            return (high + 0.05) / (low + 0.05)
+
+        for ground in (bg, surface, wash):
+            for text_color, floor in ((ink, 7), (ink_2, 7), (muted, 4.5), (accent, 4.5)):
+                self.assertGreaterEqual(contrast(text_color, ground), floor, (text_color, ground))
+        self.assertGreaterEqual(contrast(on_accent, accent), 4.5)
+        self.assertGreaterEqual(contrast(ref, surface), 4.5)
 
     def test_the_saved_ember_theme_matches_the_template(self) -> None:
         template = analysis.FILES.template.read_text(encoding="utf-8")

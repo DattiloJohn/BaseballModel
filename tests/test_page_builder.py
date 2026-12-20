@@ -129,10 +129,8 @@ class TestRefreshTime(unittest.TestCase):
         self.assertEqual(len(templates), 5)
         for template in templates:
             text = template.read_text(encoding="utf-8")
-            # Baseball Analysis stores the time but its header leaves it out (asked for 2026-12-14)
-            shows = template.name != "baseball_analysis_template.html"
-            self.assertEqual("Last refreshed" in text, shows, template.name)
-            self.assertEqual("DATA.refreshed" in text, shows, template.name)
+            self.assertIn("Last refreshed", text, template.name)
+            self.assertIn("DATA.refreshed", text, template.name)
             self.assertNotIn("DATA.built", text, template.name)
             builder = (
                 directory / f"build_{template.name.removesuffix('_template.html')}_dashboard.py"

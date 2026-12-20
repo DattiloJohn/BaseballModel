@@ -112,46 +112,48 @@ table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
 .model-calc input { min-width: 0; }
 .model-calc .model-expr { flex: 1 1 260px; font-family: var(--mono); }
 #model-status.error { color: var(--ref); }
-/* Parchment, the default theme: cream cards on tan, brown and amber serif headings, gold rules. Light and flat. */
-:root[data-theme="parchment"] { --single: #9a6500; }
-:root[data-theme="parchment"]:not([style*="--display"]) :is(h1, h2, h3) { font-family: "Times New Roman", Times, serif; font-weight: 700; }
-:root[data-theme="parchment"] h1 { color: #554000; font-size: calc(32px * var(--text-scale)); }
-:root[data-theme="parchment"] h2 { color: #9a6b00; font-size: calc(20px * var(--text-scale)); }
-:root[data-theme="parchment"] h3 { color: #554000; font-size: calc(16px * var(--text-scale)); }   /* brown is for what can be clicked */
+/* Parchment, the first theme: cream cards on tan, brown and amber serif headings, gold rules. Light and flat.
+   Parchment dark is the NFL dashboard's: the layout and rules are shared, the paper is umber, the ink cream and amber. */
+:root[data-theme="parchment"] { --single: #9a6500; --head: #554000; --head-soft: #9a6b00; --field-edge: #8f7a2e; --fade: #a08a4d; --lift: rgba(85, 64, 0, 0.22); }
+:root[data-theme="parchment-dark"] { --single: #eeb347; --head: #fbf0c8; --head-soft: #eeb347; --field-edge: #a38f55; --fade: #8a7438; --lift: rgba(0, 0, 0, 0.55); background: var(--bg); }
+:root[data-theme^="parchment"]:not([style*="--display"]) :is(h1, h2, h3) { font-family: "Times New Roman", Times, serif; font-weight: 700; }
+:root[data-theme^="parchment"] h1 { color: var(--head); font-size: calc(32px * var(--text-scale)); }
+:root[data-theme^="parchment"] h2 { color: var(--head-soft); font-size: calc(20px * var(--text-scale)); }
+:root[data-theme^="parchment"] h3 { color: var(--head); font-size: calc(16px * var(--text-scale)); }   /* brown is for what can be clicked */
 /* labels in sentence case, not tracked capitals; the line above the title goes */
-:root[data-theme="parchment"] .eyebrow { font: 600 calc(13px * var(--text-scale))/1.3 var(--body); letter-spacing: 0; text-transform: none; color: var(--ink-2); }
-:root[data-theme="parchment"] .masthead > .eyebrow { display: none; }
+:root[data-theme^="parchment"] .eyebrow { font: 600 calc(13px * var(--text-scale))/1.3 var(--body); letter-spacing: 0; text-transform: none; color: var(--ink-2); }
+:root[data-theme^="parchment"] .masthead > .eyebrow { display: none; }
 /* a short header, so the work starts higher: the facts in one line and Settings in the corner */
-:root[data-theme="parchment"] .masthead { position: relative; justify-items: center; text-align: center; border-bottom: 0; gap: 4px; margin-bottom: 8px; }
-:root[data-theme="parchment"] .masthead .facts .times { flex-basis: auto; display: flex; gap: 18px; }
-:root[data-theme="parchment"] .masthead :is(.facts, .facts .times) { justify-content: center; justify-items: center; }
-:root[data-theme="parchment"] .masthead :is(.settings, .left-out) { justify-self: center; text-align: left; }
-@media (min-width: 901px) { :root[data-theme="parchment"] .masthead .settings { position: absolute; top: 0; right: 0; justify-self: end; z-index: 40; } }
-:root[data-theme="parchment"] .masthead .settings[open] { box-shadow: 0 10px 28px rgba(85, 64, 0, 0.22); }
+:root[data-theme^="parchment"] .masthead { position: relative; justify-items: center; text-align: center; border-bottom: 0; gap: 4px; margin-bottom: 8px; }
+:root[data-theme^="parchment"] .masthead .facts .times { flex-basis: auto; display: flex; gap: 18px; }
+:root[data-theme^="parchment"] .masthead :is(.facts, .facts .times) { justify-content: center; justify-items: center; }
+:root[data-theme^="parchment"] .masthead :is(.settings, .left-out) { justify-self: center; text-align: left; }
+@media (min-width: 901px) { :root[data-theme^="parchment"] .masthead .settings { position: absolute; top: 0; right: 0; justify-self: end; z-index: 40; } }
+:root[data-theme^="parchment"] .masthead .settings[open] { box-shadow: 0 10px 28px var(--lift); }
 /* a rule that fades out to both sides of a small diamond */
-:root[data-theme="parchment"] .masthead::after {
+:root[data-theme^="parchment"] .masthead::after {
   content: "◇"; justify-self: stretch; color: var(--accent); line-height: 1;
-  background: linear-gradient(90deg, transparent, #a08a4d) left center / calc(50% - 24px) 2px no-repeat,
-    linear-gradient(270deg, transparent, #a08a4d) right center / calc(50% - 24px) 2px no-repeat;
+  background: linear-gradient(90deg, transparent, var(--fade)) left center / calc(50% - 24px) 2px no-repeat,
+    linear-gradient(270deg, transparent, var(--fade)) right center / calc(50% - 24px) 2px no-repeat;
 }
 /* tabs like a note app's: the open one is a cream page joined to what is under it */
-:root[data-theme="parchment"] .tabs button {
+:root[data-theme^="parchment"] .tabs button {
   display: inline-flex; align-items: center; gap: 8px; border: 1px solid transparent; border-bottom: 0; border-radius: 10px 10px 0 0;
 }
-:root[data-theme="parchment"] .tabs button[aria-selected="true"] { background: var(--surface); border-color: var(--rule); }
-:root[data-theme="parchment"] .tabs svg {
+:root[data-theme^="parchment"] .tabs button[aria-selected="true"] { background: var(--surface); border-color: var(--rule); }
+:root[data-theme^="parchment"] .tabs svg {
   display: inline-block; width: 1.15em; height: 1.15em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
 }
 /* paper has square-ish corners; the rail is a flat sidebar parted by rules, not a stack of boxes */
-:root[data-theme="parchment"] .card { border-radius: 4px; }
-:root[data-theme="parchment"] .rail .card { background: none; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; padding: 4px 6px 16px; }
-:root[data-theme="parchment"] input { accent-color: var(--accent); }
+:root[data-theme^="parchment"] .card { border-radius: 4px; }
+:root[data-theme^="parchment"] .rail .card { background: none; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; padding: 4px 6px 16px; }
+:root[data-theme^="parchment"] input { accent-color: var(--accent); }
 /* field edges at 3:1, and a darker number color on the editor's ground */
-:root[data-theme="parchment"] :is(input[type="search"], input[type="text"], input[type="number"], input[type="date"], select, textarea, .picker) { border-color: #8f7a2e; }
+:root[data-theme^="parchment"] :is(input[type="search"], input[type="text"], input[type="number"], input[type="date"], select, textarea, .picker) { border-color: var(--field-edge); }
 :root[data-theme="parchment"] .cm-editor { --pc-neutral: #4f3fb8; }
 @media (max-width: 600px) {   /* all four tabs on a phone */
-  :root[data-theme="parchment"] .tabs svg { display: none; }
-  :root[data-theme="parchment"] .tabs button { flex: 1 1 auto; justify-content: center; white-space: normal; padding-inline: 6px; }
+  :root[data-theme^="parchment"] .tabs svg { display: none; }
+  :root[data-theme^="parchment"] .tabs button { flex: 1 1 auto; justify-content: center; white-space: normal; padding-inline: 6px; }
 }
 /* Ember (a copy is kept in dashboards/themes/ember.json): warm near-black cards and an orange accent, in a rounded frame on an amber glow.
    A chart's only series is orange; several series keep the shared dark colors, where orange would blur into amber and red. */
@@ -706,6 +708,7 @@ window.pageSettings = (() => {
   // [name, mode, bg, surface, wash, rule, grid, ink, ink-2, muted, accent, text on accent, reference line]
   const THEMES = {
     "parchment": ["Parchment", "light", "#ece0a9", "#f2f3c3", "#e9dc9c", "#cdb565", "#e2dc9f", "#100e00", "#3f3200", "#66571c", "#7a5009", "#fffbe0", "#b3261e"],
+    "parchment-dark": ["Parchment dark", "dark", "#1c170c", "#272112", "#332a16", "#6a5828", "#4a3e1e", "#fbf3d9", "#eadfb5", "#c9b98c", "#eeb347", "#1a1200", "#ff8a7a"],
     "ember": ["Ember", "dark", "#100e0c", "#191613", "#231f1b", "#322c26", "#262220", "#f5f1ec", "#c9c2ba", "#8f877e", "#fd761b", "#1a0d03", "#ff5c7a"],
     "solarized-light": ["Solarized Light", "light", "#fdf6e3", "#fffcf2", "#eee8d5", "#d9d2bd", "#ece6d2", "#073642", "#4f646b", "#748486", "#2075b8", "#fff", "#dc322f"],
     "github-light": ["GitHub Light", "light", "#f6f8fa", "#ffffff", "#eff2f5", "#d0d7de", "#eaeef2", "#1f2328", "#59636e", "#848d97", "#0969da", "#fff", "#cf222e"],
@@ -753,7 +756,7 @@ window.pageSettings = (() => {
         sourcecode: ["Source Code Pro", '"Source Code Pro", Menlo, monospace', "Source+Code+Pro:wght@400;500;600;700"],
       } },
     size: { label: "Text size (%)", variable: "--text-scale", fallback: 125, number: SIZE },
-    theme: { label: "Theme", fallback: "parchment",
+    theme: { label: "Theme", fallback: "parchment-dark",
       options: { system: ["Match the computer", ""], light: ["Light", "light"], dark: ["Dark", "dark"],
         ...Object.fromEntries(Object.entries(THEMES).map(([id, [name]]) => [id, [name, id]])) } },
   };
@@ -771,7 +774,8 @@ window.pageSettings = (() => {
     try {
       const saved = JSON.parse(localStorage.getItem(KEY)) || {};
       // every setting is saved together, so a theme that was the default when it was saved is not a choice
-      if ((saved.look ?? 0) < 2 && ["system", "ember"].includes(saved.theme)) delete saved.theme;
+      const defaultOfItsDay = saved.look === 2 ? ["parchment"] : (saved.look ?? 0) < 2 ? ["system", "ember"] : [];
+      if (defaultOfItsDay.includes(saved.theme)) delete saved.theme;
       for (const name of Object.keys(CHOICES)) { const v = valid(name, saved[name]); if (v !== null) chosen[name] = v; }
     } catch (e) { /* storage unavailable or unreadable: the defaults */ }
     return chosen;
@@ -819,7 +823,7 @@ window.pageSettings = (() => {
     const v = valid(name, value);
     if (v === null) return null;
     current = { ...current, [name]: v };
-    try { localStorage.setItem(KEY, JSON.stringify({ ...current, look: 2 })); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(KEY, JSON.stringify({ ...current, look: 3 })); } catch (e) { /* ignore */ }
     apply();
     return v;
   }
@@ -1134,6 +1138,7 @@ const $ = id => document.getElementById(id);
   $("facts").innerHTML =
     `<div class="times">` +
     (DATA.games_through ? `<span id="games-through">Games through ${esc(DATA.games_through)}</span>` : "") +
+    (DATA.refreshed ? `<span id="last-refreshed">Last refreshed ${esc(DATA.refreshed)}</span>` : "") +
     // the daily job writes last_checked into the hosted page only (publish_hosted --checked)
     (DATA.last_checked ? `<span id="last-checked">Last checked ${esc(DATA.last_checked)}</span>` : "") +
     `</div>` +
@@ -4926,11 +4931,11 @@ function buildStability(host) {
   function syncTheme() {
     const root = frame.contentDocument?.documentElement, own = document.documentElement;
     if (!root) return;
-    const styled = ["parchment", "ember"].includes(own.getAttribute("data-theme"));   // set first: the frame repaints on data-theme
-    for (const name of ["--bg", "--surface", "--wash", "--rule", "--grid", "--ink", "--ink-2", "--muted", "--accent"]) {
+    const styled = ["parchment", "parchment-dark", "ember"].includes(own.getAttribute("data-theme"));   // set first: the frame repaints on data-theme
+    for (const name of ["--bg", "--surface", "--wash", "--rule", "--grid", "--ink", "--ink-2", "--muted", "--accent", "--head", "--head-soft"]) {
       if (styled) root.style.setProperty(name, token(name)); else root.style.removeProperty(name);
     }
-    root.toggleAttribute("data-parchment", own.getAttribute("data-theme") === "parchment");
+    root.toggleAttribute("data-parchment", own.getAttribute("data-theme")?.startsWith("parchment") ?? false);
     if (!own.hasAttribute("data-theme")) root.removeAttribute("data-theme");
     else root.setAttribute("data-theme", getComputedStyle(own).colorScheme.includes("dark") ? "dark" : "light");
   }
@@ -4939,8 +4944,8 @@ function buildStability(host) {
     Object.assign(page.style, { maxWidth: "none", paddingInline: "0" });   // as wide as the other tabs
     frame.contentDocument.body.style.margin = "0";
     const look = frame.contentDocument.createElement("style");
-    look.textContent = `:root[data-parchment] :is(h1, h2, h3) { font-family: "Times New Roman", Times, serif; color: #9a6b00; }
-      :root[data-parchment] h1 { color: #554000; }
+    look.textContent = `:root[data-parchment] :is(h1, h2, h3) { font-family: "Times New Roman", Times, serif; color: var(--head-soft); }
+      :root[data-parchment] h1 { color: var(--head); }
       :root[data-parchment] :is(.eyebrow, .field > label, .field > span.lab, th button) { font-family: var(--body); font-size: 13px; letter-spacing: 0; text-transform: none; }`;
     frame.contentDocument.head.append(look);
     new frame.contentWindow.ResizeObserver(fit).observe(page);
