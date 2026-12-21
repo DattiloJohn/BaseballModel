@@ -399,8 +399,8 @@ def print_spread_calibration_report(
 def print_spread_walk_forward(table: pd.DataFrame, incomplete: Sequence[int] = ()) -> None:
     """Print walk-forward scores with their means and the training-season baselines.
 
-    ``incomplete`` names seasons scored without some inputs (2026 has no temperature or umpire
-    yet); they are flagged so they are not read as like-for-like.
+    ``incomplete`` names seasons scored without some inputs (a season Retrosheet has not
+    published has no temperature or umpire yet); they are flagged so they are not read as like-for-like.
     """
     print("===== WALK-FORWARD VALIDATION (train on all prior seasons) =====")
     print(table.round(4).to_string())

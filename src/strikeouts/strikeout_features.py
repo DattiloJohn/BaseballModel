@@ -60,7 +60,7 @@ five groups (:func:`build_strikeout_feature_set`):
 ``umpire``
     The plate umpire's strikeout and walk rates per plate appearance above what the batters he
     saw would give, over his previous 100 plate games (``gold.strikeout_umpire_inputs``,
-    :mod:`src.strikeouts.strikeout_umpire_inputs`). Missing in 2026 until Retrosheet publishes it.
+    :mod:`src.strikeouts.strikeout_umpire_inputs`). A season has none until Retrosheet publishes it.
 ``environment``
     The ballpark's strikeout effect and the league's strikeouts per game on earlier dates (built
     the way the totals build the park's run effect and the league's run level), the plate umpire's

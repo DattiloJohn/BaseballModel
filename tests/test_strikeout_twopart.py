@@ -8,6 +8,7 @@ test scrambles a test start's own batters faced and requires its prediction not 
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -219,6 +220,60 @@ class BuilderTests(unittest.TestCase):
         self.assertAlmostEqual(
             float(result["mean"].mean()), float(self.frame[tp.BATTERS_COLUMN].mean()), delta=1.0
         )
+
+
+class PromotedModelTests(unittest.TestCase):
+    """The two-part model as the notebook and the dashboard use it."""
+
+    def test_one_seasons_predictions_are_the_walk_forward_fold(self) -> None:
+        starts = simulated_starts().assign(game_pk=lambda f: f.index, pitcher_id=1)
+        walk = tp.walk_forward_twopart(starts, ["workload", "skill"], glm_builder())
+        season = tp.out_of_sample_twopart(starts, ["workload", "skill"], 2018, glm_builder())
+        fold = walk[walk["season"] == 2018]
+        np.testing.assert_allclose(season.predictions["mean"], fold["mean"])
+        np.testing.assert_allclose(season.predictions["size"], fold["size"])
+        self.assertEqual(
+            list(season.predictions["game_pk"]), list(starts.loc[fold.index, "game_pk"])
+        )
+
+    def test_the_saved_model_scores_rows_without_the_batters_column(self) -> None:
+        starts = simulated_starts()
+        columns = ["workload", "skill"]
+        model = tp.fit_twopart(starts, columns, starts[columns].median(), glm_builder())
+        alone = model.predict(starts[columns])
+        np.testing.assert_allclose(model.predict(starts[[*columns, tp.BATTERS_COLUMN]]), alone)
+        self.assertGreater(np.corrcoef(alone, starts[sf.STRIKEOUT_COLUMN])[0, 1], 0.5)
+
+
+class AdoptedDefaultTests(unittest.TestCase):
+    """What the notebook and the dashboard get when they pass no builder."""
+
+    def test_a_season_is_predicted_by_the_two_part_model_by_default(self) -> None:
+        starts = simulated_starts(seasons=2, per_season=50)
+        target = "src.strikeouts.strikeout_backtest.out_of_sample_strikeouts"
+        with mock.patch(target) as one_season:
+            tp.out_of_sample_twopart(starts, ["workload", "skill"], 2017)
+        _, columns, season = one_season.call_args.args
+        self.assertEqual(columns, ["workload", "skill", tp.BATTERS_COLUMN])
+        self.assertEqual(season, 2017)
+        self.assertIsInstance(one_season.call_args.kwargs["builder"], tp.TwoPartBuilder)
+
+    def test_the_batters_column_is_refused_as_an_input(self) -> None:
+        starts = simulated_starts(seasons=2, per_season=50)
+        with self.assertRaises(ValueError):
+            tp.out_of_sample_twopart(starts, ["workload", tp.BATTERS_COLUMN], 2017)
+
+    def test_the_fit_calibrates_on_the_latest_starts_filled_with_the_given_medians(self) -> None:
+        starts = simulated_starts(seasons=1, per_season=100)
+        starts.loc[0, "workload"] = np.nan
+        builder = mock.Mock(spec=tp.TwoPartBuilder)
+        tp.fit_twopart(starts, ["workload"], pd.Series({"workload": 7.0}), builder)
+        x_fit, y_fit, x_cal, y_cal = builder.call_args.args
+        self.assertEqual(x_fit.loc[0, "workload"], 7.0)
+        for slice_, expected in ((x_fit, starts.iloc[:80]), (x_cal, starts.iloc[80:])):
+            np.testing.assert_array_equal(slice_[tp.BATTERS_COLUMN], expected[tp.BATTERS_COLUMN])
+        np.testing.assert_array_equal(y_fit, starts[sf.STRIKEOUT_COLUMN].iloc[:80])
+        np.testing.assert_array_equal(y_cal, starts[sf.STRIKEOUT_COLUMN].iloc[80:])
 
 
 if __name__ == "__main__":

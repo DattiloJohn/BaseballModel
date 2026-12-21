@@ -40,8 +40,15 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBRegressor
 
-from src.modeling.run_models import N_JOBS, SEED, Features, optimize_ensemble_weights
-from src.strikeouts import strikeout_features, strikeout_models
+from src.modeling.run_models import (
+    CALIBRATION_FRACTION,
+    N_JOBS,
+    SEED,
+    Features,
+    fold_slices,
+    optimize_ensemble_weights,
+)
+from src.strikeouts import strikeout_backtest, strikeout_features, strikeout_models
 from src.totals import total_models
 from src.totals.total_models import (
     MeanEnsemble,
@@ -277,6 +284,43 @@ def walk_forward_twopart(
         frame[strikeout_features.SEASON_COLUMN],
         builder=builder if builder is not None else TwoPartBuilder(),
     )
+
+
+def out_of_sample_twopart(
+    frame: pd.DataFrame,
+    columns: Sequence[str],
+    test_season: int,
+    builder: TwoPartBuilder | None = None,
+) -> strikeout_backtest.SeasonStrikeouts:
+    """:func:`~src.strikeouts.strikeout_backtest.out_of_sample_strikeouts` with the two-part model.
+
+    The same predictions as that season's :func:`walk_forward_twopart` fold, keyed by start.
+    """
+    twopart_inputs(frame, columns)  # refuses the batters column as an input
+    return strikeout_backtest.out_of_sample_strikeouts(
+        frame,
+        [*columns, BATTERS_COLUMN],
+        test_season,
+        builder=builder if builder is not None else TwoPartBuilder(),
+    )
+
+
+def fit_twopart(
+    starts: pd.DataFrame,
+    columns: Sequence[str],
+    medians: pd.Series[float],
+    builder: TwoPartBuilder | None = None,
+) -> TotalRunsModel:
+    """The two-part model fitted on ``starts``, the latest of them as the calibration slice.
+
+    ``medians`` fill the missing inputs, so the fitted model and the values saved with it agree.
+    The model reads only ``columns``, so it scores rows without the batters column.
+    """
+    inputs = twopart_inputs(starts, columns).fillna(medians).fillna(0).reset_index(drop=True)
+    strikeouts = starts[strikeout_features.STRIKEOUT_COLUMN].reset_index(drop=True)
+    slices = fold_slices((inputs, strikeouts), inputs.iloc[:0], CALIBRATION_FRACTION)
+    build = builder if builder is not None else TwoPartBuilder()
+    return build(slices.x_fit, slices.y_fit, slices.x_cal, slices.y_cal)
 
 
 def batters_walk_forward(

@@ -1,5 +1,7 @@
 """Elo-anchored compact model: Elo's win probability plus a few strong pre-game signals.
 
+The primary home-win model since 2026-12-21.
+
 The 140-column ensemble loses to Elo alone by ~0.005 Brier, because it dilutes the
 strongest signal. This model starts from Elo instead: a heavily regularized logistic
 regression on Elo's log-odds and thirteen pre-game differences (home − away) that
@@ -28,7 +30,8 @@ suite: −0.00028 Brier on 2017-2021 (4/4 seasons, interval below zero) and −0
 
 CLI
 ---
-    python -m src.modeling.elo_model   # walk-forward evaluation against Elo alone
+    python -m src.modeling.elo_model            # walk-forward evaluation against Elo alone
+    python -m src.modeling.elo_model --record   # also record the run and save the model
 """
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ from src.features.feature_sets import (
     FeatureLeakageError,
     load_allowed_feature_columns,
 )
+from src.modeling import model_runs, model_store
 from src.modeling.calibration_metrics import paired_brier_difference
 from src.modeling.run_models import Features, Labels, walk_forward_predictions
 from src.players import defense
@@ -292,9 +296,75 @@ def evaluation_report(predictions: pd.DataFrame, holdout_from: int = 2022) -> pd
     return report.round(5)
 
 
+RUN_NAME: Final[str] = "elo-anchored walk-forward"
+MODEL_NAME: Final[str] = "elo-anchored logistic"
+SOURCE_TABLES: Final[tuple[str, ...]] = (
+    "silver.games",
+    "silver.game_boxscore",
+    "gold.team_strength",
+    "gold.defense_game",
+    "gold.pitcher_game_stats",
+    "gold.pitcher_rolling_plus_metrics",
+    "platinum.game_features",
+    "platinum.lineup_features",
+    "platinum.game_odds",
+)
+"""Every table :func:`compact_frame_sql` reads; their builds are recorded with the run."""
+
+
+def record(
+    connection: duckdb.DuckDBPyConnection,
+) -> tuple[model_runs.ModelRun, model_store.ModelArtifact]:
+    """Record the walk-forward run and save the model fitted on every season.
+
+    The run holds the June-September out-of-sample chances, like the other recorded home-win
+    runs. The saved model is trained on every season, so it has no holdout scores: the run is
+    its out-of-sample record.
+    """
+    frame = load_compact_frame(connection)
+    predictions = walk_forward(frame)
+    scored = predictions[pd.to_datetime(predictions["local_date"]).dt.month.isin(SCORED_MONTHS)]
+    features, labels = frame[list(COMPACT_FEATURES)], frame["home_win"]
+    run = model_runs.record_run(
+        connection,
+        name=RUN_NAME,
+        features=features,
+        labels=labels,
+        seasons=frame["season"],
+        game_pks=frame["game_pk"],
+        games=scored[["season", "label", "probability"]],
+        config={
+            "features": list(COMPACT_FEATURES),
+            "inverse_regularization": SETTINGS.inverse_regularization,
+            "scored_months": list(SCORED_MONTHS),
+        },
+        data_tables=SOURCE_TABLES,
+    )
+    medians = features.median()
+    filled = features.fillna(medians).fillna(0)
+    estimator = compact_logistic(filled, labels, filled.iloc[:0], labels.iloc[:0])
+    artifact = model_store.save_model(
+        connection,
+        model_store.FittedModel(estimator, COMPACT_FEATURES, medians),
+        name=MODEL_NAME,
+        training_seasons=f"{int(frame['season'].min())}-{int(frame['season'].max())}",
+        training_rows=len(frame),
+        base_rate=float(labels.mean()),
+        data_tables=SOURCE_TABLES,
+    )
+    return run, artifact
+
+
 def main(argv: list[str] | None = None) -> int:
     """Score the Elo-anchored compact model walk-forward against Elo alone."""
-    argparse.ArgumentParser(description="Evaluate the Elo-anchored compact model").parse_args(argv)
+    parser = argparse.ArgumentParser(description="Evaluate the Elo-anchored compact model")
+    parser.add_argument("--record", action="store_true", help="record the run, save the model")
+    record_requested = parser.parse_args(argv).record
+    if record_requested:
+        with connect() as connection:
+            run, artifact = record(connection)
+        print(f"run {run.run_id} ({run.code_version}, dirty={run.dirty})")
+        print(f"model {artifact.artifact_id}")
     with connect(read_only=True) as connection:
         frame = load_compact_frame(connection)
     predictions = walk_forward(frame)

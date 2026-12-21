@@ -236,8 +236,8 @@ def print_strikeout_calibration_report(
 def print_strikeout_walk_forward(table: pd.DataFrame, incomplete: Sequence[int] = ()) -> None:
     """Print walk-forward scores with their means and the training-mean baseline.
 
-    ``incomplete`` names seasons scored without some inputs (2026 has no temperature or umpire
-    yet); they are flagged so they are not read as like-for-like.
+    ``incomplete`` names seasons scored without some inputs (a season Retrosheet has not
+    published has no temperature or umpire yet); they are flagged so they are not read as like-for-like.
     """
     print("===== WALK-FORWARD VALIDATION (train on all prior seasons) =====")
     print(table.round(4).rename(columns={"n_test": "n_test_starts"}).to_string())

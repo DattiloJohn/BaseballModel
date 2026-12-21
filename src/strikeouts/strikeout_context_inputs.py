@@ -103,7 +103,7 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
 KEY_COLUMNS: Final[tuple[str, ...]] = ("game_pk", "pitcher_id", "is_home", "season", "game_start")
 INFO_COLUMNS: Final[tuple[str, ...]] = ("park_time_zone", "retro_night")
 """Kept in the table to show how each start was read; not model inputs. ``retro_night`` is
-Retrosheet's day/night flag (1 = night; empty from 2026)."""
+Retrosheet's day/night flag (1 = night; empty until Retrosheet publishes a season)."""
 CONTEXT_COLUMNS: Final[tuple[str, ...]] = (
     "no_dh_game", "is_night", "local_start_hour", "twilight_start", "era_pitch_clock", "era_abs",
 )  # fmt: skip

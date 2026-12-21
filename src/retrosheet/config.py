@@ -24,7 +24,7 @@ EVENTS_DIR: Final[Path] = RAW_DIR / "events"
 # Seasons and source
 # --------------------------------------------------------------------------
 FIRST_SEASON: Final[int] = 2015
-LAST_SEASON: Final[int] = 2025
+LAST_SEASON: Final[int] = 2026
 SEASONS: Final[tuple[int, ...]] = tuple(range(FIRST_SEASON, LAST_SEASON + 1))
 
 GAMELOG_URL_TEMPLATE: Final[str] = "https://www.retrosheet.org/gamelogs/gl{season}.zip"

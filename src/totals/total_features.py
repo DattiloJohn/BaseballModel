@@ -36,9 +36,9 @@ Leakage: every value comes from games that started earlier (the league level fro
 the columns of the other lag-1 tables and the ones built here are exempted by name only
 (:func:`require_pre_game_total_features`). Weather is recorded at first pitch, so it is
 pre-game for these first-pitch models (as for the closing line), not for an earlier forecast.
-2026 has no Retrosheet file yet, so its temperature and umpire are missing (filled with training
-medians), its roof flag is each park's share of closed-roof games in its latest season, and its
-parks are each team's 2025 park (the Rays' return to Tropicana Field is set by hand).
+Retrosheet publishes a season after it ends; until then that season's temperature and umpire are
+missing (filled with training medians), its roof flag is each park's share of closed-roof games
+in its latest season, and its park is that of its MLB venue (:mod:`src.core.parks`).
 """
 
 from __future__ import annotations
@@ -191,8 +191,8 @@ def history_sql() -> SqlText:
 
     A game finished on a later day is one Retrosheet marks ``game_status = 'suspended'``, or one
     ``bronze.mlb_first_pitch`` lists as played on more than one date (it lists such a game once
-    per day it was played; it starts in 2024). The second rule is what catches them in 2026,
-    which has no Retrosheet file yet; the seven-inning rule only concerns 2020-2021.
+    per day it was played; it starts in 2024). The second rule is what catches them in a season
+    Retrosheet has not published yet; the seven-inning rule only concerns 2020-2021.
     """
     return f"""
         WITH resumed AS (
@@ -439,7 +439,7 @@ def known_roofs(
 ) -> pd.Series[float]:
     """Each game's roof flag, or its park's share of closed-roof games in the latest earlier season.
 
-    A park's roof rarely changes, so a season without weather (2026, no Retrosheet file yet)
+    A park's roof rarely changes, so a season without weather (no Retrosheet file yet)
     takes the park's last known share: 1 for a dome, 0 for an open park, the share of closed-roof
     games for a retractable roof. Only earlier seasons are used.
     """

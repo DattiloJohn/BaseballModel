@@ -17,8 +17,8 @@ games, (strikeouts - expected strikeouts) / (plate appearances + :attr:`UmpireSe
 a rate per plate appearance shrunk toward 0 (no effect); the same for walks. Pitchers are not
 controlled for: umpires are assigned by rotation, so the pitchers they see even out.
 
-The plate umpire comes from ``gold.umpire_game`` (Retrosheet), which has no 2026 umpires until
-Retrosheet publishes 2026; those games have no value.
+The plate umpire comes from ``gold.umpire_game`` (Retrosheet), which publishes a season's umpires
+after it ends; until then that season's games have no value.
 
 Leakage (README §4). The window ends before the game (first-pitch order, ``game_start`` then
 ``game_pk``); a game finished on a later day keeps its slot and adds nothing. The game's own

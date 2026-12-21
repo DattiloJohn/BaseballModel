@@ -9,10 +9,10 @@ history, all known before first pitch.
 item 36                         ``lineup_sprint_speed``: mean sprint speed (ft/s) of the hitters
                                 with a value, from the latest completed season's Savant leaderboard
 item 37                         ``team_sb_attempts_r30``: steal attempts (SB + CS) per game over the
-                                team's previous :attr:`LineupSettings.steal_games` games (2016-2025
-                                only: Retrosheet); ``catcher_pop_2b``: the starting catcher's pop
-                                time to second base (s) on the latest completed season's
-                                leaderboard
+                                team's previous :attr:`LineupSettings.steal_games` games
+                                (Retrosheet, which publishes a season after it ends);
+                                ``catcher_pop_2b``: the starting catcher's pop time to second
+                                base (s) on the latest completed season's leaderboard
 item 38                         ``bench_xwoba``: mean pre-game xwOBA of up to
                                 :attr:`LineupSettings.bench_players` of the team's recent starters
                                 who are *not* starting (no active roster is held, so the bench is
@@ -230,7 +230,7 @@ def bullpen_hand_sql() -> SqlText:
 
 
 def steals_sql() -> SqlText:
-    """Steal attempts (SB + CS) per (game, side) from Retrosheet's team lines (2016-2025).
+    """Steal attempts (SB + CS) per (game, side) from Retrosheet's team lines (published seasons only).
 
     ``is_home`` follows ``silver.games``, also where Retrosheet lists the sides the other way.
     """

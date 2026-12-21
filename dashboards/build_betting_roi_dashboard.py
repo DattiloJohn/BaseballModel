@@ -14,7 +14,7 @@ Predictions, all out of sample (each season predicted by models fitted on earlie
 * **Totals model** and **compact totals model**: ``src.totals.total_backtest.out_of_sample_totals``
   with the totals notebook's inputs (June–October regulation games).
 * **Strikeout model** and **compact strikeout model**: the starting pitcher's strikeouts,
-  ``src.strikeouts.strikeout_backtest.out_of_sample_strikeouts`` with the strikeout notebook's
+  the two-part model ``src.strikeouts.strikeout_twopart.out_of_sample_twopart`` with the strikeout notebook's
   inputs, bet against each book's main strikeout prop line. The props were pulled 0-180 minutes
   before first pitch only, so this market has the hours 3, 2 and 1 and the close
   (:data:`STRIKEOUT_LEADS`).
@@ -58,7 +58,11 @@ from src.modeling import elo_model
 from src.modeling.model_runs import ADOPTED_V2_RUN_ID
 from src.odds.odds_api import close as odds_api_close
 from src.odds.odds_join import MATCH_UNMATCHED
-from src.strikeouts import strikeout_backtest, strikeout_features, strikeout_models
+from src.strikeouts import (
+    strikeout_backtest,
+    strikeout_features,
+    strikeout_twopart,
+)
 from src.totals import total_backtest, total_features, total_models
 from src.warehouse.warehouse import connect
 
@@ -233,8 +237,8 @@ def strikeout_predictions(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
     """``game_pk, pitcher_id, is_home, strikeouts, k_mean, k_size, kc_mean, kc_size`` per start.
 
     The strikeout notebook's inputs (every group) and leak guard; every season from
-    ``FIRST_SEASON`` on is predicted by the full model and the compact model fitted on the
-    earlier seasons only.
+    ``FIRST_SEASON`` on is predicted by the two-part model (all inputs and compact) fitted on
+    the earlier seasons only.
     """
     allowed = feature_sets.load_allowed_feature_columns(connection)
     inputs = strikeout_features.load_strikeout_inputs(connection)
@@ -249,7 +253,7 @@ def strikeout_predictions(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
     )
     full = pd.concat(
         [
-            strikeout_backtest.out_of_sample_strikeouts(
+            strikeout_twopart.out_of_sample_twopart(
                 frame, list(feature_set.columns), season
             ).predictions
             for season in seasons
@@ -257,11 +261,11 @@ def strikeout_predictions(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
     ).rename(columns={"mean": "k_mean", "size": "k_size"})
     compact = pd.concat(
         [
-            strikeout_backtest.out_of_sample_strikeouts(
+            strikeout_twopart.out_of_sample_twopart(
                 frame,
                 list(strikeout_features.COMPACT_STRIKEOUT_COLUMNS),
                 season,
-                builder=strikeout_models.build_compact_strikeout_model,
+                builder=strikeout_twopart.TwoPartBuilder(*strikeout_twopart.compact_estimators()),
             ).predictions
             for season in seasons
         ]
@@ -376,7 +380,7 @@ def resumed_games(connection: duckdb.DuckDBPyConnection) -> set[int]:
     """Games finished on a later day than they started (suspended and resumed).
 
     ``bronze.mlb_first_pitch`` lists such a game once per day it was played. Retrosheet marks
-    them too, but has no 2026 file yet, so this works for every season.
+    them too, but publishes a season only after it ends, so this works for every season.
     """
     resumed = connection.execute(
         f"""SELECT game_pk FROM {odds_api_close.FIRST_PITCH_TABLE}

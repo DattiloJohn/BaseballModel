@@ -8,12 +8,16 @@ from __future__ import annotations
 import math
 import unittest
 from typing import Any
+from unittest import mock
 
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
 from dashboards import build_betting_roi_dashboard as rd
+from src.features import feature_sets
+from src.strikeouts import strikeout_features as sf
+from src.strikeouts import strikeout_twopart
 from src.totals import total_models as tm
 
 BOOKS = [{"key": "a", "name": "A"}, {"key": "b", "name": "B"}]
@@ -438,6 +442,40 @@ class TestStrikeouts(unittest.TestCase):
         )
         price_grid = rd.grid(prices, pd.Series([0, 1]), ["a", "b"], "line", 2, [0], key="row")
         self.assertEqual(price_grid, [[[0, 11], [9, 0]]])
+
+
+class AdoptedStrikeoutModelTests(unittest.TestCase):
+    """Both strikeout models on the page are the two-part model."""
+
+    def test_every_season_is_predicted_by_the_two_part_model(self) -> None:
+        frame = pd.DataFrame(
+            {
+                sf.GAME_ID_COLUMN: [1, 2],
+                sf.PITCHER_COLUMN: [10, 20],
+                sf.SEASON_COLUMN: [rd.FIRST_SEASON, rd.FIRST_SEASON],
+                sf.STRIKEOUT_COLUMN: [5, 6],
+                "is_home": [True, False],
+            }
+        )
+        one_season = mock.Mock(
+            return_value=mock.Mock(
+                predictions=frame[[sf.GAME_ID_COLUMN, sf.PITCHER_COLUMN]].assign(mean=1.0, size=2.0)
+            )
+        )
+        with (
+            mock.patch.object(feature_sets, "load_allowed_feature_columns"),
+            mock.patch.object(sf, "load_strikeout_inputs"),
+            mock.patch.object(sf, "prepare_strikeout_frame", return_value=frame),
+            mock.patch.object(sf, "require_pre_game_strikeout_features"),
+            mock.patch.object(strikeout_twopart, "out_of_sample_twopart", one_season),
+        ):
+            predictions = rd.strikeout_predictions(mock.Mock())
+        full, compact = one_season.call_args_list
+        self.assertNotIn("builder", full.kwargs)
+        self.assertEqual(compact.args[1], list(sf.COMPACT_STRIKEOUT_COLUMNS))
+        self.assertIsInstance(compact.kwargs["builder"], strikeout_twopart.TwoPartBuilder)
+        self.assertEqual(list(predictions["k_mean"]), [1.0, 1.0])
+        self.assertEqual(list(predictions["kc_size"]), [2.0, 2.0])
 
 
 if __name__ == "__main__":

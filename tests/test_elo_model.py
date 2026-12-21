@@ -5,7 +5,9 @@ Synthetic frames and an in-memory DuckDB — no warehouse file.
 
 from __future__ import annotations
 
+import re
 import unittest
+from unittest import mock
 
 import duckdb
 import numpy as np
@@ -13,6 +15,7 @@ import pandas as pd
 
 from src.features.feature_sets import FeatureLeakageError
 from src.modeling import elo_model as em
+from src.modeling import model_runs, model_store
 
 
 def _frame(rows_per_season: int = 300, seed: int = 0) -> pd.DataFrame:
@@ -90,6 +93,55 @@ class TestPreGameGuard(unittest.TestCase):
         with self.assertRaises(FeatureLeakageError):
             em.load_compact_frame(connection)
         connection.close()
+
+
+class TestRecord(unittest.TestCase):
+    def test_records_june_to_september_and_saves_a_model_of_every_season(self) -> None:
+        frame = _frame()
+        april = frame.index % 3 == 0
+        frame.loc[april, "local_date"] = frame.loc[april, "local_date"] - pd.Timedelta(days=90)
+        frame.index = frame.index * 7 + 5  # not a RangeIndex: rows must be matched by label
+        with (
+            mock.patch.object(em, "load_compact_frame", return_value=frame),
+            mock.patch.object(model_runs, "record_run") as record_run,
+            mock.patch.object(model_store, "save_model") as save_model,
+        ):
+            em.record(duckdb.connect())
+        scored = record_run.call_args.kwargs["games"]
+        months = frame.loc[scored.index, "local_date"].dt.month
+        self.assertTrue(months.isin(em.SCORED_MONTHS).all())
+        later = frame[
+            (frame["season"] > 2021) & frame["local_date"].dt.month.isin(em.SCORED_MONTHS)
+        ]
+        self.assertEqual(sorted(scored.index), sorted(later.index))
+        self.assertLess(len(later), int((frame["season"] > 2021).sum()))
+        np.testing.assert_array_equal(scored["label"], frame.loc[scored.index, "home_win"])
+        recorded_pks = record_run.call_args.kwargs["game_pks"].loc[scored.index]
+        np.testing.assert_array_equal(recorded_pks, frame.loc[scored.index, "game_pk"])
+        self.assertEqual(sorted(scored["season"].unique()), [2022, 2023])
+        saved = save_model.call_args
+        fitted = saved.args[1]
+        features, labels = frame[list(em.COMPACT_FEATURES)], frame["home_win"]
+        pd.testing.assert_frame_equal(record_run.call_args.kwargs["features"], features)
+        pd.testing.assert_series_equal(fitted.medians, features.median())
+        everything = em.compact_logistic(features, labels, features.iloc[:0], labels.iloc[:0])
+        np.testing.assert_allclose(
+            fitted.estimator.predict_proba(features), everything.predict_proba(features)
+        )
+        self.assertEqual(saved.kwargs["base_rate"], labels.mean())
+        self.assertEqual(saved.args[1].feature_columns, em.COMPACT_FEATURES)
+        self.assertEqual(saved.kwargs["training_rows"], len(frame))
+        self.assertEqual(saved.kwargs["training_seasons"], "2021-2023")
+        self.assertNotIn("holdout", saved.kwargs)
+        for call in (record_run.call_args, saved):
+            self.assertEqual(call.kwargs["data_tables"], em.SOURCE_TABLES)
+
+    def test_the_source_tables_are_every_table_the_frame_reads(self) -> None:
+        read = set(
+            re.findall(r"(?:FROM|JOIN)\s+((?:silver|gold|platinum)\.\w+)", em.compact_frame_sql())
+        )
+        self.assertGreater(len(read), 5)
+        self.assertLessEqual(read, set(em.SOURCE_TABLES))
 
 
 if __name__ == "__main__":

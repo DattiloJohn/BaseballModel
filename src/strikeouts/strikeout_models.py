@@ -10,8 +10,9 @@ slice. The distribution gives the chance of going over a prop line (4.5 strikeou
 
 What differs from the totals is the registry (:func:`build_strikeout_registry`: the same
 families, with search budgets sized for about 48,000 starts), the saved-search files (their own
-prefix and registry fingerprint), and the fixed presets used by walk-forward and the backtest
-(:func:`default_strikeout_estimators`, :func:`compact_strikeout_estimators`). Every split is
+prefix and registry fingerprint), and the one-part fixed presets
+(:func:`default_strikeout_estimators`, :func:`compact_strikeout_estimators`; walk-forward and the
+backtest use :mod:`src.strikeouts.strikeout_twopart` since 2026-12-21). Every split is
 positional, so rows must be in time order (both starts of a game share a first pitch; their
 order is fixed by :func:`src.strikeouts.strikeout_features.order_starts`).
 """

@@ -32,6 +32,7 @@ import io
 import json
 import sys
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple
@@ -46,6 +47,7 @@ from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_
 from src.core.config import PROJECT_ROOT
 from src.core.moved_modules import load_pickle
 from src.modeling.model_runs import (
+    DATA_TABLES,
     code_state,
     data_versions,
     environment,
@@ -186,6 +188,7 @@ def save_model(
     holdout: HoldoutMetrics | None = None,
     directory: Path = MODELS_DIR,
     root: Path = PROJECT_ROOT,
+    data_tables: Sequence[str] = DATA_TABLES,
 ) -> ModelArtifact:
     """Write ``fitted`` to ``directory`` and index it in :data:`ARTIFACTS_TABLE`.
 
@@ -199,6 +202,7 @@ def save_model(
         holdout: Its holdout scores (:func:`holdout_metrics`), if it has a holdout.
         directory: Where the file goes.
         root: The checkout whose git state is recorded.
+        data_tables: The tables the model was trained from; their builds are recorded.
     """
     payload = io.BytesIO()
     joblib.dump(fitted, payload)
@@ -214,7 +218,7 @@ def save_model(
         size_bytes=len(content),
         code_version=state.version,
         dirty=state.dirty,
-        data_versions=to_json(data_versions(connection)),
+        data_versions=to_json(data_versions(connection, data_tables)),
         environment=to_json(environment()),
         feature_columns=to_json(list(fitted.feature_columns)),
         training_seasons=training_seasons,

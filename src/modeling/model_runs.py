@@ -240,6 +240,7 @@ def record_run(
     games: pd.DataFrame,
     config: Mapping[str, object],
     root: Path = PROJECT_ROOT,
+    data_tables: Sequence[str] = DATA_TABLES,
 ) -> ModelRun:
     """Save one walk-forward run and return its record.
 
@@ -255,6 +256,7 @@ def record_run(
         config: What the run was configured with (feature columns, boosters, settings). Stored
             as JSON.
         root: The checkout whose git state is recorded.
+        data_tables: The tables the inputs were read from; their builds are recorded.
 
     Raises:
         ValueError: If ``games`` is not indexed like ``features``, or its predictions fail
@@ -275,7 +277,7 @@ def record_run(
         code_version=state.version,
         dirty=state.dirty,
         input_hash=input_hash(features, labels),
-        data_versions=to_json(data_versions(connection)),
+        data_versions=to_json(data_versions(connection, data_tables)),
         seed=SEED,
         config=to_json(config),
         environment=to_json(environment()),

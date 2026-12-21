@@ -1671,7 +1671,7 @@ merge_tables(
         **GAME_CLOCK,
         **HOOK,
         "park_time_zone": "Time zone used for the local start time (not a model input).",
-        "retro_night": "Retrosheet's day/night flag, 1 for night; empty from 2026 (not a model input).",
+        "retro_night": "Retrosheet's day/night flag, 1 for night; empty for a season Retrosheet has not published (not a model input).",
     },
 )
 
@@ -1801,7 +1801,7 @@ UMPIRE_WINDOW = "over the plate umpire's previous 100 games behind the plate, pe
 merge_tables(
     "gold.strikeout_umpire_inputs",
     extra={
-        "umpire_id": "Retrosheet id of the home-plate umpire (empty where Retrosheet has none, including 2026).",
+        "umpire_id": "Retrosheet id of the home-plate umpire (empty where Retrosheet has none, such as a season it has not published).",
         "game_pa": "Plate appearances in this game with a wOBA denominator (shows the calculation; not a model input).",
         "game_k": "Strikeouts in this game (not a model input).",
         "game_bb": "Unintentional walks in this game (not a model input).",
