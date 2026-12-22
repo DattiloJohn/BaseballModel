@@ -45,12 +45,15 @@ from src.modeling.run_models import DECISION_THRESHOLD, SEED, season_table
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import read_build_state
 
-ADOPTED_V2_RUN_ID: Final[str] = "2e53e2d14ecf45948210bdfb8e7b7937"
-"""The recorded walk-forward run of the adopted V2 model (README §2; recorded 2026-12-09 from
-commit ``7aa6f35`` on the warehouse with the 2000-2015 history installed and the models still
-starting at 2016, 150 inputs, pooled Brier 0.24131; before it ``cba9e94a``). Dashboards pin it
-by id, so a later run saved
+ADOPTED_V2_RUN_ID: Final[str] = "334a0ea18bc2406d8092441fd2b73d07"
+"""The recorded walk-forward run of the adopted V2 model (README §2; recorded 2026-12-21 from
+commit ``8201534`` with Retrosheet 2026 loaded and 2020 in the frame, 150 inputs, pooled Brier
+0.24140 on 15,295 games; before it ``2e53e2d1``). Dashboards pin it by id, so a later run saved
 under the same name cannot change which run they describe."""
+ADOPTED_ELO_RUN_ID: Final[str] = "a4fe784b6bf34671b3545a3e66590a85"
+"""The recorded walk-forward run of the Elo-anchored model, the primary home-win model
+(recorded 2026-12-21 from commit ``8201534``, June-September, pooled Brier 0.23976 on 15,140
+games)."""
 RUNS_TABLE: Final[str] = "meta.model_runs"
 RUN_SEASONS_TABLE: Final[str] = "meta.model_run_seasons"
 RUN_PREDICTIONS_TABLE: Final[str] = "meta.model_run_predictions"

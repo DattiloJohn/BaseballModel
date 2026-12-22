@@ -66,12 +66,14 @@ from src.warehouse.warehouse import connect
 
 MODELS_DIR: Final[Path] = PROJECT_ROOT / "data" / "models"
 ARTIFACTS_TABLE: Final[str] = "meta.model_artifacts"
-ADOPTED_V2_ARTIFACT_ID: Final[str] = "f689a789487c42b1bfc9950ed61ad6c8"
+ADOPTED_V2_ARTIFACT_ID: Final[str] = "cf0b32705c6e4ec2b776024feae18e35"
 """The saved copy of the adopted V2 model (Gradient Boosting search winner, 150 inputs, holdout
-Brier 0.24398 on the last 40% of games; saved 2026-12-09, before it the CatBoost ``66d5244a``
-with 0.24365; the search picked a different winner on the rebuilt inputs, cause not isolated). Pinned by id:
-later notebook runs saved models under the same name with extra experiment inputs, so "the newest
-model with this name" is not it."""
+Brier 0.24362 on the last 40% of games; saved 2026-12-21, before it ``f689a789`` with 0.24398
+on a warehouse without 2020 in the frame). Pinned by id: later notebook runs saved models under
+the same name with extra experiment inputs, so "the newest model with this name" is not it."""
+ADOPTED_ELO_ARTIFACT_ID: Final[str] = "227ea7c17f0a4013aad1c4bf9bedca9f"
+"""The saved Elo-anchored model, the primary home-win model: fitted on every season 2016-2026
+(saved 2026-12-21), so it has no holdout scores; its run is its out-of-sample record."""
 SEARCHES_DIR: Final[Path] = MODELS_DIR / "searches"
 """Saved model searches, one file per training matrix: ``search_<input hash>.joblib``."""
 _TABLE_DDL: Final[str] = f"""
