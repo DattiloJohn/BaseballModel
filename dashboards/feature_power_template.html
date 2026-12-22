@@ -204,7 +204,7 @@ dl.facts dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wra
   <div class="card">
     <h3>Home win rate by season</h3>
     <div class="chart-box short"><canvas id="season-chart" role="img" aria-label="Home win rate by season"></canvas></div>
-    <p class="note">The dashed line is the all-games home-win rate. 2020 is absent from the model frame: its games are kept apart in the warehouse's isolated schema. Its Retrosheet results still feed the team-strength priors.</p>
+    <p class="note">The dashed line is the all-games home-win rate. 2020 counts in the game-level views. The team view leaves it out: its teams played 60 games, under the view's 100-game floor.</p>
   </div>
   <h3 style="margin-top:18px">Largest deviations from the all-games mean</h3>
   <p class="lede">The 30 inputs whose season mean sits furthest from its all-games mean, shown season by season.</p>

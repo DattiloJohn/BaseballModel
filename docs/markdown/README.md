@@ -1,7 +1,7 @@
 # BaseballModel — Architecture
 
 The project predicts **MLB home-team win probability** before first pitch. It covers
-~24,295 regular-season games from 2016 to 2026 (2020's 60-game season included since 2026-12-16, see "The 2020 season"; 2026's Retrosheet weather and
+~25,193 regular-season games from 2016 to 2026 (2020's 60-game season included since 2026-12-16, see "The 2020 season"; 2026's Retrosheet weather and
 umpires were loaded on 2026-12-21, §9 gap 10). **The 2000–2015 history (38,870 more
 games, box scores, lineups and play-by-play only) is installed in
 `data/warehouse.duckdb` since 2026-12-09 (§9 item 44).** Models are judged by
@@ -683,11 +683,11 @@ Cautions:
   a model file and its row together.
 - The saved winner is the notebook's own fit, not a refit. The notebook holds out the last 40%
   of the games (`test_size=0.4`). Its estimator is fit on the first 60% of the training games in
-  time order, which is about the first 36% of all games (2016 to August 2019). The next 12% of
-  games calibrate it, and the next 12% set its shrinkage. `training_rows` in the index (9,628)
+  time order, which is about the first 36% of all games (2016 to early September 2019). The next 12% of
+  games calibrate it, and the next 12% set its shrinkage. `training_rows` in the index (10,167)
   counts the whole training split, not the rows the estimator saw. The adopted model
-  `66d5244a` (since 2026-11-29) uses this split, as did `72b06e32` and `59a0a315` before it; the
-  one before those, `8dbfb0bb`, was saved from
+  `cf0b3270` (since 2026-12-21) uses this split, as did `66d5244a`, `72b06e32` and `59a0a315`
+  before it; the one before those, `8dbfb0bb`, was saved from
   a 75/25 split (12,035 training rows, a 4,012-game holdout). A model for live use needs a
   separate fit on all seasons.
 
@@ -703,8 +703,8 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
 
 **What the page shows.**
 
-- **Association with home wins.** Every input against the home-win label across all 16,047
-  model games (the saved model's search used only 12,035 of them): Pearson r with a 95% Fisher-z
+- **Association with home wins.** Every input against the home-win label across all 16,945
+  model games (the saved model's search used only 10,167 of them): Pearson r with a 95% Fisher-z
   interval, which assumes independent games (a bootstrap over game days gives the same width); AUC, where below 0.5
   means the input points the other way; and r season by season with a count of seasons that
   agree on the sign. A table of redundant pairs (the 40 most correlated of 55 with |r| ≥ 0.8)
@@ -751,17 +751,19 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
 - *Team-season.* A team's games in the model frame: June through the end of the regular season
   (October is about 1% of them), about 107 games (never fewer than 100). "Season" in this dashboard means those games, not the whole regular
   season, because the model frame drops March–May.
-- *Next season* uses consecutive seasons only. 2020 was a 60-game season, so the
-  pairs 2019–2020 and 2020–2021 are noisier than the rest. Numbers quoted from runs before
-  2026-12-16 did not include 2020.
+- *Next season* uses consecutive seasons only. 2020 was a 60-game season, under the 100-game
+  floor, so it has no team-season and no pair; its games count in the game view. Numbers quoted
+  from runs before 2026-12-16 did not include 2020 at all.
 - *Permutation importance* shuffles one input's values across the holdout (the last 40% of the
-  model frame in time order, as the pinned model `66d5244a` was split; 6,419 games; the build
+  model frame in time order, as the pinned model `cf0b3270` was split; 6,778 games; the build
   script's `TEST_SHARE` must match the split of whichever model is pinned) and records the Brier increase, averaged
   over ten shuffles, with the spread across shuffles. That spread is not a confidence interval.
-  Every effect is under 0.0004 Brier. The shuffle standard error ignores holdout sampling: a
+  `elo_prob_home` leads at 0.0011 Brier (shuffle SD 0.0004); every other effect is about 0.0002
+  or less. The shuffle standard error ignores holdout sampling: a
   bootstrap over holdout days put three of the four most extreme inputs within noise of zero
   (measured on the earlier XGBoost build),
-  so the panel shows that no single input matters much, not which inputs hurt. The holdout Brier must reproduce the recorded
+  so the panel shows that no single input apart from `elo_prob_home` matters much, not which
+  inputs hurt. The holdout Brier must reproduce the recorded
   one, or the build stops.
 
 **Caveats the page states.**
@@ -771,23 +773,24 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
 - Correlations are univariate. A strong input can add nothing beyond the others, and the
   permutation ranking shares credit between correlated inputs.
 - The calibration and Brier-by-season panels describe the recorded walk-forward run (the V2
-  ensemble, 14,397 out-of-sample games), not the saved CatBoost model, which the
+  ensemble, 15,295 out-of-sample games), not the saved Gradient Boosting model, which the
   permutation panel uses.
-- Team-season pairs are few (226 to 240 for next season, 270 to 300 for next games,
+- Team-season pairs are few (225 to 240 for next season, 270 to 300 for next games,
   depending on the series and window), so intervals are wide.
 - Against the win-rate baseline (r 0.537), the strongest series add a little: partial r given
   this season's win rate is about 0.22–0.26 for `pyth_winpct_diff`, the Elo and strength series
   and `bp_kbb_pct_diff`, and 0.08 for `teamwOBA_rolling_avg_diff` (0.05 with the 45-game window).
 - Game-view intervals assume independent games. A bootstrap over game days gives the same
   width (checked for `elo_prob_home` and `teamOBP_rolling_avg_diff`); clustering by team-season
-  was not tested. The season-to-season spread of r (SD about 0.04–0.05) is the better guide.
+  was not tested. The season-to-season spread of r (SD about 0.04–0.05 for those two, median 0.03
+  across all inputs) is the better guide.
 - The prior and Elo series (`prior_rd_pg_diff`, `strength_rd_pg_diff`, `elo_pre_diff`,
   `own:elo_prob_home`) carry state across seasons. They are marked *carried over*, and they are
   left off the default reliability chart because their reliability reflects how the state is
   built.
 - The Elo starter adjustment (`sp_adj_diff`) measures a starter against his own team's rolling
-  Game Score, so its team-season mean runs against team quality (−0.61 with the same season's win
-  rate, −0.37 with the next) and its game-level r with home wins is 0.01. That is the design, not
+  Game Score, so its team-season mean runs against team quality (−0.57 with the same season's win
+  rate, −0.32 with the next) and its game-level r with home wins is 0.02. That is the design, not
   a defect. Tested 2026-10-10 on Elo-alone Brier (June–September, chosen on 2017–2021, confirmed
   on 2022–2025), neither fix passed the adoption rule: starting an unknown starter at his team's
   score (−0.00006, then +0.00007) and measuring starters against the league average (−0.00019,
@@ -795,10 +798,11 @@ the outcome, how consistently it reads a team, and how the saved model uses it.
   (+0.00050 and +0.00082, intervals above zero), so it stays as it is. It is marked *carried
   over*.
 - Permutation importance is noisy. Most inputs sit within noise of zero, and the top-ranked input
-  changes with the number of shuffles (ten here, three in the first build). Read the ranking as
+  changed with the number of shuffles between earlier builds (ten here, three in the first). Read the ranking as
   a rough guide.
-- The model panels describe two different things: the saved CatBoost winner (its
-  6,419-game holdout) and the recorded V2 walk-forward run (14,397 out-of-sample games). They are
+- The model panels describe two different things: the saved Gradient Boosting
+  winner (its 6,778-game holdout) and the recorded V2 walk-forward run (15,295 out-of-sample
+  games). They are
   not a comparison.
 
 **Rebuilding.** `python -m dashboards.build_feature_power_dashboard` recomputes the data (about
@@ -852,17 +856,17 @@ the winning run in a walk-off, and extra innings start with a runner on second. 
 is any run in the official score that the pitch data does not show (11 games).
 
 From one team's side a game is 24 pieces, and they sum to the final margin exactly: the
-largest gap over all 24,295 games is 1e-14 runs.
+largest gap over all 25,193 games is 1e-14 runs.
 
 **What decides games** (share of the margin's variance, all games; hitters and pitching,
 starter and bullpen added together):
 
 | Component | Kind | Share |
 |---|---|---|
-| Results on contact | defense, park, speed and luck together | 35.1% |
-| Contact quality | skill | 29.3% |
-| Sequencing | timing | 21.9% |
-| Strikeouts | skill | 11.2% |
+| Results on contact | defense, park, speed and luck together | 35.0% |
+| Contact quality | skill | 29.4% |
+| Sequencing | timing | 21.8% |
+| Strikeouts | skill | 11.1% |
 | Walks and hit batters | skill | 5.4% |
 | Baserunning | skill | 2.2% |
 | Last at-bat rule | rule | −5.1% |
@@ -892,6 +896,10 @@ are 136 and 490 and its figures differ slightly from the table: R² from the inp
 +0.03) and −0.09 (−0.20 to +0.03). The baseline's interval now includes zero; the reading
 below is unchanged.
 
+The 2026-12-21 rebuild covers 15,295 model games (2020 included) with 136 and 490 inputs:
+R² from the inputs 4.62% and 4.41%, from the histories 3.10%, from both 4.60% and 4.35%, and
+the gain from the histories −0.02 points (−0.21 to +0.17) and −0.05 (−0.18 to +0.06).
+
 Reading:
 
 - The inputs anticipate about 5% of the margin's variance. Sequencing and results on contact
@@ -904,8 +912,8 @@ Reading:
 - The player groups do not anticipate more of the margin than the baseline.
 
 **Model misses.** The recorded walk-forward run of the adopted V2 model (pinned by
-`model_runs.ADOPTED_V2_RUN_ID`, `cba9e94a` since 2026-11-29, 150 inputs) explains 4.32% of the
-margin's variance (earlier runs: `756b098e` 4.31%, `c9e62e91` 4.32%, `b4a5d9d7` 4.33%, `cdbae570` 4.22%). Each piece's share of the rest sits next
+`model_runs.ADOPTED_V2_RUN_ID`, `334a0ea1` since 2026-12-21, 150 inputs) explains 4.23% of the
+margin's variance (earlier runs: `2e53e2d1` and `cba9e94a` 4.32%, `756b098e` 4.31%, `c9e62e91` 4.32%, `b4a5d9d7` 4.33%, `cdbae570` 4.22%). Each piece's share of the rest sits next
 to its share of the margin; the model sees coming mostly strikeouts and contact in the
 starter's innings.
 
@@ -1967,8 +1975,8 @@ separate files.
 2. **Training covers June to the end of the regular season** (`EARLY_SEASON_MONTHS` drops
    March–May), so it includes a few early-October games; model evaluation scores
    June–September only (`elo_model.SCORED_MONTHS`). **Ties are kept in notebook training**
-   (16,047 rows, 2016–2026);
-   `platinum.training_set` excludes the one tie (16,046 rows).
+   (16,945 rows, 2016–2026);
+   `platinum.training_set` excludes ties (43,216 rows from 2000, of which 16,944 are 2016 onward).
 3. **Model selection in `run_all_models`** uses the selection slice (the last 20% of the
    training rows), never the test set, so every test Brier is an honest single-split holdout
    score (changed 2026-09-27; it used to pick by test Brier). Walk-forward remains the
