@@ -79,11 +79,11 @@ h3 { font-size: calc(14px * var(--text-scale)); margin-bottom: 6px; }
 p { margin: 0 0 10px; max-width: 72ch; color: var(--ink-2); }
 code, pre, .mono { font-family: var(--mono); font-size: calc(12.5px * var(--text-scale)); }
 .eyebrow { font: 500 calc(11px * var(--text-scale))/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
-.masthead { border-bottom: 1px solid var(--rule); padding-bottom: 14px; margin-bottom: 18px; display: grid; gap: 6px; }
+.masthead { border-bottom: 1px solid var(--rule); padding-bottom: 14px; margin-bottom: 18px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .masthead p { margin: 0; }
-.facts { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: calc(13px * var(--text-scale)); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+/* every fact on one row: fitFacts shrinks the text until they fit; a phone too narrow even then swipes along the row */
+.facts { display: flex; white-space: nowrap; gap: 4px 1.2em; min-width: 0; overflow-x: auto; scrollbar-width: none; font-size: calc(13px * var(--text-scale)); color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .facts b { color: var(--ink); font-weight: 600; }
-.facts .times { flex-basis: 100%; display: grid; gap: 2px; }
 details.left-out { font-size: calc(13px * var(--text-scale)); color: var(--ink-2); }
 details.left-out summary { cursor: pointer; color: var(--accent); }
 details.left-out ul { margin: 6px 0 0; padding-left: 18px; }
@@ -125,13 +125,11 @@ table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
 :root[data-theme^="parchment"] h1 { color: var(--head); font-size: calc(32px * var(--text-scale)); }
 :root[data-theme^="parchment"] h2 { color: var(--head-soft); font-size: calc(20px * var(--text-scale)); }
 :root[data-theme^="parchment"] h3 { color: var(--head); font-size: calc(16px * var(--text-scale)); }   /* brown is for what can be clicked */
-/* labels in sentence case, not tracked capitals; the line above the title goes */
+/* labels in sentence case, not tracked capitals */
 :root[data-theme^="parchment"] .eyebrow { font: 600 calc(13px * var(--text-scale))/1.3 var(--body); letter-spacing: 0; text-transform: none; color: var(--ink-2); }
-:root[data-theme^="parchment"] .masthead > .eyebrow { display: none; }
 /* a short header, so the work starts higher: the facts in one line and Settings in the corner */
 :root[data-theme^="parchment"] .masthead { position: relative; justify-items: center; text-align: center; border-bottom: 0; gap: 4px; margin-bottom: 8px; }
-:root[data-theme^="parchment"] .masthead .facts .times { flex-basis: auto; display: flex; gap: 18px; }
-:root[data-theme^="parchment"] .masthead :is(.facts, .facts .times) { justify-content: center; justify-items: center; }
+:root[data-theme^="parchment"] .masthead .facts { justify-self: stretch; justify-content: safe center; }
 :root[data-theme^="parchment"] .masthead :is(.settings, .left-out) { justify-self: center; text-align: left; }
 @media (min-width: 901px) { :root[data-theme^="parchment"] .masthead .settings { position: absolute; top: 0; right: 0; justify-self: end; z-index: 40; } }
 :root[data-theme^="parchment"] .masthead .settings[open] { box-shadow: 0 10px 28px var(--lift); }
@@ -179,11 +177,11 @@ table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
 :root[data-theme="ember"]:not([style*="--display"]) h1 { font: 400 calc(34px * var(--text-scale))/1.15 "Newsreader", Georgia, serif; }
 :root[data-theme="ember"] .masthead { border-bottom: 0; }
 :root[data-theme="ember"] .facts { gap: 4px 8px; }
-:root[data-theme="ember"] .facts > span:not(.times) {
+:root[data-theme="ember"] .facts > span {
   display: flex; align-items: baseline; gap: 6px; padding: 2px 10px; margin-top: 4px;
   background: var(--surface); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 999px;
 }
-:root[data-theme="ember"] .facts > span:not(.times) b { font: 400 calc(17px * var(--text-scale))/1.3 "Codystar", var(--mono); -webkit-text-stroke: 0.5px currentColor; }
+:root[data-theme="ember"] .facts > span b { font: 400 1.31em/1.3 "Codystar", var(--mono); -webkit-text-stroke: 0.5px currentColor; }
 :root[data-theme="ember"] .card { border-color: rgba(255, 255, 255, 0.07); border-radius: 18px; background: linear-gradient(180deg, #1d1a16, var(--surface) 120px); }
 :root[data-theme="ember"] .tabs { box-shadow: none; gap: 8px; padding-bottom: 2px; }
 :root[data-theme="ember"] .tabs button {
@@ -845,7 +843,6 @@ window.pageSettings = (() => {
 <body>
 <div class="app">
 <header class="masthead">
-  <div class="eyebrow">Warehouse snapshot · DuckDB → Parquet</div>
   <h1>Baseball Analysis</h1>
   <div class="facts" id="facts"></div>
   <details class="left-out" id="left-out"></details>
@@ -1140,20 +1137,30 @@ const $ = id => document.getElementById(id);
 (function masthead() {
   const rows = DATA.tables.reduce((s, t) => s + t.rows, 0);
   $("facts").innerHTML =
-    `<div class="times">` +
     (DATA.games_through ? `<span id="games-through">Games through ${esc(DATA.games_through)}</span>` : "") +
     (DATA.refreshed ? `<span id="last-refreshed">Last refreshed ${esc(DATA.refreshed)}</span>` : "") +
     // the daily job writes last_checked into the hosted page only (publish_hosted --checked)
     (DATA.last_checked ? `<span id="last-checked">Last checked ${esc(DATA.last_checked)}</span>` : "") +
-    `</div>` +
     `<span><b>${DATA.tables.length}</b> tables</span>` +
-    `<span><b>${(rows / 1e6).toFixed(1)}M</b> rows</span>` +
-    `<span><b>${Math.round(DATA.total_bytes / 1e6)} MB</b> of Parquet</span>`;
+    `<span><b>${(rows / 1e6).toFixed(1)}M</b> rows</span>`;
   const out = DATA.left_out;
   $("left-out").hidden = !out.length;
   $("left-out").innerHTML = `<summary>${out.length} tables are not in the snapshot</summary><ul>` +
     out.map(t => `<li><code>${esc(t.table)}</code> · ${t.rows.toLocaleString()} rows. ${esc(t.reason)}</li>`).join("") + "</ul>";
+  fitFacts();
+  // again when the row's width, the theme, the text size or a font changes
+  new ResizeObserver(() => requestAnimationFrame(fitFacts)).observe($("facts"));
+  new MutationObserver(fitFacts).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style"] });
+  document.fonts.addEventListener("loadingdone", fitFacts);
 })();
+
+/** Shrink the header facts' text until they fit their one row (never below 9px). */
+function fitFacts() {
+  const facts = $("facts");
+  facts.style.fontSize = "";
+  let size = parseFloat(getComputedStyle(facts).fontSize);
+  while (facts.scrollWidth > facts.clientWidth && size > 9) facts.style.fontSize = `${size = Math.max(9, size - 0.5)}px`;
+}
 
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
