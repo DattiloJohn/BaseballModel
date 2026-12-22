@@ -169,7 +169,7 @@ class TestStabilityTab(unittest.TestCase):
         template = analysis.FILES.template.read_text(encoding="utf-8")
         row = re.search(r'^    "parchment-dark": (\[.*\]),$', template, re.MULTILINE)
         assert row is not None
-        name, mode, bg, surface, wash, _rule, _grid, ink, ink_2, muted, accent, on_accent, ref = (
+        name, mode, surface, wash, _rule, _grid, ink, ink_2, muted, accent, on_accent, ref = (
             json.loads(row.group(1))
         )
         self.assertEqual((name, mode), ("Parchment dark", "dark"))
@@ -190,7 +190,7 @@ class TestStabilityTab(unittest.TestCase):
             high, low = sorted((luminance(first), luminance(second)), reverse=True)
             return (high + 0.05) / (low + 0.05)
 
-        for ground in (bg, surface, wash):
+        for ground in (surface, wash):
             for text_color, floor in ((ink, 7), (ink_2, 7), (muted, 4.5), (accent, 4.5)):
                 self.assertGreaterEqual(contrast(text_color, ground), floor, (text_color, ground))
         self.assertGreaterEqual(contrast(on_accent, accent), 4.5)

@@ -30,7 +30,8 @@
 <style>
 /* Layout: a control rail on the left (stacks on top on phones), the chart stage on the right. Same tokens as the other warehouse dashboards. */
 :root {
-  --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #898781;
+  scrollbar-color: var(--rule) transparent;   /* inherited: every scrollbar follows the theme */
+  --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #6d6b66;
   --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6; --accent-rgb: 42, 120, 214; --on-accent: #fff;
   --pos-rgb: 42, 120, 214; --neg-rgb: 200, 50, 47; --ref: #c8322f;
   --pc-low: #2a78d6; --pc-mid: #a8a69d; --pc-high: #c8322f; --pc-neutral: #6250d6;
@@ -44,25 +45,29 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {   /* "Match the computer": no theme chosen */
-    --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
-    --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
+    --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #8c8a84;
+    --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229; --on-accent: #10100f;
     --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767; --pc-low: #3987e5; --pc-mid: #77756e; --pc-high: #e66767; --pc-neutral: #9085e9;
     --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9; --s8: #e66767;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
-  --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
+  --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #8c8a84;
+  --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229; --on-accent: #10100f;
   --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767; --pc-low: #3987e5; --pc-mid: #77756e; --pc-high: #e66767; --pc-neutral: #9085e9;
   --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9; --s8: #e66767;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }   /* a hidden element stays hidden whatever its own display */
+a { color: var(--accent); }
+input { accent-color: var(--accent); }
+::placeholder { color: var(--muted); opacity: 1; }
 html, body { margin: 0; }
+html { background: var(--surface); }   /* every theme: the page is the color of its cards; on <html>, not <body> */
 body {
-  background: var(--bg); color: var(--ink); font: calc(14px * var(--text-scale))/1.5 var(--body);
+  color: var(--ink); font: calc(14px * var(--text-scale))/1.5 var(--body);
   /* 5% of the window stays empty on each side; everything between stretches. */
   padding-left: max(5%, env(safe-area-inset-left, 0px)); padding-right: max(5%, env(safe-area-inset-right, 0px));
   padding-block: 24px 64px;
@@ -112,10 +117,10 @@ table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
 .model-calc input { min-width: 0; }
 .model-calc .model-expr { flex: 1 1 260px; font-family: var(--mono); }
 #model-status.error { color: var(--ref); }
-/* Parchment, the first theme: cream cards on tan, brown and amber serif headings, gold rules. Light and flat.
+/* Parchment, the first theme: one cream for page and cards, brown and amber serif headings, gold rules. Light and flat.
    Parchment dark is the NFL dashboard's: the layout and rules are shared, the paper is umber, the ink cream and amber. */
 :root[data-theme="parchment"] { --single: #9a6500; --head: #554000; --head-soft: #9a6b00; --field-edge: #8f7a2e; --fade: #a08a4d; --lift: rgba(85, 64, 0, 0.22); }
-:root[data-theme="parchment-dark"] { --single: #eeb347; --head: #fbf0c8; --head-soft: #eeb347; --field-edge: #a38f55; --fade: #8a7438; --lift: rgba(0, 0, 0, 0.55); background: var(--bg); }
+:root[data-theme="parchment-dark"] { --single: #eeb347; --head: #fbf0c8; --head-soft: #eeb347; --field-edge: #a38f55; --fade: #8a7438; --lift: rgba(0, 0, 0, 0.55); }
 :root[data-theme^="parchment"]:not([style*="--display"]) :is(h1, h2, h3) { font-family: "Times New Roman", Times, serif; font-weight: 700; }
 :root[data-theme^="parchment"] h1 { color: var(--head); font-size: calc(32px * var(--text-scale)); }
 :root[data-theme^="parchment"] h2 { color: var(--head-soft); font-size: calc(20px * var(--text-scale)); }
@@ -147,7 +152,6 @@ table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
 /* paper has square-ish corners; the rail is a flat sidebar parted by rules, not a stack of boxes */
 :root[data-theme^="parchment"] .card { border-radius: 4px; }
 :root[data-theme^="parchment"] .rail .card { background: none; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; padding: 4px 6px 16px; }
-:root[data-theme^="parchment"] input { accent-color: var(--accent); }
 /* field edges at 3:1, and a darker number color on the editor's ground */
 :root[data-theme^="parchment"] :is(input[type="search"], input[type="text"], input[type="number"], input[type="date"], select, textarea, .picker) { border-color: var(--field-edge); }
 :root[data-theme="parchment"] .cm-editor { --pc-neutral: #4f3fb8; }
@@ -159,14 +163,16 @@ table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
    A chart's only series is orange; several series keep the shared dark colors, where orange would blur into amber and red. */
 .tabs svg { display: none; }
 :root[data-theme="ember"] { --single: #ee6c14; }
-:root[data-theme="ember"] body {
+:root[data-theme="ember"] {
   background: radial-gradient(120% 75% at 94% 0%, #74380c 0%, transparent 56%),
-    radial-gradient(95% 65% at 4% 100%, #70390f 0%, transparent 58%), #15110d;
+    radial-gradient(95% 65% at 4% 100%, #70390f 0%, transparent 58%), var(--surface);
   background-attachment: fixed;
+}
+:root[data-theme="ember"] body {
   padding: 32px max(3%, env(safe-area-inset-right, 0px)) 48px max(3%, env(safe-area-inset-left, 0px));
 }
 :root[data-theme="ember"] .app {
-  background: var(--bg); border: 1px solid rgba(var(--accent-rgb), 0.34); border-radius: 32px;
+  background: var(--surface); border: 1px solid rgba(var(--accent-rgb), 0.34); border-radius: 32px;
   padding: 28px clamp(12px, 2.4vw, 36px) 40px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45);
 }
 /* the serif title; a heading font picked in Settings (set on the root element) takes its place */
@@ -193,7 +199,6 @@ table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
 :root[data-theme="ember"] button.ghost { padding-inline: 12px; }
 :root[data-theme="ember"] :is(input[type="search"], input[type="text"], input[type="number"], input[type="date"], select, textarea, .picker) { border-radius: 10px; }
 :root[data-theme="ember"] :is(.st-block, .compare, .ask, .sql-editor, pre.sql) { border-radius: 12px; }
-:root[data-theme="ember"] input { accent-color: var(--accent); }
 @media (max-width: 600px) {
   :root[data-theme="ember"] body { padding: 8px; }
   :root[data-theme="ember"] .app { border-radius: 20px; padding: 16px 10px 24px; }
@@ -268,7 +273,7 @@ button.primary:disabled { opacity: 0.6; cursor: progress; }
 .picker-tools { display: flex; gap: 14px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--rule); }
 .picker-tools .table-meta { margin-left: auto; }
 .picker-pop .empty { padding: 10px; color: var(--muted); font-size: calc(12.5px * var(--text-scale)); }
-.picker-def { border-top: 1px solid var(--rule); background: var(--bg); padding: 9px 10px; font-size: calc(12.5px * var(--text-scale)); line-height: 1.45; color: var(--ink-2); min-height: 4.4em; }
+.picker-def { border-top: 1px solid var(--rule); background: var(--surface); padding: 9px 10px; font-size: calc(12.5px * var(--text-scale)); line-height: 1.45; color: var(--ink-2); min-height: 4.4em; }
 .picker-def b { display: block; font: 500 calc(12.5px * var(--text-scale)) var(--mono); color: var(--ink); margin-bottom: 2px; }
 textarea.sql-input {
   width: 100%; min-height: 9em; resize: vertical; font: calc(12.5px * var(--text-scale))/1.5 var(--mono); color: var(--ink);
@@ -583,7 +588,6 @@ details.card > summary h2 { display: inline; font-size: calc(18px * var(--text-s
 .pp-head { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: -2px 0 10px; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); }
 .pp-head:empty { display: none; }
 .pp-head b { color: var(--ink); font-weight: 600; }
-.pp-head a { color: var(--accent); }
 .pp { margin-top: 22px; padding-top: 12px; border-top: 2px solid var(--rule); }
 .pp-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; justify-content: space-between; }
 .pp-tabs { flex: 1 1 520px; grid-template-columns: repeat(auto-fill, minmax(calc(112px * var(--text-scale)), 1fr)); }
@@ -629,12 +633,12 @@ button.pp-open:focus-visible { outline: 2px solid var(--accent); }
 .gt-three { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(calc(300px * var(--text-scale)), 100%), 1fr)); gap: 16px; }
 .gt-wide svg { max-width: calc(700px * var(--text-scale)); }
 .team-menu { position: relative; }
-.team-menu > summary { cursor: pointer; border: 1px solid var(--rule); border-radius: 6px; background: var(--card, var(--bg)); padding: 6px 9px; color: var(--ink); list-style: none; }
+.team-menu > summary { cursor: pointer; border: 1px solid var(--rule); border-radius: 6px; background: var(--card, var(--surface)); padding: 6px 9px; color: var(--ink); list-style: none; }
 .team-menu > summary { display: flex; gap: 6px; align-items: baseline; }
 .team-menu-names { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .team-menu > summary::after { content: "▾"; margin-left: auto; color: var(--muted); }
 .team-menu[open] > summary::after { content: "▴"; }
-.team-menu-list { position: absolute; z-index: 20; left: 0; right: 0; margin-top: 2px; max-height: 320px; overflow-y: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--bg); box-shadow: 0 6px 18px rgba(0,0,0,.18); padding: 4px; }
+.team-menu-list { position: absolute; z-index: 20; left: 0; right: 0; margin-top: 2px; max-height: 320px; overflow-y: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); box-shadow: 0 6px 18px rgba(0,0,0,.18); padding: 4px; }
 .team-menu-list label { display: flex; gap: 8px; align-items: center; padding: 4px 6px; border-radius: 4px; cursor: pointer; color: var(--ink); }
 .team-menu-list label:has(input:disabled) { opacity: .5; cursor: not-allowed; }
 .team-menu-note { margin: 4px 0 0; font-size: calc(12px * var(--text-scale)); color: var(--muted); }
@@ -705,30 +709,30 @@ window.pageSettings = (() => {
       "--s1": "#3987e5", "--s2": "#d95926", "--s3": "#199e70", "--s4": "#c98500", "--s5": "#d55181", "--s6": "#00a300",
       "--s7": "#9085e9", "--s8": "#e66767" },
   };
-  // [name, mode, bg, surface, wash, rule, grid, ink, ink-2, muted, accent, text on accent, reference line]
+  // [name, mode, surface, wash, rule, grid, ink, ink-2, muted, accent, text on accent, reference line]
   const THEMES = {
-    "parchment": ["Parchment", "light", "#ece0a9", "#f2f3c3", "#e9dc9c", "#cdb565", "#e2dc9f", "#100e00", "#3f3200", "#66571c", "#7a5009", "#fffbe0", "#b3261e"],
-    "parchment-dark": ["Parchment dark", "dark", "#1c170c", "#272112", "#332a16", "#6a5828", "#4a3e1e", "#fbf3d9", "#eadfb5", "#c9b98c", "#eeb347", "#1a1200", "#ff8a7a"],
-    "ember": ["Ember", "dark", "#100e0c", "#191613", "#231f1b", "#322c26", "#262220", "#f5f1ec", "#c9c2ba", "#8f877e", "#fd761b", "#1a0d03", "#ff5c7a"],
-    "solarized-light": ["Solarized Light", "light", "#fdf6e3", "#fffcf2", "#eee8d5", "#d9d2bd", "#ece6d2", "#073642", "#4f646b", "#748486", "#2075b8", "#fff", "#dc322f"],
-    "github-light": ["GitHub Light", "light", "#f6f8fa", "#ffffff", "#eff2f5", "#d0d7de", "#eaeef2", "#1f2328", "#59636e", "#848d97", "#0969da", "#fff", "#cf222e"],
-    "gruvbox-light": ["Gruvbox Light", "light", "#fbf1c7", "#fdf7dc", "#f2e5bc", "#d5c4a1", "#ebdbb2", "#3c3836", "#5f5650", "#8f8274", "#076678", "#fff", "#9d0006"],
-    "catppuccin-latte": ["Catppuccin Latte", "light", "#eff1f5", "#f8f9fb", "#e6e9ef", "#ccd0da", "#e1e4eb", "#4c4f69", "#5c5f77", "#777a8e", "#1e66f5", "#fff", "#d20f39"],
-    "high-contrast-light": ["High contrast light", "light", "#ffffff", "#ffffff", "#ededed", "#5c5c5c", "#c4c4c4", "#000000", "#1a1a1a", "#454545", "#0040c0", "#fff", "#b00000"],
-    "solarized-dark": ["Solarized Dark", "dark", "#002b36", "#073642", "#0d3f4c", "#24525e", "#0f3e49", "#eee8d5", "#a3b0b0", "#859597", "#268bd2", "#fff", "#e0524f"],
-    "nord": ["Nord", "dark", "#272c36", "#2e3440", "#3b4252", "#4c566a", "#3a4150", "#eceff4", "#d8dee9", "#a3abba", "#88c0d0", "#2e3440", "#e0838c"],
-    "dracula": ["Dracula", "dark", "#282a36", "#303241", "#383a4a", "#4b4e63", "#373949", "#f8f8f2", "#d9d9e3", "#959dc8", "#bd93f9", "#282a36", "#ff6e6e"],
-    "monokai": ["Monokai", "dark", "#272822", "#2f302a", "#3a3b33", "#4e4d43", "#383932", "#f8f8f2", "#d4d4c8", "#a09d8a", "#66d9ef", "#272822", "#f92672"],
-    "one-dark": ["One Dark", "dark", "#21252b", "#282c34", "#2f343f", "#3e4451", "#323741", "#e6e9ef", "#b9bfca", "#8a909c", "#61afef", "#21252b", "#e06c75"],
-    "github-dark": ["GitHub Dark", "dark", "#0d1117", "#161b22", "#1c2128", "#30363d", "#21262d", "#e6edf3", "#c0c8d1", "#8b949e", "#4493f8", "#0d1117", "#f85149"],
-    "gruvbox-dark": ["Gruvbox Dark", "dark", "#282828", "#32302f", "#3c3836", "#504945", "#3a3735", "#fbf1c7", "#d5c4a1", "#a89984", "#83a598", "#282828", "#fb4934"],
-    "tokyo-night": ["Tokyo Night", "dark", "#1a1b26", "#222436", "#292e42", "#3b4261", "#2a2e42", "#c0caf5", "#a9b1d6", "#7e83a3", "#7aa2f7", "#1a1b26", "#f7768e"],
-    "catppuccin-mocha": ["Catppuccin Mocha", "dark", "#1e1e2e", "#252537", "#2c2c3f", "#45475a", "#313244", "#cdd6f4", "#bac2de", "#9399b2", "#89b4fa", "#1e1e2e", "#f38ba8"],
-    "high-contrast-dark": ["High contrast dark", "dark", "#000000", "#0a0a0a", "#1c1c1c", "#9e9e9e", "#3a3a3a", "#ffffff", "#f0f0f0", "#c8c8c8", "#6cb4ff", "#000000", "#ff6b6b"],
+    "parchment": ["Parchment", "light", "#f2f3c3", "#e9dc9c", "#cdb565", "#e2dc9f", "#100e00", "#3f3200", "#66571c", "#7a5009", "#fffbe0", "#b3261e"],
+    "parchment-dark": ["Parchment dark", "dark", "#272112", "#332a16", "#6a5828", "#4a3e1e", "#fbf3d9", "#eadfb5", "#c9b98c", "#eeb347", "#1a1200", "#ff8a7a"],
+    "ember": ["Ember", "dark", "#191613", "#231f1b", "#322c26", "#262220", "#f5f1ec", "#c9c2ba", "#8f877e", "#fd761b", "#1a0d03", "#ff5c7a"],
+    "solarized-light": ["Solarized Light", "light", "#fdf6e3", "#eee8d5", "#d9d2bd", "#ece6d2", "#073642", "#4f646b", "#546d72", "#2075b8", "#fff", "#dc322f"],
+    "github-light": ["GitHub Light", "light", "#ffffff", "#eff2f5", "#d0d7de", "#eaeef2", "#1f2328", "#59636e", "#686f78", "#0969da", "#fff", "#cf222e"],
+    "gruvbox-light": ["Gruvbox Light", "light", "#fbf1c7", "#f2e5bc", "#d5c4a1", "#ebdbb2", "#3c3836", "#5f5650", "#6f655c", "#076678", "#fff", "#9d0006"],
+    "catppuccin-latte": ["Catppuccin Latte", "light", "#eff1f5", "#e6e9ef", "#ccd0da", "#e1e4eb", "#4c4f69", "#5c5f77", "#65687e", "#1e66f5", "#fff", "#d20f39"],
+    "high-contrast-light": ["High contrast light", "light", "#ffffff", "#ededed", "#5c5c5c", "#c4c4c4", "#000000", "#1a1a1a", "#454545", "#0040c0", "#fff", "#b00000"],
+    "solarized-dark": ["Solarized Dark", "dark", "#002b36", "#0d3f4c", "#24525e", "#0f3e49", "#eee8d5", "#a3b0b0", "#99a5a3", "#268bd2", "#00141a", "#e0524f"],
+    "nord": ["Nord", "dark", "#2e3440", "#3b4252", "#4c566a", "#3a4150", "#eceff4", "#d8dee9", "#a6aebc", "#88c0d0", "#2e3440", "#e0838c"],
+    "dracula": ["Dracula", "dark", "#282a36", "#383a4a", "#4b4e63", "#373949", "#f8f8f2", "#d9d9e3", "#9ca3cb", "#bd93f9", "#282a36", "#ff6e6e"],
+    "monokai": ["Monokai", "dark", "#272822", "#3a3b33", "#4e4d43", "#383932", "#f8f8f2", "#d4d4c8", "#a7a492", "#66d9ef", "#272822", "#f92672"],
+    "one-dark": ["One Dark", "dark", "#282c34", "#2f343f", "#3e4451", "#323741", "#e6e9ef", "#b9bfca", "#969ca7", "#61afef", "#21252b", "#e06c75"],
+    "github-dark": ["GitHub Dark", "dark", "#0d1117", "#1c2128", "#30363d", "#21262d", "#e6edf3", "#c0c8d1", "#8b949e", "#4493f8", "#0d1117", "#f85149"],
+    "gruvbox-dark": ["Gruvbox Dark", "dark", "#282828", "#3c3836", "#504945", "#3a3735", "#fbf1c7", "#d5c4a1", "#afa089", "#83a598", "#282828", "#fb4934"],
+    "tokyo-night": ["Tokyo Night", "dark", "#1a1b26", "#292e42", "#3b4261", "#2a2e42", "#c0caf5", "#a9b1d6", "#8e94b7", "#7aa2f7", "#1a1b26", "#f7768e"],
+    "catppuccin-mocha": ["Catppuccin Mocha", "dark", "#1e1e2e", "#2c2c3f", "#45475a", "#313244", "#cdd6f4", "#bac2de", "#9399b2", "#89b4fa", "#1e1e2e", "#f38ba8"],
+    "high-contrast-dark": ["High contrast dark", "dark", "#000000", "#1c1c1c", "#9e9e9e", "#3a3a3a", "#ffffff", "#f0f0f0", "#c8c8c8", "#6cb4ff", "#000000", "#ff6b6b"],
   };
   const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)).join(", ");
-  function themeRule(id, [, mode, bg, surface, wash, rule, grid, ink, ink2, muted, accent, onAccent, ref]) {
-    const tokens = { "--bg": bg, "--surface": surface, "--wash": wash, "--rule": rule, "--grid": grid, "--ink": ink,
+  function themeRule(id, [, mode, surface, wash, rule, grid, ink, ink2, muted, accent, onAccent, ref]) {
+    const tokens = { "--surface": surface, "--wash": wash, "--rule": rule, "--grid": grid, "--ink": ink,
       "--ink-2": ink2, "--muted": muted, "--accent": accent, "--accent-rgb": rgb(accent), "--on-accent": onAccent,
       "--ref": ref, ...MODE[mode] };
     const body = Object.entries(tokens).map(([k, v]) => `${k}: ${v};`).join(" ");
@@ -1905,6 +1909,7 @@ const fromSql = () => gameNumberActive ? gameNumberFrom() : tableFrom();
 
 // ---------------------------------------------------------------- colors & chart.js
 function token(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+const tooltipColors = () => ({ backgroundColor: token("--surface"), titleColor: token("--ink"), bodyColor: token("--ink-2"), borderColor: token("--rule"), borderWidth: 1 });
 /** Series `i` of `count`; a lone series takes the theme's single-series color. */
 function seriesColor(i, count) { return i < 0 ? token("--muted") : token(count === 1 ? "--single" : `--s${(i % 8) + 1}`); }
 function alpha(color, a) {
@@ -1912,6 +1917,18 @@ function alpha(color, a) {
   if (!m) return color;
   const n = parseInt(m[1], 16);
   return `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+/** A hex or rgba() fill as the opaque hex it leaves on the surface. */
+function solid(fill) {
+  const [r, g, b, a = 1] = fill.startsWith("#") ? hexChannels(fill) : fill.match(/[\d.]+/g).map(Number);
+  const under = hexChannels(token("--surface"));
+  return "#" + [r, g, b].map((v, i) => Math.round(v * a + under[i] * (1 - a)).toString(16).padStart(2, "0")).join("");
+}
+/** `preferred` where it reads on the fill (at least `least` to 1), otherwise black or white, whichever reads better. */
+function textOn(fill, preferred, least) {
+  const under = solid(fill);
+  if (contrastRatio(preferred, under) >= least) return preferred;
+  return contrastRatio("#ffffff", under) > contrastRatio("#000000", under) ? "#ffffff" : "#000000";
 }
 // Draws ``dataset.errorBars`` ([[lo, hi] | null, ...], aligned with the data) as capped lines.
 Chart.register({
@@ -1971,8 +1988,7 @@ function baseOptions({ xTitle, yTitle, xType = "category", yType = "linear", leg
     interaction: { mode: "nearest", intersect: false },
     plugins: {
       legend: { display: legend, position: "bottom", labels: { color: ink2, boxWidth: 10, boxHeight: 10, font: { family: token("--body"), size: chartPx(12) } } },
-      tooltip: { backgroundColor: token("--surface"), titleColor: token("--ink"), bodyColor: ink2, borderColor: token("--rule"), borderWidth: 1,
-        titleFont: { family: token("--body"), weight: "600", size: chartPx(12) }, bodyFont: { family: token("--mono"), size: chartPx(12) }, padding: 10 },
+      tooltip: { ...tooltipColors(), titleFont: { family: token("--body"), weight: "600", size: chartPx(12) }, bodyFont: { family: token("--mono"), size: chartPx(12) }, padding: 10 },
     },
     scales: indexAxis === "y"
       ? { y: axis(xTitle, xType), x: axis(yTitle, yType) }
@@ -2603,9 +2619,10 @@ const DRAW = {
     const vecs = names.map(n => keep.map(i => cols[n][i]));
     const matrix = names.map((_, a) => names.map((_, b) => a === b ? { r: 1, n: vecs[a].filter(finite).length } : pearson(vecs[a], vecs[b])));
     const pos = token("--pos-rgb"), neg = token("--neg-rgb");
+    const shaded = r => `rgba(${r >= 0 ? pos : neg}, ${Math.min(0.85, Math.abs(r) * 0.85).toFixed(3)})`;
     const cell = ({ r, n }) => r === null
       ? `<td class="cell muted" title="n = ${n}">–</td>`
-      : `<td class="cell" style="background: rgba(${r >= 0 ? pos : neg}, ${Math.min(0.85, Math.abs(r) * 0.85).toFixed(3)})" title="r = ${r.toFixed(4)}, n = ${n.toLocaleString()} rows with both">${r.toFixed(2)}</td>`;
+      : `<td class="cell" style="background: ${shaded(r)}; color: ${textOn(shaded(r), token("--ink"), 4.5)}" title="r = ${r.toFixed(4)}, n = ${n.toLocaleString()} rows with both">${r.toFixed(2)}</td>`;
     const head = `<tr><th class="rowh"></th>${names.map(n => `<th data-col="${esc(n)}">${esc(short(n))}</th>`).join("")}</tr>`;
     const body = names.map((n, a) => `<tr><th class="rowh" data-col="${esc(n)}">${esc(short(n))}</th>${matrix[a].map(cell).join("")}</tr>`).join("");
     surface.heat.innerHTML = `<div class="table-wrap"><table class="data heat"><thead>${head}</thead><tbody>${body}</tbody></table></div>` +
@@ -3729,7 +3746,7 @@ function rectShape(r, fill, label, tip) {
   return { tip, hit: (x, y) => inRect(x, y, r), draw(ctx, hovered) {
     ctx.fillStyle = fill; ctx.fillRect(r.x, r.y, r.w, r.h);
     ctx.lineWidth = hovered ? 3 : 2; ctx.strokeStyle = hovered ? token("--ink") : token("--surface"); ctx.strokeRect(r.x, r.y, r.w, r.h);
-    if (label && r.w > 46 && r.h > 20) { ctx.fillStyle = "#fff"; ctx.font = `600 ${chartPx(11.5)}px ${token("--body")}`; ctx.textAlign = "left"; ctx.textBaseline = "top"; ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip(); label.forEach((t, i) => ctx.fillText(t, r.x + 6, r.y + 5 + i * chartPx(14))); ctx.restore(); }
+    if (label && r.w > 46 && r.h > 20) { ctx.fillStyle = textOn(fill, "#ffffff", 4); ctx.font = `600 ${chartPx(11.5)}px ${token("--body")}`; ctx.textAlign = "left"; ctx.textBaseline = "top"; ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip(); label.forEach((t, i) => ctx.fillText(t, r.x + 6, r.y + 5 + i * chartPx(14))); ctx.restore(); }
   } };
 }
 
@@ -3810,7 +3827,7 @@ function drawSunburst(cols, keep) {
         ctx.beginPath(); ctx.arc(cx, cy, hole + (depth + 1) * band, a0 - Math.PI / 2, a1 - Math.PI / 2); ctx.arc(cx, cy, hole + depth * band, a1 - Math.PI / 2, a0 - Math.PI / 2, true); ctx.closePath();
         ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = hovered ? 3 : 1.5; ctx.strokeStyle = hovered ? token("--ink") : token("--surface"); ctx.stroke();
         const mid = (a0 + a1) / 2 - Math.PI / 2, r = hole + (depth + 0.5) * band;
-        if (label && (a1 - a0) * r > 44 && band > 22) { ctx.fillStyle = "#fff"; ctx.font = `600 ${chartPx(11)}px ${token("--body")}`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(label, cx + r * Math.cos(mid), cy + r * Math.sin(mid), band - 6); }
+        if (label && (a1 - a0) * r > 44 && band > 22) { ctx.fillStyle = textOn(fill, "#ffffff", 4); ctx.font = `600 ${chartPx(11)}px ${token("--body")}`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(label, cx + r * Math.cos(mid), cy + r * Math.sin(mid), band - 6); }
       } });
     let start = 0;
     tree.forEach((n, i) => {
@@ -3879,8 +3896,8 @@ function drawPacked(cols, keep) {
     const k = Math.min(area.width / (maxX - minX), area.height / (maxY - minY)), ox = area.left + (area.width - k * (maxX - minX)) / 2 - k * minX, oy = area.top + (area.height - k * (maxY - minY)) / 2 - k * minY;
     return parts.map((x, i) => { const cx = ox + k * spots[i].x, cy = oy + k * spots[i].y, r = k * radii[i];
       return { tip: [x.label, `${measureTitle(f)}: ${fmt(x.value)}`, `${(100 * x.value / p.total).toFixed(1)}% of the total`], hit: (px, py) => Math.hypot(px - cx, py - cy) <= r,
-        draw(ctx, hovered) { ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.fillStyle = x.other ? alpha(token("--muted"), 0.6) : alpha(hue, 0.35 + 0.6 * Math.sqrt(x.value / first)); ctx.fill(); ctx.lineWidth = hovered ? 3 : 1.5; ctx.strokeStyle = hovered ? token("--ink") : token("--surface"); ctx.stroke();
-          if (r > 22) { ctx.fillStyle = "#fff"; ctx.font = `600 ${chartPx(11)}px ${token("--body")}`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(x.label, cx, cy - 6, 2 * r - 6); ctx.fillText(fmt(x.value), cx, cy + 8, 2 * r - 6); } } }; });
+        draw(ctx, hovered) { ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); const fill = x.other ? alpha(token("--muted"), 0.6) : alpha(hue, 0.35 + 0.6 * Math.sqrt(x.value / first)); ctx.fillStyle = fill; ctx.fill(); ctx.lineWidth = hovered ? 3 : 1.5; ctx.strokeStyle = hovered ? token("--ink") : token("--surface"); ctx.stroke();
+          if (r > 22) { ctx.fillStyle = textOn(fill, "#ffffff", 4); ctx.font = `600 ${chartPx(11)}px ${token("--body")}`; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(x.label, cx, cy - 6, 2 * r - 6); ctx.fillText(fmt(x.value), cx, cy + 8, 2 * r - 6); } } }; });
   });
   return { title: `${measureTitle(f)} by ${f.x}`, note: partsNote(c, p).replace(/ · shares need.*$/, "") + " · area is the value", legend: null, sql: categorySql(), summaryColumns: [f.x, f.agg === "count" ? null : f.y].filter(Boolean), table: partsTable(f, parts, p.total) };
 }
@@ -4642,7 +4659,9 @@ DRAW.pivot = function (cols, keep) {
   const low = Math.min(...shades), high = Math.max(...shades);
   const cell = (r1, r2, c, cls) => {
     const v = value(`${r1}\u0001${r2}\u0001${c}`), shaded = f.shade && !cls && (c !== PIVOT_ALL || !across) && finite(v) && high > low;
-    return `<td class="num${shaded ? " cell" : ""}"${shaded ? ` style="--heat:${Math.round(8 + 82 * (v - low) / (high - low))}%"` : ""}>${fmtCell(v)}</td>`;
+    const heat = shaded ? Math.round(8 + 82 * (v - low) / (high - low)) : 0;
+    const style = shaded ? ` style="--heat:${heat}%; color:${textOn(alpha(token("--single"), heat / 100), token("--ink"), 4.5)}"` : "";
+    return `<td class="num${shaded ? " cell" : ""}"${style}>${fmtCell(v)}</td>`;
   };
   const tr = (labels, r1, r2, cls) => `<tr class="${cls}">${labels}${heads.map(c => cell(r1, r2, c, cls)).join("")}</tr>`;
   const out = [];
@@ -4858,8 +4877,12 @@ $("copy-sql").addEventListener("click", async () => {
     $("copy-note").textContent = "Selected: press Cmd/Ctrl-C to copy.";
   }
 });
-// Redraw in the other theme's colors when the viewer switches.
-const rerender = () => { render(); renderBoard(); canvasTheme?.(); };
+// Redraw in the other theme's colors when the viewer switches; a hidden Explorer has no width to draw to, so it waits.
+let redrawPending = false;
+const rerender = () => {
+  redrawPending = $("explorer-panel").hidden;
+  if (!redrawPending) { render(); renderBoard(); canvasTheme?.(); }
+};
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", rerender);
 new MutationObserver(rerender).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
@@ -4896,8 +4919,10 @@ const tabs = (() => {
       const address = addressOf(name);
       if (location.hash !== address) history.pushState(null, "", address || location.pathname + location.search);
     }
-    if (name === "explorer") window.dispatchEvent(new Event("resize"));   // charts measured while hidden
-    else controls.get(name).show?.();
+    if (name === "explorer") {
+      window.dispatchEvent(new Event("resize"));   // charts measured while hidden
+      if (redrawPending) rerender();
+    } else controls.get(name).show?.();
   }
   return {
     isCard: () => current === "card",
@@ -4927,31 +4952,60 @@ function buildStability(host) {
     const below = parseFloat(doc.defaultView.getComputedStyle(doc.body).marginBottom) || 0;
     frame.style.height = `${Math.ceil(page.offsetTop + page.offsetHeight + below)}px`;
   }
-  /** Give the stability page this page's light or dark colors (none chosen: it follows the computer, as this page does). */
+  // One of each control, never shown: whatever the theme does to these, the frame takes. So a new theme needs nothing here.
+  const probes = document.createElement("div");
+  probes.hidden = true;
+  probes.innerHTML = `<h1></h1><h2></h2><h3></h3><span class="eyebrow"></span><label class="field"></label><div class="card"></div>
+    <select></select><div class="segments"><button></button><button aria-pressed="true"></button></div><button class="ghost"></button>
+    <table class="data"><tr><th></th></tr></table>`;
+  host.append(probes);
+  const TYPE = ["font-family", "font-weight", "letter-spacing"], LABEL = [...TYPE, "font-size", "text-transform"];
+  const BOX = ["background-color", "border-color", "border-radius"];
+  // [elements in the frame, the probe they copy, the properties they take from it]
+  const LOOKS = [
+    ["h1", "h1", [...TYPE, "color"]],
+    ["h2", "h2", [...TYPE, "color", "font-size"]],
+    ["h3", "h3", [...TYPE, "color", "font-size"]],
+    [".eyebrow", ".eyebrow", [...LABEL, "color"]],
+    [":is(.field > label, .field > span.lab)", ".field", [...LABEL, "color"]],
+    ["th button", "th", LABEL],   // not its color, which marks the sorted column
+    ["th", "th", ["background-color"]],
+    [".panel", ".card", [...BOX, "background-image"]],
+    [":is(select, input[type=number])", "select", BOX],
+    [".seg button", ".segments button", [...BOX, "color", "font-family", "font-weight"]],
+    ['.seg button[aria-pressed="true"]', '.segments [aria-pressed="true"]', [...BOX, "color"]],
+    [".plotbtn", ".ghost", [...BOX, "color"]],
+  ];
+  /** Give the frame this page's look, whichever theme, fonts and text size are chosen. */
   function syncTheme() {
-    const root = frame.contentDocument?.documentElement, own = document.documentElement;
+    const doc = frame.contentDocument, root = doc?.documentElement;
     if (!root) return;
-    const styled = ["parchment", "parchment-dark", "ember"].includes(own.getAttribute("data-theme"));   // set first: the frame repaints on data-theme
-    for (const name of ["--bg", "--surface", "--wash", "--rule", "--grid", "--ink", "--ink-2", "--muted", "--accent", "--head", "--head-soft"]) {
-      if (styled) root.style.setProperty(name, token(name)); else root.style.removeProperty(name);
-    }
-    root.toggleAttribute("data-parchment", own.getAttribute("data-theme")?.startsWith("parchment") ?? false);
-    if (!own.hasAttribute("data-theme")) root.removeAttribute("data-theme");
-    else root.setAttribute("data-theme", getComputedStyle(own).colorScheme.includes("dark") ? "dark" : "light");
+    const names = ["--surface", "--wash", "--rule", "--grid", "--ink", "--ink-2", "--muted", "--accent", "--on-accent",
+      "--ref", "--body", "--display", "--mono", "--text-scale", ...Array.from({ length: 8 }, (_, i) => `--s${i + 1}`)];
+    for (const name of names) root.style.setProperty(name, token(name));
+    for (const link of document.querySelectorAll('link[href*="fonts.googleapis.com"]'))   // a frame loads its own fonts
+      if (!doc.querySelector(`link[href="${link.href}"]`)) doc.head.append(link.cloneNode());
+    let look = doc.getElementById("page-look");
+    if (!look) { look = doc.createElement("style"); look.id = "page-look"; doc.head.append(look); }
+    look.textContent = [":root body { background: transparent; }",   // so this page's own background shows through
+      ...LOOKS.map(([inFrame, probe, properties]) => {
+        const style = getComputedStyle(probes.querySelector(probe));
+        return `:root ${inFrame} { ${properties.map(p => `${p}: ${style.getPropertyValue(p)};`).join(" ")} }`;
+      })].join("\n");
+    const mode = getComputedStyle(document.documentElement).colorScheme.includes("dark") ? "dark" : "light";
+    root.style.setProperty("color-scheme", mode);
+    root.setAttribute("data-theme", mode);   // last: the frame redraws its charts when this is set
   }
   frame.addEventListener("load", () => {
     const page = frame.contentDocument.querySelector(".page");
     Object.assign(page.style, { maxWidth: "none", paddingInline: "0" });   // as wide as the other tabs
     frame.contentDocument.body.style.margin = "0";
-    const look = frame.contentDocument.createElement("style");
-    look.textContent = `:root[data-parchment] :is(h1, h2, h3) { font-family: "Times New Roman", Times, serif; color: var(--head-soft); }
-      :root[data-parchment] h1 { color: var(--head); }
-      :root[data-parchment] :is(.eyebrow, .field > label, .field > span.lab, th button) { font-family: var(--body); font-size: 13px; letter-spacing: 0; text-transform: none; }`;
-    frame.contentDocument.head.append(look);
     new frame.contentWindow.ResizeObserver(fit).observe(page);
     syncTheme(); fit();
   });
-  new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  // theme, fonts and text size are set on the root element; "Match the computer" changes nothing there
+  new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "style", "data-text"] });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", syncTheme);
   frame.srcdoc = stabilityPage;
   host.append(frame);
   return { show: fit };
@@ -8701,7 +8755,7 @@ function axis(title, extra = {}) {
 function chartOptions(x, y, extra = {}) {
   return {
     responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: "nearest", intersect: false },
-    plugins: { legend: { labels: { color: token("--ink-2"), boxWidth: 12, usePointStyle: true, filter: item => item.text !== "" } }, tooltip: { ...(extra.tooltip || {}) } },
+    plugins: { legend: { labels: { color: token("--ink-2"), boxWidth: 12, usePointStyle: true, filter: item => item.text !== "" } }, tooltip: { ...tooltipColors(), ...(extra.tooltip || {}) } },
     scales: { x, y },
   };
 }
