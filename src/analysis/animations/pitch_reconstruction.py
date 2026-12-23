@@ -503,6 +503,98 @@ def _as_rows(pitches: pd.DataFrame | Sequence[Mapping[str, Any]]) -> list[Mappin
     return list(pitches)
 
 
+def _pitches_in_order(plate_appearance: pd.DataFrame) -> list[Mapping[str, Any]]:
+    """The pitches of one plate appearance, first to last.
+
+    Raises:
+        ValueError: The rows are not exactly one plate appearance, or there are too many pitches.
+    """
+    needed = [*TRAJECTORY_INPUTS, "balls", "strikes", "description", "pitch_type"]
+    keys = ["game_pk", "at_bat_number", "pitch_number"]
+    require_columns(plate_appearance, [*needed, *keys], "animate_at_bat")
+    found = len(plate_appearance[["game_pk", "at_bat_number"]].drop_duplicates())
+    if found != 1:
+        raise ValueError(f"animate_at_bat needs one plate appearance, got {found}")
+    if len(plate_appearance) > MAX_AT_BAT_PITCHES:
+        raise ValueError(f"expected 1-{MAX_AT_BAT_PITCHES} pitches, got {len(plate_appearance)}")
+    return _as_rows(plate_appearance.sort_values("pitch_number").reset_index(drop=True))
+
+
+def _path_outline(path: pd.DataFrame) -> go.Scatter:
+    """A faint dotted line along a pitch's whole flight, hidden at first."""
+    return go.Scatter(
+        x=path["y"],
+        y=path["z"],
+        mode="lines",
+        line={"color": "#BBBBBB", "width": 1, "dash": "dot"},
+        hoverinfo="skip",
+        xaxis="x",
+        yaxis="y",
+        visible=False,
+    )
+
+
+def _numbered_marks() -> go.Scatter:
+    """The numbered dots where pitches crossed the plate, empty before the first one lands."""
+    return go.Scatter(
+        x=[],
+        y=[],
+        mode="markers+text",
+        text=[],
+        textposition="middle center",
+        marker={"size": 20, "color": []},
+        textfont={"color": "white", "size": 11},
+        hoverinfo="skip",
+        xaxis="x2",
+        yaxis="y2",
+    )
+
+
+def _landed(paths: Sequence[pd.DataFrame], colors: Sequence[str]) -> dict[str, Any]:
+    """The numbered dots of the pitches in ``paths``, which have all reached the plate."""
+    return {
+        "x": [float(path["x"].iloc[-1]) for path in paths],
+        "y": [float(path["z"].iloc[-1]) for path in paths],
+        "text": [str(number) for number in range(1, len(paths) + 1)],
+        "marker": {"size": 20, "color": list(colors)},
+    }
+
+
+def _final_outcome(pitch: Mapping[str, Any]) -> str:
+    """How the plate appearance ended, as the last words of the caption ("" if unknown)."""
+    event = pitch.get("events")
+    if event is None or pd.isna(event):
+        return ""
+    return f" · plate appearance: {str(event).replace('_', ' ')}"
+
+
+def _pitch_frames(
+    index: int,
+    rows: Sequence[Mapping[str, Any]],
+    paths: Sequence[pd.DataFrame],
+    colors: Sequence[str],
+    clock: Sequence[float],
+    hold_frames: int,
+) -> list[tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
+    """The still pictures of one pitch: its flight, then its result held on screen.
+
+    Returns:
+        For each picture, the data of the moving traces and the caption above the figure.
+    """
+    row, path = rows[index], paths[index]
+    count = f"{int(row['balls'])}-{int(row['strikes'])}"
+    caption = f"Pitch {index + 1} of {len(rows)} · count {count} · {pitch_label(row)}"
+    before = _landed(paths[:index], colors[:index])
+    after = _landed(paths[: index + 1], colors[: index + 1])
+    result = outcome_label(row) + (_final_outcome(row) if index == len(rows) - 1 else "")
+    flight = [
+        ([before, *_dynamic_data(path, t)], _header(caption, f"{t * 1000:.0f} ms after release"))
+        for t in clock
+    ]
+    held = ([after, *_dynamic_data(path, clock[-1])], _header(caption, result))
+    return flight + [held] * hold_frames
+
+
 def animate_at_bat(
     plate_appearance: pd.DataFrame,
     zone: StrikeZone | None = None,
@@ -530,114 +622,41 @@ def animate_at_bat(
         MissingTrajectoryError: A pitch has no trajectory fit.
         ValueError: The rows are not exactly one plate appearance, or there are too many pitches.
     """
-    require_columns(
-        plate_appearance,
-        [
-            *TRAJECTORY_INPUTS,
-            "balls",
-            "strikes",
-            "description",
-            "pitch_type",
-            "game_pk",
-            "at_bat_number",
-            "pitch_number",
-        ],
-        "animate_at_bat",
-    )
-    keys = plate_appearance[["game_pk", "at_bat_number"]].drop_duplicates()
-    if len(keys) != 1:
-        raise ValueError(f"animate_at_bat needs one plate appearance, got {len(keys)}")
-    if not 1 <= len(plate_appearance) <= MAX_AT_BAT_PITCHES:
-        raise ValueError(f"expected 1-{MAX_AT_BAT_PITCHES} pitches, got {len(plate_appearance)}")
-    pa = plate_appearance.sort_values("pitch_number").reset_index(drop=True)
-    rows = _as_rows(pa)
-    paths = [pitch_path(r, points=max(frames_per_pitch, 20)) for r in rows]
-    zone_ = _zone_of(rows, zone)
+    rows = _pitches_in_order(plate_appearance)
+    paths = [pitch_path(row, points=max(frames_per_pitch, 20)) for row in rows]
+    colors = [_color(row, index) for index, row in enumerate(rows)]
     fig = _empty_stage(
-        zone_, title, "Each pitch is Statcast's measured trajectory fit; the zone is this batter's"
+        _zone_of(rows, zone),
+        title,
+        "Each pitch is Statcast's measured trajectory fit; the zone is this batter's",
     )
-    n = len(rows)
     for path in paths:
-        faint = {"color": "#BBBBBB", "width": 1, "dash": "dot"}
-        fig.add_trace(
-            go.Scatter(
-                x=path["y"],
-                y=path["z"],
-                mode="lines",
-                line=faint,
-                hoverinfo="skip",
-                xaxis="x",
-                yaxis="y",
-                visible=False,
-            )
-        )
-    static = len(fig.data)
-    fig.add_trace(
-        go.Scatter(
-            x=[],
-            y=[],
-            mode="markers+text",
-            text=[],
-            textposition="middle center",
-            marker={"size": 20, "color": []},
-            textfont={"color": "white", "size": 11},
-            hoverinfo="skip",
-            xaxis="x2",
-            yaxis="y2",
-        )
-    )
-    for trace in _ball_traces(_color(rows[0], 0), "ball"):
+        fig.add_trace(_path_outline(path))
+    first_moving = len(fig.data)
+    for trace in [_numbered_marks(), *_ball_traces(colors[0], "ball")]:
         fig.add_trace(trace)
-    colors = [_color(r, i) for i, r in enumerate(rows)]
-    frame_list: list[go.Frame] = []
+    moving = list(range(first_moving, len(fig.data)))
+
+    frames: list[go.Frame] = []
     starts: list[int] = []
-    flight_ms: list[float] = []
-    for p, (row, path) in enumerate(zip(rows, paths, strict=True)):
-        starts.append(len(frame_list))
-        flight_ms.append(float(path["t"].iloc[-1]) * 1000 / frames_per_pitch)
-        clock = np.linspace(0.0, float(path["t"].iloc[-1]), frames_per_pitch)
-        count = f"{int(row['balls'])}-{int(row['strikes'])}"
-        caption = f"Pitch {p + 1} of {n} · count {count} · {pitch_label(row)}"
-        done_x = [float(paths[q]["x"].iloc[-1]) for q in range(p)]
-        done_z = [float(paths[q]["z"].iloc[-1]) for q in range(p)]
-        for h in range(frames_per_pitch + hold_frames):
-            flying = h < frames_per_pitch
-            t = float(clock[min(h, frames_per_pitch - 1)])
-            xs, zs, texts, cols = (
-                list(done_x),
-                list(done_z),
-                [str(q + 1) for q in range(p)],
-                list(colors[:p]),
+    flight_seconds = [float(path["t"].iloc[-1]) for path in paths]
+    for index, seconds in enumerate(flight_seconds):
+        starts.append(len(frames))
+        clock = np.linspace(0.0, seconds, frames_per_pitch).tolist()
+        for data, header in _pitch_frames(index, rows, paths, colors, clock, hold_frames):
+            name = str(len(frames))
+            frames.append(
+                go.Frame(name=name, data=data, traces=moving, layout={"annotations": header})
             )
-            data = [
-                {
-                    "x": xs + ([paths[p]["x"].iloc[-1]] if not flying else []),
-                    "y": zs + ([paths[p]["z"].iloc[-1]] if not flying else []),
-                    "text": texts + ([str(p + 1)] if not flying else []),
-                    "marker": {"size": 20, "color": cols + ([colors[p]] if not flying else [])},
-                }
-            ]
-            data += _dynamic_data(path, t)
-            detail = f"{outcome_label(row)}" if not flying else f"{t * 1000:.0f} ms after release"
-            if not flying and p == n - 1:
-                events = rows[-1].get("events")
-                if events is not None and not pd.isna(events):
-                    detail += f" · plate appearance: {str(events).replace('_', ' ')}"
-            frame_list.append(
-                go.Frame(
-                    name=str(len(frame_list)),
-                    data=data,
-                    traces=[static, static + 1, static + 2, static + 3, static + 4],
-                    layout={"annotations": _header(caption, detail)},
-                )
-            )
-    fig.frames = frame_list
-    names = [f.name for f in frame_list]
-    slider_labels = [f"frame {i + 1}" for i in range(len(names))]
-    controls = _controls(float(np.median(flight_ms)), names, slider_labels)
-    controls["sliders"][0]["steps"] = [
-        controls["sliders"][0]["steps"][s] | {"label": f"Pitch {i + 1}"}
-        for i, s in enumerate(starts)
+    fig.frames = frames
+    names = [frame.name for frame in frames]
+    slider_labels = [f"frame {number + 1}" for number in range(len(names))]
+    frame_ms = [seconds * 1000 / frames_per_pitch for seconds in flight_seconds]
+    controls = _controls(float(np.median(frame_ms)), names, slider_labels)
+    slider = controls["sliders"][0]
+    slider["steps"] = [
+        slider["steps"][start] | {"label": f"Pitch {number + 1}"}
+        for number, start in enumerate(starts)
     ]
-    fig.update_layout(annotations=frame_list[0].layout.annotations, **controls)
+    fig.update_layout(annotations=frames[0].layout.annotations, **controls)
     return fig

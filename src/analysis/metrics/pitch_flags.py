@@ -92,6 +92,131 @@ def field_direction(angle: Column, stand: Column) -> Column:
     return result.where(angle.notna() & stand.isin(["L", "R"]), pd.NA)
 
 
+def _numeric_copy(pitches: pd.DataFrame) -> pd.DataFrame:
+    """A copy whose number columns are plain floats, with NaN for a missing value."""
+    frame = pitches.copy()
+    for column in NUMERIC_INPUTS:
+        frame[column] = pd.to_numeric(frame[column], errors="coerce").astype("float64")
+    return frame
+
+
+def _pitch_flags(frame: pd.DataFrame) -> dict[str, Column]:
+    """What happened to the pitch itself: swung at, missed, taken, in the zone, first or 2-strike."""
+    description = frame["description"]
+    pitch = ~description.isin(AUTOMATIC)
+    swing = pitch & description.isin(SAVANT_SWING_DESCRIPTIONS)
+    whiff = pitch & description.isin(SAVANT_WHIFF_DESCRIPTIONS)
+    contact = swing & ~whiff
+    called_strike = pitch & (description == "called_strike")
+    in_zone = pitch & frame["zone"].between(1, 9)
+    out_zone = pitch & frame["zone"].between(11, 14)
+    first = pitch & (frame["balls"] == 0) & (frame["strikes"] == 0)
+    two_strike = pitch & (frame["strikes"] == 2)
+    return {
+        "pitch": pitch,
+        "swing": swing,
+        "whiff": whiff,
+        "contact": contact,
+        "called_strike": called_strike,
+        "taken": pitch & description.isin(["called_strike", "ball", "blocked_ball"]),
+        "csw": called_strike | whiff,
+        "in_zone": in_zone,
+        "out_zone": out_zone,
+        "zone_known": in_zone | out_zone,
+        "zone_swing": swing & in_zone,
+        "chase": swing & out_zone,
+        "zone_contact": contact & in_zone,
+        "out_zone_contact": contact & out_zone,
+        "first_pitch": first,
+        "first_pitch_swing": first & swing,
+        "first_pitch_strike": first & frame["type"].isin(["S", "X"]),
+        "two_strike_pitch": two_strike,
+        "two_strike_whiff": two_strike & whiff,
+    }
+
+
+def _plate_appearance_flags(events: Column) -> dict[str, Column]:
+    """How the batter's turn ended: a hit, a walk, a strikeout, an out."""
+    plate_appearance = events.notna() & ~events.isin(NOT_PLATE_APPEARANCES)
+    at_bat = plate_appearance & ~events.isin(NOT_AT_BATS)
+    walk, hit_by_pitch = events == "walk", events == "hit_by_pitch"
+    sacrifice_fly = events.isin(SACRIFICE_FLIES)
+    return {
+        "pa": plate_appearance,
+        "ab": at_bat,
+        **{event: events == event for event in HIT_EVENTS},
+        "hit": events.isin(HIT_EVENTS),
+        "ubb": walk,
+        "ibb": events == "intent_walk",
+        "hbp": hit_by_pitch,
+        "sf": sacrifice_fly,
+        "sh": events.isin(SACRIFICE_BUNTS),
+        "catcher_interference": events == "catcher_interf",
+        "strikeout": events.isin(STRIKEOUTS),
+        "woba_pa": at_bat | walk | hit_by_pitch | sacrifice_fly,
+    }
+
+
+def _batted_ball_flags(frame: pd.DataFrame) -> dict[str, Column]:
+    """How the ball was hit, for balls put in play: its type and how hard."""
+    in_play = (frame["description"] == "hit_into_play") & (frame["type"] == "X")
+    ball_type, contact_code = frame["bb_type"], frame["launch_speed_angle"]
+    return {
+        "bip": in_play,
+        "bunt": frame["des"]
+        .fillna("")
+        .str.contains(r"\b(?:bunts?|bunted)\b", case=False, regex=True),
+        "tracked_bip": in_play
+        & frame["hc_x"].notna()
+        & frame["hc_y"].notna()
+        & frame["launch_angle"].notna(),
+        "gb": in_play & (ball_type == "ground_ball"),
+        "ld": in_play & (ball_type == "line_drive"),
+        "fb": in_play & (ball_type == "fly_ball"),
+        "pu": in_play & (ball_type == "popup"),
+        "bb_type_known": in_play & ball_type.notna(),
+        "hard_hit": in_play & (frame["launch_speed"] >= HARD_HIT_MPH),
+        "barrel_known": in_play & contact_code.notna(),
+        "barrel": in_play & (contact_code == BARREL_CODE),
+        "has_expected": in_play & frame["estimated_woba_using_speedangle"].notna(),
+    }
+
+
+def _batting_values(
+    frame: pd.DataFrame, flags: Mapping[str, Column], woba: Column
+) -> dict[str, Column]:
+    """What each result was worth, and what the contact was expected to be worth.
+
+    Args:
+        frame: The pitches, with float number columns.
+        flags: The 0/1 flags of the same pitches.
+        woba: The wOBA weight of each pitch's event.
+    """
+    events, angle, in_play = frame["events"], frame["launch_angle"], flags["bip"]
+    has_expected, at_bat, woba_pa = flags["has_expected"], flags["ab"], flags["woba_pa"]
+    inside = angle.between(SWEET_SPOT_LOW + 1, SWEET_SPOT_HIGH - 1)
+    edge = angle.isin([SWEET_SPOT_LOW, SWEET_SPOT_HIGH])
+    bases = (
+        (events == "single") * 1 + (events == "double") * 2 + (events == "triple") * 3
+        + (events == "home_run") * 4
+    ).astype("float64")  # fmt: skip
+    expected_woba = frame["estimated_woba_using_speedangle"]
+    expected_average = frame["estimated_ba_using_speedangle"]
+    expected_slugging = frame["estimated_slg_using_speedangle"]
+    hit = flags["hit"].astype("float64")
+    return {
+        "woba_value": woba.where(woba_pa, 0.0),
+        "sweet_spot": (in_play & inside).astype("float64")
+        + 0.5 * (in_play & edge).astype("float64"),
+        "xwoba_value": expected_woba.where(has_expected, woba).where(woba_pa, 0.0),
+        "total_bases": bases,
+        "xba_value": expected_average.where(has_expected, hit).where(at_bat, 0.0),
+        "xslg_value": expected_slugging.where(has_expected, bases).where(at_bat, 0.0),
+        "xwoba_con_value": expected_woba.where(has_expected, 0.0),
+        "woba_con_value": woba.where(in_play, 0.0),
+    }
+
+
 def add_pitch_flags(
     pitches: pd.DataFrame, woba_weights: Mapping[int, WobaWeights] | None = None
 ) -> pd.DataFrame:
@@ -112,105 +237,20 @@ def add_pitch_flags(
     unknown = sorted(set(pitches["game_year"].dropna().astype(int)) - set(weights))
     if unknown:
         raise ValueError(f"no wOBA weights for seasons {unknown}; add them to WOBA_WEIGHTS")
-    frame = pitches.copy()
-    for column in NUMERIC_INPUTS:  # nullable integer / float dtypes become plain floats (NaN)
-        frame[column] = pd.to_numeric(frame[column], errors="coerce").astype("float64")
-    description, events = frame["description"], frame["events"]
-    count_events = events.notna() & ~events.isin(NOT_PLATE_APPEARANCES)
-
-    new: dict[str, Column] = {}
-    new["pitch"] = ~description.isin(AUTOMATIC)
-    new["swing"] = new["pitch"] & description.isin(SAVANT_SWING_DESCRIPTIONS)
-    new["whiff"] = new["pitch"] & description.isin(SAVANT_WHIFF_DESCRIPTIONS)
-    new["contact"] = new["swing"] & ~new["whiff"]
-    new["called_strike"] = new["pitch"] & (description == "called_strike")
-    new["taken"] = new["pitch"] & description.isin(["called_strike", "ball", "blocked_ball"])
-    new["csw"] = new["called_strike"] | new["whiff"]
-    new["in_zone"] = new["pitch"] & frame["zone"].between(1, 9)
-    new["out_zone"] = new["pitch"] & frame["zone"].between(11, 14)
-    new["zone_known"] = new["in_zone"] | new["out_zone"]
-    new["zone_swing"] = new["swing"] & new["in_zone"]
-    new["chase"] = new["swing"] & new["out_zone"]
-    new["zone_contact"] = new["contact"] & new["in_zone"]
-    new["out_zone_contact"] = new["contact"] & new["out_zone"]
-    first = new["pitch"] & (frame["balls"] == 0) & (frame["strikes"] == 0)
-    new["first_pitch"] = first
-    new["first_pitch_swing"] = first & new["swing"]
-    new["first_pitch_strike"] = first & frame["type"].isin(["S", "X"])
-    new["two_strike_pitch"] = new["pitch"] & (frame["strikes"] == 2)
-    new["two_strike_whiff"] = new["two_strike_pitch"] & new["whiff"]
-
-    new["pa"] = count_events
-    new["ab"] = count_events & ~events.isin(NOT_AT_BATS)
-    for event in HIT_EVENTS:
-        new[event] = events == event
-    new["hit"] = events.isin(HIT_EVENTS)
-    new["ubb"] = events == "walk"
-    new["ibb"] = events == "intent_walk"
-    new["hbp"] = events == "hit_by_pitch"
-    new["sf"] = events.isin(SACRIFICE_FLIES)
-    new["sh"] = events.isin(SACRIFICE_BUNTS)
-    new["catcher_interference"] = events == "catcher_interf"
-    new["strikeout"] = events.isin(STRIKEOUTS)
-    new["woba_pa"] = new["ab"] | new["ubb"] | new["hbp"] | new["sf"]
-
-    value = _weights_for_events(frame["game_year"], events, weights)
-    new_numeric: dict[str, Column] = {"woba_value": value.where(new["woba_pa"], 0.0)}
-
-    bip = (description == "hit_into_play") & (frame["type"] == "X")
-    bunt = frame["des"].fillna("").str.contains(r"\b(?:bunts?|bunted)\b", case=False, regex=True)
-    new["bip"] = bip
-    new["bunt"] = bunt
-    new["tracked_bip"] = (
-        bip & frame["hc_x"].notna() & frame["hc_y"].notna() & frame["launch_angle"].notna()
+    frame = _numeric_copy(pitches)
+    flags = {
+        **_pitch_flags(frame),
+        **_plate_appearance_flags(frame["events"]),
+        **_batted_ball_flags(frame),
+    }
+    woba = _weights_for_events(frame["game_year"], frame["events"], weights)
+    values = pd.DataFrame(_batting_values(frame, flags, woba))
+    counted = pd.DataFrame(
+        {name: series.fillna(False).astype("int32") for name, series in flags.items()}
     )
-    for short, kind in (
-        ("gb", "ground_ball"),
-        ("ld", "line_drive"),
-        ("fb", "fly_ball"),
-        ("pu", "popup"),
-    ):
-        new[short] = bip & (frame["bb_type"] == kind)
-    new["bb_type_known"] = bip & frame["bb_type"].notna()
-    speed, angle = frame["launch_speed"], frame["launch_angle"]
-    new["hard_hit"] = bip & (speed >= HARD_HIT_MPH)
-    new["barrel_known"] = bip & frame["launch_speed_angle"].notna()
-    new["barrel"] = bip & (frame["launch_speed_angle"] == BARREL_CODE)
-    inside = angle.between(SWEET_SPOT_LOW + 1, SWEET_SPOT_HIGH - 1)
-    edge = angle.isin([SWEET_SPOT_LOW, SWEET_SPOT_HIGH])
-    new_numeric["sweet_spot"] = (bip & inside).astype("float64") + 0.5 * (bip & edge).astype(
-        "float64"
-    )
-
-    expected_woba = frame["estimated_woba_using_speedangle"]
-    has_expected = bip & expected_woba.notna()
-    new["has_expected"] = has_expected
-    new_numeric["xwoba_value"] = expected_woba.where(has_expected, value).where(new["woba_pa"], 0.0)
-    bases = (
-        (events == "single") * 1 + (events == "double") * 2 + (events == "triple") * 3
-        + (events == "home_run") * 4
-    )  # fmt: skip
-    new_numeric["total_bases"] = bases.astype("float64")
-    new_numeric["xba_value"] = (
-        frame["estimated_ba_using_speedangle"].where(has_expected, new["hit"].astype("float64"))
-        .where(new["ab"], 0.0)
-    )  # fmt: skip
-    new_numeric["xslg_value"] = (
-        frame["estimated_slg_using_speedangle"].where(has_expected, bases.astype("float64"))
-        .where(new["ab"], 0.0)
-    )  # fmt: skip
-    new_numeric["xwoba_con_value"] = expected_woba.where(has_expected, 0.0)
-    new_numeric["woba_con_value"] = value.where(bip, 0.0)
-
-    flags = pd.DataFrame(
-        {name: series.fillna(False).astype("int32") for name, series in new.items()}
-    )
-    numeric = pd.DataFrame(new_numeric)
-    added = [*flags.columns, *numeric.columns]
+    added = {*counted.columns, *values.columns}
     # flagging an already flagged frame replaces the flags instead of duplicating the columns
-    return pd.concat(
-        [frame.drop(columns=[c for c in added if c in frame.columns]), flags, numeric], axis=1
-    )
+    return pd.concat([frame.drop(columns=added & set(frame.columns)), counted, values], axis=1)
 
 
 FLAG_COLUMNS: Final[tuple[str, ...]] = (
