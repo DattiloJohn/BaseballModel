@@ -5,9 +5,10 @@ the 2000–2015 box-score history is installed in `data/warehouse.duckdb` since 
 and separately the **total runs** of a game. Models are judged by **Brier score** under
 season-by-season walk-forward validation.
 
-**Full documentation is in `docs/markdown/README.md`** (about 2,000 lines). Read the relevant
-section before working on a module: §1 data flow and build order, §2 modules, §3 warehouse
-inventory, §4 leakage rules, §5 definitions that intentionally differ, §6 conventions, §7 design
+**Full documentation is in `docs/markdown/README.md`** (about 4,300 lines, 590 KB: never open it
+whole). Read the relevant part before working on a module, with the `project-ops` skill's
+`docs BaseballModel show 4` (or `9.26`), `toc` and `find`; without that skill, use `rg` and read
+line ranges. §1 data flow and build order, §2 modules, §3 warehouse inventory, §4 leakage rules, §5 definitions that intentionally differ, §6 conventions, §7 design
 decisions, §8 commands and dashboards, §9 known gaps.
 
 ## Environment
@@ -58,6 +59,9 @@ decisions, §8 commands and dashboards, §9 known gaps.
 
 ## Common commands
 
+Prefer the `project-ops` skill, which runs these and prints only what matters: `check BaseballModel`
+for the tests, types and lint, and `warehouse BaseballModel stale` for freshness.
+
 ```bash
 $PY -m src.warehouse.warehouse --check      # freshness per table, with rebuild commands
 $PY -m src.warehouse.warehouse --validate   # table contracts
@@ -66,9 +70,10 @@ $PY -m mypy                                 # strict mode, must report 0 errors
 $PY -m ruff check src tests && $PY -m ruff format --check src tests
 ```
 
-The full rebuild order is the runbook in README §1. Build into a copy first
-(`BASEBALL_WAREHOUSE`), diff the copy against the live file, and check `meta.dq_results`: a
-failed quality gate still records the table as fresh.
+The full rebuild order is the runbook in README §1. Build into a copy, never the live file: the
+`project-ops` commands `warehouse BaseballModel clone`, `verify` and `swap` make the copy, compare
+every table, check `meta.dq_results` (a failed quality gate still records the table as fresh) and
+replace the live file. Do not write one-off diff scripts.
 
 ## Conventions
 

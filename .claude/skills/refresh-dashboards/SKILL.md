@@ -5,16 +5,21 @@ description: Rebuild one or all of the project's dashboards (betting ROI, win ex
 
 # Refresh the dashboards
 
-Source: README §8 "Updating the dashboards" and each dashboard's row in README §2. Run from
-the repo root. `PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`.
+Source: README §8 "Updating the dashboards" and each dashboard's row in README §2.
 
-| Dashboard | Command | Time | Artifact |
+`ops` below is the command line of the `project-ops` skill: load that skill first for the full
+command. If it is not installed, tell the user and stop.
+
+`ops page BaseballModel build <name> [--reuse]` runs the builder, writes the copy to publish and
+prints the artifact link it belongs to.
+
+| Dashboard | `<name>` | Full build | Published |
 |---|---|---|---|
-| Win explainer | `$PY -m dashboards.build_win_explainer_dashboard` | ~45 s | https://claude.ai/artifact/AQL275uzt3JpwuV1aihanG |
-| Betting ROI | `$PY -m dashboards.build_betting_roi_dashboard --report` | ~10 min (strikeout model refits) | https://claude.ai/artifact/1D5YvDFPuyupoFBUURukGq |
-| Feature power | `$PY -m dashboards.build_feature_power_dashboard` | ~2–9 min (longer when it refreshes its Statcast caches) | https://claude.ai/artifact/Mts6DLdFHNfAFbeJS1kX9k |
-| Stat stability | `$PY -m dashboards.build_stat_stability_dashboard` | ~20 min | https://claude.ai/artifact/DGGQgMudikUo9J4GvTy2v2 |
-| Baseball Analysis | `$PY -m dashboards.build_baseball_analysis_dashboard` | ~2 min | **local only**, never published |
+| Win explainer | `win_explainer` | ~45 s | yes |
+| Betting ROI | `betting_roi` | ~10 min (strikeout model refits) | yes |
+| Feature power | `feature_power` | ~2–9 min (longer when it refreshes its Statcast caches) | yes |
+| Stat stability | `stat_stability` | ~20 min | yes |
+| Baseball Analysis | `baseball_analysis` | ~2 min | **local only**, never published |
 
 ## Choose the mode
 
@@ -39,15 +44,15 @@ record and pin a new run first (`record-and-pin-run` skill).
 
 ## Check, then republish (no need to ask)
 
-1. Read the builder's output for errors and, for betting ROI, the `--report` defaults.
+1. Read the command's output for errors. For betting ROI, the `--report` defaults are in the full
+   log under `~/.project-ops/`.
 2. Open the page locally or check it in the browser pane: the header's "Last refreshed" time
    should be new (after a full build), and no console errors.
-3. **Republish every published dashboard after every rebuild, `--reuse` included**, to its
-   own URL in the table above. Publish a copy of `dashboards/<name>_dashboard.html` with the
-   document wrapper removed (doctype, `html`, `head`, `body`, charset and viewport tags), since
-   the artifact service adds its own. Do not create a new artifact for an existing dashboard.
+3. **Republish every published dashboard after every rebuild, `--reuse` included**: publish the
+   file the command names to the link it prints. Its document wrapper is already removed. Do not
+   create a new artifact for an existing dashboard.
 4. Baseball Analysis is never published (artifacts cannot serve its Parquet files). Open it
    through the `dashboards` launch configuration at
    http://localhost:8765/baseball_analysis_dashboard.html.
 5. A brand-new dashboard gets a first publish (with an icon and description), and its URL
-   goes in its README §2 row and in this skill's table.
+   goes in its README §2 row and in the `project-ops` skill's `scripts/projects.json`.

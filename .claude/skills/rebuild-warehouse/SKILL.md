@@ -5,21 +5,20 @@ description: Rebuild some or all of the DuckDB warehouse (data/warehouse.duckdb)
 
 # Rebuild the warehouse
 
-The authoritative runbook is README §1 "Build order (runbook)" (`docs/markdown/README.md`,
-steps 1–20) and "Freshness semantics". Read those sections before starting; this skill is
-the safety routine around them.
+`ops` below is the command line of the `project-ops` skill: load that skill first for the full
+command. If it is not installed, tell the user and stop.
+
+The authoritative runbook is README §1 "Build order (runbook)" (steps 1–20) and "Freshness
+semantics". Read them before starting with `ops docs BaseballModel show "build order"` and
+`show "freshness semantics"`; this skill adds what is specific to this project.
 
 `PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`, run from the repo root.
 
 ## 1. Decide what needs rebuilding
 
-```bash
-$PY -m src.warehouse.warehouse --check
-```
-
-It lists every stale table with the command that rebuilds it. Rebuild the stale tables and
-everything downstream of them, in runbook order. Do not rebuild a table that is not stale
-unless the user asks: default-thread rebuilds can flip rounding ties (README §7 item 4).
+`ops warehouse BaseballModel stale` lists every stale table with the command that rebuilds it.
+Rebuild the stale tables and everything downstream of them, in runbook order. Do not rebuild a
+table that is not stale unless the user asks: default-thread rebuilds can flip rounding ties (README §7 item 4).
 
 Ordering traps:
 - Step 4 (Retrosheet crosswalk) reads `silver.games`, so silver is built on both sides of it.
@@ -34,33 +33,36 @@ Ordering traps:
 
 ## 2. Build into a copy
 
-1. Back up the live file first:
-   `cp data/warehouse.duckdb data/warehouse_backup_<reason>_<YYYY-MM-DD>.duckdb`.
-2. Make a working copy and point every command at it:
-   `BASEBALL_WAREHOUSE=<copy path> $PY -m …`.
-3. Close every other connection (notebooks, dashboards): DuckDB allows one writer.
-4. Run long steps in the background and keep CPU capped (`BASEBALL_N_JOBS`, default 4).
+Nothing may write to the live file between the clone and the swap, or the swap refuses and the
+rebuild is wasted. That means the 6:00 AM Eastern daily update (when there are new games),
+`model_experiments --record`, a notebook with `RECORD_RUN` and a full `feature_power` build.
+
+1. Close every other connection (notebooks, dashboards): DuckDB allows one writer.
+2. `ops warehouse BaseballModel clone <reason>` checks the disk space, copies the live file and
+   prints the `BASEBALL_WAREHOUSE=<copy>` prefix for every build command. No separate backup is
+   needed: the swap keeps the old file.
+3. Run the build steps with that prefix, in runbook order. Run long steps in the background and
+   keep CPU capped (`BASEBALL_N_JOBS`, default 4).
 
 For bit-reproducible values on the window builders, use `BASEBALL_DUCKDB_THREADS=1`
 (DuckDB's parallel float sums and RANGE windows depend on the thread count; README §7 item 4).
 
-## 3. Verify the copy before it replaces anything
+## 3. Verify the copy
 
-- **Quality gates:** query `meta.dq_results` for every rebuilt table. A failed gate still
-  writes the table and records it as fresh, so `--check` will not show the failure.
-- **Contracts:** `BASEBALL_WAREHOUSE=<copy> $PY -m src.warehouse.warehouse --validate`.
-- **Full-catalog diff** against the live file: enumerate tables from `information_schema`
-  (do not hand-write a list), compare row counts, and run `EXCEPT ALL` both ways per table.
-  Expect changes only in the tables you meant to change; explain every other difference
-  (rounding-tie flips are known, README §9 gap 6).
-- Run `$PY -m pytest -q` if code changed.
+- Before running it, list the tables the change should affect, then
+  `ops warehouse BaseballModel verify --expect <those tables or patterns>`. It compares every
+  table, reports new failed quality gates and runs the contracts.
+- Explain every `UNEXPECTED` line (rounding-tie flips are known, README §9 gap 6). Do not add a
+  table to `--expect` only to make it pass.
+- Run `ops check BaseballModel` if code changed.
 
-Report the diff to the user (tables changed, rows changed, why) before swapping.
+Report the result to the user (tables changed, rows changed, why) before swapping.
 
 ## 4. Swap and follow up
 
-- Replace the live file with the verified copy only after the user agrees.
-- Run `--check` on the live file: everything should be fresh.
+- Only after the user agrees: `ops warehouse BaseballModel swap`. It keeps the old file as
+  `data/warehouse_backup_<reason>_<date>.duckdb`; say so, because each one is about 12 GB.
+- Run `ops warehouse BaseballModel stale` again: everything should be fresh.
 - If model inputs changed, say which recorded numbers in README §9 are now stale. Recording a
   new run is the `record-and-pin-run` skill.
 - If any dashboard reads the rebuilt tables, refresh and republish it (`refresh-dashboards`

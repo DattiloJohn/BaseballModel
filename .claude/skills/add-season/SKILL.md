@@ -6,12 +6,19 @@ description: Add a new MLB season (or finish one when Retrosheet publishes it) t
 # Add a season
 
 Source: README §1 "Adding a season" (what 2026 needed, 2026-10-09) and the runbook steps it
-names. Read both before starting. `Y` = the new season.
+names. Read both before starting (`ops docs BaseballModel show "adding a season"` and
+`show "build order"`). `Y` = the new season.
+
+`ops` below is the command line of the `project-ops` skill: load that skill first for the full
+command. If it is not installed, tell the user and stop.
+
 `PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`.
 
 ## Checklist
 
-1. **Back up** `data/warehouse.duckdb` (README §9 gap 8) and note the backup path.
+1. **Work in a copy:** `ops warehouse BaseballModel clone season_Y` (lower case, for example
+   `season_2027`), and set the `BASEBALL_WAREHOUSE` it prints for every command below that writes
+   the warehouse. The live file stays as it is until the swap, which keeps it as the backup.
 2. **Raw data**, runbook steps 1–2a for `Y`:
    - `$PY -m src.statcast.statcast_download --start-year Y --end-year Y`
    - `$PY -m src.mlb.fetch_mlb_games --seasons Y`
@@ -29,9 +36,10 @@ names. Read both before starting. `Y` = the new season.
    `player_features.LEAGUE_SEASON_CONSTANTS` and `stat_stability.WOBA_WEIGHTS` (recovered from
    Savant's leaderboard as their docstrings describe). Check them against an independent
    source rather than a value derived from the same code.
-5. **Rebuild** runbook steps 3–17 with the `rebuild-warehouse` skill (copy, verify, swap).
+5. **Rebuild** runbook steps 3–17 in the same copy, then verify and swap it with the
+   `rebuild-warehouse` skill (its sections 3 and 4; do not clone again).
    The graders are frozen, so earlier seasons' rows must not change except for rounding-tie
-   flips (README §9 gap 6). Compare **table by table against the backup** and explain every
+   flips (README §9 gap 6). `verify` compares **every table with the live file**: explain every
    change outside season `Y`.
 6. **Docs:** update the season range and row counts (README top, §3), `CLAUDE.md` if the
    range is quoted there, and README §9 gap 10 while Retrosheet is pending.

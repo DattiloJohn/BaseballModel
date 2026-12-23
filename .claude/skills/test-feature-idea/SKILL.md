@@ -5,16 +5,19 @@ description: Test whether a new feature or feature family improves the home-win 
 
 # Test a feature idea
 
-Brier score decides everything. Read README §4 (leakage rules), §5 (definitions that
-intentionally differ) and the §9 entries for earlier feature rounds (weather, umpires,
-bullpen availability, swing timing, graders) before starting: many ideas have been tried.
+`ops` below is the command line of the `project-ops` skill: load that skill first for the full
+command. If it is not installed, tell the user and stop.
+
+Brier score decides everything. With `ops docs BaseballModel show <section>`, read README §4
+(leakage rules), §5 (definitions that intentionally differ) and the §9 entries for earlier
+feature rounds (weather, umpires, bullpen availability, swing timing, graders) before starting: many ideas have been tried.
 `PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`.
 
 ## 1. Check it is new
 
-Search README §9 and `$PY -m src.modeling.model_experiments --history` for the idea or a close
-variant. If it was tested, say what happened and ask whether the new version differs enough
-to retest.
+Search the README (`ops docs BaseballModel find '<idea>'`) and
+`$PY -m src.modeling.model_experiments --history` for the idea or a close variant.
+If it was tested, say what happened and ask whether the new version differs enough to retest.
 
 ## 2. Build it leakage-safe
 
@@ -26,7 +29,8 @@ to retest.
   earlier seasons only.
 - Anything fitted (scales, shrinkage, reference models) is frozen on seasons ≤ 2021.
 - Closing lines are never inputs.
-- Build into a warehouse copy (`BASEBALL_WAREHOUSE`).
+- Build into a warehouse copy (`ops warehouse BaseballModel clone <reason>` prints the
+  `BASEBALL_WAREHOUSE` prefix). Do not swap yet: step 3 comes first.
 
 ## 3. Verify it independently (before any experiment)
 
@@ -35,7 +39,8 @@ to retest.
 - Look for real-data cases the fixtures miss: bunts, sacrifices, doubleheaders, all-strikeout
   windows, debuts, players who change teams, games with no listed starter.
 - Recompute hard-coded constants separately; a checker that imports them cannot catch them.
-- Self-test each checker: plant known errors in a clone and confirm it counts them.
+- Self-test each checker: plant known errors in a separate scratch copy, never in the copy that
+  will be swapped, and confirm it counts them.
 - Look-ahead test: remove or rewrite every game from a cutoff onward and confirm no earlier
   row changes.
 - Unit tests in `tests/` on synthetic fixtures, plus mutation tests of the new code in a
@@ -44,6 +49,9 @@ to retest.
 
 ## 4. Register and run the experiment
 
+- Once step 3 passes, `verify` and `swap` the copy as in the `rebuild-warehouse` skill, with the
+  user's agreement. Do this before any `--record` run: recording writes to the live warehouse, and
+  the swap would then refuse.
 - Add a `FeatureFamily` and its suites (`<name>_compact` for the Elo-anchored model,
   `<name>_v2` for the V2 ensemble) in `src/modeling/model_experiments.py`, following
   `FAMILY_SUITES`. The baseline is the same model with the family's columns removed.

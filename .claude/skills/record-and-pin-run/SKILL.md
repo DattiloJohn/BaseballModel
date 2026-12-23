@@ -6,15 +6,20 @@ description: Record a new walk-forward run of the home-win model, save its fitte
 # Record and pin a V2 run
 
 Source: README §2 "Saving runs and fitted models", the `BaseballModel.ipynb` row, and §8
-"Updating the dashboards". `PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`.
+"Updating the dashboards".
+
+`ops` below is the command line of the `project-ops` skill: load that skill first for the full
+command. If it is not installed, tell the user and stop.
+
+`PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`.
 
 ## 1. Preconditions
 
-- The warehouse is fresh (`$PY -m src.warehouse.warehouse --check`).
+- The warehouse is fresh (`ops warehouse BaseballModel stale`).
 - **The tree is clean and committed.** A dirty run is stored with `dirty = true` and a content
   digest; a run that will be cited or pinned must come from a commit. Commit or stash first
   (ask the user before committing).
-- Tests pass (`$PY -m pytest -q`).
+- Checks pass (`ops check BaseballModel`).
 
 ## 2. Run the notebook
 
