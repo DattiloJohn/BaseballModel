@@ -1,5 +1,8 @@
 """Season out-of-sample margins and a run-line backtest against the closing run line.
 
+In plain words: replays past seasons to see what betting on the predicted winning margin would have
+returned.
+
 The protocol matches the totals backtest (:mod:`src.totals.total_backtest`): train on every
 earlier season, recalibrate on the tail of that data, predict every game of the test season.
 Bets are placed against the multi-book consensus closing run line (``platinum.game_spread_total``,

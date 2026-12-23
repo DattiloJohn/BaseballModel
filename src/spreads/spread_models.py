@@ -1,5 +1,8 @@
 """Run margin of an MLB game: model search, the margin distribution and walk-forward evaluation.
 
+In plain words: trains and tests the model that predicts by how many runs the home team wins or
+loses.
+
 The totals twin (:mod:`src.totals.total_models`) predicts how many runs both teams score; this
 module predicts the home team's **margin** (home minus away runs) and is scored, like the
 totals, by mean squared error of the expected value. A run line also needs the chance the margin

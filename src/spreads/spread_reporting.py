@@ -1,5 +1,7 @@
 """Printing and plotting for the spread notebook (``BaseballModelSpread.ipynb``).
 
+In plain words: prints the scores and draws the charts of the winning-margin notebook.
+
 The spread twin of :mod:`src.totals.total_reporting`: the model-search leaderboard (ranked by
 holdout squared error of the margin), the run-line calibration at home -1.5, home -0.5 (the home
 win) and home +1.5 with the closing market as a reference, the walk-forward table, permutation

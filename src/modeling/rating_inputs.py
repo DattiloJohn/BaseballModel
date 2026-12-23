@@ -1,5 +1,7 @@
 """The Phase 2 ratings as model inputs: data, tuning on 2001-2015 and one table per game.
 
+In plain words: prepares several tested team ratings so the model can try them.
+
 Settings are chosen on 2001-2015 only (``--tune``), by the log loss of the rating alone after a
 two-coefficient calibration on the same years, and then frozen in :data:`RATING_SETTINGS`.
 

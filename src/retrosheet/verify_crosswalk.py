@@ -1,5 +1,7 @@
 """Independent verification of ``silver.game_crosswalk`` against both source datasets.
 
+In plain words: double-checks that each game was matched to the right game in the other source.
+
 Does not trust the pipeline's own reporting: it re-reads the Retrosheet games
 (``bronze.retro_games``) and the MLB games (``silver.games``) from the warehouse, joins
 them through the crosswalk and checks that every matched pair agrees on teams, score and

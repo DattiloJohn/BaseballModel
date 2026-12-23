@@ -1,5 +1,7 @@
 """Openers in Elo's starter adjustment (README §9 item 51; experiments only, builds no table).
 
+In plain words: a tested change to the team ratings for games where a relief pitcher starts.
+
 A flag from the starter's earlier appearances says tonight's start is likely an opener's, and
 three changes to the rolling Game Score are run through the copy of the Elo pass in
 :mod:`~src.modeling.rating_systems`. The engine itself is not touched.

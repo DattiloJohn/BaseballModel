@@ -1,5 +1,8 @@
 """Saved model runs: the walk-forward results of a model, recorded in the warehouse.
 
+In plain words: keeps a diary of finished tests: the scores, every prediction and the code that made
+them.
+
 A recorded run answers "what produced this number?" later on. :func:`record_run` writes
 three ``meta`` tables in one transaction:
 

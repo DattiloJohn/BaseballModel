@@ -1,5 +1,7 @@
 """Shrinkage-chain estimators of the next-pitch distribution: league, pitcher, count, Markov.
 
+In plain words: estimates which pitch comes next from the pitcher's habits and the count.
+
 One estimator covers every count-based baseline. A **chain** is a list of *levels*, from the
 general to the specific, each a list of integer key columns. The league mix is the root
 (``(n + 1) / (N + K)``, add-one smoothing over the ``K`` classes); each level then shrinks its

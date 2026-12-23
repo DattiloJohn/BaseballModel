@@ -1,5 +1,7 @@
 """Saved spread models and recorded spread walk-forward runs.
 
+In plain words: saves the winning-margin models and their test results.
+
 The spread twin of :mod:`src.totals.total_store`. Spread models live in their own tables and
 folder, so they never mix with the home-win models (which the dashboards list in full) or the
 totals models:

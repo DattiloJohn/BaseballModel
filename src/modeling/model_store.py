@@ -1,5 +1,7 @@
 """Saved fitted models: joblib files under ``data/models/``, indexed in ``meta.model_artifacts``.
 
+In plain words: saves finished models to disk and refuses to load a damaged or outdated one.
+
 :func:`save_model` writes a :class:`FittedModel`: the estimator, the feature columns in the
 order it was fitted on, and the training medians that missing values are filled with. Each
 file is indexed by one row of ``meta.model_artifacts``: its SHA-256, the library versions it

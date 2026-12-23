@@ -1,4 +1,7 @@
-"""Features 29-39: spin axis, spin split and seam effects."""
+"""Features 29-39: spin axis, spin split and seam effects.
+
+In plain words: measures how a pitch spins.
+"""
 
 from __future__ import annotations
 

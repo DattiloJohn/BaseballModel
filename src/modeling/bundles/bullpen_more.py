@@ -1,4 +1,7 @@
-"""B7: call-ups, closer speed, staff size, late scoring, expected outs and weighted bullpens."""
+"""B7: call-ups, closer speed, staff size, late scoring, expected outs and weighted bullpens.
+
+In plain words: tested ideas about relief pitchers. None made the predictions better.
+"""
 
 from __future__ import annotations
 

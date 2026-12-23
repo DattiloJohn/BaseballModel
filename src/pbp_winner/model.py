@@ -1,5 +1,7 @@
 r"""Walk-forward evaluation, final fit and prediction of the play-by-play-only winner model.
 
+In plain words: a separate model that predicts the winner from play-by-play alone.
+
 Each season is predicted by a model trained on earlier seasons only. The model is chosen by
 Brier on :data:`SELECTION_SEASONS` and then reported on :data:`CONFIRMATION_SEASONS`, which
 play no part in the choice. Nothing after :data:`LAST_SCORED_SEASON` is scored or trained on.

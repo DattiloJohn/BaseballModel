@@ -1,5 +1,7 @@
 """Empirical-Bayes pitch-mix priors from the trailing counts of ``pitcher_history``.
 
+In plain words: gives a sensible starting guess for pitchers we have seen little of.
+
 The history tables hold counts over a pitcher's previous games. This module turns them into the
 probabilities a model (and the *rolling* baselines) read, shrinking each narrow count toward the
 wider one above it, exactly as :mod:`src.sequencing.estimators` does for fitted counts:

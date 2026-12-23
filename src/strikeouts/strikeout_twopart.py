@@ -1,5 +1,8 @@
 """Starting-pitcher strikeouts as batters faced times strikeouts per batter.
 
+In plain words: predicts strikeouts in two steps: how many batters the pitcher will face, then how
+often each strikes out.
+
 A starter's strikeouts are the product of two things that behave differently: how many batters he
 faces (his workload: openers, short leashes, blowouts) and how often he strikes one out (his
 skill against that lineup). Across 48,000 starts the two are uncorrelated (0.001), so the

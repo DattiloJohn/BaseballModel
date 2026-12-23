@@ -1,5 +1,7 @@
 """Project-wide settings: filesystem locations, resource limits and logging.
 
+In plain words: knows where the project's files are and how much of the computer it may use.
+
 Every path is derived from the repository root (the parent of ``src/``), never from
 the current working directory, so the pipeline behaves identically whether it is run
 from the repo root, a notebook, or an IDE.

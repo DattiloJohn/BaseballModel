@@ -1,5 +1,7 @@
 """Small-sample statistics for sequence analysis: intervals, shrinkage, multiple comparisons.
 
+In plain words: tells real patterns from luck when there are only a few pitches.
+
 Sequences are discovered by searching many candidates, so a raw rate on a few dozen pitches is
 unreliable and the best of thousands will look good by chance. Three tools handle that:
 

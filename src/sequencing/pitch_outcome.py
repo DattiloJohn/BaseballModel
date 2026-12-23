@@ -1,5 +1,7 @@
 """Model B: what the pitch does, as a chain of separate models rather than one target.
 
+In plain words: predicts what will happen to a pitch: a swing, a miss or contact.
+
 Targets, each its own model on the rows where it is defined:
 
 * ``swing``: P(swing) on every pitch;

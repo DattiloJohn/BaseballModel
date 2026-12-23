@@ -1,5 +1,8 @@
 """Batted-ball classification and contact-quality tables.
 
+In plain words: sorts batted balls into grounders, line drives and fly balls, and measures how well
+they were hit.
+
 :func:`classify_batted_balls` keeps the balls in play of flagged pitches and adds:
 
 * ``contact_quality``: Statcast's own six categories from ``launch_speed_angle`` (weak, topped,

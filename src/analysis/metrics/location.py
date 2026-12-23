@@ -1,5 +1,7 @@
 """Pitch location grids at the plate, for heat maps and zone tables.
 
+In plain words: divides the plate area into squares and counts what happens in each.
+
 ``plate_x`` is feet from the middle of the plate as seen from the catcher (positive toward
 first base), ``plate_z`` feet above the ground; the library loads both at the front of the plate
 in every season (:mod:`src.analysis.analytics_data`).

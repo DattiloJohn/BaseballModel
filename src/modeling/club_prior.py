@@ -1,5 +1,8 @@
 """A club's record with its own debutants, as a prior for thin starters (README §9 item 51).
 
+In plain words: a tested way to guess how a new pitcher will do, from how the club's earlier
+newcomers did.
+
 Experiments only, builds no table. A thin starter (under 15 career innings as a starter) gets his
 club's runs per batter from its earlier debutants' first 100 batters, against all clubs'.
 """

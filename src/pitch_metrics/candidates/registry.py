@@ -1,4 +1,7 @@
-"""The 100 candidate features by their number in the plan."""
+"""The 100 candidate features by their number in the plan.
+
+In plain words: the numbered list of the 100 tested pitch measurements.
+"""
 
 from __future__ import annotations
 

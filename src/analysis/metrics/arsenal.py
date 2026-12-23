@@ -1,5 +1,8 @@
 """Pitch arsenals: what each pitch type does and how well it works.
 
+In plain words: sums up each kind of pitch a pitcher throws: how often, how fast and how well it
+works.
+
 One row per group (default pitcher x pitch type) with usage, velocity, spin, movement and
 approach angle, release, and results: whiff, chase, CSW, zone rate, xwOBA and wOBA allowed,
 ground-ball and hard-hit rates, and runs saved per 100 pitches. Add ``stand`` to the grouping for

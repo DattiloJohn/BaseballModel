@@ -1,5 +1,7 @@
 """Baseball Analysis: a free-form explorer over a Parquet snapshot of the warehouse.
 
+In plain words: builds the page where anyone can explore the data without writing code.
+
 The page lets the viewer pick any exported table, a chart type (histogram, scatter, trend,
 bars, box plot, correlation matrix or rows) and its columns, with filters and a summary of the
 columns in use. It reads the Parquet files in the browser (hyparquet, only the columns a chart

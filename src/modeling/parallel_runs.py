@@ -1,5 +1,8 @@
 """Run independent model fits in several processes without going over the CPU cap.
 
+In plain words: runs several calculations at once without slowing the computer down for everything
+else.
+
 A walk-forward fit normally gives its boosters ``BASEBALL_N_JOBS`` threads. Scoring many
 candidates one after another that way leaves most of the allowance idle between the threaded
 parts, so :func:`map_single_threaded` instead starts up to ``BASEBALL_N_JOBS`` worker processes

@@ -1,5 +1,8 @@
 """Every datapoint-family variable as extra model inputs, for the "all datapoints" notebook runs.
 
+In plain words: gathers every tested piece of information, for the trial that used all of them at
+once.
+
 The model notebooks keep their own inputs. A run of a notebook *copy* that should also use every
 variable of the seven datapoint families (research list items 24-100, README §9 item 29) calls
 :func:`add_datapoints` once, after the notebook has built its ``model_frame`` and ``columns``:

@@ -1,5 +1,7 @@
 """Shared look of the library's charts: palette, layout and honest handling of missing data.
 
+In plain words: gives every chart the same colours and style.
+
 Colours are the Okabe-Ito colour-blind-safe set. A pitch type or contact category always has the
 same colour, in every chart.
 """

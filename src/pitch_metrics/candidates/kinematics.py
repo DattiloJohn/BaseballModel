@@ -1,5 +1,7 @@
 """Constant-acceleration pitch flight from Statcast's 9-parameter fit.
 
+In plain words: works out where a pitch is at any moment of its flight.
+
 ``vx0/vy0/vz0`` are velocities at the plane ``y = 50 ft``; ``release_pos_*`` is the position
 at release. Time ``t`` is measured from the ``y = 50`` plane (negative before it), so a
 position is the release position plus the displacement between release time and ``t``.

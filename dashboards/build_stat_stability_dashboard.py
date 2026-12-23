@@ -1,5 +1,7 @@
 """Compute the stat-stability results and build ``stat_stability_dashboard.html``.
 
+In plain words: builds the page showing how many games it takes before a statistic can be trusted.
+
 Reads the warehouse through ``src.analysis.stat_stability`` (the same calls the StatStability
 notebook makes), embeds the results in ``stat_stability_template.html`` and writes one
 self-contained page. Takes about 20 minutes: every stat's reliability curve and its

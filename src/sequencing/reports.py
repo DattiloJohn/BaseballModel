@@ -1,5 +1,7 @@
 """Written reports: a pitcher's or a hitter's sequencing profile as one self-contained HTML page.
 
+In plain words: turns a player's pitch habits into a web page.
+
 :func:`write_pitcher_report` and :func:`write_hitter_report` load the data, build the profile
 (:mod:`src.sequencing.profiles`), draw its charts (:mod:`src.analysis.charts.sequencing`) and
 write a single file with the figures and tables. :func:`write_interactive_explorer` writes a

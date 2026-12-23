@@ -1,5 +1,7 @@
 """Phase 1 — download Retrosheet game-log archives.
 
+In plain words: downloads the historical game records from Retrosheet.
+
 Idempotent and restartable: a season is skipped when its zip already exists, is a
 valid archive and has been extracted. Corrupt or missing archives are (re)fetched with
 retries and linear backoff. Every attempt is appended to ``download_log.csv``; failures

@@ -1,5 +1,8 @@
 """The pre-registered test of a home-win model against the closing line (fixed 2026-12-03).
 
+In plain words: the final exam: does the model beat the betting market? The rules were fixed
+beforehand and the exam games are kept sealed.
+
 The question (user, 2026-12-03): does a model built with play-by-play data beat the market on
 Brier score? The market is the Odds API's no-vig consensus close (``platinum.game_odds``,
 ``close_home_prob_novig``), the only closing lines the project trusts (2024-2026). The model

@@ -1,5 +1,8 @@
 """The datapoint families of the research list, and the test matrix fixed before any result.
 
+In plain words: the list of ideas to test and how each would be judged, written down before seeing
+any results.
+
 ``data/research/reports/100 potential datapoints 2026-10-25.md`` lists 100 ideas. Items 1-23,
 25-29, 33-34 and 89 were built for the strikeout model on 2026-10-24..26, and 45/93, 47, 57, 64
 and 92 on 2026-10-30. This module covers the rest:

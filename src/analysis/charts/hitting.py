@@ -1,4 +1,7 @@
-"""Hitting charts: spray chart, exit velocity against launch angle, and their cell heat map."""
+"""Hitting charts: spray chart, exit velocity against launch angle, and their cell heat map.
+
+In plain words: draws where a hitter's batted balls went and how hard they were hit.
+"""
 
 from __future__ import annotations
 

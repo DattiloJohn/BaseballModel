@@ -1,5 +1,7 @@
 """League references fitted on training seasons and applied without self-influence.
 
+In plain words: works out what a typical league pitch looks like, for comparison.
+
 A pitch of the training seasons gets a reference fitted on the *other* pitcher folds, so none
 of its pitcher's pitches contribute. Later seasons get the reference fitted on every training
 pitch, so appending a season never changes an earlier value.

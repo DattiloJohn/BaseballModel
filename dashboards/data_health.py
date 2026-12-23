@@ -1,5 +1,7 @@
 """The data health facts the Baseball Analysis page shows on its "Data health" tab.
 
+In plain words: shows whether each table is up to date.
+
 For every table in the snapshot's manifest: the warehouse's row count, the latest date (or
 season) it holds, and the freshness verdict of ``python -m src.warehouse.warehouse --check``;
 plus the quality checks still in use whose latest outcome is a failure (``meta.dq_results``). A

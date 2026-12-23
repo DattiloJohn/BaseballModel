@@ -1,5 +1,7 @@
 """Player effects from game results: ridge on tonight's nine and starter (README §9 item 51).
 
+In plain words: a tested way to credit each player with a share of the team's results.
+
 Experiments only, builds no table. Every game's input comes from a fit on games finished before
 its week, so no game sees its own result. ``python -m src.modeling.rapm --tune`` chooses the
 penalty and half-life on 2002-2015.

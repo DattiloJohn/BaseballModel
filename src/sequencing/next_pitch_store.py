@@ -1,5 +1,7 @@
 """Recorded next-pitch runs and the saved model.
 
+In plain words: saves the next-pitch model and its test results.
+
 Three tables, separate from the home-win, totals, spread and strikeout run tables (their scores
 are binary; these are multiclass):
 

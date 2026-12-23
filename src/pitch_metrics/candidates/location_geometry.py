@@ -1,5 +1,7 @@
 """Features 67-82: where the pitch crossed, against the zone and the two hands.
 
+In plain words: measures how close a pitch came to the zone's edges and to the batter.
+
 Inputs are the plate location and zone as Statcast stores them (from 2026 the middle of the
 plate and the ABS zone, which the frozen Location+ grader also uses). "Expanded zone" is the
 rulebook zone widened by one ball radius on every side: a ball touching it can be a strike.

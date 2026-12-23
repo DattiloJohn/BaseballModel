@@ -1,5 +1,7 @@
 """Starting-pitcher strikeouts: model search, the strikeout distribution and walk-forward evaluation.
 
+In plain words: trains and tests the model that predicts a starting pitcher's strikeouts.
+
 A starter's strikeouts are a count, like a game's total runs, so this module runs the totals
 machinery (:mod:`src.totals.total_models`) on starts instead of games: the same search on
 fit / calibration / selection slices scored by squared error, identity or straight-line

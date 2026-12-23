@@ -1,5 +1,8 @@
 """Season out-of-sample predictions and a value-bet backtest against the closing line.
 
+In plain words: replays past seasons to see what betting on the model's predictions would have won
+or lost.
+
 The protocol matches the matching fold of :func:`src.modeling.run_models.walk_forward_validation`:
 train on every earlier season, calibrate on the tail of that data, predict every game of
 the test season. Bets are then placed against the multi-book consensus closing line

@@ -1,5 +1,7 @@
 """Predictions that need more than one fit per test season (2026-12-12, testing plan Phase 1).
 
+In plain words: tested models that must be trained more than once for each season.
+
 * :func:`refit_predictions` (N35, N39): the Elo-anchored logistic refitted inside the test
   season on every game played before the predicted day, optionally with exponential weights.
 * :func:`choose_by_earlier_seasons` (N60, N144): per test season, the candidate that predicted

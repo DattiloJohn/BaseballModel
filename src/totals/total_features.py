@@ -1,5 +1,7 @@
 """Total runs: the target, the pre-game inputs and the frame the totals notebook models.
 
+In plain words: gathers what is known before a game that may affect how many runs are scored.
+
 The home-win model reads mostly home-minus-away differences: who is better. A total depends
 on how many runs *both* sides are likely to score, so the totals inputs are levels — each
 side's value — plus the run environment the game is played in.

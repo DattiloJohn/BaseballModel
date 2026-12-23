@@ -1,5 +1,7 @@
 """Scoring of multiclass pitch probabilities: log loss, Brier, accuracy, top-k, calibration.
 
+In plain words: scores how good the next-pitch guesses were.
+
 Log loss and the multiclass Brier score are the primary metrics (lower is better); accuracy and
 top-k accuracy are read beside them. All functions take integer class codes ``y`` (0..K-1, see
 :data:`src.sequencing.pitch_types.PITCH_CLASSES`) and a probability matrix ``proba`` of shape

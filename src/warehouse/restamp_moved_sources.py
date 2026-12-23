@@ -1,5 +1,7 @@
 """Point the warehouse's build records at the new module paths after ``src/`` was split into folders.
 
+In plain words: a one-time job: it told the database's records where the code files had moved to.
+
 A table's freshness fingerprint hashes the path and bytes of each source file it lists, so
 moving the modules (``src/sql_helpers.py`` → ``src/core/sql_helpers.py``) would make every
 table read "source file missing", and some cannot be rebuilt (the SBR odds tables). Once the

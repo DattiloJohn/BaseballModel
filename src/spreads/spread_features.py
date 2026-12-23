@@ -1,5 +1,7 @@
 """Run margin: the target, the pre-game inputs and the frame the spread notebook models.
 
+In plain words: gathers what is known before a game that may affect the winning margin.
+
 The spread model predicts the home team's run margin (``home_score - away_score``), the number a
 run line is settled on. A margin says who is better *and by how much*, so its inputs are the
 home-win model's: the V2 differences (home minus away), not the totals' levels.

@@ -1,5 +1,7 @@
 """Total runs of an MLB game: model search, the run distribution and walk-forward evaluation.
 
+In plain words: trains and tests the model that predicts how many runs both teams score together.
+
 The home-win model (:mod:`src.modeling.run_models`) predicts a probability and is scored by Brier. This
 module predicts the *total* runs both teams score and is scored by mean squared error, the
 same proper score applied to a count instead of a 0/1 outcome (Brier is the squared error of a

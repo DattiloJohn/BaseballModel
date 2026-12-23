@@ -1,4 +1,7 @@
-"""Play-level aggregates from the play-by-play that the player lines do not carry."""
+"""Play-level aggregates from the play-by-play that the player lines do not carry.
+
+In plain words: adds up individual plays into the totals the tested ideas need.
+"""
 
 from __future__ import annotations
 

@@ -1,5 +1,8 @@
 """Data access of the analytics library: the only module that reads the warehouse.
 
+In plain words: fetches pitches and players from the database so the charts and tables have
+something to show.
+
 Queries are built by pure functions (:func:`pitch_query_sql`) and filtered inside DuckDB, so a
 player's career loads thousands of rows and never the 7 million pitches. The metric modules take
 the resulting DataFrames and do no I/O.

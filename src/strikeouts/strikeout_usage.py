@@ -1,5 +1,7 @@
 """Starter usage, workload and health inputs of the strikeout model (the ``usage`` group).
 
+In plain words: describes how much a starting pitcher has been used lately.
+
 Items 21-29 of the research list "100 potential datapoints" (section 2), built only from data
 already in the warehouse: every appearance in ``gold.pitcher_appearance`` (starts and relief, with
 pitches and batters faced from Statcast) and birth dates from ``bronze.chadwick_register``.

@@ -1,5 +1,7 @@
 """The next-pitch dataset: one row per pitch, only what is known before it is thrown.
 
+In plain words: builds the table the next-pitch model learns from.
+
 Columns are grouped into **blocks** so a feature family can be switched off and tested
 (:data:`FEATURE_BLOCKS`). Every column is available at the moment of prediction:
 

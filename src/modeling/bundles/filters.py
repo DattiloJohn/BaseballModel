@@ -1,5 +1,8 @@
 """The Kalman filter (N83, N92) and the score-driven update (N98), run over many players at once.
 
+In plain words: keeps a running estimate of each player's ability, updated a little after every
+game.
+
 Both walk each player's games in order. Settings are fitted on 2001-2015 only, and a game reads
 the state left by the player's last game on an earlier day.
 """

@@ -1,5 +1,8 @@
 """Phase 3 — validate parsed Retrosheet games before matching.
 
+In plain words: checks the downloaded game records for mistakes, such as a missing score or the same
+game twice.
+
 Hard errors (missing or duplicate game ids, unparseable dates, unknown teams) stop the
 pipeline. Soft issues (duplicate game keys, missing scores, implausible game lengths,
 incomplete seasons) are warnings. Results are rendered to ``validation_report.md``.

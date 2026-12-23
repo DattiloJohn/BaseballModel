@@ -1,5 +1,8 @@
 """Reconstruct and animate pitches from Statcast's 9-parameter trajectory fit.
 
+In plain words: draws a moving picture of a pitch, or a whole at-bat, from the flight that was
+measured in the ballpark.
+
 **What is measured and what is not.** For every tracked pitch Statcast publishes the release
 point and a constant-acceleration fit of the flight (velocity ``vx0, vy0, vz0`` and acceleration
 ``ax, ay, az`` at y = 50 ft). The path drawn here is that fit evaluated between the release point

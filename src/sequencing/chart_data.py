@@ -1,5 +1,7 @@
 """Data behind the model charts: per-pitch scores, ablation steps, season scores, at-bat views.
 
+In plain words: prepares the numbers behind the next-pitch charts.
+
 The charts of :mod:`src.analysis.charts.sequencing_model` draw small tables. This module builds
 them from what is already stored: the recorded run (``meta.next_pitch_predictions``, the
 LightGBM class probabilities of 2022-2026), the pitcher's trailing mix (the ``rolling_pitcher``

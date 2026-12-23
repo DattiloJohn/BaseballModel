@@ -1,4 +1,7 @@
-"""Hitters' and pitchers' shrunk event rates and projected wOBA, as of each game."""
+"""Hitters' and pitchers' shrunk event rates and projected wOBA, as of each game.
+
+In plain words: estimates how often each player does something, trusting small samples less.
+"""
 
 from __future__ import annotations
 

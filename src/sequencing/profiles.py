@@ -1,5 +1,7 @@
 """Pitcher sequencing profiles and hitter vulnerability analysis, with the reports that carry them.
 
+In plain words: sums up how a pitcher mixes pitches and which orders trouble a hitter.
+
 A **pitcher profile** answers: what does he throw, in which situations, after what, how
 predictable is he, and which of his sequences work. A **hitter profile** answers: which pitches,
 places, speeds and setups does he miss or chase, relative to the league. Both rest on the

@@ -1,5 +1,7 @@
 """Comparable-player projections for thin histories (README §9 item 51).
 
+In plain words: a tested way to guess how a little-known player will do, from similar players.
+
 Experiments only, builds no table. A player with little recent history is projected toward what
 similar earlier players did next, instead of toward the league. The value is that projection
 minus the league-prior one, so it is zero for everyone with a full history.

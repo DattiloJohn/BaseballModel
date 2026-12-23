@@ -1,5 +1,7 @@
 """Printing and plotting for the totals notebook (``BaseballModelTotal.ipynb``).
 
+In plain words: prints the scores and draws the charts of the total-runs notebook.
+
 The totals twin of :mod:`src.modeling.reporting`: the model-search leaderboard (ranked by holdout
 squared error), the over/under calibration at common lines with the closing market as a
 reference, the walk-forward table and the over/under backtest.

@@ -1,4 +1,8 @@
-"""B3: something changed for the starter (new club, old club, mix, speed, release, spot start)."""
+"""B3: something changed for the starter (new club, old club, mix, speed, release, spot start).
+
+In plain words: tested ideas about a starting pitcher whose situation just changed. None made the
+predictions better.
+"""
 
 from __future__ import annotations
 

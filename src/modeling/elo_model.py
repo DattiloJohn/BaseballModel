@@ -1,5 +1,8 @@
 """Elo-anchored compact model: Elo's win probability plus a few strong pre-game signals.
 
+In plain words: the main prediction model. It starts from a team strength rating (Elo) and adjusts
+it with a few facts about tonight's game.
+
 The primary home-win model since 2026-12-21 (:data:`src.modeling.model_runs.ADOPTED_ELO_RUN_ID`).
 
 The 140-column ensemble loses to Elo alone by ~0.005 Brier, because it dilutes the

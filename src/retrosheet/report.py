@@ -1,4 +1,7 @@
-"""Phase 6 — matching statistics and the matching report."""
+"""Phase 6 — matching statistics and the matching report.
+
+In plain words: reports how many games were matched between the two record keepers.
+"""
 
 from __future__ import annotations
 

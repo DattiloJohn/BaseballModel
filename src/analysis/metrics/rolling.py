@@ -1,5 +1,7 @@
 """Chronological rolling statistics over events, without look-ahead.
 
+In plain words: follows a statistic over time, using only what had already happened at each point.
+
 Rolling here counts **events** (plate appearances, pitches, batted balls ...), not days: a
 hitter's "last 100 plate appearances" is his 100 most recent rows whose event flag is 1. Rows must
 be in play order (first-pitch time, game, pitch number); ``analytics_data`` returns them that way.

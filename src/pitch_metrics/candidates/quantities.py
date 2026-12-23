@@ -1,4 +1,7 @@
-"""Shared per-pitch physical quantities, cached on the context."""
+"""Shared per-pitch physical quantities, cached on the context.
+
+In plain words: works out each pitch's physical facts once, so they are not recalculated.
+"""
 
 from __future__ import annotations
 

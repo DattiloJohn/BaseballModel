@@ -1,5 +1,7 @@
 """Orchestrator — run the Retrosheet game-log ETL and the MLB crosswalk.
 
+In plain words: runs every Retrosheet step in the right order.
+
 Restartable and idempotent: downloads skip valid archives; parsing, validation and
 matching are pure functions of the raw files; every run overwrites the derived
 parquet, CSV and report deliverables. Load them with ``python -m src.warehouse.warehouse``.

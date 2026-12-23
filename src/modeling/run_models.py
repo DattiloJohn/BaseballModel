@@ -1,5 +1,8 @@
 """Model search, calibration, ensembling and walk-forward evaluation.
 
+In plain words: trains many kinds of model, keeps the best, and tests it on seasons it has never
+seen.
+
 :func:`run_all_models` searches a registry of classifiers for the best Brier score under
 time-series cross-validation, calibrates each on a held-out slice (Platt/sigmoid and
 isotonic, keeping whichever calibrates better on a clean selection slice), builds a

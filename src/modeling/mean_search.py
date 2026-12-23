@@ -1,5 +1,7 @@
 """The parts of a regression model search that do not depend on what is predicted.
 
+In plain words: shared steps for finding the best model that predicts a number, such as total runs.
+
 The totals search (:mod:`src.totals.total_models`, which the strikeout model also runs) and the
 spread search (:mod:`src.spreads.spread_models`) differ in their registries, in how they keep a
 mean in range and in the distribution they fit around it. The rest is the same and lives here:

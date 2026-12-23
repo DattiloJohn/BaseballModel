@@ -1,5 +1,7 @@
 """Pitch-to-pitch transitions: probabilities, Markov matrices and discovered sequences.
 
+In plain words: counts how often one kind of pitch follows another.
+
 A *context* is the last ``order`` pitch classes of a plate appearance (oldest first, ``"FF>SL"``
 means a four-seam then a slider); the *next* pitch is the class thrown after it. Counts are
 smoothed by back-off (:mod:`src.sequencing.estimators`): a third-order context with few pitches

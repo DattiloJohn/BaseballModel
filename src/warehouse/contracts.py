@@ -1,5 +1,8 @@
 """Warehouse table contracts: which tables and views exist and what each must satisfy.
 
+In plain words: the rules every table must obey, such as "each game appears once", and the check
+that they hold.
+
 ``python -m src.warehouse.warehouse --validate`` runs :func:`validate_warehouse` over
 :data:`WAREHOUSE_CONTRACTS`. A contract names a table, the columns that identify one row (its
 grain) and, for a table of games, the column that must point at ``silver.games``. A table in the

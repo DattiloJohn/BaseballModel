@@ -1,5 +1,7 @@
 """Season out-of-sample totals and an over/under backtest against the closing total.
 
+In plain words: replays past seasons to see what betting on total runs would have returned.
+
 The protocol matches the home-win backtest (:mod:`src.modeling.backtest`): train on every earlier
 season, recalibrate on the tail of that data, predict every game of the test season. Bets are
 placed against the multi-book consensus closing total (``platinum.game_spread_total``, written

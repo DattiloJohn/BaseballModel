@@ -1,4 +1,8 @@
-"""B6: how tonight's nine meets tonight's starter (pitch shapes, fly balls, log5, order)."""
+"""B6: how tonight's nine meets tonight's starter (pitch shapes, fly balls, log5, order).
+
+In plain words: tested ideas about how these hitters suit this starting pitcher. None made the
+predictions better.
+"""
 
 from __future__ import annotations
 

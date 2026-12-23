@@ -1,5 +1,7 @@
 """Saved totals models and recorded totals walk-forward runs.
 
+In plain words: saves the total-runs models and their test results.
+
 The totals twin of :mod:`src.modeling.model_store` and :mod:`src.modeling.model_runs`. Totals live in their own
 tables and folder so they never mix with the home-win models, whose tables the dashboards read
 by name and list in full (Brier, AUC and the 0.534 accuracy cut mean nothing for a total):

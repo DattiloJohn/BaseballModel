@@ -1,5 +1,8 @@
 """Warehouse ``meta`` schema: build provenance, freshness and data-quality results.
 
+In plain words: remembers when each table was built and from which code, so out-of-date tables can
+be spotted.
+
 Every table a builder writes is recorded in ``meta.build_state`` together with
 
 * the source files that produced it and a fingerprint of their contents,

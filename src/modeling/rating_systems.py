@@ -1,5 +1,7 @@
 """Team rating systems tried against Elo (testing plan Phase 2, 2026-12-12; experiments only).
 
+In plain words: other tested ways of rating how strong each team is.
+
 Each function takes the games in play order (:func:`src.modeling.rating_inputs.load_rating_games`)
 and returns one pre-game number per game, positive for the home side. A rating is read before its
 game and updated after it, and a game finished on a later day updates nothing. Anything one game

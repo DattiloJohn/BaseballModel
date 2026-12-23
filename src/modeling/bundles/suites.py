@@ -1,4 +1,8 @@
-"""The ten bundle suites: each suite's columns, its builder and its noise placebo."""
+"""The ten bundle suites: each suite's columns, its builder and its noise placebo.
+
+In plain words: lists the ten groups of tested ideas, each with a random "fake idea" as a
+comparison.
+"""
 
 from __future__ import annotations
 

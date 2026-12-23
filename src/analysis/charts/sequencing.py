@@ -1,5 +1,7 @@
 """Plotly charts for pitch sequencing: transitions, sequences, locations, models.
 
+In plain words: draws which pitch tends to follow which.
+
 Every function takes the DataFrames the :mod:`src.sequencing` library returns and a title, and
 returns a ``plotly.graph_objects.Figure``; none reads the warehouse. Low-sample rows are drawn
 faded rather than hidden, so a thin result is never mistaken for a firm one. Colours are the

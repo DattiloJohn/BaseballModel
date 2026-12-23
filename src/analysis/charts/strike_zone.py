@@ -1,5 +1,7 @@
 """The strike zone as the batter's pitch-location view, in feet.
 
+In plain words: draws the strike zone seen from behind the plate.
+
 ``plate_x`` is feet from the middle of the plate as the catcher sees it (positive toward first
 base); ``plate_z`` is height above the ground. The default view is the catcher's; ``view="pitcher"``
 mirrors the x axis, the way a pitcher or the broadcast center-field camera sees the plate.

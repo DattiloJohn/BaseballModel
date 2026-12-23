@@ -1,5 +1,7 @@
 """Hitting metrics from pitch-level Statcast data, for any grouping.
 
+In plain words: works out hitting statistics, such as batting average, from individual pitches.
+
 Every function takes the flagged pitches of :func:`add_pitch_flags` and the columns to group by
 (``["batter", "game_year"]``, ``["batter", "p_throws"]``, ``["home_team"]`` ...; empty for one
 overall row). The same code therefore produces a hitter's season, his split against

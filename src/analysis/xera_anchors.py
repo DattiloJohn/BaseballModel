@@ -1,5 +1,8 @@
 """Per-season league anchors for the xERA scale: league xwOBA, league ERA, runs per wOBA point.
 
+In plain words: finds each season's league averages, which set the scale of the "expected ERA"
+statistic.
+
 **Analysis only.** The feature pipeline uses fixed anchors
 (:data:`src.features.data_pipeline.XERA_LEAGUE_WOBA` and the two beside it) for every season.
 That is harmless for the models: a fixed affine map keeps xwOBA's ordering, and the home/away

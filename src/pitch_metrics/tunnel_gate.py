@@ -1,5 +1,7 @@
 """Tunnel gate — does a pitch's tunnel with the previous pitch predict how it fares?
 
+In plain words: checks whether two pitches that look alike at first really fool hitters.
+
 Tunneling claims a pitch works better when it shares the previous pitch's path up to the
 hitter's commit point and splits off afterwards. The start-level tunnel scores
 (``pitch_tunnel``) correlate only weakly with strikeouts and add nothing to the win model,

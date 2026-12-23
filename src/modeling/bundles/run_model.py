@@ -1,5 +1,8 @@
 """Expected runs of a batting order: a Markov chain over the 24 base-out states.
 
+In plain words: estimates how many runs a batting order should score, by working through every
+situation on the bases.
+
 Events are out, walk or hit batter, single, double, triple and home run. A runner on second
 scores on a single, a runner on first reaches third on a double, a walk forces runners along, and
 outs move nobody. Nine innings from the top of the order, many games at once.

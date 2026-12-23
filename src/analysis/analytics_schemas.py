@@ -1,5 +1,8 @@
 """Typed contracts of the analytics library: metric labels, column checks and errors.
 
+In plain words: lists the names the charts and tables use, and stops with a clear message when a
+needed column is missing.
+
 Every metric the library returns is described by a :class:`MetricInfo`, whose ``kind`` says how
 much to trust the number as a published statistic:
 

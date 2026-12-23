@@ -1,5 +1,7 @@
 """Model A: predict the next pitch's class from what is known before it is thrown.
 
+In plain words: predicts which pitch comes next, using only what is known before it is thrown.
+
 **Protocol (README §4, §7).** Walk-forward by season: a test season is scored by models fitted on
 the seasons before it, never on itself. Choices (feature blocks, hyper-parameters) are made on
 the *selection* seasons 2017-2021 and *confirmed* on 2022-2026; a confirmation season never

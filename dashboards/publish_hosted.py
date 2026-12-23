@@ -1,5 +1,7 @@
 """Upload the Baseball Analysis page and its Parquet snapshot to the R2 bucket the hosted Worker reads.
 
+In plain words: uploads the data page so invited people can open it online.
+
 The hosted copy (``dashboards/hosted/worker.js``, README §2) serves one page and the snapshot's
 Parquet files from a Cloudflare R2 bucket, behind Cloudflare Access. This module plans the upload
 from the manifest (``baseball_analysis_data.json``): the built page plus every Parquet file the

@@ -1,4 +1,7 @@
-"""Features 1-28: movement over expected, trajectory and standard-target approach angle."""
+"""Features 1-28: movement over expected, trajectory and standard-target approach angle.
+
+In plain words: measures how much more or less a pitch moves than expected.
+"""
 
 from __future__ import annotations
 

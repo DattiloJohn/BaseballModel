@@ -1,5 +1,7 @@
 """What the daily update downloads that the ordinary loaders do not refresh on their own.
 
+In plain words: downloads what is new since yesterday's games.
+
 ``statcast_download`` skips a window file that already exists and ``fetch_schedule_info`` and
 ``savant_leaderboards`` never ask again for a cached season, so a season in progress would stop
 growing. This module finds the games the warehouse does not hold, downloads their pitches into one

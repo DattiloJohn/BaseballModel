@@ -1,5 +1,7 @@
 """Consecutive-pitch tunneling: how alike two pitches look early and how far they end up apart.
 
+In plain words: measures how alike two pitches in a row look before they separate.
+
 **This is a trajectory-fit approximation, not a measurement of what a hitter sees.** It reuses
 the repository's tunnel geometry (:mod:`src.pitch_metrics.pitch_tunnel`, after Long, Judge and
 Pavlidis' tunnel point at 23.8 ft, Baseball Prospectus 2017): Statcast's constant-acceleration

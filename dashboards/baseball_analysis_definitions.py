@@ -1,5 +1,7 @@
 """Plain-English definitions of the Baseball Analysis snapshot's columns, shown on hover.
 
+In plain words: the explanations shown when the mouse rests on a column name.
+
 Every definition was written from the code that builds its table. Columns are named by a
 small grammar, so most definitions are composed from parts rather than listed one by one:
 

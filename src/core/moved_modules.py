@@ -1,5 +1,8 @@
 """Where each module lived before ``src/`` was split into folders, and loading files saved then.
 
+In plain words: an address book: files saved before the code was reorganised can still find the code
+they need.
+
 On 2026-10-17 the flat ``src/`` modules moved into folders by purpose (``src/statcast/``,
 ``src/modeling/``, …) under their old file names. Two things still name the old places:
 

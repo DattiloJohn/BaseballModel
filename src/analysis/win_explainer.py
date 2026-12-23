@@ -1,5 +1,8 @@
 """Why a team won: each game's run margin split into pieces that add up exactly.
 
+In plain words: explains a finished game: how many runs of the winning margin came from hitting,
+pitching and the rest.
+
 **Analysis only.** Everything here describes the finished game, so none of it may feed a
 pre-game model. Nothing is written to the warehouse and no column produced here is in the
 feature allowlist. The histories in the second half stop at the previous game and exist only

@@ -1,5 +1,8 @@
 """Run each datapoint family on each model, against the same model without it.
 
+In plain words: checks whether a new kind of information helps, by running each model with and
+without it.
+
 The pre-registered test matrix of :mod:`src.features.datapoint_registry`: for every built family
 (research list items 24-100) and every model configuration (home win compact, home win V2, totals,
 spread, strikeouts) the model is fitted walk-forward season by season with and without the

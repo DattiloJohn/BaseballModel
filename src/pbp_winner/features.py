@@ -1,5 +1,7 @@
 """Pre-game features of the play-by-play-only winner model, one row per game.
 
+In plain words: describes each upcoming game using only the play-by-play of earlier games.
+
 Every history comes from ``bronze.mlb_pbp_*``. ``silver.games`` supplies only the schedule
 (teams, first-pitch time, season) and ``silver.finished_later`` the games that count in no
 history. Labels are the play-by-play's final scores.

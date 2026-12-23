@@ -1,5 +1,8 @@
 """Pitch shape: movement, approach angles and release consistency.
 
+In plain words: measures how pitches move, the angle they arrive at and how repeatable the release
+is.
+
 Movement is Statcast's own: induced vertical break (``pfx_z``, feet, gravity removed), arm-side
 break (``api_break_x_arm``) and drop with gravity (``api_break_z_with_gravity``), shown in
 inches. Approach angles come from each pitch's measured 9-parameter trajectory fit, the same

@@ -1,5 +1,7 @@
 """Data access of the sequencing library: the one module that reads ``gold.pitch_sequence``.
 
+In plain words: fetches the pitch-by-pitch order of games from the database.
+
 Every analysis takes an :class:`AnalysisFilter` (the filters the request lists: season, pitcher,
 hitter, pitch class, count, hands, game, sequence length, result) and gets a DataFrame back;
 the metric modules do no I/O. Filtering runs inside DuckDB, so a pitcher's career loads

@@ -1,5 +1,7 @@
 """Compute the models' betting returns at the best price by hour and build ``betting_roi_dashboard.html``.
 
+In plain words: builds the page showing what each model's bets would have won or lost.
+
 For every game from 2024 on (the first season with per-book prices from The Odds API), the page
 holds each book's moneyline and total at 6, 5, 4, 3, 2 and 1 hours before first pitch and at the
 close, the out-of-sample predictions of each model, and the result. The page itself picks the bets:

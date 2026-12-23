@@ -1,5 +1,7 @@
 """Models that start from a fixed log-odds offset (ideas N41 and N36, and model 2).
 
+In plain words: tested models that start from another prediction and only learn what to correct.
+
 The offset is a number already in the features, known before first pitch, that the model
 adds to its own log-odds with coefficient 1 and no penalty; the model learns only the
 correction. Here the offset is Elo's pre-game log-odds (``elo_logit``) or Elo's pre-game

@@ -1,5 +1,8 @@
 """The unattended daily update: new games into the warehouse, then the hosted dashboard.
 
+In plain words: every morning it adds the new games to a copy of the database, checks the copy, and
+only then replaces the real one.
+
 Run by launchd at 6 AM Eastern (``scripts/com.baseball.daily-update.plist``). With no new games it
 makes one schedule request and notes the check time on the hosted page. Otherwise it downloads the
 games' pitches, clones the warehouse (APFS copy-on-write), runs the README §1 build steps against the

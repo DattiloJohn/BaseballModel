@@ -1,5 +1,7 @@
 """Console reports and plots for model search, calibration, importance and walk-forward.
 
+In plain words: prints the scores and draws the charts seen in the main notebook.
+
 Library modules compute; this module presents. Everything here prints or draws and
 returns the tables it shows, so notebooks can keep working with them.
 """

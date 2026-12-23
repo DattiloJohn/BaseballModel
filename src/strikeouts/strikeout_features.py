@@ -1,5 +1,8 @@
 """Starting-pitcher strikeouts: the target, the pre-game inputs and the frame the notebook models.
 
+In plain words: gathers what is known before a game that may affect the starting pitcher's
+strikeouts.
+
 One row per starting pitcher per game (two per game). The target is the starter's strikeouts in
 that game (``silver.game_boxscore``; Statcast's count agrees on every start of 2016-2026). A
 starter's strikeouts are, roughly, *how often he strikes batters out* times *how many batters he

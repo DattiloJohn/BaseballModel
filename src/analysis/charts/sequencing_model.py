@@ -1,5 +1,7 @@
 """Charts of how well the next-pitch model works and what the sequences do (Plotly).
 
+In plain words: draws how well the computer guesses the next pitch.
+
 Each function takes the small table built by :mod:`src.sequencing.chart_data` (or by the
 analytics library) and returns a figure in the library's look (:mod:`.theme`). The ten charts:
 

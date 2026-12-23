@@ -1,5 +1,7 @@
 """Saved strikeout models and recorded strikeout walk-forward runs.
 
+In plain words: saves the strikeout models and their test results.
+
 The strikeout twin of :mod:`src.totals.total_store`. Strikeout models live in their own tables
 and folder so they never mix with the home-win, totals or spread models:
 

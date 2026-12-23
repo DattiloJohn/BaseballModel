@@ -1,4 +1,7 @@
-"""Features 53-63: air and park, and change from the pitcher's own norm."""
+"""Features 53-63: air and park, and change from the pitcher's own norm.
+
+In plain words: compares a pitch with the pitcher's own usual pitch and with the weather and park.
+"""
 
 from __future__ import annotations
 

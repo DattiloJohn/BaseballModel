@@ -1,5 +1,7 @@
 """Compute the win-explainer results and build ``win_explainer_dashboard.html``.
 
+In plain words: builds the page explaining why each game was won.
+
 Reads the warehouse through ``src.analysis.win_explainer`` (read-only), embeds the results in
 ``win_explainer_template.html`` and writes one self-contained page:
 

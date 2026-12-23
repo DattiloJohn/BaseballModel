@@ -1,5 +1,7 @@
 """Features 83-100: league targets, value maps and count, all fitted on training seasons.
 
+In plain words: compares where a pitch went with where such pitches usually do well.
+
 Every fit is cross-fitted by pitcher fold on training seasons and frozen afterwards
 (see :mod:`~src.pitch_metrics.candidates.references`). Locations are in the batter frame.
 """

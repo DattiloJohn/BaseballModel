@@ -1,4 +1,7 @@
-"""B10: the plate umpire's home bias and team tendencies standing in for the manager."""
+"""B10: the plate umpire's home bias and team tendencies standing in for the manager.
+
+In plain words: tested ideas about umpires and managers. None made the predictions better.
+"""
 
 from __future__ import annotations
 

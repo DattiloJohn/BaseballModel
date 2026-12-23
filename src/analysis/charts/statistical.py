@@ -1,4 +1,8 @@
-"""General statistical charts: rolling lines, bars and distributions."""
+"""General statistical charts: rolling lines, bars and distributions.
+
+In plain words: draws everyday charts: lines over time, bars, and how spread out a set of numbers
+is.
+"""
 
 from __future__ import annotations
 

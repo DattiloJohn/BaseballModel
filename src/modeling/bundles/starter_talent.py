@@ -1,4 +1,8 @@
-"""B2: a SIERA-type estimate and a Kalman talent state for the starting pitcher."""
+"""B2: a SIERA-type estimate and a Kalman talent state for the starting pitcher.
+
+In plain words: tested ideas for judging how good the starting pitcher is. None made the predictions
+better.
+"""
 
 from __future__ import annotations
 

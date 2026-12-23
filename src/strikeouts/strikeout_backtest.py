@@ -1,5 +1,8 @@
 """Closing strikeout prop lines, season out-of-sample predictions and an over/under backtest.
 
+In plain words: replays past seasons to see what betting on strikeout predictions would have
+returned.
+
 The protocol matches the totals backtest (:mod:`src.totals.total_backtest`): train on every
 earlier season, recalibrate on the tail of that data, predict every start of the test season,
 then bet the side whose model chance beats the book's vig-included implied probability by more

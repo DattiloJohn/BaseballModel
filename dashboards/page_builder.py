@@ -1,5 +1,7 @@
 """Shared plumbing for the dashboard builders: file locations, JSON cleaning and the page write.
 
+In plain words: the shared steps for turning numbers into a web page.
+
 Every dashboard is three files next to its builder: ``<name>_template.html`` (the page, with
 the placeholder ``__DATA__`` where the data goes), ``<name>_data.json`` (the last computed
 data) and ``<name>_dashboard.html`` (the template with the data embedded). A builder computes

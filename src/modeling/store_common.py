@@ -1,5 +1,8 @@
 """The mechanics every model store shares: saving, loading and recording.
 
+In plain words: the shared steps for saving, loading and recording models of runs, margins and
+strikeouts.
+
 :mod:`src.totals.total_store`, :mod:`src.spreads.spread_store` and
 :mod:`src.strikeouts.strikeout_store` each keep their own tables, schemas and scores. What they
 do with them is the same, and lives here once:

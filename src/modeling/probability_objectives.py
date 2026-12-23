@@ -1,5 +1,7 @@
 """Brier-score training objectives, for comparing against the default log-loss fits.
 
+In plain words: tested another way of teaching the models what counts as a good prediction.
+
 Every model in the project is trained on log loss (logistic regression, the boosters'
 ``binary``/``Logloss`` objectives) and judged on the Brier score. Both are proper scoring
 rules, so either objective is minimised in expectation by the true probability; they

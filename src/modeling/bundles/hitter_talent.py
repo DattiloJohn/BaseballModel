@@ -1,4 +1,8 @@
-"""B5: other estimates of the nine hitters (filters, cold, breaks, contact, context, age)."""
+"""B5: other estimates of the nine hitters (filters, cold, breaks, contact, context, age).
+
+In plain words: tested ideas for judging how good tonight's nine hitters are. None made the
+predictions better.
+"""
 
 from __future__ import annotations
 

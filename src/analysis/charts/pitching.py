@@ -1,4 +1,8 @@
-"""Pitching charts: movement, release point, location, location heat map and usage."""
+"""Pitching charts: movement, release point, location, location heat map and usage.
+
+In plain words: draws how a pitcher's pitches move, where they are released and where they cross the
+plate.
+"""
 
 from __future__ import annotations
 

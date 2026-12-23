@@ -1,5 +1,7 @@
 r"""How small an effect each model's adoption test can find: planted signals, real harness.
 
+In plain words: works out how big an improvement must be before our tests could notice it.
+
 Every candidate input is judged by the paired walk-forward test and the adoption rule (choose on
 2017-2021, confirm on 2022-2026). This module measures that test's **power**: how often a column
 that truly carries a known amount of information passes, and how often pure noise passes.

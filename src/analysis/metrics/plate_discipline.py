@@ -1,5 +1,7 @@
 """Plate-discipline metrics: swing decisions and contact, for any grouping.
 
+In plain words: measures how well hitters choose which pitches to swing at.
+
 Rates are per pitch or per swing exactly as in :mod:`src.analysis.stat_stability`. The same
 function gives a hitter's chase rate, a pitcher's induced chase rate (group by ``pitcher``), a
 split by count, pitch type, pitcher hand or zone, and the league row to compare against.

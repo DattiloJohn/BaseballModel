@@ -1,5 +1,7 @@
 """Beta and Venn-Abers calibration of a fitted booster (N53, N54; 2026-12-12).
 
+In plain words: tested ways to correct a model that is regularly too sure or not sure enough.
+
 Both are fitted on the walk-forward's calibration slice, in place of the sigmoid of
 :func:`src.modeling.run_models.calibrate_prefit`.
 """

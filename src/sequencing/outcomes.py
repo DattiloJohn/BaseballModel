@@ -1,5 +1,7 @@
 """What happens to the pitch after a sequence: outcome rates, sequence tests, adjusted effects.
 
+In plain words: measures what happens after certain orders of pitches.
+
 The unit is the **pitch**, not the plate appearance: a sequence ``FF>SL`` is credited with the
 slider's outcome (swing, whiff, chase, contact quality, run value), and the earlier pitches are
 its setup. Plate-appearance outcomes (a strikeout, a walk) are reported only as *pitch-ending*

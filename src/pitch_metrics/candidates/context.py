@@ -1,4 +1,7 @@
-"""Raw pitch rows and the shared quantities the candidate features are built from."""
+"""Raw pitch rows and the shared quantities the candidate features are built from.
+
+In plain words: loads the pitches and the basic facts the 100 tested measurements share.
+"""
 
 from __future__ import annotations
 

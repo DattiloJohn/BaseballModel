@@ -1,5 +1,7 @@
 """A baseball field in feet, with configurable outfield fence.
 
+In plain words: draws the baseball field that batted balls are plotted on.
+
 Coordinates: home plate's back point is the origin, ``x`` runs toward right field and ``y``
 toward center field, as seen from behind the plate. This is the frame of
 :func:`src.analysis.metrics.batted_ball.spray_feet`, so a batted ball plots as it was hit.

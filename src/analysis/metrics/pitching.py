@@ -1,5 +1,7 @@
 """Pitching metrics from pitch-level Statcast data, for any grouping.
 
+In plain words: works out pitching statistics, such as strikeout rate, from individual pitches.
+
 Rates allowed (AVG, wOBA, xwOBA, K%, BB%, whiff, hard-hit ...) are the hitting and discipline
 functions grouped by ``pitcher``; this module adds what needs innings and runs:
 

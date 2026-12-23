@@ -1,5 +1,7 @@
 """Compute candidate features from the warehouse and report their coverage (read-only).
 
+In plain words: works out the 100 tested pitch measurements and reports how often each is available.
+
 CLI
 ---
     python -m src.pitch_metrics.candidates                  # all 100

@@ -1,5 +1,8 @@
 """Curated model feature sets and the model-frame preparation shared by the notebooks.
 
+In plain words: chooses which facts about a game the model may look at, and refuses any not known
+before first pitch.
+
 ``game_features`` carries every engineered column; the models use a curated subset.
 Two sets are maintained:
 

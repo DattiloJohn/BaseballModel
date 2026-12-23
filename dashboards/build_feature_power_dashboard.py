@@ -1,5 +1,7 @@
 """Predictive power of the win model's inputs: a dashboard separate from the stat-stability one.
 
+In plain words: builds the page showing which facts about a game help the prediction most.
+
 The inputs are the V2 feature set (``feature_sets.build_feature_set``), read from the same
 model frame the notebooks train on. Each input is viewed two ways:
 

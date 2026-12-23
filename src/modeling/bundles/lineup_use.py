@@ -1,4 +1,8 @@
-"""B4: how tonight's lineup is used (order moves and cost, exposure, stability, park, variance)."""
+"""B4: how tonight's lineup is used (order moves and cost, exposure, stability, park, variance).
+
+In plain words: tested ideas about how a manager arranges the batting order. None made the
+predictions better.
+"""
 
 from __future__ import annotations
 

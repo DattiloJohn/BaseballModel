@@ -1,5 +1,8 @@
 r"""Where the models lose to the market: the model-minus-market error by game situation.
 
+In plain words: looks for the kinds of games where the betting market predicts better than the
+model.
+
 200-ideas #3 (2026-11-17). For each model the atlas joins its out-of-sample prediction to the
 no-vig closing price of the same game and splits the games by pre-game situations (a debut or
 returning starter, an opener, the month, after the trade deadline, a doubleheader, Coors Field,

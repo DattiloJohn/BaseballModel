@@ -1,5 +1,7 @@
 """Features 40-52 and 64-66: a pitch against the pitcher's own pitches in the same start.
 
+In plain words: compares a pitch with the pitcher's other pitches that day.
+
 References use the whole start, which is complete history once the lag-1 rolling tables
 read the grade. They never use another game.
 """

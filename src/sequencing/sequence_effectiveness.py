@@ -1,5 +1,8 @@
 """Model C: is a sequence effective, once the pitch itself and its context are accounted for?
 
+In plain words: asks whether the order of pitches matters once the pitch itself is taken into
+account.
+
 For each sequence (the earlier pitches then the pitch) the question is whether the pitch does
 more than a pitch of its kind, in its count, place and speed, would do anywhere. The answer is a
 **residual**: actual rate minus the rate a model that knows the pitch but not the earlier pitches

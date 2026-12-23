@@ -1,5 +1,8 @@
 """Pre-registered model experiments with experiment tracking in the warehouse.
 
+In plain words: tests ideas fairly. Each one is written down first, compared with the current model
+on the same games, and the result is kept.
+
 Every experiment is a named, configured model scored by the same protocol against its
 suite's baseline, so results are comparable and reproducible:
 

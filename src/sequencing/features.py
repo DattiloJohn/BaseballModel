@@ -1,5 +1,7 @@
 """Pitch-transition features: integer codes, repeats and label strings from the table's lags.
 
+In plain words: describes how each pitch differs from the one before it.
+
 ``gold.pitch_sequence`` holds the raw lags. This module adds what models and groupings need:
 integer class codes (``-1`` for none, so a context is a tuple of integers), the count as one
 code, transition labels (``FF>SL``), repetition flags and the change between the last two

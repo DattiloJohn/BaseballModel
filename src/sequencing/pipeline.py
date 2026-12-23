@@ -1,5 +1,7 @@
 """Build the sequencing tables in dependency order.
 
+In plain words: builds the pitch-order tables in the right order.
+
     python -m src.sequencing.pipeline            # sequence table, then the two history tables
 
 Run it against a copy first (``BASEBALL_WAREHOUSE``), diff the copy against the live file and

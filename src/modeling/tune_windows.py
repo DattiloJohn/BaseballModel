@@ -1,5 +1,7 @@
 """Search for the best feature-window lengths by walk-forward Brier score.
 
+In plain words: finds how many recent games to look back over when judging form.
+
 Sweeps the window knobs of the feature pipeline — the team rolling-average window, the
 starting-pitcher Statcast window, the bullpen-usage window and the schedule-density
 window — one dimension at a time with the others at their defaults. Each candidate

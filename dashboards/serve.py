@@ -1,5 +1,7 @@
 """A local web server for the dashboards that answers byte-range requests.
 
+In plain words: lets you open the data page in a browser on this computer.
+
 Baseball Analysis reads its largest Parquet files (the pitch-level tables, hundreds of MB each) a
 piece at a time: hyparquet and DuckDB-WASM ask for byte ranges (``Range: bytes=a-b``) and read
 only the columns a chart or query needs. Python's ``http.server`` ignores ``Range`` and sends the

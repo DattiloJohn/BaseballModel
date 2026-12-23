@@ -1,5 +1,8 @@
 """Starting-pitcher strikeouts: a Bayesian hierarchical model fitted with PyMC.
 
+In plain words: a tested strikeout model that shares information between pitchers. It did not beat
+the simpler ones.
+
 The count of a starter's strikeouts is modelled as a negative binomial whose log mean is a
 straight line in the twelve compact inputs plus two partially pooled effects::
 

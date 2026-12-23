@@ -1,5 +1,7 @@
 """Printing and plotting for the strikeout notebook (``BaseballModelStrikeouts.ipynb``).
 
+In plain words: prints the scores and draws the charts of the strikeout notebook.
+
 The strikeout twin of :mod:`src.totals.total_reporting`: the model-search leaderboard (ranked
 by holdout squared error), the over/under calibration at common prop lines with the closing
 market as a reference, the decile check of the expected strikeouts, the walk-forward table, the
