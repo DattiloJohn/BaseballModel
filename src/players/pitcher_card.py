@@ -23,6 +23,10 @@ Savant's arsenal board prints each pitch type in whole runs, and adding those ca
 family value Savant shows. The arsenal board decides which pitchers get family values; one with
 none of a family's pitches reads ``none thrown``.
 
+Wins, losses, saves, innings, strikeouts, ERA and WHIP are the season totals of
+``gold.pitcher_season_stats`` (:mod:`src.players.season_stats`); an ERA or WHIP qualifies from one
+inning per team game.
+
 **Percentiles** run from 1 to 100, higher always better for the pitcher. Savant's rank where its
 percentile board gives one (its xERA rank equals its xwOBA rank); otherwise computed here against
 the pitchers Savant ranked, or, where it ranks none, against those who face
@@ -95,6 +99,7 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
     "bronze.savant_pitcher_percentiles",
     "bronze.savant_pitching_run_value",
     "bronze.savant_pitch_arsenal_run_value",
+    "gold.pitcher_season_stats",
 )
 BF_PER_TEAM_GAME: Final[float] = 1.25
 """Savant's pitching qualifier: batters faced per team game."""
@@ -179,12 +184,19 @@ EXTRAS: Final[tuple[Statistic, ...]] = (
     _extra("popup_pct", "Popup %", direction="neutral"),
     _extra("pull_pct", "Pull %", direction="neutral"),
     _extra("oppo_pct", "Opposite Field %", direction="neutral"),
+    _extra("wins", "Wins", decimals=0, rule="total", in_splits=False),
+    _extra("losses", "Losses", decimals=0, direction="neutral", rule="total", in_splits=False),
+    _extra("saves", "Saves", decimals=0, rule="total", in_splits=False),
+    _extra("innings_pitched", "Innings Pitched", rule="total", in_splits=False),
+    _extra("strikeout_total", "Strikeouts", decimals=0, rule="total", in_splits=False),
+    _extra("era", "ERA", decimals=2, direction="lower", rule="innings", in_splits=False),
+    _extra("whip", "WHIP", decimals=2, direction="lower", rule="innings", in_splits=False),
 )  # fmt: skip
 """Statistics the viewer can add to the card."""
 STATISTICS: Final[tuple[Statistic, ...]] = (*DEFAULT_STATISTICS, *EXTRAS)
 """Every row a card holds; ``stat_order`` counts through them, the default rows first."""
 SPLIT_STATISTICS: Final[tuple[Statistic, ...]] = tuple(
-    stat for stat in STATISTICS if stat.section == "Pitching"
+    stat for stat in STATISTICS if stat.section == "Pitching" and stat.in_splits
 )
 
 
@@ -301,7 +313,7 @@ def pitching_totals_sql(by_side: bool = False) -> SqlText:
 
 
 def leaderboard_sql() -> dict[str, SqlText]:
-    """The run values, each keyed by ``(season, player_id)``.
+    """The run values and the season totals, each keyed by ``(season, player_id)``.
 
     The whole value is Savant's. A family's is the unrounded sum of its pitches' run values, over
     the pitchers of Savant's arsenal board. The sums are zero for a family the pitcher never threw;
@@ -323,6 +335,8 @@ def leaderboard_sql() -> dict[str, SqlText]:
             LEFT JOIN silver.pitches AS p
                 ON p.pitcher = b.player_id AND year(p.game_date) = b.season
             GROUP BY b.season, b.player_id""",
+        "totals": "SELECT season, player_id, wins, losses, saves, innings_pitched, "
+        "pitching_outs, strikeout_total, era, whip FROM gold.pitcher_season_stats",
     }
 
 

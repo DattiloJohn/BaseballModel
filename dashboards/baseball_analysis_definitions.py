@@ -1515,6 +1515,36 @@ merge_tables(
     },
 )
 merge_tables(
+    "gold.batter_season_stats",
+    extra={
+        "season": "Season of the totals. A whole-season summary, never a model input.",
+        "player_id": MLB_PLAYER,
+        "runs_scored": "Runs the hitter scored (MLB play-by-play).",
+        "rbi": "Runs batted in (MLB play-by-play).",
+        "stolen_bases": "Bases stolen (MLB play-by-play).",
+        "caught_stealing": "Times caught stealing, pickoffs on a steal attempt included.",
+    },
+)
+merge_tables(
+    "gold.pitcher_season_stats",
+    extra={
+        "season": "Season of the totals. A whole-season summary, never a model input.",
+        "player_id": MLB_PLAYER,
+        "wins": "Official pitching wins (Retrosheet game logs).",
+        "losses": "Official pitching losses (Retrosheet game logs).",
+        "saves": "Official saves (Retrosheet game logs).",
+        "pitching_outs": "Outs recorded (MLB play-by-play).",
+        "strikeout_total": "Batters struck out.",
+        "hits_allowed": "Hits allowed.",
+        "walks_allowed": "Walks allowed, intentional ones included, hit batters not.",
+        "runs_allowed": "Runs charged to the pitcher, inherited runners going to whoever let them on.",
+        "earned_runs": "Earned runs charged to the pitcher.",
+        "innings_pitched": "Innings as baseball writes them: 180.2 is 180 innings and two outs.",
+        "era": "Earned runs per nine innings, from pitching_outs; empty with no out recorded.",
+        "whip": "Walks plus hits per inning, from pitching_outs; empty with no out recorded.",
+    },
+)
+merge_tables(
     "gold.batter_card",
     extra={
         "season": "Season of the card. A whole-season summary, never a model input.",
@@ -1526,7 +1556,7 @@ merge_tables(
         "stat": "The statistic.",
         "shown_by_default": "True for the twenty rows the card shows before anything is added.",
         "direction": "Which values are good: higher, lower, or neutral (neither).",
-        "value": "The hitter's value: runs, mph, feet per second, a rate from 0 to 1 (xwOBA, xBA, xSLG) or a percentage. Empty where the data is not held.",
+        "value": "The hitter's value: runs or a season count, mph, feet per second, a rate from 0 to 1 (xwOBA, xBA, xSLG), OPS or a percentage. Empty where the data is not held.",
         "display": "The value as the card prints it.",
         "percentile": "Percentile from 1 to 100. Higher is better, except for a neutral statistic, where it is higher for a higher value.",
         "qualified": "True when the player qualifies on this statistic (drawn solid with its number); an unqualified player's bar is faded.",
@@ -1598,7 +1628,7 @@ merge_tables(
         "pa": "Batters the pitcher faced in the regular season.",
         "stat_order": "The statistic's place: 1 to 16 are the rows of Savant's card, higher numbers the statistics a viewer can add.",
         "section": "Section of the card: Value or Pitching.",
-        "value": "The pitcher's value: runs, an ERA (xERA, this project's estimate), mph, feet, a rate from 0 to 1 (xBA) or a percentage. Empty where not held or where no pitch of the kind was thrown.",
+        "value": "The pitcher's value: runs or a season count, innings (180.2 is two outs past 180), ERA, xERA (this project's estimate), WHIP, mph, feet, a rate from 0 to 1 (xBA) or a percentage. Empty where not held or where no pitch of the kind was thrown.",
         "percentile": "Percentile from 1 to 100, higher always better for the pitcher.",
         "percentile_source": "savant: Savant's own rank. computed: ranked by this project. none thrown: no pitch of that run-value family, so no value.",
     },

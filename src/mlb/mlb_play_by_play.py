@@ -1,8 +1,7 @@
 """Play-by-play from the MLB Stats API: every plate appearance, event, runner move and credit.
 
 One request per game (``/api/v1/game/{game_pk}/playByPlay``) for every game in ``silver.games``
-(2016-2019 and 2021-2026; 2020 was not downloaded,
-README §1). Each response is cached as it was sent, gzipped, under
+(2000-2026; 2020 added 2026-12-22). Each response is cached as it was sent, gzipped, under
 ``data/raw/mlb_play_by_play/{season}/{game_pk}.json.gz`` (about 90 KB a game). A cached game is
 never requested again, and the tables are built from the cache alone, so a rebuild makes no
 request. A file is written under a temporary name and renamed only once it is complete, so a run
@@ -75,8 +74,8 @@ from src.warehouse.warehouse_meta import (
 logger = get_logger(__name__)
 
 PLAY_BY_PLAY_URL: Final[str] = "https://statsapi.mlb.com/api/v1/game/{game_pk}/playByPlay"
-SEASONS: Final[tuple[int, ...]] = tuple(year for year in range(2000, 2027) if year != 2020)
-"""Seasons with cached play-by-play. 2020 was not downloaded (README §9)."""
+SEASONS: Final[tuple[int, ...]] = tuple(range(2000, 2027))
+"""Seasons with cached play-by-play."""
 SOURCES: Final[tuple[str, ...]] = (
     "src/mlb/mlb_play_by_play.py",
     "src/core/sql_helpers.py",

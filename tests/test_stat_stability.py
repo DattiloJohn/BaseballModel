@@ -360,6 +360,98 @@ class TestBattedBalls(unittest.TestCase):
         connection.close()
 
 
+class TestCardRates(unittest.TestCase):
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        _pitches_table(self.connection)
+        self.connection.execute("INSERT INTO silver.games VALUES (1, TIMESTAMP '2024-04-01 19:00')")
+        ball = "'hit_into_play', 'X'"
+        # one ball in play pulled by a right-handed hitter, one without estimates, a strikeout,
+        # an unintentional and an intentional walk
+        self.connection.execute(
+            "INSERT INTO silver.pitches (batter, pitcher, game_pk, game_year, at_bat_number, "
+            "pitch_number, description, type, events, des, stand, hc_x, hc_y, "
+            "estimated_ba_using_speedangle, estimated_slg_using_speedangle, launch_speed, "
+            "bat_speed, vx0, vy0, vz0, ax, ay, az, game_date) "
+            "SELECT 5, 6, 1, 2024, at_bat, 1, description, type, events, 'x', 'R', x, y, ba, slg, "
+            "ev, bat, 0, -130, 0, 0, 25, -20, DATE '2024-04-01' FROM (VALUES "
+            f"(1, {ball}, 'double', 50.0, 120.0, 0.6, 1.1, 105.0, 75.0), "
+            f"(2, {ball}, 'single', 200.0, 120.0, NULL, NULL, 60.0, 75.0), "
+            "(3, 'swinging_strike', 'S', 'strikeout', NULL, NULL, NULL, NULL, NULL, 70.0), "
+            "(4, 'ball', 'B', 'walk', NULL, NULL, NULL, NULL, NULL, NULL), "
+            "(5, 'ball', 'B', 'intent_walk', NULL, NULL, NULL, NULL, NULL, NULL)) "
+            "AS v(at_bat, description, type, events, x, y, ba, slg, ev, bat)"
+        )
+
+    def tearDown(self) -> None:
+        self.connection.close()
+
+    def values(self, name: str, entity: ss.Entity = "batter") -> list[float]:
+        events = ss.load_events(name, entity, connection=self.connection)
+        return [round(value, 3) for value in events["value"]]
+
+    def test_an_expected_stat_leaves_out_a_ball_without_an_estimate(self) -> None:
+        self.assertEqual(self.values("xba"), [0.6, 0.0])
+        self.assertEqual(self.values("xslg"), [1.1, 0.0])
+        self.assertEqual(self.values("xiso"), [0.5, 0.0])
+
+    def test_expected_on_base_counts_the_hit_itself_and_no_intentional_walk(self) -> None:
+        self.assertEqual(self.values("xobp"), [0.6, 1.0, 0.0, 1.0])
+
+    def test_spray_side_follows_the_batters_stance(self) -> None:
+        self.assertEqual(self.values("pull_pct"), [1.0, 0.0])
+        self.assertEqual(self.values("oppo_pct"), [0.0, 1.0])
+
+    def test_squared_up_is_judged_on_every_tracked_swing(self) -> None:
+        self.assertEqual(self.values("squared_up_pct"), [1.0, 0.0, 0.0])
+
+    def add(self, batter: int, **columns: object) -> None:
+        """One more 2024 pitch of game 1, a ball in play by ``batter`` unless ``columns`` says."""
+        row: dict[str, object] = {
+            "batter": batter, "pitcher": 6, "game_pk": 1, "game_year": 2024, "pitch_number": 1,
+            "at_bat_number": 100, "description": "hit_into_play", "type": "X", "des": "x",
+            "stand": "R", "vx0": 0, "vy0": -130, "vz0": 0, "ax": 0, "ay": 25, "az": -20,
+        }  # fmt: skip
+        row.update(columns)
+        self.connection.execute(
+            f"INSERT INTO silver.pitches ({', '.join(row)}, game_date) "
+            f"VALUES ({', '.join('?' * len(row))}, DATE '2024-04-01')",
+            list(row.values()),
+        )
+
+    def test_pull_needs_fifteen_degrees_and_leaves_out_bunts(self) -> None:
+        # about 10 degrees to the pull side: neither side; a pulled bunt does not count at all
+        self.add(7, at_bat_number=1, events="single", hc_x=111.0, hc_y=120.0)
+        self.add(7, at_bat_number=2, events="single", hc_x=50.0, hc_y=120.0, des="He bunts.")
+        for name in ("pull_pct", "oppo_pct"):
+            events = ss.load_events(name, "batter", connection=self.connection)
+            self.assertEqual(events[events["player_id"] == 7]["value"].tolist(), [0.0], name)
+
+    def test_expected_on_base_leaves_out_sacrifice_flies(self) -> None:
+        self.add(7, at_bat_number=1, events="sac_fly", estimated_ba_using_speedangle=0.2)
+        events = ss.load_events("xobp", "batter", connection=self.connection)
+        self.assertNotIn(7, events["player_id"].tolist())
+
+    def test_squared_up_counts_the_pitch_speed_and_no_bunt(self) -> None:
+        # bat 75 mph and a pitch reaching the plate at 82.2: squared up from 88.9 mph
+        for at_bat, speed in enumerate((88.5, 89.5), start=1):
+            self.add(7, at_bat_number=at_bat, events="single", launch_speed=speed, bat_speed=75.0)
+        bunts = (
+            {"description": "foul_bunt", "type": "S"},
+            {"description": "missed_bunt", "type": "S"},
+            {"events": "sac_bunt", "des": "He out on a sacrifice bunt."},
+            {"events": "single", "des": "He singles on a bunt ground ball."},
+        )
+        for at_bat, bunt in enumerate(bunts, start=3):
+            self.add(7, at_bat_number=at_bat, launch_speed=95.0, bat_speed=10.0, **bunt)
+        events = ss.load_events("squared_up_pct", "batter", connection=self.connection)
+        self.assertEqual(events[events["player_id"] == 7]["value"].tolist(), [0.0, 1.0])
+
+    def test_strikeouts_add_and_walks_subtract(self) -> None:
+        self.assertEqual(self.values("k_minus_bb_pct", "pitcher"), [0.0, 0.0, 1.0, -1.0, -1.0])
+        self.assertNotIn("batter", ss.STATS["k_minus_bb_pct"].entities)
+
+
 class TestGameOrder(unittest.TestCase):
     def test_doubleheaders_follow_start_time_not_game_id(self) -> None:
         # game 9 is the day's first game, game 8 the second: ids run against start times

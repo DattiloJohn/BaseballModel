@@ -227,7 +227,7 @@ class TestAddedStatistics(unittest.TestCase):
         self.assertFalse(any(item.shown_by_default for item in bc.EXTRAS))
         labels = [item.label for item in bc.STATISTICS]
         self.assertEqual(len(labels), len(set(labels)))
-        keys = {item.key for item in bc.EXTRAS}
+        keys = {item.key for item in bc.EXTRAS if item.in_splits}  # season totals come from a board
         self.assertTrue(keys <= set(bc.batting_values(totals([pitch(events="walk")])).columns))
 
     def test_a_neutral_statistic_ranks_higher_values_higher(self) -> None:
@@ -348,6 +348,10 @@ class TestBuildFrame(unittest.TestCase):
             columns=["season", "player_id", "fielding_runs", "arm_runs", "outs_total",
                      "position_group"]
         ).astype({"season": "int32", "player_id": "int64"})  # fmt: skip
+        counted = [item.key for item in bc.STATISTICS if not item.in_splits]
+        boards["totals"] = pd.DataFrame(columns=["season", "player_id", *counted]).astype(
+            {"season": "int32", "player_id": "int64", **dict.fromkeys(counted, float)}
+        )
         ranks = pd.DataFrame(
             columns=[
                 "season",
@@ -437,8 +441,10 @@ class TestHandSplits(unittest.TestCase):
     def test_only_batting_rows_are_split(self) -> None:
         self.assertEqual(
             [stat.label for stat in bc.SPLIT_STATISTICS],
-            [stat.label for stat in bc.STATISTICS if stat.section == "Batting"],
+            [stat.label for stat in bc.STATISTICS if stat.section == "Batting" and stat.in_splits],
         )
+        self.assertNotIn("RBI", [stat.label for stat in bc.SPLIT_STATISTICS])
+        self.assertIn("OPS", [stat.label for stat in bc.SPLIT_STATISTICS])
         self.assertNotIn("Batting Run Value", [stat.label for stat in bc.SPLIT_STATISTICS])
 
 

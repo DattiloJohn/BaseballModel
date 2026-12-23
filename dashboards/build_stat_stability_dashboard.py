@@ -239,7 +239,7 @@ def compute() -> DashboardData:
         data["seasons"] = [
             int(season)
             for (season,) in connection.execute(
-                "SELECT DISTINCT season FROM silver.games ORDER BY 1"
+                "SELECT DISTINCT game_year FROM silver.pitches ORDER BY 1"  # the seasons the stats read
             ).fetchall()
         ]
         for entity in stat_stability.BOTH:

@@ -103,6 +103,7 @@ def build_steps(season: int) -> list[Step]:
         ("src.strikeouts.strikeout_context_inputs",),
         ("src.mlb.mlb_play_by_play", "--download", "--build"),
         ("src.statcast.savant_leaderboards",),
+        ("src.players.season_stats",),
         ("src.players.batter_card",),
         ("src.players.pitcher_card",),
         ("src.players.pitch_usage",),

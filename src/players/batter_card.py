@@ -21,7 +21,8 @@ card for the hitter they were checked against, to its rounding. The run values, 
 average, arm strength and sprint speed are Savant's season leaderboards
 (``bronze.savant_*``, :mod:`src.statcast.savant_leaderboards`); only sprint speed is held for
 seasons before :data:`~src.statcast.savant_leaderboards.CARD_SEASONS`, so the others are empty
-there.
+there. Runs, RBI, stolen bases and caught stealing are the season totals of
+``gold.batter_season_stats`` (:mod:`src.players.season_stats`), and OPS is on-base plus slugging.
 
 **Percentiles** run from 1 to 100. ``direction`` says how to read one: ``higher`` and ``lower``
 say which values are good, and the percentile is higher for the better one (chase, whiff and
@@ -98,6 +99,7 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
     "bronze.savant_outs_above_average",
     "bronze.savant_arm_strength",
     "bronze.savant_sprint_speed",
+    "gold.batter_season_stats",
 )
 SPLIT_DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.pitches",
@@ -114,7 +116,7 @@ SWINGS: Final[frozenset[str]] = SWING_DESCRIPTIONS | {
 WHIFFS: Final[frozenset[str]] = WHIFF_DESCRIPTIONS | {"swinging_pitchout"}
 
 Section = Literal["Value", "Batting", "Pitching", "Fielding", "Running"]
-Rule = Literal["pa", "fielding", "listed", "savant_only"]
+Rule = Literal["pa", "fielding", "listed", "savant_only", "innings", "total"]
 Direction = Literal["higher", "lower", "neutral"]
 Ties = Literal["half", "worst"]
 Pool = Literal["ranked", "everyone"]
@@ -144,6 +146,8 @@ class Statistic(BaseModel):
     pool: Pool = "ranked"
     """Whom a computed percentile is ranked against: the players Savant ranked (or who qualify),
     or ``everyone`` with a value (Savant's pool for maximum exit velocity)."""
+    in_splits: bool = True
+    """Whether the split table holds the row too: season totals are not split by hand."""
 
 
 def _stat(key: str, section: Section, label: str, rule: Rule, **extra: object) -> Statistic:
@@ -180,8 +184,8 @@ DEFAULT_STATISTICS: Final[tuple[Statistic, ...]] = (
 """The rows of Savant's card, in the order it shows them."""
 
 
-def _extra(key: str, label: str, **extra: object) -> Statistic:
-    return _stat(key, "Batting", label, "pa", shown_by_default=False, **extra)
+def _extra(key: str, label: str, rule: Rule = "pa", **extra: object) -> Statistic:
+    return _stat(key, "Batting", label, rule, shown_by_default=False, **extra)
 
 
 EXTRAS: Final[tuple[Statistic, ...]] = (
@@ -207,12 +211,19 @@ EXTRAS: Final[tuple[Statistic, ...]] = (
     _extra("zone_swing_pct", "Zone Swing %", direction="neutral"),
     _extra("zone_contact_pct", "Zone Contact %"),
     _extra("swing_length", "Swing Length", direction="neutral", savant_rank="swing_length"),
+    _extra("ops", "OPS", decimals=3),
+    _extra("runs_scored", "Runs", decimals=0, rule="total", in_splits=False),
+    _extra("rbi", "RBI", decimals=0, rule="total", in_splits=False),
+    _stat("stolen_bases", "Running", "Stolen Bases", "total", decimals=0, shown_by_default=False,
+          in_splits=False),
+    _stat("caught_stealing", "Running", "Caught Stealing", "total", decimals=0,
+          direction="neutral", shown_by_default=False, in_splits=False),
 )  # fmt: skip
 """Statistics the viewer can add to the card."""
 STATISTICS: Final[tuple[Statistic, ...]] = (*DEFAULT_STATISTICS, *EXTRAS)
 """Every row a card holds; ``stat_order`` counts through them, the default rows first."""
 SPLIT_STATISTICS: Final[tuple[Statistic, ...]] = tuple(
-    stat for stat in STATISTICS if stat.section == "Batting"
+    stat for stat in STATISTICS if stat.section == "Batting" and stat.in_splits
 )
 """The rows that are split by pitcher hand."""
 
@@ -413,7 +424,7 @@ def names_sql() -> SqlText:
 
 
 def leaderboard_sql() -> dict[str, SqlText]:
-    """The Savant boards' values, each keyed by ``(season, player_id)``."""
+    """The Savant boards' values and the season totals, each keyed by ``(season, player_id)``."""
     outfield = "(outs_7 + outs_8 + outs_9)"
     return {
         "batting": "SELECT season, player_id, runs_all AS batting_runs "
@@ -430,6 +441,8 @@ def leaderboard_sql() -> dict[str, SqlText]:
         "arm": "SELECT season, player_id, arm_overall AS arm_strength "
         "FROM bronze.savant_arm_strength",
         "sprint": "SELECT season, player_id, sprint_speed FROM bronze.savant_sprint_speed",
+        "totals": "SELECT season, player_id, runs_scored, rbi, stolen_bases, caught_stealing "
+        "FROM gold.batter_season_stats",
     }
 
 
@@ -508,6 +521,7 @@ def batting_values(totals: pd.DataFrame) -> pd.DataFrame:
         out[name] = _ratio(filled[top], filled[bottom])
     for name, (top, bottom) in percent.items():
         out[name] = 100.0 * _ratio(filled[top], filled[bottom])
+    out["ops"] = out["obp"] + out["slg"]
     out["xiso"] = out["xslg"] - out["xba"]
     out["max_exit_velocity"] = filled["max_exit"].astype(float)
     out["home_runs"] = filled["home_runs"].astype(float)
@@ -545,10 +559,12 @@ def _meets_rule(
     frame: pd.DataFrame, stat: Statistic, settings: CardSettings, pa_per_game: float
 ) -> pd.Series[bool]:
     """Who meets this table's own qualifying rule for ``stat``."""
-    if stat.rule == "pa":
+    if stat.rule in ("pa", "total"):
         return frame["pa"] >= pa_per_game * frame["team_games"]
     if stat.rule == "fielding":
         return frame["outs_total"].astype(float).fillna(0.0) >= settings.fielding_outs
+    if stat.rule == "innings":  # one inning, three outs, per team game
+        return frame["pitching_outs"].astype(float).fillna(0.0) >= 3 * frame["team_games"]
     return pd.Series(stat.rule == "listed", index=frame.index)
 
 
@@ -590,6 +606,8 @@ def statistic_rows(
     computed = _computed(season, stat, pool)
     percentile = ranks.where(ranks.notna(), computed)
     qualified = ranks.notna() if ranked_by_savant else meets
+    if stat.rule == "total":  # a season total counts whoever holds it; the pool is still regulars
+        qualified = values.notna()
     source = pd.Series(
         np.where(ranks.notna(), "savant", "computed"), index=season.index, dtype=object
     )

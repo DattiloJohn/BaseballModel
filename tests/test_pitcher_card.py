@@ -168,7 +168,9 @@ def season_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def card(arsenal_offspeed: int) -> pd.DataFrame:
+def card(
+    arsenal_offspeed: int, team_games: float = 8.0, rows: list[dict[str, Any]] | None = None
+) -> pd.DataFrame:
     keys = {"season": [2026, 2026], "player_id": [1, 2]}
     ranks = pd.DataFrame(
         columns=["season", "player_id", *{s.savant_rank for s in pc.STATISTICS if s.savant_rank}]
@@ -180,10 +182,16 @@ def card(arsenal_offspeed: int) -> pd.DataFrame:
              "breaking_runs": [1, -1], "breaking_pitches": [9, 9],
              "offspeed_runs": [0, 0], "offspeed_pitches": [arsenal_offspeed, 9]}
         ),
+        # 8 team games: an ERA or WHIP qualifies from 24 outs
+        "totals": pd.DataFrame(
+            {**keys, "wins": [2, 1], "losses": [0, 1], "saves": [0, 0],
+             "innings_pitched": [8.0, 7.2], "pitching_outs": [24, 23],
+             "strikeout_total": [9, 3], "era": [3.0, 1.0], "whip": [1.0, 0.9]}
+        ),
     }  # fmt: skip
     return pc.build_frame(
-        totals(season_rows()),
-        pd.DataFrame({"season": [2026], "team_games": [8.0]}),
+        totals(rows or season_rows()),
+        pd.DataFrame({"season": [2026], "team_games": [team_games]}),
         pd.DataFrame({"player_id": [1], "player_name": ["One"]}),
         ranks,
         boards,
@@ -237,7 +245,8 @@ class TestAddedStatistics(unittest.TestCase):
         labels = [item.label for item in pc.STATISTICS]
         self.assertEqual(len(labels), len(set(labels)))
         values = pc.pitching_values(totals([pitch()]))
-        self.assertTrue({item.key for item in pc.EXTRAS} <= set(values.columns))
+        thrown = {item.key for item in pc.EXTRAS if item.in_splits}  # totals come from a board
+        self.assertTrue(thrown <= set(values.columns))
 
 
 class TestRows(unittest.TestCase):
@@ -248,6 +257,22 @@ class TestRows(unittest.TestCase):
         self.assertLess(float(first["value"]), float(second["value"]))
         self.assertEqual(row_of(rows, 2, "Fastball Velo")["percentile"], 75.0)
         self.assertEqual(len(rows), 2 * len(pc.STATISTICS))
+
+    def test_an_era_qualifies_on_innings_and_lower_is_better(self) -> None:
+        rows = card(9)
+        first, second = row_of(rows, 1, "ERA"), row_of(rows, 2, "ERA")
+        self.assertEqual((bool(first["qualified"]), bool(second["qualified"])), (True, False))
+        self.assertGreater(float(second["percentile"]), float(first["percentile"]))
+        self.assertEqual(row_of(rows, 1, "Innings Pitched")["display"], "8.0")
+        self.assertEqual(row_of(rows, 2, "Innings Pitched")["display"], "7.2")
+
+    def test_a_season_total_counts_without_a_minimum(self) -> None:
+        # pitcher 2 faces half as many as pitcher 1, and only pitcher 1 reaches the rates' minimum
+        halved = [row for i, row in enumerate(season_rows()) if row["pitcher"] == 1 or i % 2]
+        rows = card(9, team_games=12.0, rows=halved)
+        self.assertTrue(bool(row_of(rows, 1, "K %")["qualified"]))
+        self.assertFalse(bool(row_of(rows, 2, "K %")["qualified"]))
+        self.assertTrue(bool(row_of(rows, 2, "Wins")["qualified"]))
 
     def test_a_family_never_thrown_says_so(self) -> None:
         rows = card(0)

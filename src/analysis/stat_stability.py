@@ -73,6 +73,9 @@ from src.pitch_metrics.swing_timing import (
     tracked_swing_sql,
 )
 from src.pitch_metrics.swing_timing import SETTINGS as TIMING_SETTINGS
+from src.players.batter_card import SETTINGS as CARD_SETTINGS
+from src.players.batter_card import plate_speed_sql
+from src.statcast.statcast_sql import PULL_SIDE_DEGREES, SPRAY_ANGLE
 from src.warehouse.warehouse import connect
 
 if TYPE_CHECKING:
@@ -380,12 +383,51 @@ _MEASUREMENTS: Final[tuple[StatDefinition, ...]] = (
     ),
 )
 
+_PULL_ANGLE: Final[str] = f"CASE WHEN p.stand = 'R' THEN -1 ELSE 1 END * {SPRAY_ANGLE}"
+_SPRAYED: Final[str] = f"{_BIP} AND {_NOT_BUNT} AND p.hc_x IS NOT NULL AND p.hc_y IS NOT NULL"
+_UNBUNTED_TRACKED_SWINGS: Final[str] = (
+    f"{_SWINGS} AND p.bat_speed IS NOT NULL "
+    "AND p.description NOT IN ('foul_bunt', 'missed_bunt', 'bunt_foul_tip') "
+    f"AND (NOT ({_BIP}) OR {_NOT_BUNT})"
+)
+_SQUARED_UP: Final[str] = (
+    f"coalesce({_BIP} AND p.launch_speed >= {CARD_SETTINGS.squared_up_fraction} * "
+    f"({CARD_SETTINGS.bat_weight} * p.bat_speed "
+    f"+ {CARD_SETTINGS.pitch_weight} * ({plate_speed_sql()})), FALSE)"
+)
+"""The percentile card's squared-up test, here over every tracked swing: the card also drops each
+hitter's slowest tenth, ranked over the season, which would let later games pick the early swings."""
+
+
+def _expected(estimate: str) -> str:
+    """An estimate on a ball in play, zero otherwise; NULL (no estimate) leaves the event out."""
+    return f"CASE WHEN {_BIP} THEN {estimate} ELSE 0.0 END"
+
+
 _RATES: Final[tuple[StatDefinition, ...]] = (
     # per plate appearance
     _rate("k_pct", "K%", "pa", _PA, _flag("p.events IN ('strikeout', 'strikeout_double_play')")),
     _rate("bb_pct", "BB%", "pa", _PA, _flag("p.events IN ('walk', 'intent_walk')")),
     _rate("hbp_pct", "HBP%", "pa", _PA, _flag("p.events = 'hit_by_pitch'")),
     _rate("hr_pct", "HR%", "pa", _PA, _flag("p.events = 'home_run'")),
+    _rate(
+        "k_minus_bb_pct",
+        "K-BB%",
+        "pa",
+        _PA,
+        "CASE WHEN p.events IN ('strikeout', 'strikeout_double_play') THEN 1.0 "
+        "WHEN p.events IN ('walk', 'intent_walk') THEN -1.0 ELSE 0.0 END",
+        PITCHER_ONLY,
+    ),
+    _rate(
+        "xobp",
+        "xOBP",
+        "pa",
+        f"({_AB}) OR p.events IN ('walk', 'hit_by_pitch')",
+        "CASE WHEN p.events IN ('walk', 'hit_by_pitch') THEN 1.0 "
+        f"WHEN {_BIP} THEN coalesce(p.estimated_ba_using_speedangle, {_flag(_HITS)}) "
+        "ELSE 0.0 END",
+    ),
     _rate(
         "obp",
         "OBP",
@@ -414,6 +456,15 @@ _RATES: Final[tuple[StatDefinition, ...]] = (
         "WHEN 'home_run' THEN 4.0 ELSE 0.0 END",
     ),
     _rate("iso", "ISO", "ab", f"{_AB} AND p.iso_value IS NOT NULL", "CAST(p.iso_value AS DOUBLE)"),
+    _rate("xba", "xBA", "ab", _AB, _expected("p.estimated_ba_using_speedangle")),
+    _rate("xslg", "xSLG", "ab", _AB, _expected("p.estimated_slg_using_speedangle")),
+    _rate(
+        "xiso",
+        "xISO",
+        "ab",
+        _AB,
+        _expected("p.estimated_slg_using_speedangle - p.estimated_ba_using_speedangle"),
+    ),
     # per batted ball
     _rate(
         "wobacon",
@@ -474,6 +525,21 @@ _RATES: Final[tuple[StatDefinition, ...]] = (
             ("fb", "FB%", "fly_ball"),
             ("pu", "PU%", "popup"),
         )
+    ),
+    _rate("pull_pct", "Pull%", "bip", _SPRAYED, _flag(f"{_PULL_ANGLE} > {PULL_SIDE_DEGREES}")),
+    _rate(
+        "oppo_pct",
+        "Opposite-field%",
+        "bip",
+        _SPRAYED,
+        _flag(f"{_PULL_ANGLE} < -{PULL_SIDE_DEGREES}"),
+    ),
+    _rate(
+        "squared_up_pct",
+        "Squared-up%, all tracked swings",
+        "swing",
+        _UNBUNTED_TRACKED_SWINGS,
+        _flag(_SQUARED_UP),
     ),
     # per pitch
     _rate("swing_pct", "Swing%", "pitch", _PITCHES, _flag(_SWINGS)),
@@ -783,6 +849,29 @@ STAT_DEFINITIONS: Final[dict[str, str]] = {
     ),
     "k_pct": "Share of plate appearances that end in a strikeout.",
     "bb_pct": "Share of plate appearances that end in a walk, intentional walks included.",
+    "k_minus_bb_pct": "Strikeout share of plate appearances minus walk share, intentional walks included.",
+    "xobp": (
+        "Expected on-base percentage: each ball in play's hit chance (without an estimate, its result), "
+        "plus walks and hit batters, over at-bats, unintentional walks and hit batters."
+    ),
+    "xba": (
+        "Expected batting average: each ball in play counts its hit chance from exit speed and angle; "
+        "one without an estimate is left out."
+    ),
+    "xslg": (
+        "Expected slugging: each ball in play counts its expected total bases from exit speed and angle; "
+        "one without an estimate is left out."
+    ),
+    "xiso": (
+        "Expected extra bases per at-bat (expected slugging minus expected average); a ball in play "
+        "without an estimate is left out."
+    ),
+    "pull_pct": "Share of balls in play (bunts left out) hit more than 15 degrees to the batter's own side.",
+    "oppo_pct": "Share of balls in play (bunts left out) hit more than 15 degrees to the opposite field.",
+    "squared_up_pct": (
+        "Share of tracked swings (bunts left out) reaching 80% of the exit speed possible from the bat and "
+        "pitch speed. Usually lower than the percentile card, which drops each hitter's slowest tenth."
+    ),
     "hbp_pct": "Share of plate appearances that end with the batter hit by a pitch.",
     "hr_pct": "Share of plate appearances that end in a home run.",
     "obp": (
