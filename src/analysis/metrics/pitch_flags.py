@@ -1,7 +1,7 @@
 """Pitch-level 0/1 flags: the one place the library defines what a swing, a chase or a hit is.
 
 In plain words: answers yes-or-no questions about every pitch: was it swung at, was it missed, was
-it a hit? Every statistic is a count of these answers.
+it a hit? It also gives each result a value. Statistics are built from these answers and values.
 
 Definitions are those of :mod:`src.analysis.stat_stability`, which were checked against Baseball
 Savant's 2024 leaderboards (its swing and whiff sets, plate appearances, at-bats, barrels,

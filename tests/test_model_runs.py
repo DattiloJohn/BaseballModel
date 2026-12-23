@@ -111,6 +111,10 @@ class TestRecordRun(unittest.TestCase):
         self.assertEqual(json.loads(str(stored.loc[0, "config"])), {"columns": ["x", "y"]})
         self.assertEqual(stored.loc[0, "code_version"], self.commit)
         self.assertFalse(stored.loc[0, "dirty"])
+        # The run notes the shared code's version; the check on saved models must not read it, or
+        # every update of the shared code would stop them from loading.
+        self.assertIn(mr.SHARED_PACKAGE, json.loads(str(stored.loc[0, "environment"])))
+        self.assertNotIn(mr.SHARED_PACKAGE, mr.environment())
 
         seasons_stored = self.connection.execute(
             f"SELECT season, n_train, n_test FROM {mr.RUN_SEASONS_TABLE} ORDER BY season"

@@ -34,12 +34,6 @@ PROJECT_ROOT: Final[Path] = Path(__file__).resolve().parents[1]
 N_JOBS_VARIABLE: Final[str] = 'BASEBALL_N_JOBS'
 ```
 
-### `DUCKDB_THREADS_VARIABLE`
-
-```python
-DUCKDB_THREADS_VARIABLE: Final[str] = 'BASEBALL_DUCKDB_THREADS'
-```
-
 ### `WAREHOUSE_VARIABLE`
 
 ```python

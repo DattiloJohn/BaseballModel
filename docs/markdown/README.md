@@ -18,6 +18,68 @@ original plan for the lineup features and is kept for its rationale.
 
 ---
 
+## Start here: the project in plain English
+
+**What it does.** Before a baseball game starts, the project estimates the chance that the home team
+wins. It also estimates the total runs, the winning margin and the starting pitchers' strikeouts.
+
+**How it works, step by step.**
+
+1. **Collect.** It downloads the results and details of past games from public sources.
+2. **Store.** Everything goes into one database file, called the *warehouse*. Raw downloads are
+   kept as they came, and cleaned-up tables are made from them.
+3. **Describe.** For each game it works out facts known *before* the first pitch: how strong each
+   team is, who is pitching, who is batting, the weather.
+4. **Learn.** A model studies past seasons to see which facts went with winning.
+5. **Test.** The model predicts a season it has never seen, and its answers are compared with what
+   happened. This is repeated season by season.
+6. **Show.** Notebooks and web pages present the results.
+
+**How good is it?** The score is the *Brier score*: how far the predicted chances were from what
+happened, where **lower is better** and always saying "50%" scores 0.25. The main model scores
+about 0.240. Baseball is close to a coin flip, so small differences matter. The model beats a plain
+team rating, but it does **not** beat the betting market, and nothing here has shown a reliable way to
+make money from betting.
+
+**Where things are.**
+
+| Folder in `src/` | In plain words |
+|---|---|
+| `mlb/`, `statcast/`, `retrosheet/`, `weather/`, `odds/` | Collect: one folder for each source of data |
+| `warehouse/` | Store: builds the database, checks it and updates it every morning |
+| `players/`, `pitch_metrics/`, `features/` | Describe: how good the players, pitches and teams are |
+| `modeling/` | Learn and test: who will win |
+| `totals/`, `spreads/`, `strikeouts/` | Learn and test: total runs, winning margin, strikeouts |
+| `pbp_winner/` | A separate try at predicting the winner from play-by-play alone |
+| `sequencing/` | Which pitch comes next, and whether the order of pitches matters |
+| `analysis/` | Explains things, such as why a team won or how far a statistic can be trusted; it does not predict games |
+| `core/` | Small tools the other folders share |
+| `notebooks/` | Pages to run step by step and read. **Start with `BaseballModel.ipynb`** |
+
+Outside `src/`, `dashboards/` holds the web pages and `tests/` the automatic checks of the code.
+Most code files open with a line starting "In plain words". Files that build database tables do not
+have one yet: changing even a comment in them marks their tables as out of date, so it waits for
+the next rebuild of those tables.
+
+**Words you will meet.**
+
+| Word | Meaning |
+|---|---|
+| Feature, input | A fact about a game that the model may use |
+| Leakage | Accidentally using something that was not known before the game. It makes a model look better than it is, so section 4 lists the rules against it |
+| Walk-forward | Testing in time order: learn from earlier seasons, predict the next one |
+| Calibration | Whether a "60% chance" really happens about 60% of the time |
+| Elo | A team strength rating that goes up after wins and down after losses |
+| Closing line | The betting market's last price before the game; used only for comparison |
+| Bronze, silver, gold, platinum | The layers of the database: raw, cleaned, calculated, ready for the model |
+| Stale | A table that is out of date because its code or its data changed |
+| Stuff+, Location+ | Grades for how hard a pitch is to hit, and how well it was placed; 100 is average |
+| Experiment | An idea that was tested. Many were tried, and few were adopted |
+
+Everything below is the technical reference.
+
+---
+
 ## 1. Data flow
 
 ```
@@ -155,9 +217,10 @@ snapshot (use `close_cutoff_utc` for the moment the close was measured against),
 Since 2026-10-11, steps 9, 14, 15 and 16 are needed to pick up the start-time ordering and the
 player-level columns. The rolling tables that read `sql_helpers.rolling_table_sql` are rebuilt with
 `--rolling-only`: the swing-decision rolling table changes (on doubleheader pairs), while the pitch-plus and
-pitch-tunnel rolling tables came out identical, since no starter has a doubleheader pair. Build into a copy first (`BASEBALL_WAREHOUSE`),
-diff it against the live file, and check `meta.dq_results` for every table: a failed gate leaves the table
-written and recorded as fresh, so `--check` will not show it.
+pitch-tunnel rolling tables came out identical, since no starter has a doubleheader pair. Build into a copy, never the live file:
+the `project-ops` skill's `warehouse BaseballModel clone`, `verify` and `swap` make the copy, compare every
+table, check `meta.dq_results` (a failed quality gate still records the table as fresh) and replace the
+live file.
 
 `$PY -m src.warehouse.warehouse --check` prints every table's freshness, layer by layer, with the
 command that rebuilds it; `--auto` rebuilds the stale layers `warehouse.py` owns and lists
@@ -167,7 +230,8 @@ the rest.
 
 What 2026 needed (2026-10-09), in order:
 
-1. Back up `data/warehouse.duckdb` (§9, gap 8).
+1. Work in a copy (`project-ops`: `warehouse BaseballModel clone season_Y`); the swap at the end keeps the
+   old file as the backup.
 2. Steps 1–2a for the season, then `$PY -m src.warehouse.player_xwalk --refresh` (the register gains
    the season's debuts and their Retrosheet ids).
 3. Odds: in `mlb-odds-scraper/`, run `scraper.py <first day> <last day> -t moneyline -o
@@ -303,13 +367,15 @@ logging, calibration checks and run records. The projects use an *installed* cop
 there run its checks and `$PY -m pip install --no-deps ~/sports-core`. The files here that use it
 (`http_client.py`, `duckdb_queries.py`, `config.py`, `modeling/calibration_metrics.py`,
 `modeling/model_runs.py`) keep their names, so nothing else had to change. Table freshness does not
-watch the package: never move code there that decides what goes into a table.
+watch the package: never move code there that decides what goes into a table. A recorded run stores the
+package's version, so raise `version` in its `pyproject.toml` with every change. `requirements.txt` finds the
+package as `../sports-core`, so install from the repository root with the two folders side by side.
 
 | Module | Purpose |
 |---|---|
 | `config.py` | `ProjectSettings` (paths derived from the repo root, never the working directory; `n_jobs`; DuckDB threads; warehouse override) read from `BASEBALL_N_JOBS`, `BASEBALL_DUCKDB_THREADS`, `BASEBALL_WAREHOUSE`; `get_logger`. |
 | `sql_helpers.py` | SQL text helpers shared by the builders: `sql_in_list`, `table_exists`, typed scalar fetches (`fetch_count`, `fetch_optional_float`), the lag-1 rolling generator (`RollingWindowSpec`, `rolling_table_sql`) and the box-score starting-pitcher CTE. |
-| `duckdb_queries.py` | `query_row` (the first row, or an error when there is none) and `qualified_table_exists` (`meta.model_runs` form), from the shared package (`sports_core.database`, added 2026-12-23). `sql_helpers.py` keeps its own copies of the general SQL helpers because editing it marks 29 tables stale; they can move to the package at the next rebuild of those tables (§9 item 23). |
+| `duckdb_queries.py` | `query_row` (the first row, or an error when there is none) and `qualified_table_exists` (`meta.model_runs` form), from the shared package (`sports_core.database`, added 2026-12-23). `sql_helpers.py` keeps its own copies of the general SQL helpers because editing it marks 95 of the 124 recorded tables stale; they can move to the package at the next rebuild of those tables (§9 item 23). |
 | `http_client.py` | Downloads that try again after a failure, from the shared package (`sports_core.downloads`): `RetryPolicy` (tries, first wait, exponential or linear growth, optional cap) and `with_retries` (no wait after the last try), which every downloader uses; and the response protocols the downloaders read (`JsonResponse`, `StatusResponse`) with their getters, so a test can pass a small fake for `requests.get`. |
 | `functions.py` | Pure sabermetric formulas (rates on PA / batters faced, WHIP, FIP…), innings-pitched notation, canonical swing/whiff description sets, batting-order PA weights, American-odds conversion and the lag-1 rolling-mean helper. No I/O. |
 | `teams.py` | Team identity maps across Statcast abbreviations, Retrosheet codes and MLB full names. |
@@ -1699,7 +1765,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* was a 60-game season; 2021's priors read it.
 
 
-### Tests (`tests/`, 2,386 tests)
+### Tests (`tests/`, 2,379 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -2020,6 +2086,9 @@ separate files.
 
 ## 8. Common commands
 
+The `project-ops` skill covers the everyday ones: `check BaseballModel` (tests, types, lint), `warehouse
+BaseballModel stale`, `docs BaseballModel find '…'`. The rest:
+
 ```bash
 PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3
 
@@ -2176,12 +2245,19 @@ page from the saved data (after a template edit, in a second or two). Each page'
 Analysis's shows when its data was last refreshed, in Eastern time; `--reuse` keeps that time, since the data
 is not recomputed.
 
-```bash
-/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m dashboards.build_win_explainer_dashboard        # about 45 seconds
-/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m dashboards.build_betting_roi_dashboard --report  # about 10 minutes
-/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m dashboards.build_feature_power_dashboard        # about two minutes
-/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m dashboards.build_stat_stability_dashboard       # about 20 minutes
-```
+The `project-ops` skill's `page BaseballModel build NAME [--reuse]` runs the builder, prepares the page for
+publishing and prints the artifact link it belongs to:
+
+| `NAME` | Full build |
+|---|---|
+| `win_explainer` | about 45 seconds |
+| `betting_roi` | about 10 minutes |
+| `feature_power` | about two minutes |
+| `stat_stability` | about 20 minutes |
+| `baseball_analysis` | about two minutes; local only |
+
+Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>_dashboard`; betting ROI takes
+`--report`).
 
 - None of them rebuilds a warehouse table, retrains a saved model or records a run. After new
   games are loaded, update the warehouse first (the runbook in section 1). For V2's numbers to
@@ -2194,9 +2270,8 @@ is not recomputed.
 - The feature-power build opens the warehouse read-write, so nothing else can have the file
   open. It refreshes the three cached Statcast aggregates if they are out of date.
 - Every dashboard is also published as a private artifact (its link is in its section 2 row),
-  and is republished to the same link after every rebuild, `--reuse` included: publish a copy of
-  the page without its document wrapper (doctype, html, head, body, charset and viewport tags),
-  which the artifact service adds itself.
+  and is republished to the same link after every rebuild, `--reuse` included. `page build` has already
+  removed the document wrapper, which the artifact service adds itself.
 
 ---
 

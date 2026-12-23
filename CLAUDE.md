@@ -5,7 +5,7 @@ the 2000–2015 box-score history is installed in `data/warehouse.duckdb` since 
 and separately the **total runs** of a game. Models are judged by **Brier score** under
 season-by-season walk-forward validation.
 
-**Full documentation is in `docs/markdown/README.md`** (about 4,300 lines, 590 KB: never open it
+**Full documentation is in `docs/markdown/README.md`** (about 4,400 lines, 590 KB: never open it
 whole). Read the relevant part before working on a module, with the `project-ops` skill's
 `docs BaseballModel show 4` (or `9.26`), `toc` and `find`; without that skill, use `rg` and read
 line ranges. §1 data flow and build order, §2 modules, §3 warehouse inventory, §4 leakage rules, §5 definitions that intentionally differ, §6 conventions, §7 design
@@ -16,6 +16,8 @@ decisions, §8 commands and dashboards, §9 known gaps.
 - Always use the framework Python 3.12, which has duckdb, catboost, lightgbm and the pinned stack:
   `PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3`
 - Dependencies are pinned in `requirements.txt`; `pyproject.toml` holds only tool configuration.
+- Code shared with NBA and NFL lives in `~/sports-core` (README §2, Foundations). The projects use an
+  installed copy: after a change there, run its checks and `$PY -m pip install --no-deps ~/sports-core`.
 - Settings come from environment variables: `BASEBALL_N_JOBS` (default 4, the CPU cap),
   `BASEBALL_DUCKDB_THREADS`, and `BASEBALL_WAREHOUSE` (build into a copy).
 
@@ -85,7 +87,7 @@ replace the live file. Do not write one-off diff scripts.
 - **All documentation lives in the README.** Document a new module by its row in §2 and by its
   entries in §3 and §8. Do not create separate per-file docs.
 - Editing a module changes the fingerprints of the tables built from it, and those tables then
-  read as stale. An edit to `core/sql_helpers.py` alone marks 29 tables stale, so edit shared
+  read as stale. An edit to `core/sql_helpers.py` alone marks 95 of 124 tables stale, so edit shared
   helpers deliberately.
 - Every dashboard is published as a private artifact (its links are in README §2) and is
   republished to the same link after every rebuild.

@@ -1,7 +1,6 @@
 """B1: the starting pitcher's volatility, batted balls, splits, cold, command and park.
 
-In plain words: tested ideas about a starting pitcher's consistency and conditions. None made the
-predictions better.
+In plain words: tested ideas about a starting pitcher's consistency and conditions. None helped enough to be used.
 """
 
 from __future__ import annotations

@@ -1,7 +1,6 @@
 """B8: make-up games, the break, overseas trips, the season series and the last opponent.
 
-In plain words: tested ideas about the schedule, such as make-up games and long trips. None made the
-predictions better.
+In plain words: tested ideas about the schedule, such as make-up games and long trips. None helped enough to be used.
 """
 
 from __future__ import annotations

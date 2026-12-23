@@ -1,7 +1,7 @@
 """B2: a SIERA-type estimate and a Kalman talent state for the starting pitcher.
 
-In plain words: tested ideas for judging how good the starting pitcher is. None made the predictions
-better.
+In plain words: tested ideas for judging how good the starting pitcher is. None helped enough to
+be used.
 """
 
 from __future__ import annotations

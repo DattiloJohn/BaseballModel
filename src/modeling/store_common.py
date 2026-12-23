@@ -43,6 +43,7 @@ from src.modeling.model_runs import (
     environment,
     input_hash,
     insert_frame,
+    run_environment,
     to_json,
 )
 from src.modeling.model_store import ModelLoadError
@@ -338,7 +339,7 @@ def run_stamp(
         "data_versions": to_json(data_versions(connection, data_tables)),
         "seed": SEED,
         "config": to_json(config),
-        "environment": to_json(environment()),
+        "environment": to_json(run_environment()),
     }
 
 

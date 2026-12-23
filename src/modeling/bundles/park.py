@@ -1,7 +1,7 @@
 """B9: Coors, park run factors that restart on wall changes, and lineups moved into the park.
 
-In plain words: tested ideas about how the ballpark changes scoring. None made the predictions
-better.
+In plain words: tested ideas about how the ballpark changes scoring. None helped enough to
+be used.
 """
 
 from __future__ import annotations

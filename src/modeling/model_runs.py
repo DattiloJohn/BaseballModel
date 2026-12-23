@@ -54,6 +54,7 @@ __all__ = [
     "RUNS_TABLE",
     "RUN_PREDICTIONS_TABLE",
     "RUN_SEASONS_TABLE",
+    "SHARED_PACKAGE",
     "CodeState",
     "ModelRun",
     "code_state",
@@ -67,6 +68,7 @@ __all__ = [
     "main",
     "prediction_rows",
     "record_run",
+    "run_environment",
     "to_json",
 ]
 
@@ -97,6 +99,8 @@ ENVIRONMENT_PACKAGES: Final[tuple[str, ...]] = (
     "catboost",
     "duckdb",
 )
+SHARED_PACKAGE: Final[str] = "sports-core"
+"""The package of code shared with the NBA and NFL projects (README §2, Foundations)."""
 
 _TABLE_DDL: Final[tuple[str, ...]] = (
     f"""CREATE TABLE IF NOT EXISTS {RUNS_TABLE} (
@@ -146,6 +150,15 @@ def code_state(root: Path = PROJECT_ROOT) -> CodeState:
 def environment() -> dict[str, str]:
     """Python and the numerical packages a run depends on, by version."""
     return run_records.environment(ENVIRONMENT_PACKAGES)
+
+
+def run_environment() -> dict[str, str]:
+    """:func:`environment` plus the version of the shared code, for the record of a run.
+
+    Saved models are checked against :func:`environment` alone, so an update of the shared code
+    does not stop them from loading.
+    """
+    return {**environment(), **run_records.environment([SHARED_PACKAGE])}
 
 
 def data_versions(
@@ -249,7 +262,7 @@ def record_run(
         data_versions=to_json(data_versions(connection, data_tables)),
         seed=SEED,
         config=to_json(config),
-        environment=to_json(environment()),
+        environment=to_json(run_environment()),
         games=len(games),
         brier=float(brier_score_loss(outcomes, probabilities)),
         log_loss=float(log_loss(outcomes, probabilities)),

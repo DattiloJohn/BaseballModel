@@ -1,6 +1,6 @@
 """Per-player, per-game pitching and batting lines from the play-by-play, 2000 on.
 
-In plain words: writes each player's batting or pitching line for every game since 2000.
+In plain words: works out each player's batting or pitching line for every game since 2000.
 
 The data behind the Phase 3 player experiments (README §9 item 51): read-only, builds no table.
 Runs are those scored while the pitcher was on the mound, so an inherited runner is charged to
