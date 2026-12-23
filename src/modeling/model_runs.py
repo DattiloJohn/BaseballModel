@@ -22,28 +22,50 @@ CLI
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
-import platform
-import subprocess
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from importlib import metadata
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import Final
 
 import duckdb
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
+from sports_core import run_records
+from sports_core.database import create_meta_tables, insert_frame
+from sports_core.run_records import CodeState, input_hash, to_json
 
 from src.core.config import PROJECT_ROOT
 from src.modeling.run_models import DECISION_THRESHOLD, SEED, season_table
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import read_build_state
+
+__all__ = [
+    "ADOPTED_ELO_RUN_ID",
+    "ADOPTED_V2_RUN_ID",
+    "DATA_TABLES",
+    "ENVIRONMENT_PACKAGES",
+    "RUNS_TABLE",
+    "RUN_PREDICTIONS_TABLE",
+    "RUN_SEASONS_TABLE",
+    "CodeState",
+    "ModelRun",
+    "code_state",
+    "create_meta_tables",
+    "data_versions",
+    "ensure_run_tables",
+    "environment",
+    "input_hash",
+    "insert_frame",
+    "load_runs",
+    "main",
+    "prediction_rows",
+    "record_run",
+    "to_json",
+]
 
 ADOPTED_V2_RUN_ID: Final[str] = "334a0ea18bc2406d8092441fd2b73d07"
 """The recorded walk-forward run of the adopted V2 model (README §2; recorded 2026-12-21 from
@@ -113,59 +135,14 @@ class ModelRun(BaseModel):
     accuracy: float
 
 
-class CodeState(NamedTuple):
-    """The git state of the checkout a run came from."""
-
-    version: str
-    dirty: bool
-
-
-def _git(root: Path, *args: str) -> bytes:
-    return subprocess.run(["git", *args], cwd=root, capture_output=True, check=True).stdout
-
-
 def code_state(root: Path = PROJECT_ROOT) -> CodeState:
-    """The commit of ``root``, and whether it has uncommitted changes.
-
-    A dirty tree is versioned as ``<commit>+<digest>``. The digest covers the diff against
-    HEAD and the contents of untracked files, so two dirty runs with different edits never
-    share a version. Without git the version is ``unknown`` and the run counts as dirty.
-    """
-    try:
-        commit = _git(root, "rev-parse", "--short", "HEAD").decode().strip()
-        if not _git(root, "status", "--porcelain").strip():
-            return CodeState(commit, dirty=False)
-        digest = hashlib.sha256(_git(root, "diff", "HEAD", "--binary"))
-        untracked = _git(root, "ls-files", "--others", "--exclude-standard").decode().splitlines()
-        for name in untracked:
-            digest.update(name.encode())
-            if (root / name).is_file():  # a link to a directory is listed as one entry
-                digest.update((root / name).read_bytes())
-    except (OSError, subprocess.CalledProcessError):
-        return CodeState("unknown", dirty=True)
-    return CodeState(f"{commit}+{digest.hexdigest()[:12]}", dirty=True)
-
-
-def input_hash(features: pd.DataFrame, labels: pd.Series[int]) -> str:
-    """SHA-256 of the training matrix: column names, then each row's features and label.
-
-    Row order is part of the hash, since walk-forward training depends on it.
-    """
-    table = features.reset_index(drop=True).assign(__label__=np.asarray(labels))
-    digest = hashlib.sha256(",".join(table.columns).encode())
-    digest.update(pd.util.hash_pandas_object(table, index=False).to_numpy().tobytes())
-    return digest.hexdigest()
+    """The version of this project's code, and whether it has uncommitted changes."""
+    return run_records.code_state(root)
 
 
 def environment() -> dict[str, str]:
     """Python and the numerical packages a run depends on, by version."""
-    versions = {"python": platform.python_version()}
-    for package in ENVIRONMENT_PACKAGES:
-        try:
-            versions[package] = metadata.version(package)
-        except metadata.PackageNotFoundError:
-            versions[package] = "missing"
-    return versions
+    return run_records.environment(ENVIRONMENT_PACKAGES)
 
 
 def data_versions(
@@ -192,11 +169,6 @@ def data_versions(
     return versions
 
 
-def to_json(value: object) -> str:
-    """Canonical JSON text (sorted keys), for the JSON columns of the ``meta`` tables."""
-    return json.dumps(value, sort_keys=True, default=str)
-
-
 def prediction_rows(run_id: str, games: pd.DataFrame, game_pks: pd.Series[int]) -> pd.DataFrame:
     """One :data:`RUN_PREDICTIONS_TABLE` row per game of ``games``.
 
@@ -221,15 +193,6 @@ def prediction_rows(run_id: str, games: pd.DataFrame, game_pks: pd.Series[int]) 
     if rows["game_pk"].duplicated().any():
         raise ValueError("a game appears twice in the predictions")
     return rows
-
-
-def insert_frame(connection: duckdb.DuckDBPyConnection, table: str, rows: pd.DataFrame) -> None:
-    """Append ``rows`` to ``table``, matching columns by name."""
-    connection.register("_run_rows", rows)
-    try:
-        connection.execute(f"INSERT INTO {table} BY NAME SELECT * FROM _run_rows")
-    finally:
-        connection.unregister("_run_rows")
 
 
 def record_run(
@@ -302,13 +265,6 @@ def record_run(
         connection.execute("ROLLBACK")
         raise
     return run
-
-
-def create_meta_tables(connection: duckdb.DuckDBPyConnection, ddl: Sequence[str]) -> None:
-    """Create the ``meta`` schema and run each ``CREATE TABLE IF NOT EXISTS`` statement in ``ddl``."""
-    connection.execute("CREATE SCHEMA IF NOT EXISTS meta")
-    for statement in ddl:
-        connection.execute(statement)
 
 
 def ensure_run_tables(connection: duckdb.DuckDBPyConnection) -> None:

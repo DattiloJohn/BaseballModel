@@ -145,7 +145,7 @@ class TestFetchAndCache(unittest.TestCase):
             attempts.append(1)
             return FakeResponse(SPRINT_CSV, status=500 if len(attempts) < 2 else 200)
 
-        with mock.patch("src.core.http_client.time.sleep"):
+        with mock.patch("time.sleep"):
             text = sl.fetch_text("http://x", get)
         self.assertEqual(len(attempts), 2)
         self.assertIn("Locastro", text)

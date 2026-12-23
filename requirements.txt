@@ -24,6 +24,9 @@ scipy==1.16.3
 tqdm==4.67.1
 xgboost==3.1.2
 
+# --- Shared code of the BaseballModel, NBA and NFL projects (a folder next to this one) ---
+../sports-core
+
 # --- Development: tests, static type checking, linting/formatting ---
 mypy==2.3.1
 nbformat==5.10.4

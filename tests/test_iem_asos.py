@@ -82,7 +82,7 @@ class TestFetchAndCache(unittest.TestCase):
             attempts.append(1)
             return FakeResponse(self.big, status=500 if len(attempts) < 2 else 200)
 
-        with mock.patch("src.core.http_client.time.sleep"):
+        with mock.patch("time.sleep"):
             self.assertEqual(ia.fetch_station("BOS", get), self.big)
         self.assertEqual(len(attempts), 2)
 
