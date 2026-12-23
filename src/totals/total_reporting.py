@@ -13,7 +13,7 @@ from typing import Final
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import NDArray
 
 from src.modeling.calibration_metrics import calibration_summary, calibration_table
 from src.modeling.run_models import Features
@@ -379,8 +379,3 @@ def total_permutation_importance(
             }
         )
     return pd.DataFrame(rows).sort_values("mse_increase", ascending=False).reset_index(drop=True)
-
-
-def actual_over_rate(totals: ArrayLike, line: float) -> float:
-    """Share of games going over ``line``."""
-    return float(np.mean(np.asarray(totals, dtype=np.float64) > line))

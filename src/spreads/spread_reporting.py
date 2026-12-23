@@ -211,22 +211,6 @@ def plot_predicted_against_actual(
     )
 
 
-def plot_walk_forward_calibration(games: pd.DataFrame, bins: int = 10) -> MarginCalibration:
-    """:func:`plot_margin_calibration` of walk-forward games, every game out of sample.
-
-    Returns:
-        Their :class:`MarginCalibration`.
-    """
-    predicted = games["mean"].to_numpy(dtype=np.float64)
-    plot_margin_calibration(
-        {"walk-forward preset": predicted},
-        games["label"],
-        f"Walk-forward: predicted vs actual run margin ({len(games):,} games)",
-        bins,
-    )
-    return margin_calibration(predicted, games["label"], bins)
-
-
 def print_spread_search_report(
     result: SpreadSearchResult,
     x_train: Features,

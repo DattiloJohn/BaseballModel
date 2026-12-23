@@ -66,16 +66,6 @@ def shrunk_rate(successes: Floats, trials: Floats, mean: float, strength: float)
     return shrunk
 
 
-def shrunk_interval(
-    successes: Floats, trials: Floats, mean: float, strength: float, level: float = 0.95
-) -> tuple[Floats, Floats]:
-    """Credible interval of each group's rate under the beta prior."""
-    alpha = np.asarray(successes) + mean * strength
-    beta = np.asarray(trials) - np.asarray(successes) + (1.0 - mean) * strength
-    tail = (1.0 - level) / 2.0
-    return stats.beta.ppf(tail, alpha, beta), stats.beta.ppf(1.0 - tail, alpha, beta)
-
-
 def proportion_pvalue(successes: Floats, trials: Floats, baseline: Floats) -> Floats:
     """Two-sided normal-approximation p-value of each rate against a known baseline rate."""
     n = np.asarray(trials, dtype=np.float64)

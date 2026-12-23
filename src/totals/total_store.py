@@ -43,7 +43,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src.core.config import PROJECT_ROOT
 from src.modeling import store_common
-from src.modeling.model_runs import create_meta_tables, data_versions, to_json
+from src.modeling.model_runs import to_json
 from src.modeling.model_store import MODELS_DIR
 from src.totals.total_models import TotalMetrics, TotalRunsModel, total_metrics, total_season_table
 
@@ -172,18 +172,6 @@ class TotalModelRun(BaseModel):
     bias: float
     poisson_deviance: float
     log_score: float
-
-
-def ensure_total_tables(connection: duckdb.DuckDBPyConnection) -> None:
-    """Create the four totals tables in the ``meta`` schema if they are absent."""
-    create_meta_tables(connection, _TABLE_DDL)
-
-
-def total_data_versions(
-    connection: duckdb.DuckDBPyConnection,
-) -> dict[str, dict[str, object] | None]:
-    """The build of each totals input table (:data:`DATA_TABLES`), as :func:`data_versions` gives it."""
-    return data_versions(connection, DATA_TABLES)
 
 
 # ---------------------------------------------------------------------------

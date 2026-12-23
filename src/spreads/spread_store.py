@@ -43,7 +43,7 @@ from pydantic import BaseModel, ConfigDict
 
 from src.core.config import PROJECT_ROOT
 from src.modeling import store_common
-from src.modeling.model_runs import create_meta_tables, data_versions, to_json
+from src.modeling.model_runs import to_json
 from src.modeling.model_store import MODELS_DIR
 from src.spreads.spread_models import (
     SpreadMetrics,
@@ -184,18 +184,6 @@ class SpreadModelRun(BaseModel):
     bias: float
     log_score: float
     win_brier: float
-
-
-def ensure_spread_tables(connection: duckdb.DuckDBPyConnection) -> None:
-    """Create the four spread tables in the ``meta`` schema if they are absent."""
-    create_meta_tables(connection, _TABLE_DDL)
-
-
-def spread_data_versions(
-    connection: duckdb.DuckDBPyConnection,
-) -> dict[str, dict[str, object] | None]:
-    """The build of each spread input table (:data:`DATA_TABLES`), as :func:`data_versions` gives it."""
-    return data_versions(connection, DATA_TABLES)
 
 
 # ---------------------------------------------------------------------------

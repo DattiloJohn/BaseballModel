@@ -17,7 +17,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from src.analysis.analytics_schemas import Column
-from src.sequencing.pitch_types import CLASS_INDEX, FAMILY_BY_CLASS, PITCH_CLASSES
+from src.sequencing.pitch_types import CLASS_INDEX, PITCH_CLASSES
 
 NO_CLASS: Final[int] = -1
 """Code of a missing pitch (the start of a sequence, or an unknown ``pitch_type``)."""
@@ -73,11 +73,6 @@ def create_pitch_transition_features(pitches: pd.DataFrame) -> pd.DataFrame:
     out["target_repeat"] = (out["prev1_code"] == out["cur_code"]).where(has_target, False)
     out["target_repeat"] = out["target_repeat"].astype("int8")
     return out
-
-
-def family_of(classes: Column) -> Column:
-    """The family (fastball, breaking, offspeed, other) of each class name."""
-    return classes.map(FAMILY_BY_CLASS)
 
 
 def class_entropy(probabilities: NDArray[np.float64]) -> NDArray[np.float64]:
