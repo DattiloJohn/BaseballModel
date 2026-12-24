@@ -52,12 +52,19 @@ def unknown_names(snapshot: Snapshot, settings: DashboardSettings) -> list[str]:
     left_out = {table.table for table in snapshot.left_out}
     columns = {table.table: {column.name for column in table.columns} for table in snapshot.tables}
     chart = settings.first_chart
+    named = [(chart.table, [chart.across, chart.up])]
+    if settings.show_compare:
+        compared = (settings.compare_players, settings.compare_teams)
+        named += [(kind.table, kind.columns()) for kind in compared]
     unknown = [
-        name for name in [chart.table, *settings.table_notes] if name and name not in columns
+        name
+        for name in [*(table for table, _ in named), *settings.table_notes]
+        if name and name not in columns
     ]
-    if chart.table in columns:
-        wanted = [name for name in (chart.across, chart.up) if name not in columns[chart.table]]
-        unknown += [f"{chart.table}.{name or '(empty)'}" for name in wanted]
+    for table, wanted in named:
+        if table in columns:
+            missing = [name for name in wanted if name not in columns[table]]
+            unknown += [f"{table}.{name or '(empty)'}" for name in missing]
     unknown += [table for table in settings.leave_out if table not in left_out | columns.keys()]
     shown = {name.split(".")[0] for name in left_out | columns.keys()}
     return unknown + [schema for schema in settings.schemas if schema not in shown]

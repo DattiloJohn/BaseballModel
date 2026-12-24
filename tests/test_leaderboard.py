@@ -120,7 +120,7 @@ def test_the_leaderboard_sits_between_the_card_and_stat_stability() -> None:
     for control in ("lb-role", "lb-stat", "lb-season", "lb-limit", "lb-qualified", "lb-body"):
         assert f'id="{control}"' in template
     assert 'tabs.register("leaderboard"' in template
-    assert template.count("percentileTrack(") == 3  # defined once; the card and the board use it
+    assert template.count("percentileTrack(") == 4  # defined once; the cards and the board use it
 
 
 def page_part(start: str, end: str) -> str:

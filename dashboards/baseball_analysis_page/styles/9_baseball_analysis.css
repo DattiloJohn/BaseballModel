@@ -26,7 +26,6 @@ table.data.gt-re th, table.data.gt-re td { padding: 8px 12px; }
 .pc.compare .pu-head { font-size: calc(9.5px * var(--text-scale)); letter-spacing: 0; }
 .pc.compare .pu-name { padding-left: 4px; gap: 4px; white-space: normal; }
 .pc-share { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 10px; }
-.pc-title { font: 600 calc(15px * var(--text-scale)) var(--display); }
 .pc-flag { position: absolute; right: 4px; top: 4px; z-index: 2; font: 600 calc(10px * var(--text-scale))/calc(16px * var(--text-scale)) var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-2); background: var(--surface); padding: 0 4px; border-radius: 3px; }
 @media (max-width: 560px) { #lb-body table.data td:nth-child(2) { white-space: normal; } }
 .pc-below { display: grid; grid-template-columns: calc((100% - 40px) / 3) minmax(0, 1fr); gap: 12px 20px; align-items: start; margin-top: 4px; }
@@ -127,9 +126,3 @@ button.pp-open:focus-visible { outline: 2px solid var(--accent); }
 .health-ok { color: rgb(var(--pos-rgb)); }
 .health-stale, .health-missing { color: var(--red-text); font-weight: 600; }
 table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
-
-/* ---------- the Ember theme ---------- */
-/* the two dates under the title sit in rounded boxes, like the counts beside them */
-:root[data-theme="ember"] .facts .times > span {
-  padding: 0.15em 0.75em; margin-top: 4px; background: var(--surface); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 999px;
-}

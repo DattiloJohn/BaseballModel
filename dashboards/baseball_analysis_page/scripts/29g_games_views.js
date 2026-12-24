@@ -304,6 +304,9 @@ function teamSeasonRows(ctx) {
   return teamGames(ctx.team, ctx.season).map(g => ({ g, rs: scored(g, ctx.team), ra: allowed(g, ctx.team), w: won(g, ctx.team), home: g.home_id === ctx.team }));
 }
 
+/** A team's record in a season, such as 95-67. */
+const winLoss = (team, season) => { const games = teamGames(team, season).filter(decided), wins = games.filter(g => won(g, team)).length; return `${wins}-${games.length - wins}`; };
+
 async function drawTeamPage(ctx) {
   const rows = teamSeasonRows(ctx), code = statcastCode(ctx.team);
   const [elo, pas] = await Promise.all([
@@ -341,6 +344,66 @@ WHERE p.season = ${ctx.season} AND (g.home_team_id = ${ctx.team} OR g.away_team_
     options: chartOptions(axis("Game of the season", { type: "linear" }), axis("Runs")) }, "gt-canvas");
   panelChart({ type: "line", data: { datasets: [{ label: "Elo entering the game", data: eloLine, borderColor: token("--single"), borderWidth: 2, pointRadius: 0 }] },
     options: chartOptions(axis("Game of the season", { type: "linear" }), axis("Elo")) }, "gt-canvas-2");
+}
+
+// ---- two teams side by side: what each statistic adds up over a team's games, from its own batting (b) and the other side's (o)
+const perGame = name => `sum(${name}) / count(*)`, over = (top, bottom) => `sum(${top}) / nullif(sum(${bottom}), 0)`;
+const sluggingOf = side => over(`${side}.h + ${side}.doubles + 2 * ${side}.triples + 3 * ${side}.hr`, `${side}.ab`);
+const twoPlaces = v => v.toFixed(2);
+const TEAM_STATISTICS = [
+  ["Results", "Winning percentage", "sum(CAST(b.scored > o.scored AS INTEGER)) / nullif(sum(CAST(b.scored <> o.scored AS INTEGER)), 0)", rate3],
+  ["Results", "Runs scored a game", perGame("b.scored"), twoPlaces],
+  ["Results", "Runs allowed a game", perGame("o.scored"), twoPlaces, "lower"],
+  ["Results", "Run difference a game", perGame("b.scored - o.scored"), v => plusMinus(v, 2)],
+  ["Batting", "AVG", over("b.h", "b.ab"), rate3],
+  ["Batting", "SLG", sluggingOf("b"), rate3],
+  ["Batting", "wOBA", over("b.woba", "b.woba_pa"), rate3],
+  ["Batting", "xwOBA", over("b.xwoba", "b.woba_pa"), rate3],
+  ["Batting", "Home runs a game", perGame("b.hr"), twoPlaces],
+  ["Batting", "Walks a game", perGame("b.bb"), twoPlaces],
+  ["Batting", "Strikeouts a game", perGame("b.k"), twoPlaces, "lower"],
+  ["Batting", "Hard-hit %", over("o.hard_allowed", "o.contact_allowed"), pctText],
+  ["Batting", "Barrel %", over("o.barrels_allowed", "o.contact_allowed"), pctText],
+  ["Batting", "Chase %", over("b.chases", "b.outside"), pctText, "lower"],
+  ["Batting", "Whiff %", over("b.whiffs", "b.swings"), pctText, "lower"],
+  ["Pitching and defense", "AVG allowed", over("o.h", "o.ab"), rate3, "lower"],
+  ["Pitching and defense", "SLG allowed", sluggingOf("o"), rate3, "lower"],
+  ["Pitching and defense", "wOBA allowed", over("o.woba", "o.woba_pa"), rate3, "lower"],
+  ["Pitching and defense", "xwOBA allowed", over("o.xwoba", "o.woba_pa"), rate3, "lower"],
+  ["Pitching and defense", "Home runs allowed a game", perGame("o.hr"), twoPlaces, "lower"],
+  ["Pitching and defense", "Walks allowed a game", perGame("o.bb"), twoPlaces, "lower"],
+  ["Pitching and defense", "Strikeouts thrown a game", perGame("o.k"), twoPlaces],
+  ["Pitching and defense", "Hard-hit % allowed", over("b.hard_allowed", "b.contact_allowed"), pctText, "lower"],
+  ["Pitching and defense", "Barrel % allowed", over("b.barrels_allowed", "b.contact_allowed"), pctText, "lower"],
+  ["Pitching and defense", "Chase % drawn", over("o.chases", "o.outside"), pctText],
+  ["Pitching and defense", "Whiff % drawn", over("o.whiffs", "o.swings"), pctText],
+].map(([section, label, sql, show, better], n) => ({ key: `s${n}`, section, label, sql, show, lower: better === "lower" }));
+
+/** Every team of a season, one row each: its id and s0, s1, … as in TEAM_STATISTICS. */
+function teamComparisonSql(season) {
+  const box = name => `CASE WHEN t.is_home THEN x.homeBatting${name} ELSE x.awayBatting${name} END`;
+  return `WITH sides AS (
+  SELECT t.game_pk, t.is_home, t.team_id, t.runs_scored AS scored, ${box("AB")} AS ab, ${box("H")} AS h, ${box("2B")} AS doubles, ${box("3B")} AS triples,
+    ${box("HR")} AS hr, ${box("BB")} AS bb, ${box("K")} AS k, s.bat_woba_num AS woba, s.bat_xwoba_num AS xwoba, s.bat_woba_den AS woba_pa, s.bat_o_swings AS chases,
+    s.bat_pitches_out_zone AS outside, s.bat_whiffs AS whiffs, s.bat_swings AS swings, s.pit_hard_sum AS hard_allowed, s.pit_barrel_sum AS barrels_allowed, s.pit_bip AS contact_allowed
+  FROM silver.team_game AS t JOIN silver.game_boxscore AS x ON x.game_pk = t.game_pk
+  LEFT JOIN gold.team_batting_statcast AS s ON s.game_pk = t.game_pk AND s.bat_is_home = CAST(t.is_home AS INTEGER) WHERE t.season = ${season})
+SELECT CAST(b.team_id AS INTEGER) AS id, CAST(count(*) AS INTEGER) AS games, ${TEAM_STATISTICS.map(s => `CAST(${s.sql} AS DOUBLE) AS ${s.key}`).join(", ")}
+FROM sides AS b JOIN sides AS o ON o.game_pk = b.game_pk AND o.is_home <> b.is_home GROUP BY b.team_id`;
+}
+async function drawTeamComparison(ctx) {
+  const teams = await cached(`team-comparison|${ctx.season}`, () => gtRows(teamComparisonSql(ctx.season)));
+  if (!ctx.live()) return;
+  const name = id => teamName(id, ctx.season), rowOf = id => teams.find(t => t.id === id);
+  const others = teams.map(t => t.id).filter(id => id !== ctx.team).sort((a, b) => name(a).localeCompare(name(b)));
+  const picked = Number(gtOption("compare.other", others[0])), other = others.includes(picked) ? picked : others[0];
+  setControls(ctx, gtField("compare.other", "Side by side with", others.map(id => [String(id), name(id)]), String(others[0])));
+  const held = TEAM_STATISTICS.filter(s => teams.some(t => isNum(t[s.key])));
+  setBody(ctx, twoSideBySide(teams, [ctx.team, other].map(id => [`${name(id)} · ${winLoss(id, ctx.season)}`, rowOf(id)]), held) +
+    notes(`Percentiles rank against the ${teams.length} teams of ${ctx.season}, with ties counted half. Every regular-season game counts, suspended ones included.`,
+      "Runs from <code>silver.team_game</code>, hits, walks and strikeouts from the box scores (<code>silver.game_boxscore</code>)" +
+      (held.length < TEAM_STATISTICS.length ? `. Pitches are tracked from ${FIRST_PITCH_SEASON}, so ${ctx.season} has no wOBA, hard-hit, chase or whiff figures.`
+        : ", and the rest from the tracked pitches (<code>gold.team_batting_statcast</code>). Chase and whiff rates leave out foul bunts, which the player card counts: the difference is a few tenths of a point at most.")));
 }
 
 const KM_PER_MILE = 1.609344;  // gold.schedule_travel holds kilometres; the page shows miles
@@ -750,7 +813,7 @@ WHERE ${where.join("\n  AND ")}`;
 const GT_DRAW = {
   page: drawGamePage, wp: drawWinProbability, replay: drawReplay, weather: drawGameWeather, pregame: drawPregame, series: drawSeries,
   scoreboard: drawScoreboard, standings: drawStandings,
-  team: drawTeamPage, travel: drawTravel, bullpen: drawBullpen, lineups: ctx => drawLineupGrid(ctx, "lineups"), positions: ctx => drawLineupGrid(ctx, "positions"),
+  team: drawTeamPage, compare: drawTeamComparison, travel: drawTravel, bullpen: drawBullpen, lineups: ctx => drawLineupGrid(ctx, "lineups"), positions: ctx => drawLineupGrid(ctx, "positions"),
   h2h: drawHeadToHead, platoon: drawPlatoonResults, runs: drawRunDistributions, luck: drawLuck,
   elo: drawEloHistory, re: drawRunExpectancy, swings: drawSwings, evla: drawExitVelocity, zones: drawCalledZones, umpires: drawUmpires, parks: drawParks, filter: drawPitchFilter,
 };

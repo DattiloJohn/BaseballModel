@@ -6,7 +6,7 @@ const GT_GROUPS = [["game", "One game"], ["day", "One day"], ["team", "One team"
 const GT_VIEWS = {
   game: [["page", "Game page"], ["wp", "Win probability"], ["replay", "At-bat replay"], ["weather", "Weather"], ["pregame", "Pre-game view"], ["series", "Series"]],
   day: [["scoreboard", "Scoreboard"], ["standings", "Standings"]],
-  team: [["team", "Team page"], ["travel", "Schedule and travel"], ["bullpen", "Bullpen usage"], ["lineups", "Lineup history"], ["positions", "Positions played"],
+  team: [["team", "Team page"], ["compare", "Compare teams"], ["travel", "Schedule and travel"], ["bullpen", "Bullpen usage"], ["lineups", "Lineup history"], ["positions", "Positions played"],
     ["h2h", "Head to head"], ["platoon", "Against LHP and RHP"], ["runs", "Run distributions"], ["luck", "Luck table"]],
   league: [["elo", "Elo history"], ["re", "Run expectancy"], ["swings", "Biggest swings"], ["evla", "Exit velocity × launch angle"], ["zones", "Called zone by season"],
     ["umpires", "Umpires"], ["parks", "Parks"], ["filter", "Pitch filter"]],

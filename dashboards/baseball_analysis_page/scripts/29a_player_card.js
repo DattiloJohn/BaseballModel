@@ -102,19 +102,6 @@ function bestPlayer(season) {
   return best;
 }
 
-function ordinal(n) {
-  const tail = n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th";
-  return `${n}${tail}`;
-}
-
-/** The percentile bar: a dot with the number for a qualified player, a faded bar (flagged on request) otherwise. */
-function percentileTrack(pct, neutral, qualified, flag = false) {
-  const color = percentileColor(pct, neutral);
-  const bar = `<span class="pc-bar${qualified ? "" : " faded"}" style="width:${pct}%;background:${color}"></span>`;
-  if (!qualified) return flag ? `${bar}<span class="pc-flag">Not qualified</span>` : bar;
-  return `${bar}<span class="pc-dot${pct >= 100 ? " wide" : ""}" style="left:clamp(calc(12px * var(--text-scale)), ${pct}%, calc(100% - 12px * var(--text-scale)));border-color:${color}">${pct}</span>`;
-}
-
 // One row of the card from { stat, value, pct, qualified, source, neutral, flag, remove }.
 function cardRow(row) {
   const { stat, value, pct, qualified, source, neutral } = row;
@@ -141,12 +128,6 @@ function cardRow(row) {
     `<span class="pc-label">${remove}${esc(stat)}${mark}</span><span class="pc-track">${track}</span>` +
     `<span class="pc-value">${value === null ? "—" : esc(value)}${change ? `<span class="pc-delta">${change}</span>` : ""}</span>` +
     (row.sparkLine ? `<span class="pc-sparkcell">${row.spark ? sparkline(row.spark, row.season) : ""}</span>` : "") + `</div>`;
-}
-
-// blue (0) through grey (50) to red (100); one violet for a statistic that is neither good nor bad
-function percentileColor(pct, neutral) {
-  return neutral ? "var(--pc-neutral)"
-    : `color-mix(in srgb, var(${pct >= 50 ? "--pc-high" : "--pc-low"}) ${Math.round(Math.abs(pct - 50) * 2)}%, var(--pc-mid))`;
 }
 
 // The row's percentile in each season the player has a card in, as a small line (the season shown is the dot).
@@ -186,9 +167,6 @@ function customRow(def, season) {
   return cardRow(found ? { ...base, ...found } : base);
 }
 
-const cardScale = () => `<div class="pc-scale" aria-hidden="true"><span></span><span class="marks">` +
-  `<span><i style="background:var(--pc-low)"></i>POOR</span><span><i style="background:var(--pc-mid)"></i>AVERAGE</span>` +
-  `<span>GREAT<i style="background:var(--pc-high)"></i></span></span><span></span></div>`;
 const cardKey = (neutral, ...notes) => `<div class="pc-key"><span><i class="stripes"></i>Not qualified (no number shown)</span>` +
   (neutral ? `<span><i class="dot" style="background:var(--pc-neutral)"></i>Neither good nor bad: longer = higher value</span>` : "") +
   notes.map(n => `<span>${n}</span>`).join("") + `</div>`;

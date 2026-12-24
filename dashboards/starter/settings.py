@@ -9,7 +9,7 @@ import contextlib
 import datetime
 import tomllib
 from pathlib import Path
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     StringConstraints,
     ValidationError,
+    model_validator,
 )
 
 DASHBOARD_FOLDER: Final[Path] = Path(__file__).resolve().parent
@@ -74,6 +75,29 @@ class FirstChart(_Section):
     up: str = ""
 
 
+class Compared(_Section):
+    """The table behind one half of the Compare tab: one row per player (or team) and season."""
+
+    table: str = ""
+    name: str = ""
+    id: str = ""
+    season: str = ""
+    statistics: list[str] = []
+    lower_is_better: list[str] = []
+
+    @model_validator(mode="after")
+    def a_table_needs_its_names(self) -> Self:
+        """A table without the column that holds the names cannot be compared."""
+        if self.table and not self.name:
+            raise ValueError("name is empty: write the column that holds the names")
+        return self
+
+    def columns(self) -> list[str]:
+        """Every column these settings name."""
+        named = (self.name, self.id, self.season, *self.statistics, *self.lower_is_better)
+        return [column for column in named if column]
+
+
 class SeasonNote(_Section):
     """A labelled line on charts over seasons, or at one date (``YYYY-MM-DD``) on charts over days."""
 
@@ -92,11 +116,14 @@ class DashboardSettings(_Section):
     theme: ThemeName = "parchment"
     text_size: int = Field(default=110, ge=70, le=200, multiple_of=5)
     show_my_section: bool = True
+    show_compare: bool = True
     stability_page: str = ""
     first_query: str = ""
     ai_background: str = ""
     latest_date: LatestDate = LatestDate()
     first_chart: FirstChart = FirstChart()
+    compare_players: Compared = Compared()
+    compare_teams: Compared = Compared()
     leave_out: dict[str, str] = {}
     table_notes: dict[str, str] = {}
     team_colors: dict[str, Annotated[list[Color], Field(min_length=2, max_length=2)]] = {}
@@ -111,6 +138,7 @@ class DashboardSettings(_Section):
         wanted = {
             "first_query", "first_chart", "season_notes", "team_colors",
             "ai_background", "table_notes", "show_my_section",
+            "show_compare", "compare_players", "compare_teams",
         }  # fmt: skip
         return self.model_dump(include=wanted)
 

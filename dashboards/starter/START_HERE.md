@@ -40,6 +40,7 @@ You can do most things in the first three files. None of them needs programming,
 | I want to change… | Open this file |
 | --- | --- |
 | The title, theme, text size, first chart, team colors, which tables are shown | `settings.toml` |
+| Which players and teams the Compare tab offers, and their statistics | `settings.toml`, under `[compare_players]` and `[compare_teams]` |
 | What a column means (the text shown under the mouse) | `column_descriptions.csv` (opens in Excel) |
 | My own tab: its question, its layout, its chart | `page/scripts/34_my_section.js` |
 | The Explorer, the Data tab, the charts or the colors of a theme | These are shared by all your dashboards: see “The shared page” below |

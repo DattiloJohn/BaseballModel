@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import json
+import math
 import re
 import shlex
 import shutil
@@ -60,6 +62,10 @@ def make_warehouse(path: Path) -> None:
                        INTERVAL 1 DAY AS span, '10:00'::TIME_NS AS exact_time
                 FROM range(5) AS numbers(i);
             CREATE TABLE gold.nothing_yet (amount DOUBLE);
+            CREATE TABLE gold.team_season AS SELECT * FROM (VALUES
+                ('a1', 'O''Neil', 2025, 10.5::DECIMAL(9, 1), 7), ('a2', 'O''Neil', 2025, 8, 9),
+                ('b', 'Bears', 2025, 8, 3), ('b', 'Bears', 2024, 1, 1), ('c', 'Cats', 2025, NULL, 1)
+            ) AS t(team_id, team_name, season, points, errors);
             CREATE TABLE gold."two words" AS SELECT 1 AS x;
             CREATE VIEW gold.saved_query AS SELECT 1 AS x;
             CREATE VIEW gold."c++ (x" AS SELECT 1 AS x;
@@ -95,6 +101,12 @@ class TestCreatedDashboard(unittest.TestCase):
                 '[leave_out]\n"gold.too_large" = "Too large."\n"gold.tpyo" = ""\n"gold.c++ (x" = "Old."',
             )
             .replace('table = ""\ncolumn = ""', 'table = "gold.sales"\ncolumn = "day"')
+            .replace(
+                "[compare_teams]\n# The same for two teams: a table with one row per team and season.\n"
+                'table = ""\nname = ""\nid = ""\nseason = ""\nstatistics = []\nlower_is_better = []',
+                '[compare_teams]\ntable = "gold.team_season"\nname = "team_name"\nid = "team_id"\n'
+                'season = "season"\nstatistics = []\nlower_is_better = ["errors"]',
+            )
             .replace('stability_page = ""', 'stability_page = "finished.html"')
             .replace('only_where = ""', 'only_where = "sold"'),
             encoding="utf-8",
@@ -124,7 +136,15 @@ class TestCreatedDashboard(unittest.TestCase):
         self.assertEqual(self.first_build.returncode, 0, self.first_build.stderr)
         saved = json.loads((self.folder / f"{self.wanted.name}_data.json").read_text())
         rows = [(table["table"], table["rows"]) for table in saved["tables"]]
-        self.assertEqual(rows, [("other.first", 1), ("gold.nothing_yet", 0), ("gold.sales", 5)])
+        self.assertEqual(
+            rows,
+            [
+                ("other.first", 1),
+                ("gold.nothing_yet", 0),
+                ("gold.sales", 5),
+                ("gold.team_season", 5),
+            ],
+        )
         left_out = {table["table"]: (table["rows"], table["reason"]) for table in saved["left_out"]}
         self.assertEqual(
             left_out.keys(), {"gold.too_large", "gold.two words", "gold.saved_query", "gold.c++ (x"}
@@ -238,6 +258,48 @@ class TestCreatedDashboard(unittest.TestCase):
             shown = connection.execute(asked["shown"]).fetchone()
             self.assertEqual(shown, (1.5, 2, 9, 4, 1767312000000.0, "[2026-01-02]"))
         self.assertEqual(asked["rows"][0]["a_2"], "9007199254740993")
+
+    @unittest.skipIf(NODE is None, "node is not installed")
+    def test_two_teams_are_compared_by_the_databases_values(self) -> None:
+        """The page's own queries, answered by DuckDB: names, ranks, a tie, a gap and a lower-is-better."""
+        settings = "SETTINGS.compare_teams"
+        ask = f"""await (async () => {{
+            const sent = [], rows = ROWS;
+            snapshotRows = async text => {{ sent.push(text); return rows.shift() ?? []; }};
+            await seasonsToCompare({settings});
+            await comparedRows({settings}, "2025", comparedStatistics({settings}), "team");
+            COMPARED.teams.picked = ["o'neil · a1", "Bears"];
+            const card = async () => (await compareCard("teams")).slice(1);
+            const found = await card(); COMPARED.teams.picked = ["Nobody"];
+            return {{ sent, found, unknown: await card(), players: await compareCard("players"), first: comparedKind }};
+        }})()"""
+        sent = self.in_the_page(ask.replace("ROWS", "[]"))["sent"][:2]
+        with duckdb.connect(str(self.project / "data" / "warehouse.duckdb"), read_only=True) as db:
+            answers = [
+                db.execute(sql).df().replace(math.nan, None).to_dict("records") for sql in sent
+            ]
+        self.assertEqual([row["season"] for row in answers[0]], ["2025", "2024"])
+        said = self.in_the_page(ask.replace("ROWS", json.dumps(answers)))
+        lines = re.findall(r'aria-label="([^"]+)"', said["found"][1])
+        self.assertEqual(
+            [html.unescape(line).replace("&#39;", "'") for line in lines],
+            [
+                "points · O'Neil · a1: 10.5 · 83rd percentile",
+                "errors · O'Neil · a1: 7 · 38th percentile (lower is better)",
+                "points · Bears: 8 · 33rd percentile",
+                "errors · Bears: 3 · 63rd percentile (lower is better)",
+            ],
+        )
+        self.assertIn("against 4 teams of 2025", said["found"][1])
+        self.assertIn("No team named “Nobody” in 2025", said["unknown"][0])
+        self.assertIn("name a table under [compare_players]", said["players"][1])
+        self.assertEqual(said["first"], "teams")
+
+    def test_a_comparison_needs_the_column_with_the_names(self) -> None:
+        text = (STARTER_FOLDER / "settings.toml").read_text(encoding="utf-8")
+        unnamed = text.replace('has none.\ntable = ""', 'has none.\ntable = "gold.x"')
+        with self.assertRaisesRegex(SystemExit, "compare_players: name is empty"):
+            parse_settings(unnamed)
 
     @unittest.skipIf(NODE is None, "node is not installed")
     def test_what_the_page_says_and_suggests(self) -> None:

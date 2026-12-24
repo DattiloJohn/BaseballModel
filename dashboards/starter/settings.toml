@@ -35,6 +35,10 @@ text_size = 110
 # The example tab "My section" (page/scripts/34_my_section.js): true shows it, false hides it.
 show_my_section = true
 
+# The tab "Compare", which puts two players or two teams side by side: true shows it, false hides it.
+# It needs a table under [compare_players] or [compare_teams] below.
+show_compare = true
+
 # Another finished web page to show under the tab "Stat stability", starting from the project's folder.
 stability_page = ""
 
@@ -62,6 +66,28 @@ only_where = ""
 table = ""
 across = ""
 up = ""
+
+[compare_players]
+# Two players side by side: a table with one row per player and season, and its columns.
+# For example table = "gold.player_season", name = "player_name", id = "player_id", season = "season".
+# "id" tells apart two players with the same name. Leave "id" or "season" empty if the table has none.
+table = ""
+name = ""
+id = ""
+season = ""
+# The columns to compare, in this order. Empty: every column that holds numbers.
+statistics = []
+# The ones where a lower number is better, for example ["turnovers"].
+lower_is_better = []
+
+[compare_teams]
+# The same for two teams: a table with one row per team and season.
+table = ""
+name = ""
+id = ""
+season = ""
+statistics = []
+lower_is_better = []
 
 [leave_out]
 # Tables to leave off the page, and why.
