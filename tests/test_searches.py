@@ -10,10 +10,11 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 import pytest
-from sports_core.run_models import list_tried, run_job
+from sports_core.agreed_models import require_agreed_models
+from sports_core.run_models import run_job
 
 from src.modeling import model_store, searches
-from src.modeling.run_models import SEARCH_SETTINGS, build_model_registry
+from src.modeling.run_models import build_model_registry
 from src.spreads.spread_models import build_spread_registry
 from src.strikeouts.strikeout_models import build_strikeout_registry
 from src.totals.total_models import build_total_registry
@@ -146,12 +147,4 @@ def test_an_untrusted_search_is_not_reused(
 
 
 def test_the_models_settings_and_seed_are_the_agreed_ones() -> None:
-    # Changed on purpose, or a library now names its settings differently? Copy the new values.
-    tried = {name: list_tried(job.models())[:16] for name, job in searches.SEARCHES.items()}
-    assert tried == {
-        "win": "cde31bf09c0274af",
-        "totals": "d3e5272e20fc3065",
-        "spread": "590bd780de6b4cf1",
-        "strikeouts": "063a2953fe05bcb1",
-    }
-    assert SEARCH_SETTINGS.seed == 2025
+    require_agreed_models(searches)

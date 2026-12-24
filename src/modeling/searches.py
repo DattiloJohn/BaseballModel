@@ -22,12 +22,14 @@ import duckdb
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sports_core.model_lists import ModelSpec
+from sports_core.model_search import CV_SPLITS
 from sports_core.run_models import SearchJob, SearchResult
 
 from src.features import feature_sets
 from src.features.data_pipeline import build_game_features
 from src.modeling import model_store, reporting
 from src.modeling.run_models import (
+    SEARCH_SETTINGS,
     SEED,
     ModelSearchResult,
     ProbabilityModel,
@@ -375,3 +377,5 @@ SEARCHES: Final[dict[str, SearchJob[Any, Any]]] = {
     "strikeouts": StrikeoutSearch(),
 }
 """Every search ``sports_core.run_models`` can run here, by name."""
+CHOICES: Final[dict[str, object]] = {"seed": SEARCH_SETTINGS.seed, "time-ordered folds": CV_SPLITS}
+"""Settings all of them share. A test checks these and every model against ``agreed_models.json``."""
