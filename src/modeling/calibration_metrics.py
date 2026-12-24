@@ -44,6 +44,7 @@ __all__ = [
     "calibration_table",
     "paired_brier_difference",
     "paired_loss_difference",
+    "paired_squared_error_difference",
     "probability_columns",
 ]
 
@@ -95,3 +96,19 @@ def calibration_summary(
     """:func:`sports_core.calibration.calibration_summary`, for probabilities or fitted models."""
     columns = probability_columns(probabilities, features)
     return calibration.calibration_summary(y_true, columns, n_bins, strategy)
+
+
+def paired_squared_error_difference(
+    actual: ArrayLike,
+    baseline: ArrayLike,
+    candidate: ArrayLike,
+    dates: ArrayLike,
+    seasons: ArrayLike,
+) -> PairedBrierComparison:
+    """Candidate minus baseline squared error per game, with a calendar-day bootstrap interval.
+
+    :func:`paired_brier_difference` applied to expected values:
+    the Brier score is the squared error of a probability, so the same code compares runs,
+    margins or strikeouts. Negative means the candidate's means are closer.
+    """
+    return paired_brier_difference(actual, baseline, candidate, dates, seasons)

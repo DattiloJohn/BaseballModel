@@ -47,7 +47,7 @@ from src.modeling.model_runs import (
     to_json,
 )
 from src.modeling.model_store import ModelLoadError
-from src.modeling.run_models import SEED, ModelSpec
+from src.modeling.run_models import SEED
 from src.warehouse.warehouse import connect
 
 
@@ -204,21 +204,7 @@ class SavedSearchFile(Protocol):
 
     @property
     def registry(self) -> str | None:
-        """:func:`specs_fingerprint` of the families searched (None in the oldest files)."""
-
-
-def specs_fingerprint(specs: Mapping[str, ModelSpec], salt: str = "") -> str:
-    """SHA-256 of the families, their estimators, search spaces and budgets.
-
-    A saved search is reused only under the same fingerprint, so widening a search space or a
-    budget runs the search again instead of quietly loading the old one. ``salt`` keeps two
-    model kinds with the same registry apart.
-    """
-    text = "|".join(
-        f"{name}:{spec.estimator!r}:{spec.parameter_space!r}:{spec.search_iterations}"
-        for name, spec in specs.items()
-    )
-    return hashlib.sha256(f"{salt}{text}".encode()).hexdigest()
+        """:func:`sports_core.model_lists.specs_fingerprint` of the families searched (None in the oldest files)."""
 
 
 def search_file(
@@ -249,7 +235,7 @@ def read_search[Saved: SavedSearchFile](
     Args:
         path: :func:`search_file` of the data.
         saved_type: What the file must hold.
-        registry: The current :func:`specs_fingerprint`.
+        registry: The current :func:`sports_core.model_lists.specs_fingerprint`.
         kind: The model family as the messages name it, e.g. ``"totals"``.
         label_name: The labels' plural name in the messages, e.g. ``"margins"``.
         allow_version_mismatch: Load a search built with other library versions.

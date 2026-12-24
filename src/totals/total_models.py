@@ -13,7 +13,7 @@ game to game), whose one shape parameter is fitted on held-out rows. Its varianc
 :func:`run_total_models` mirrors :func:`src.modeling.run_models.run_all_models` step by step:
 
 1. the training rows are split by position into fit / calibration / selection slices
-   (:func:`src.modeling.run_models.split_for_selection`);
+   (:func:`sports_core.model_search.split_for_selection`);
 2. every family's hyper-parameters are searched on the fit slice under time-series
    cross-validation, scored by mean squared error;
 3. each best estimator is recalibrated on the calibration slice (identity or a straight line
@@ -35,10 +35,10 @@ seasons before it for the backtest. Every split is positional, so rows must be i
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Final, NamedTuple, Protocol, TypeAlias, runtime_checkable
+from typing import Final, NamedTuple, TypeAlias
 
 import numpy as np
 import pandas as pd
@@ -49,60 +49,43 @@ from pydantic import BaseModel, ConfigDict
 from scipy import stats
 from scipy.optimize import minimize_scalar
 from sklearn.base import clone
-from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.linear_model import PoissonRegressor, Ridge
-from sklearn.model_selection import (
-    TimeSeriesSplit,
-)
-from sklearn.neural_network import MLPRegressor
+from sklearn.linear_model import PoissonRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sports_core import model_lists, model_search
+from sports_core.model_lists import ModelSpec, specs_fingerprint
+from sports_core.model_search import MeanModel as MeanModel
+from sports_core.model_search import (
+    MeanSearch,
+    MeanTypes,
+    optimize_ensemble_weights,
+    search_means,
+)
+from sports_core.model_search import squared_error as squared_error
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
 from src.modeling import store_common
-from src.modeling.mean_search import (
-    choose_recalibration,
-    fitted_line,
-    search_regressors,
-)
-from src.modeling.mean_search import (
+from src.modeling.calibration_metrics import (
     paired_squared_error_difference as paired_squared_error_difference,
 )
-from src.modeling.mean_search import squared_error as squared_error
 from src.modeling.model_runs import environment, input_hash
 from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
-    CV_SPLITS,
-    ENSEMBLE_MEMBERS,
-    ENSEMBLE_NAME,
     N_JOBS,
+    SEARCH_SETTINGS,
     SEED,
-    SHRINKAGE_IDENTITY_THRESHOLD,
     Features,
-    ModelSpec,
     concat_folds,
     fold_slices,
-    optimize_ensemble_weights,
-    optimize_shrinkage,
     season_folds,
-    split_for_selection,
 )
 
 logger = get_logger(__name__)
 
 Totals: TypeAlias = "pd.Series[int]"
 Means: TypeAlias = NDArray[np.float64]
-
-
-@runtime_checkable
-class MeanModel(Protocol):
-    """Anything fitted that predicts an expected total per row (a regressor or a wrapper)."""
-
-    def predict(self, features: Features) -> ArrayLike:
-        """Expected total runs for each row."""
-        ...
 
 
 MINIMUM_MEAN: Final[float] = 0.5
@@ -255,70 +238,32 @@ def total_metrics(totals: ArrayLike, means: ArrayLike, size: ArrayLike) -> Total
 # ---------------------------------------------------------------------------
 # Fitted models
 # ---------------------------------------------------------------------------
-class RecalibratedMean:
-    """``intercept + slope * model.predict(x)``; the identity when slope 1 and intercept 0.
-
-    ``estimator`` is the fitted regressor inside (for its split importances).
-    """
-
-    def __init__(self, model: MeanModel, intercept: float = 0.0, slope: float = 1.0) -> None:
-        """Wrap a fitted regressor with a straight-line correction of its mean."""
-        self.model = model
-        self.intercept = intercept
-        self.slope = slope
-
-    @property
-    def estimator(self) -> MeanModel:
-        """The wrapped fitted regressor."""
-        return self.model
-
-    def fit(self, features: Features, totals: Totals | None = None) -> RecalibratedMean:
-        """Nothing to fit: the wrapped model and the line already are."""
-        return self
-
-    def predict(self, features: Features) -> Means:
-        """Each game's expected total after the straight-line correction, floored at :data:`MINIMUM_MEAN`."""
-        raw = np.asarray(self.model.predict(features), dtype=np.float64)
-        return _floor_means(self.intercept + self.slope * raw)
 
 
-class MeanEnsemble:
-    """Weighted average of already-fitted members' means (weights convex, summing to 1)."""
+class RecalibratedMean(model_search.RecalibratedMean):
+    """The shared straight-line correction, never predicting under :data:`MINIMUM_MEAN` runs."""
 
-    def __init__(self, members: Sequence[MeanModel], weights: NDArray[np.float64]) -> None:
-        """Store the fitted members and their weights."""
-        self.members = list(members)
-        self.weights = np.asarray(weights, dtype=np.float64)
-
-    def fit(self, features: Features, totals: Totals | None = None) -> MeanEnsemble:
-        """Nothing to fit: the members and weights already are."""
-        return self
-
-    def predict(self, features: Features) -> Means:
-        """Each game's expected total: the members' means weighted by ``weights``, floored."""
-        stacked = np.column_stack(
-            [np.asarray(member.predict(features), dtype=np.float64) for member in self.members]
-        )
-        return _floor_means(stacked @ self.weights)
+    minimum = MINIMUM_MEAN
 
 
-class ShrunkMean:
-    """``weight * mean + (1 - weight) * training_mean``: the totals twin of base-rate shrinkage."""
+class MeanEnsemble(model_search.MeanEnsemble):
+    """The shared weighted blend, never predicting under :data:`MINIMUM_MEAN` runs."""
 
-    def __init__(self, model: MeanModel, weight: float, training_mean: float) -> None:
-        """Wrap a fitted model with its blend weight toward the training mean."""
-        self.model = model
-        self.weight = weight
-        self.training_mean = training_mean
+    minimum = MINIMUM_MEAN
 
-    def fit(self, features: Features, totals: Totals | None = None) -> ShrunkMean:
-        """Nothing to fit: the wrapped model and the weight already are."""
-        return self
 
-    def predict(self, features: Features) -> Means:
-        """Each game's expected total pulled toward ``training_mean`` by ``weight``, floored."""
-        raw = np.asarray(self.model.predict(features), dtype=np.float64)
-        return _floor_means(self.weight * raw + (1 - self.weight) * self.training_mean)
+class ShrunkMean(model_search.ShrunkMean):
+    """The shared pull toward the average, never predicting under :data:`MINIMUM_MEAN` runs."""
+
+    minimum = MINIMUM_MEAN
+
+
+MEAN_TYPES: Final[MeanTypes] = MeanTypes(RecalibratedMean, MeanEnsemble, ShrunkMean)
+
+
+def recalibrate(model: MeanModel, x_cal: Features, y_cal: Totals) -> RecalibratedMean:
+    """Least-squares straight line from the model's means to the totals of the calibration rows."""
+    return model_search.recalibrate(model, x_cal, y_cal, RecalibratedMean)
 
 
 class TotalRunsModel:
@@ -346,173 +291,14 @@ TotalBuilder: TypeAlias = Callable[[Features, Totals, Features, Totals], TotalRu
 """``(x_fit, y_fit, x_cal, y_cal) -> fitted model with its size``."""
 
 
-def recalibrate(model: MeanModel, x_cal: Features, y_cal: Totals) -> RecalibratedMean:
-    """Least-squares straight line from the model's means to the totals of the calibration rows."""
-    line = fitted_line(model.predict(x_cal), y_cal)
-    return RecalibratedMean(model) if line is None else RecalibratedMean(model, *line)
-
-
 # ---------------------------------------------------------------------------
 # Model registry
 # ---------------------------------------------------------------------------
-def _linear_specs() -> dict[str, ModelSpec]:
-    return {
-        # the totals surface is close to additive (each side's offense against the other's
-        # pitching, the park and the weather), so the linear families are the reference
-        "Ridge": ModelSpec(
-            estimator=Pipeline([("scaler", StandardScaler()), ("ridge", Ridge())]),
-            parameter_space={
-                "ridge__alpha": [1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1000.0, 3000.0, 10000.0]
-            },
-            search_iterations=None,
-        ),
-        # a log link: effects multiply, as run environments do (a hitters' park inflates a
-        # strong lineup's runs more than a weak one's)
-        "Poisson GLM": ModelSpec(
-            estimator=Pipeline(
-                [("scaler", StandardScaler()), ("glm", PoissonRegressor(max_iter=3000))]
-            ),
-            parameter_space={"glm__alpha": [0.0003, 0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0]},
-            search_iterations=None,
-        ),
-    }
-
-
-def _booster_specs() -> dict[str, ModelSpec]:
-    return {
-        "XGBoost": ModelSpec(
-            estimator=XGBRegressor(
-                objective="count:poisson", random_state=SEED, n_jobs=1, verbosity=0,
-                max_delta_step=0.7,
-            ),
-            parameter_space={
-                "n_estimators": [200, 400, 800, 1200, 2000, 3000],
-                "max_depth": [1, 2, 3, 4, 5],
-                "learning_rate": [0.003, 0.005, 0.01, 0.02, 0.03, 0.05],
-                "subsample": [0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
-                "colsample_bytree": [0.2, 0.3, 0.4, 0.5, 0.6, 0.8],
-                "min_child_weight": [100, 250, 500, 1000, 2000, 4000, 8000],
-                "reg_lambda": [10, 25, 50, 100, 250, 500, 1000],
-                "reg_alpha": [0, 0.1, 0.5, 1, 5, 10, 25],
-                "gamma": [0, 0.1, 0.5, 1, 2, 5],
-            },
-            search_iterations=150,
-        ),
-        "LightGBM": ModelSpec(
-            estimator=LGBMRegressor(
-                objective="poisson", random_state=SEED, verbose=-1, n_jobs=1, subsample_freq=1
-            ),
-            parameter_space={
-                "n_estimators": [200, 400, 800, 1200, 2000, 3000],
-                "num_leaves": [2, 3, 5, 7, 10, 15, 20, 31],
-                "max_depth": [-1, 2, 3, 4, 5, 6],
-                "learning_rate": [0.003, 0.005, 0.01, 0.02, 0.03, 0.05],
-                "subsample": [0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
-                "colsample_bytree": [0.2, 0.3, 0.4, 0.5, 0.6, 0.8],
-                "min_child_samples": [20, 40, 60, 100, 200, 400, 800],
-                "reg_lambda": [1, 5, 10, 25, 50, 100, 250, 500],
-                "reg_alpha": [0, 0.1, 0.5, 1, 5, 10, 25],
-                "min_split_gain": [0, 0.1, 0.5, 1, 2, 5],
-                "path_smoothing": [0, 0.1, 1, 5, 10, 25],
-            },
-            search_iterations=150,
-        ),
-        # squared error, not Poisson: CatBoost's Poisson loss starts every game at a mean of 1
-        # and cannot boost from the average, so slow learning rates never reach ~9 runs
-        "CatBoost": ModelSpec(
-            estimator=CatBoostRegressor(
-                loss_function="RMSE", verbose=False, random_seed=SEED, thread_count=1,
-                bootstrap_type="Bernoulli", allow_writing_files=False,
-            ),
-            parameter_space={
-                "iterations": [200, 400, 800, 1200, 2000, 3000],
-                "depth": [1, 2, 3, 4, 5, 6],
-                "learning_rate": [0.003, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1],
-                "l2_leaf_reg": [1, 3, 5, 10, 20, 30, 50, 100],
-                "random_strength": [0.1, 0.5, 1, 5, 10, 20],
-                "rsm": [0.2, 0.3, 0.4, 0.5, 0.6, 0.8],
-                "subsample": [0.4, 0.5, 0.6, 0.7, 0.8, 0.9],
-            },
-            search_iterations=150,
-        ),
-    }  # fmt: skip
-
-
-def _tree_specs() -> dict[str, ModelSpec]:
-    return {
-        "Random Forest": ModelSpec(
-            estimator=RandomForestRegressor(random_state=SEED, n_jobs=1),
-            parameter_space={
-                "n_estimators": [300, 500, 800, 1200, 1600],
-                "max_depth": [None, 3, 4, 6, 8, 10, 15, 20],
-                "min_samples_leaf": [10, 25, 50, 75, 100, 200, 400],
-                "min_samples_split": [20, 50, 100, 200, 400],
-                "max_features": ["sqrt", 0.1, 0.2, 0.3, 0.5, 0.75, 1.0],
-                "max_samples": [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, None],
-            },
-            search_iterations=100,
-        ),
-        "HistGradientBoosting": ModelSpec(
-            estimator=HistGradientBoostingRegressor(
-                loss="poisson", random_state=SEED, early_stopping=False
-            ),
-            parameter_space={
-                "learning_rate": [0.005, 0.01, 0.02, 0.03, 0.05, 0.1],
-                "max_iter": [200, 400, 800, 1200, 2000],
-                "max_leaf_nodes": [3, 5, 7, 10, 15, 20, 31],
-                "max_depth": [1, 2, 3, 4, 5, None],
-                "l2_regularization": [0, 0.1, 1, 10, 50, 150, 500],
-                "min_samples_leaf": [10, 25, 50, 100, 200, 400, 800],
-                "max_features": [0.3, 0.5, 0.7, 0.9, 1.0],
-            },
-            search_iterations=100,
-        ),
-    }
-
-
-def _neural_specs() -> dict[str, ModelSpec]:
-    return {
-        "MLP": ModelSpec(
-            estimator=Pipeline(
-                [
-                    ("scaler", StandardScaler()),
-                    (
-                        "mlp",
-                        MLPRegressor(
-                            solver="adam", random_state=SEED, early_stopping=True,
-                            n_iter_no_change=10, tol=1e-6, max_iter=20000,
-                        ),
-                    ),
-                ]
-            ),
-            parameter_space={
-                "mlp__hidden_layer_sizes": [
-                    (1,), (2,), (4,), (8,), (16,), (32,),
-                    (4, 2), (8, 4), (16, 8), (32, 16),
-                    (16, 8, 4),
-                ],
-                "mlp__alpha": [0.001, 0.01, 0.1, 0.3, 1, 3, 10, 30],
-                "mlp__learning_rate_init": [
-                    0.0001, 0.0003, 0.001, 0.003, 0.01
-                ],
-                "mlp__activation": ["relu", "tanh"],
-                "mlp__batch_size": [32, 64, 128, 256, 512],
-            },
-            search_iterations=75,
-        ),
-    }  # fmt: skip
 
 
 def build_total_registry() -> dict[str, ModelSpec]:
-    """Every family searched by :func:`run_total_models`, in search order.
-
-    The home-win registry's families as regressors: the linear reference (Ridge, and a Poisson
-    GLM with a log link), XGBoost and LightGBM with a Poisson objective and CatBoost with squared
-    error (its Poisson loss cannot boost from the average; see its spec), Random Forest,
-    histogram boosting with a Poisson loss, and a small MLP. LDA, logistic regression and
-    AdaBoost have no counterpart here; gradient boosting is covered by the histogram version.
-    """
-    return {**_linear_specs(), **_booster_specs(), **_tree_specs(), **_neural_specs()}
+    """The families :func:`run_total_models` searches (:func:`sports_core.model_lists.total_models`)."""
+    return model_lists.total_models(SEED)
 
 
 # ---------------------------------------------------------------------------
@@ -558,53 +344,20 @@ class TotalSearchResult(BaseModel):
     training_seconds: float
 
 
-def weighted_booster_mean(
-    models: Mapping[str, RecalibratedMean], x_cal: Features, y_cal: Totals
-) -> MeanEnsemble | None:
-    """Squared-error-weighted blend of the recalibrated boosters (``None`` if fewer than two).
-
-    The weights are fitted on the calibration slice, so the selection slice that picks the
-    winner never sees a fitted weight (unlike the home-win search, whose ensemble weights are
-    fitted on its selection slice).
-    """
-    members = [models[name] for name in ENSEMBLE_MEMBERS if name in models]
-    if len(members) < 2:
-        return None
-    # the blend's squared error is what optimize_ensemble_weights minimises (it is the Brier
-    # score's formula, applied here to runs instead of a probability)
-    weights = optimize_ensemble_weights([member.predict(x_cal) for member in members], y_cal)
-    return MeanEnsemble(members, weights)
-
-
-def deploy(
-    models: Mapping[str, MeanModel],
-    methods: Mapping[str, str],
-    training_mean: float,
-    x_cal: Features,
-    y_cal: Totals,
-    x_sel: Features,
-    y_sel: Totals,
-) -> tuple[dict[str, TotalRunsModel], dict[str, TotalShrinkage]]:
-    """Shrink each model toward the training mean when it helps, and fit its size."""
+def deploy(found: MeanSearch) -> tuple[dict[str, TotalRunsModel], dict[str, TotalShrinkage]]:
+    """Fit each model's size on the rows no family learned from, and score the selection slice."""
+    held_out_x, held_out_y = found.held_out()
     deployed: dict[str, TotalRunsModel] = {}
     shrinkage: dict[str, TotalShrinkage] = {}
-    held_out_x = pd.concat([x_cal, x_sel])
-    held_out_y = pd.concat([pd.Series(np.asarray(y_cal)), pd.Series(np.asarray(y_sel))])
-    for name, model in models.items():
-        selection_means = np.asarray(model.predict(x_sel), dtype=np.float64)
-        # optimize_shrinkage minimises the squared error of w*mean + (1-w)*training_mean
-        weight = optimize_shrinkage(selection_means, y_sel, training_mean)
-        mean_model: MeanModel = (
-            ShrunkMean(model, weight, training_mean)
-            if weight < SHRINKAGE_IDENTITY_THRESHOLD
-            else model
-        )
-        size = fit_dispersion(held_out_y, mean_model.predict(held_out_x))
-        deployed[name] = TotalRunsModel(mean_model, size)
+    for name, (model, weight) in found.shrunk.items():
+        size = fit_dispersion(held_out_y, model.predict(held_out_x))
+        deployed[name] = TotalRunsModel(model, size)
         shrinkage[name] = TotalShrinkage(
-            recalibration=methods.get(name, "weighted blend"),
-            weight=float(weight),
-            selection_mse=squared_error(y_sel, deployed[name].predict(x_sel)),
+            recalibration=found.recalibration[name],
+            weight=weight,
+            selection_mse=squared_error(
+                found.splits.y_sel, deployed[name].predict(found.splits.x_sel)
+            ),
             size=size,
         )
     return deployed, shrinkage
@@ -629,29 +382,15 @@ def run_total_models(
         show_progress: Show a bar counting the families searched so far.
     """
     started_at = time.time()
-    training_mean = float(np.asarray(y_train, dtype=np.float64).mean())
-    splits = split_for_selection(x_train, y_train)
-    searches = search_regressors(
+    found = search_means(
+        x_train,
+        y_train,
         registry if registry is not None else build_total_registry(),
-        splits.x_fit,
-        splits.y_fit,
-        TimeSeriesSplit(n_splits=CV_SPLITS),
-        show_progress=show_progress,
+        SEARCH_SETTINGS,
+        MEAN_TYPES,
+        show_progress,
     )
-    recalibrated, methods = choose_recalibration(
-        searches,
-        RecalibratedMean,
-        lambda estimator: recalibrate(estimator, splits.x_cal, splits.y_cal),
-        splits.x_sel,
-        splits.y_sel,
-    )
-    models: dict[str, MeanModel] = dict(recalibrated)
-    ensemble = weighted_booster_mean(recalibrated, splits.x_cal, splits.y_cal)
-    if ensemble is not None:
-        models[ENSEMBLE_NAME] = ensemble
-    deployed, shrinkage = deploy(
-        models, methods, training_mean, splits.x_cal, splits.y_cal, splits.x_sel, splits.y_sel
-    )
+    deployed, shrinkage = deploy(found)
     best_model_name = min(shrinkage, key=lambda name: shrinkage[name].selection_mse)
     return TotalSearchResult(
         best_model_name=best_model_name,
@@ -660,16 +399,16 @@ def run_total_models(
             name: TotalSearchScore(
                 best_params=dict(search.best_params_), best_cv_mse=float(-search.best_score_)
             )
-            for name, search in searches.items()
+            for name, search in found.searches.items()
         },
-        models=models,
+        models=found.models,
         deployed_models=deployed,
         shrinkage=shrinkage,
         test_metrics={
             name: total_metrics(y_test, model.predict(x_test), model.size)
             for name, model in deployed.items()
         },
-        training_mean=training_mean,
+        training_mean=found.training_mean,
         training_seconds=time.time() - started_at,
     )
 
@@ -696,7 +435,7 @@ def registry_fingerprint(registry: Mapping[str, ModelSpec] | None = None) -> str
     budget runs the search again instead of quietly loading the old one.
     """
     specs = registry if registry is not None else build_total_registry()
-    return store_common.specs_fingerprint(specs)
+    return specs_fingerprint(specs)
 
 
 def total_search_path(

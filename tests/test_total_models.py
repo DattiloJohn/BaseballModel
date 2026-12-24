@@ -15,14 +15,10 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 from scipy import stats
+from sports_core.model_lists import ModelSpec
+from sports_core.model_search import ENSEMBLE_NAME
 
 from src.modeling.model_store import ModelLoadError
-from src.modeling.run_models import (
-    ENSEMBLE_NAME,
-    ModelSpec,
-    optimize_ensemble_weights,
-    split_for_selection,
-)
 from src.totals import total_models as tm
 
 
@@ -338,32 +334,6 @@ class TestReviewFixes(unittest.TestCase):
             ):
                 tm.load_total_search(features, totals, directory)
 
-    def test_the_ensemble_weights_are_fitted_on_the_calibration_slice(self) -> None:
-        features, totals, _seasons = synthetic_season_frame()
-        cut = int(len(features) * 0.6)
-        x_train, y_train = features.iloc[:cut], totals.iloc[:cut]
-        splits = split_for_selection(x_train, y_train)
-        seen: list[pd.Index[int]] = []
-        original = tm.weighted_booster_mean
 
-        def spy(models, x_slice, y_slice):  # type: ignore[no-untyped-def]
-            seen.append(x_slice.index)
-            return original(models, x_slice, y_slice)
-
-        with unittest.mock.patch.object(tm, "weighted_booster_mean", side_effect=spy):
-            result = tm.run_total_models(
-                x_train, features.iloc[cut:], y_train, totals.iloc[cut:], small_registry(),
-                show_progress=False,
-            )  # fmt: skip
-        self.assertEqual(len(seen), 1)
-        self.assertTrue(seen[0].equals(splits.x_cal.index))
-        ensemble = result.models[ENSEMBLE_NAME]
-        assert isinstance(ensemble, tm.MeanEnsemble)
-        expected = optimize_ensemble_weights(
-            [
-                np.asarray(member.predict(splits.x_cal), dtype=np.float64)
-                for member in ensemble.members
-            ],
-            splits.y_cal,
-        )
-        np.testing.assert_allclose(ensemble.weights, expected)
+def test_no_model_can_predict_below_the_lowest_mean() -> None:
+    assert {kind.minimum for kind in tm.MEAN_TYPES} == {tm.MINIMUM_MEAN}

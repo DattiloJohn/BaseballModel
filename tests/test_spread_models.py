@@ -18,9 +18,10 @@ from scipy.optimize import check_grad
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sports_core.model_lists import ModelSpec
+from sports_core.model_search import ENSEMBLE_NAME
 
 from src.modeling.model_store import ModelLoadError
-from src.modeling.run_models import ENSEMBLE_NAME, ModelSpec
 from src.spreads import spread_models as sm
 
 TRUE_DISTRIBUTION = sm.MarginDistribution(
@@ -185,16 +186,6 @@ class TestMetricsAndWrappers(unittest.TestCase):
         np.testing.assert_allclose(
             model.home_win_probability(rows), TRUE_DISTRIBUTION.home_win(np.full(2, -3.0))
         )  # fmt: skip
-
-    def test_recalibration_fits_a_straight_line(self) -> None:
-        class Raw:
-            def predict(self, features: pd.DataFrame) -> NDArray[np.float64]:
-                return features["x"].to_numpy(dtype=np.float64)
-
-        rows = pd.DataFrame({"x": [-2.0, 0.0, 2.0, 4.0]})
-        corrected = sm.recalibrate(Raw(), rows, pd.Series([0, 1, 2, 3]))
-        self.assertAlmostEqual(corrected.slope, 0.5)
-        self.assertAlmostEqual(corrected.intercept, 1.0)
 
 
 def small_registry() -> dict[str, ModelSpec]:

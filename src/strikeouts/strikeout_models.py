@@ -29,17 +29,16 @@ from typing import Final, NamedTuple
 import pandas as pd
 from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor
-from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
-from sklearn.linear_model import PoissonRegressor, Ridge
-from sklearn.neural_network import MLPRegressor
+from sklearn.linear_model import PoissonRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sports_core.model_lists import ModelSpec, count_models, specs_fingerprint
 from xgboost import XGBRegressor
 
 from src.modeling import store_common
 from src.modeling.model_runs import environment, input_hash
 from src.modeling.model_store import SEARCHES_DIR
-from src.modeling.run_models import N_JOBS, SEED, Features, ModelSpec
+from src.modeling.run_models import N_JOBS, SEED, Features
 from src.totals import total_models
 from src.totals.total_models import (
     FoldPrediction,
@@ -65,151 +64,11 @@ STRIKEOUT_SEARCH_PREFIX: Final[str] = "strikeout_search_"
 # ---------------------------------------------------------------------------
 # Model registry
 # ---------------------------------------------------------------------------
-def _linear_specs() -> dict[str, ModelSpec]:
-    return {
-        "Ridge": ModelSpec(
-            estimator=Pipeline([("scaler", StandardScaler()), ("ridge", Ridge())]),
-            parameter_space={"ridge__alpha": [1.0, 10.0, 100.0, 300.0, 1000.0, 3000.0, 10000.0]},
-            search_iterations=None,
-        ),
-        # a log link: a strikeout rate times the batters faced is a product, which a Poisson
-        # GLM fits as a sum of logs
-        "Poisson GLM": ModelSpec(
-            estimator=Pipeline(
-                [("scaler", StandardScaler()), ("glm", PoissonRegressor(max_iter=3000))]
-            ),
-            parameter_space={"glm__alpha": [0.0001, 0.0003, 0.001, 0.003, 0.01, 0.03, 0.1]},
-            search_iterations=None,
-        ),
-    }
-
-
-def _booster_specs() -> dict[str, ModelSpec]:
-    return {
-        "XGBoost": ModelSpec(
-            estimator=XGBRegressor(
-                objective="count:poisson", random_state=SEED, n_jobs=1, verbosity=0,
-                max_delta_step=0.7,
-            ),
-            parameter_space={
-                "n_estimators": [200, 400, 800, 1200, 2000],
-                "max_depth": [1, 2, 3, 4],
-                "learning_rate": [0.005, 0.01, 0.02, 0.03, 0.05],
-                "subsample": [0.5, 0.6, 0.7, 0.8, 0.9],
-                "colsample_bytree": [0.3, 0.4, 0.5, 0.6, 0.8],
-                "min_child_weight": [100, 250, 500, 1000, 2000, 4000],
-                "reg_lambda": [10, 25, 50, 100, 250, 500],
-                "reg_alpha": [0, 0.1, 1, 5, 10],
-                "gamma": [0, 0.1, 0.5, 1, 2],
-            },
-            search_iterations=40,
-        ),
-        "LightGBM": ModelSpec(
-            estimator=LGBMRegressor(
-                objective="poisson", random_state=SEED, verbose=-1, n_jobs=1, subsample_freq=1
-            ),
-            parameter_space={
-                "n_estimators": [200, 400, 800, 1200, 2000],
-                "num_leaves": [2, 3, 5, 7, 10, 15, 31],
-                "max_depth": [-1, 2, 3, 4, 5],
-                "learning_rate": [0.005, 0.01, 0.02, 0.03, 0.05],
-                "subsample": [0.5, 0.6, 0.7, 0.8, 0.9],
-                "colsample_bytree": [0.3, 0.4, 0.5, 0.6, 0.8],
-                "min_child_samples": [40, 100, 200, 400, 800],
-                "reg_lambda": [1, 10, 25, 50, 100, 250],
-                "reg_alpha": [0, 0.1, 1, 5, 10],
-                "min_split_gain": [0, 0.1, 0.5, 1],
-            },
-            search_iterations=40,
-        ),
-        # squared error, not Poisson: CatBoost's Poisson loss starts every row at a mean of 1
-        # and cannot boost from the average (see the totals registry)
-        "CatBoost": ModelSpec(
-            estimator=CatBoostRegressor(
-                loss_function="RMSE", verbose=False, random_seed=SEED, thread_count=1,
-                bootstrap_type="Bernoulli", allow_writing_files=False,
-            ),
-            parameter_space={
-                "iterations": [200, 400, 800, 1200],
-                "depth": [1, 2, 3, 4, 5],
-                "learning_rate": [0.01, 0.02, 0.03, 0.05, 0.1],
-                "l2_leaf_reg": [1, 3, 10, 30, 100],
-                "random_strength": [0.1, 1, 5, 10],
-                "rsm": [0.3, 0.5, 0.8],
-                "subsample": [0.5, 0.7, 0.9],
-            },
-            search_iterations=25,
-        ),
-    }  # fmt: skip
-
-
-def _tree_specs() -> dict[str, ModelSpec]:
-    return {
-        "Random Forest": ModelSpec(
-            estimator=RandomForestRegressor(random_state=SEED, n_jobs=1),
-            parameter_space={
-                "n_estimators": [300, 500, 800],
-                "max_depth": [4, 6, 8, 10, 15],
-                "min_samples_leaf": [25, 50, 100, 200, 400],
-                "max_features": ["sqrt", 0.1, 0.2, 0.3, 0.5],
-                "max_samples": [0.5, 0.7, 0.9],
-            },
-            search_iterations=20,
-        ),
-        "HistGradientBoosting": ModelSpec(
-            estimator=HistGradientBoostingRegressor(
-                loss="poisson", random_state=SEED, early_stopping=False
-            ),
-            parameter_space={
-                "learning_rate": [0.01, 0.02, 0.03, 0.05, 0.1],
-                "max_iter": [200, 400, 800, 1200],
-                "max_leaf_nodes": [3, 5, 7, 15, 31],
-                "max_depth": [1, 2, 3, 4, None],
-                "l2_regularization": [0, 1, 10, 50, 150],
-                "min_samples_leaf": [25, 50, 100, 200, 400],
-                "max_features": [0.3, 0.5, 0.7, 1.0],
-            },
-            search_iterations=30,
-        ),
-    }
-
-
-def _neural_specs() -> dict[str, ModelSpec]:
-    return {
-        "MLP": ModelSpec(
-            estimator=Pipeline(
-                [
-                    ("scaler", StandardScaler()),
-                    (
-                        "mlp",
-                        MLPRegressor(
-                            solver="adam", random_state=SEED, early_stopping=True,
-                            n_iter_no_change=10, tol=1e-6, max_iter=2000,
-                        ),
-                    ),
-                ]
-            ),
-            parameter_space={
-                "mlp__hidden_layer_sizes": [(4,), (8,), (16,), (32,), (8, 4), (16, 8), (32, 16)],
-                "mlp__alpha": [0.01, 0.1, 1, 3, 10, 30],
-                "mlp__learning_rate_init": [0.0003, 0.001, 0.003],
-                "mlp__activation": ["relu", "tanh"],
-                "mlp__batch_size": [128, 256, 512],
-            },
-            search_iterations=20,
-        ),
-    }  # fmt: skip
 
 
 def build_strikeout_registry() -> dict[str, ModelSpec]:
-    """Every family searched by :func:`run_strikeout_models`, in search order.
-
-    The totals registry's families (Ridge, a Poisson GLM, XGBoost and LightGBM with a Poisson
-    objective, CatBoost with squared error, Random Forest, histogram boosting with a Poisson loss,
-    a small MLP), with smaller random-search budgets: there are three times as many starts as
-    games, and the totals search spent most of its time on boosters that lost to a ridge.
-    """
-    return {**_linear_specs(), **_booster_specs(), **_tree_specs(), **_neural_specs()}
+    """The families :func:`run_strikeout_models` searches (:func:`sports_core.model_lists.count_models`)."""
+    return count_models(SEED)
 
 
 def run_strikeout_models(
@@ -260,7 +119,7 @@ def registry_fingerprint(registry: Mapping[str, ModelSpec] | None = None) -> str
     budget runs the search again instead of quietly loading the old one.
     """
     specs = registry if registry is not None else build_strikeout_registry()
-    return store_common.specs_fingerprint(specs, "strikeouts|")
+    return specs_fingerprint(specs, "strikeouts|")
 
 
 def strikeout_search_path(
