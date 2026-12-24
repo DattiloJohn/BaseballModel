@@ -63,7 +63,7 @@ const bytesOf = async response => new Uint8Array(await response.arrayBuffer());
 const allowed = async (headers, env = envForTests, opts = options) => accessAllowed(new Request("https://x/", { headers }), env, opts);
 const withToken = async extra => allowed({ "Cf-Access-Jwt-Assertion": await token(extra) });
 
-test("byteRange follows the same rules as dashboards/serve.py", () => {
+test("byteRange follows the same rules as sports_core.dashboard_server", () => {
   assert.deepEqual(byteRange("bytes=0-9", 100), [0, 9]);
   assert.deepEqual(byteRange("bytes=90-", 100), [90, 99]);
   assert.deepEqual(byteRange("bytes=-8", 100), [92, 99]);

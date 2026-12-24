@@ -26,6 +26,7 @@ from sports_core.dashboard_page import GAP, PAGE_FOLDER, script_safe_json
 from sports_core.dashboard_server import write_state_value
 
 from dashboards.new_dashboard import STARTER_FOLDER, NewDashboard, create_dashboard
+from dashboards.starter import serve
 from dashboards.starter.descriptions import parse_descriptions
 from dashboards.starter.export_tables import (
     PARQUET_FOLDER,
@@ -576,9 +577,20 @@ class TestServe(unittest.TestCase):
         (self.folder / PAGE_NAME).write_text("the page", encoding="utf-8")
         self.assertEqual(self.ask("/"), (200, b"the page"))
 
+    def test_starting_it_shows_only_its_own_folder(self) -> None:
+        (self.folder / PAGE_NAME).touch()
+        with (
+            patch.object(serve, "DASHBOARD_FOLDER", self.folder),
+            patch.object(serve, "ThreadingHTTPServer") as server,
+        ):
+            self.assertEqual(serve.main(), 0)
+        (address, _), handler = server.call_args.args
+        self.assertEqual((address, handler.keywords["directory"]), ("127.0.0.1", str(self.folder)))
+
     def test_saved_choices_are_kept_and_other_sites_are_refused(self) -> None:
         body = json.dumps([{"name": "é"}]).encode()
         self.assertEqual(self.ask("/__state__/saved-queries", data=body, method="PUT")[0], 200)
+        self.assertTrue((self.folder / "dashboard_state" / "dashboard_state.json").exists())
         kept = json.loads(self.ask("/__state__")[1])
         self.assertEqual(kept["values"], {"saved-queries": [{"name": "é"}]})
         elsewhere = {"Origin": "http://example.com"}
