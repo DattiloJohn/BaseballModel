@@ -87,7 +87,7 @@ replace the live file. Do not write one-off diff scripts.
 - **All documentation lives in the README.** Document a new module by its row in §2 and by its
   entries in §3 and §8. Do not create separate per-file docs.
 - Editing a module changes the fingerprints of the tables built from it, and those tables then
-  read as stale. An edit to `core/sql_helpers.py` alone marks 95 of 124 tables stale, so edit shared
+  read as stale. An edit to `core/sql_helpers.py` alone leaves 85 of 124 tables stale, so edit shared
   helpers deliberately.
 - Every dashboard is published as a private artifact (its links are in README §2) and is
   republished to the same link after every rebuild.
