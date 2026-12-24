@@ -1,6 +1,6 @@
 """The statistics inside the Baseball Analysis page's chart options, checked against scipy and numpy.
 
-The page's JavaScript lives in ``dashboards/baseball_analysis_template.html``. These tests pull the named
+The page's JavaScript is shared by every dashboard (``sports_core.dashboard_page``). These tests pull the named
 functions out of it, run them in Node, and compare the answers with independent Python ones (scipy's
 distribution functions, numpy's least squares, exact binomial sums). They are skipped where Node is absent.
 """
@@ -13,13 +13,14 @@ import re
 import shutil
 import subprocess
 import unittest
-from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
 from scipy import stats
 
-TEMPLATE = Path(__file__).resolve().parents[1] / "dashboards" / "baseball_analysis_template.html"
+from dashboards import build_baseball_analysis_dashboard as analysis
+
+PAGE = analysis.template()
 NODE = shutil.which("node")
 
 PRELUDE = """
@@ -27,6 +28,9 @@ const finite = v => typeof v === "number" && Number.isFinite(v);
 function sortedNumbers(values) { return values.filter(finite).sort((a, b) => a - b); }
 const fmt = v => String(v);
 """
+COLORS, ALIASES = re.findall(r"^  team_(?:colors|aliases): ({.*?}),", PAGE, re.M | re.S)[:2]
+"""This dashboard's own team colors, which its settings give to the shared page."""
+PRELUDE += f"const TEAM_COLORS = {COLORS}, TEAM_ALIASES = {ALIASES};\n"
 
 
 def _balanced(source: str, start: int, open_char: str, close_char: str) -> int:
@@ -44,7 +48,7 @@ def _balanced(source: str, start: int, open_char: str, close_char: str) -> int:
 
 def extract(name: str) -> str:
     """The source of ``function name`` or ``const name = ...;`` from the page template."""
-    source = TEMPLATE.read_text(encoding="utf-8")
+    source = PAGE
     match = re.search(rf"^(?:function {name}\(|const {name} = )", source, re.MULTILINE)
     if match is None:
         raise KeyError(name)
@@ -327,7 +331,7 @@ class TestDistributionOverlays(unittest.TestCase):
 @unittest.skipIf(NODE is None, "node is not installed")
 class TestTeamColours(unittest.TestCase):
     NAMES: ClassVar[list[str]] = [
-        "hexChannels", "linearRgb", "luminance", "contrastRatio", "TEAM_COLORS", "TEAM_ALIASES",
+        "hexChannels", "linearRgb", "luminance", "contrastRatio",
     ]  # fmt: skip
 
     def test_the_table_has_thirty_teams_with_two_hex_colors_each(self) -> None:
@@ -358,7 +362,7 @@ class TestTeamColorAssignment(unittest.TestCase):
     NAMES: ClassVar[list[str]] = [
         "hexChannels", "linearRgb", "luminance", "contrastRatio", "PALETTE_BAND", "PALETTE_CHROMA_FLOOR",
         "PALETTE_CVD_TARGET", "PALETTE_NORMAL_FLOOR", "PALETTE_CONTRAST_MIN", "MACHADO", "oklab", "colorDistance",
-        "colorsSeparate", "colorFitsTheme", "TEAM_COLORS", "TEAM_ALIASES", "teamPair", "assignTeamColors",
+        "colorsSeparate", "colorFitsTheme", "teamPair", "assignTeamColors",
     ]  # fmt: skip
     DARK = "#1a1a19"
     SLOTS: ClassVar[list[str]] = [

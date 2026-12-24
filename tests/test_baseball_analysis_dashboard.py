@@ -19,7 +19,7 @@ import duckdb
 
 from dashboards import baseball_analysis_definitions as definitions
 from dashboards import build_baseball_analysis_dashboard as analysis
-from dashboards.page_builder import DashboardData, DashboardFiles
+from dashboards.page_builder import DASHBOARD_DIRECTORY, DashboardData
 from src.mlb import fetch_schedule_info
 
 
@@ -55,11 +55,11 @@ def theme_colors(template: str) -> list[tuple[str, ...]]:
 
 def run_functions(names: str, script: str) -> Any:
     """What a script prints, run in Node with the named functions of the page."""
-    template = analysis.FILES.template.read_text(encoding="utf-8")
+    template = analysis.template()
     code = []
     for name in names.split():
         found = re.search(
-            rf"^(?:function {name}\([^\n]*(?:}}$|\n.*?\n}}$)|const {name} = [^\n]*;$)",
+            rf"^(?:function {name}\([^\n]*(?:(?<=}})$|\n.*?\n}}$)|const {name} = [^\n]*;$)",
             template,
             re.M | re.S,
         )
@@ -144,11 +144,6 @@ class TestStabilityTab(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         self.stability = root / "stability.html"
-        self.files = DashboardFiles(root / "t.html", root / "p.html", root / "d.json")
-        self.files.template.write_text(
-            '<script>const DATA = __DATA__;</script><script id="s">__STABILITY_PAGE__</script>',
-            encoding="utf-8",
-        )
 
     def test_a_page_with_script_tags_survives_inside_a_script_element(self) -> None:
         self.stability.write_text(self.NASTY_PAGE, encoding="utf-8")
@@ -156,15 +151,16 @@ class TestStabilityTab(unittest.TestCase):
         self.assertNotIn("<", embedded)
         self.assertEqual(json.loads(embedded), self.NASTY_PAGE)
 
-    def test_the_stability_page_goes_in_after_the_data(self) -> None:
+    def test_the_data_and_the_stability_page_each_stay_whole(self) -> None:
         self.stability.write_text(self.NASTY_PAGE, encoding="utf-8")
-        analysis.write_page_with_stability(
-            self.files, {"n": 1}, analysis.stability_json(self.stability)
+        page = analysis.page_html({"n": "</script>"}, analysis.stability_json(self.stability))
+        texts = [
+            page.split(f'<script type="application/json" id="{name}">')[1].split("</script>")[0]
+            for name in ("page-data", "stability-page")
+        ]
+        self.assertEqual(
+            [json.loads(text) for text in texts], [{"n": "</script>"}, self.NASTY_PAGE]
         )
-        page = self.files.page.read_text(encoding="utf-8")
-        self.assertIn('const DATA = {"n":1};', page)
-        embedded = page.split('<script id="s">')[1].removesuffix("</script>")
-        self.assertEqual(json.loads(embedded), self.NASTY_PAGE)
 
     def test_a_missing_stability_page_is_reported_by_name(self) -> None:
         with self.assertRaisesRegex(FileNotFoundError, "build_stat_stability_dashboard"):
@@ -181,7 +177,7 @@ class TestStabilityTab(unittest.TestCase):
         compute.assert_not_called()
 
     def test_every_tab_button_has_its_panel(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         names = re.findall(r'data-tab="([a-z-]+)"', template)
         self.assertGreaterEqual(len(names), 2)
         self.assertEqual(len(names), len(set(names)))
@@ -191,20 +187,20 @@ class TestStabilityTab(unittest.TestCase):
             self.assertIn(f'aria-controls="{name}-panel"', template)
 
     def test_the_spray_fence_reads_columns_the_schedule_table_has(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         used = set(re.findall(r"s\.([a-z_]+_ft)\b", template))
         self.assertEqual(len(used), 5)
         self.assertLessEqual(used, set(fetch_schedule_info.COLUMNS))
 
     def test_the_percentile_card_is_on_its_own_tab(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         card_panel = template.index('id="card-panel"')
         self.assertLess(card_panel, template.index('id="player-card"'))
         self.assertLess(template.index('id="player-card"'), template.index('id="stability-panel"'))
         self.assertLess(template.index('id="games-card"'), card_panel)
 
     def test_the_query_and_table_structure_are_on_the_data_tab(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         data_panel = template[template.index('id="data-panel"') : template.index('id="card-panel"')]
         for marker in ('id="query-card"', 'id="structure-card"'):
             self.assertIn(marker, data_panel)
@@ -213,13 +209,13 @@ class TestStabilityTab(unittest.TestCase):
         self.assertIn('"Out/Error"', template)
 
     def test_parchment_dark_is_the_default_theme_and_the_others_are_still_offered(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         self.assertIn('"parchment": ["Parchment", "light"', template)
-        self.assertIn('label: "Theme", fallback: "parchment-dark"', template)
+        self.assertIn('data-first-theme="parchment-dark"', template)
         self.assertIn('"ember": ["Ember", "dark"', template)
 
     def test_parchment_dark_follows_parchment_in_settings_and_is_readable(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         row = re.search(r'^    "parchment-dark": (\[.*\]),$', template, re.MULTILINE)
         assert row is not None
         name, mode, surface, wash, _rule, _grid, ink, ink_2, muted, accent, on_accent, ref = (
@@ -250,8 +246,8 @@ class TestStabilityTab(unittest.TestCase):
         self.assertGreaterEqual(contrast(ref, surface), 4.5)
 
     def test_the_saved_ember_theme_matches_the_template(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
-        saved_path = analysis.FILES.template.parent / "themes" / "ember.json"
+        template = analysis.template()
+        saved_path = DASHBOARD_DIRECTORY / "themes" / "ember.json"
         saved = json.loads(saved_path.read_text(encoding="utf-8"))
         row = re.search(r'^    "ember": (\[.*\]),$', template, re.MULTILINE)
         assert row is not None
@@ -261,13 +257,13 @@ class TestStabilityTab(unittest.TestCase):
             self.assertIn(line, template)
 
     def test_a_lone_chart_series_is_orange_only_in_ember(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         self.assertIn("--single: var(--s1);", template)
         self.assertIn(':root[data-theme="ember"] { --single: #ee6c14; }', template)
         self.assertIn('token(count === 1 ? "--single"', template)
 
     def test_charts_fit_the_screen_and_no_chart_keeps_a_tall_height(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         self.assertIn(
             ".chart-box { position: relative; height: min(460px, var(--chart-fit));", template
         )
@@ -276,25 +272,23 @@ class TestStabilityTab(unittest.TestCase):
         self.assertNotIn("surface.box.style.height", template)
 
     def test_the_stability_frame_is_as_wide_as_the_other_tabs(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         self.assertIn(
             'Object.assign(page.style, { maxWidth: "none", paddingInline: "0" });', template
         )
 
     def test_a_hosted_page_asks_its_server_and_a_local_copy_asks_ollama(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         self.assertIn('const CLOUD = !["", "localhost", "127.0.0.1", "[::1]"]', template)
         self.assertIn(
             'if (CLOUD) return requestJson("/api/ask", { model, messages, temperature }', template
         )
-        worker = (analysis.FILES.template.parent / "hosted" / "worker.js").read_text(
-            encoding="utf-8"
-        )
+        worker = (DASHBOARD_DIRECTORY / "hosted" / "worker.js").read_text(encoding="utf-8")
         self.assertIn('const ASK_PATH = "/api/ask";', worker)
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_a_script_is_split_at_semicolons_outside_strings_names_and_comments(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         start = template.index("const SQL_PIECES =")
         code = template[start : template.index("/** What Run runs", start)]
         cases = {
@@ -320,7 +314,7 @@ class TestStabilityTab(unittest.TestCase):
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_two_columns_of_one_name_keep_their_own_values(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         start = template.index("function duckRole(")
         run = template.index("async function runStatement(")
         code = (
@@ -355,7 +349,7 @@ console.log(JSON.stringify([sent[0], chartSql]));"""
             self.assertEqual((chart.fetchone() or ())[:4], (1.5, 2, 3, 4))
 
     def test_links_buttons_and_sql_numbers_are_readable_in_every_theme(self) -> None:
-        themes = theme_colors(analysis.FILES.template.read_text(encoding="utf-8"))
+        themes = theme_colors(analysis.template())
         self.assertEqual(len(themes), 21)
         for surface, wash, accent, on_accent, *sql in themes:
             with self.subTest(accent=accent, wash=wash):
@@ -408,7 +402,7 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
         self.assertEqual(run_functions("invertMatrix pText", script), expected)
 
     def test_a_play_that_is_only_a_runners_is_not_a_plate_appearance(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         start = template.index("const PLAY_EVENT = `") + len("const PLAY_EVENT = `")
         expression = template[start : template.index("`", start)]
         kept = ["single", "strikeout_double_play", "sac_bunt", "field_error"]
@@ -420,7 +414,7 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_a_player_name_links_to_a_card_only_in_a_season_that_has_cards(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         start = template.index("const FIRST_PITCH_SEASON")
         code = template[start : template.index("\n\n", start)]
         script = (
@@ -441,7 +435,7 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_the_shape_chart_layouts_fill_their_space_without_overlap(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         start = template.index("// layout:begin")
         code = template[start : template.index("// layout:end", start)]
         script = (
@@ -517,13 +511,13 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_a_data_model_query_joins_renames_and_computes_in_duckdb(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         start = template.index("// model:begin")
         code = template[start : template.index("// model:end", start)]
         script = (
             f'const q = n => `"${{n}}"`;\n{code}\n'
             "const columns = {'silver.games': ['game_pk', 'score'], 'platinum.game_odds': ['gamePk', 'Score']};\n"
-            "const columnsOf = t => columns[t];\n"
+            "const columnsOf = t => columns[t], SETTINGS = {join_columns: ['gamepk']};\n"
             "const spec = {name: 'm', base: 'silver.games', joins: [{table: 'platinum.game_odds', how: 'left',"
             " on: [['game_pk', 'gamePk']], columns: ['Score']}],"
             " calcs: [{name: 'gap', expr: 'score - game_odds_Score -- note'},"
@@ -564,7 +558,7 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
         self.assertEqual(rows, [(1, 5, 2, 3, 6)])
 
     def test_each_tab_is_removed_only_when_its_own_content_is_missing(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         for flag, name in (("stabilityPage", "stability"), ("DATA.health", "health")):
             self.assertRegex(
                 template,
@@ -574,11 +568,14 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_a_stored_chart_names_the_columns_its_table_lost(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         start = template.index("function missingColumns(spec)")
         code = template[start : template.index("async function drawSpec", start)]
+        options = template.index("function columnOptions(")
+        code += template[options : template.index("\n}\n", options) + 3]
         script = (
             "const TABLES = new Map([['model.m', {columns: [{name: 'season'}, {name: 'm2'}]}]]);\n"
+            "const COLUMN_OPTIONS = [], OPTION_SPECS = [];\n"
             "const CHARTS = {bar: {fields: [{id: 'x', kind: 'column'}, {id: 'y', kind: 'column'},"
             " {id: 'group', kind: 'group'}, {id: 'agg', kind: 'select'}]}};\n"
             f"{code}\n"
@@ -596,7 +593,7 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
         self.assertEqual(json.loads(result.stdout), [["m"], []])
 
     def test_every_chart_type_in_the_picker_has_a_drawing_function(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
+        template = analysis.template()
         more = template[
             template.index("const MORE_CHARTS = {") : template.index("const SHAPE_CHARTS = {")
         ]
@@ -610,16 +607,10 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
             self.assertRegex(drawn, rf"\b{key}: ")
 
     def test_the_real_template_holds_the_placeholder_once_and_the_tab_markup(self) -> None:
-        template = analysis.FILES.template.read_text(encoding="utf-8")
-        self.assertEqual(template.count(analysis.STABILITY_PLACEHOLDER), 1)
+        template = analysis.template()
+        self.assertEqual(template.count("__STABILITY_PAGE__"), 1)
         for marker in ('id="stability-page"', 'id="tab-stability"', 'id="stability-panel"'):
             self.assertEqual(template.count(marker), 1, marker)
-
-    def test_a_template_without_the_placeholder_is_refused(self) -> None:
-        self.files.template.write_text("const DATA = __DATA__;", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "exactly once"):
-            analysis.write_page_with_stability(self.files, {}, "x")
-        self.assertFalse(self.files.page.exists(), "nothing is written")
 
 
 class TestColumns(unittest.TestCase):

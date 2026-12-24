@@ -45,7 +45,7 @@ def leader_rows(
     card: duckdb.DuckDBPyConnection, tmp_path: Path, **choice: Any
 ) -> list[tuple[str, str, int, int, int]]:
     """(statistic, player, season, place, players level with them) in the page's order."""
-    template = analysis.FILES.template.read_text(encoding="utf-8")
+    template = analysis.template()
     start = template.index("function leaderSql(")
     function = template[start : template.index("\n}\n", start) + 3]
     options = {"table": "card", "season": 2025, "stat": "", "qualified": False, "limit": 0} | choice
@@ -114,7 +114,7 @@ def test_a_quote_in_a_statistic_name_is_escaped(
 
 
 def test_the_leaderboard_sits_between_the_card_and_stat_stability() -> None:
-    template = analysis.FILES.template.read_text(encoding="utf-8")
+    template = analysis.template()
     order = [template.index(f'id="tab-{name}"') for name in ("card", "leaderboard", "stability")]
     assert order == sorted(order)
     for control in ("lb-role", "lb-stat", "lb-season", "lb-limit", "lb-qualified", "lb-body"):
@@ -125,7 +125,7 @@ def test_the_leaderboard_sits_between_the_card_and_stat_stability() -> None:
 
 def page_part(start: str, end: str) -> str:
     """The page script from ``start`` up to and including ``end``."""
-    template = analysis.FILES.template.read_text(encoding="utf-8")
+    template = analysis.template()
     first = template.index(start)
     return template[first : template.index(end, first) + len(end)]
 
@@ -179,7 +179,8 @@ const referencedTables = () => ["gold.card", "silver.pitches"];
 const fileBuffer = file => { log.push(`fetch ${file}`); return Promise.reject(new Error("offline")); };
 const ensureTables = async () => { log.push("turn"); };
 const duckdb = async () => ({ db: { connect: async () => ({ query: async () => "rows" }) } });
-let ppQueue = new Promise(done => setTimeout(done, 20)), ppEngine = null, ppConn = null;
+let ownQueue = new Promise(done => setTimeout(done, 20)), ownEngine = null, ownConnection = null;
+const SCHEMAS = "gold|silver";
 """
     use = """
 const answer = snapshotTable("SELECT *, 'silver.nope' AS note FROM gold.card, silver.pitches");
@@ -199,7 +200,7 @@ process.stdout.write(JSON.stringify({ before, rows }));
 
 
 def test_the_games_card_starts_with_the_explorer_only() -> None:
-    template = analysis.FILES.template.read_text(encoding="utf-8")
+    template = analysis.template()
     assert 'tabs.register("explorer", () => { startGames();' in template
     assert "\nstartGames();" not in template  # at page load its files held up every other tab
 

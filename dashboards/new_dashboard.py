@@ -1,8 +1,9 @@
 """Creates a new dashboard with everything the Baseball and NFL Analysis pages have in common.
 
 In plain words: it copies the folder ``dashboards/starter/`` into another project under a new name and fills in
-the title, the database and the address. The new dashboard is then on its own: changing it never changes the
-starter or another dashboard.
+the title, the database and the address. That folder holds only what is the dashboard's own: its settings, its
+descriptions and its own tabs. The page itself is shared by all the dashboards (``sports_core.dashboard_page``),
+so an improvement there reaches the new dashboard too, at its next build.
 
     python -m dashboards.new_dashboard --title "NBA Analysis" --project ~/NBA
 """

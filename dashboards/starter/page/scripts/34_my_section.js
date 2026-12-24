@@ -1,5 +1,5 @@
 /* YOUR FILE. An example of a tab of your own, in three steps: the question, the layout, the chart.
-   Nothing else on the page depends on this file.
+   Nothing else on the page depends on this file. The rest of the page is shared by all the dashboards.
 
    TO ADD ANOTHER TAB: copy the lines from "COPY FROM HERE" to "COPY TO HERE" and paste them at the end of
    this file. In the copy, change "My section" to your tab's name, then change the three steps. */

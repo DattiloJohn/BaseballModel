@@ -42,9 +42,7 @@ You can do most things in the first three files. None of them needs programming,
 | The title, theme, text size, first chart, team colors, which tables are shown | `settings.toml` |
 | What a column means (the text shown under the mouse) | `column_descriptions.csv` (opens in Excel) |
 | My own tab: its question, its layout, its chart | `page/scripts/34_my_section.js` |
-| A color of the page | `page/styles/1_colors_and_themes.css` for light and dark, `page/scripts/00_theme_and_fonts.js` for the named themes; the headings and chart color of Parchment and Ember are in `page/styles/3_theme_details.css` |
-| The words on a tab | the files in `page/html/` |
-| Which charts are on the menu | `page/scripts/05_chart_menu.js` |
+| The Explorer, the Data tab, the charts or the colors of a theme | These are shared by all your dashboards: see “The shared page” below |
 
 After a change, run the quick rebuild and reload the page in your browser. To change which tables are shown, run the
 full build.
@@ -60,16 +58,23 @@ database  →  one file per table  →  the page  →  your browser
 2. `settings.py` reads `settings.toml` and tells you if something is mistyped.
 3. `export_tables.py` copies each table into a small file. The database is never changed.
 4. `descriptions.py` adds new columns to `column_descriptions.csv`.
-5. `page_builder.py` joins the files in `page/` into one finished page.
+5. `page_builder.py` joins the shared page and the files in `page/` into one finished page.
 6. `serve.py` shows the page on this computer; `saved_choices.py` keeps the queries and charts you save.
 
-Inside `page/`:
+`page/` holds only what is this dashboard's own. Everything else is the shared page.
 
-- `page.html` is the empty frame.
+## The shared page
+
+All your dashboards are one page with different data. It is kept once, in the folder
+`sports-core/src/sports_core/dashboard_page/page/`, so a change there reaches **every** dashboard:
+
 - `html/` holds the words, boxes and buttons.
 - `styles/` holds the colors, sizes and spacing.
 - `scripts/` holds what the page does. The numbers give the order in which the files are read, and the first
-  lines of each file say in plain words what it is for.
+  lines of each file say in plain words what it is for. The menu of charts is `05_chart_menu.js`; the colors of the
+  themes are in `00_theme_and_fonts.js`.
+
+After a change there, follow “The page every dashboard shares” in the `README.md` of `sports-core`.
 
 Do not edit the files the build makes (`FOLDER_NAME_dashboard.html`, `FOLDER_NAME_data.json` and
 `FOLDER_NAME_parquet/`): the next build replaces them.

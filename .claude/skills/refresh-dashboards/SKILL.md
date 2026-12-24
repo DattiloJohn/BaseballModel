@@ -24,7 +24,8 @@ prints the artifact link it belongs to.
 ## Choose the mode
 
 - **`--reuse`**: rebuilds only the page from the saved `dashboards/<name>_data.json`. Use after
-  a template edit. It keeps the old refresh time, since the data is not recomputed.
+  an edit to a template, to `baseball_analysis_page/` or to the shared page in `~/sports-core`
+  (install that first). It keeps the old refresh time, since the data is not recomputed.
 - **Full build**: recomputes from the warehouse, the saved models and the recorded runs. Use
   after new data, a rebuild or a new pinned run.
 

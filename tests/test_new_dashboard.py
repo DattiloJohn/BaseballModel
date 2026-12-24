@@ -21,6 +21,7 @@ from typing import Any, get_args
 from unittest.mock import patch
 
 import duckdb
+from sports_core.dashboard_page import GAP, PAGE_FOLDER, script_safe_json
 
 from dashboards.new_dashboard import STARTER_FOLDER, NewDashboard, create_dashboard
 from dashboards.starter.descriptions import parse_descriptions
@@ -34,7 +35,6 @@ from dashboards.starter.export_tables import (
     open_warehouse,
     staged_folder,
 )
-from dashboards.starter.page_builder import GAP, PAGE_FOLDER, fill
 from dashboards.starter.saved_choices import write_state_value
 from dashboards.starter.serve import PAGE_NAME, THIS_COMPUTER, DashboardHandler
 from dashboards.starter.settings import ThemeName, parse_settings
@@ -66,19 +66,6 @@ def make_warehouse(path: Path) -> None:
             CREATE TABLE gold.too_large AS SELECT 1 AS x;
             CREATE TABLE other.first AS SELECT 1 AS x;
         """)
-
-
-def contrast(one: str, other: str) -> float:
-    """How well two colors can be told apart (WCAG): 1 is not at all, and text needs 4.5."""
-
-    def brightness(color: str) -> float:
-        digits = color[1:] if len(color) == 7 else "".join(2 * digit for digit in color[1:])
-        parts = [int(digits[i : i + 2], 16) / 255 for i in (0, 2, 4)]
-        linear = [p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
-        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-
-    low, high = sorted((brightness(one), brightness(other)))
-    return (high + 0.05) / (low + 0.05)
 
 
 class TestCreatedDashboard(unittest.TestCase):
@@ -179,7 +166,7 @@ class TestCreatedDashboard(unittest.TestCase):
 
     def test_the_page_has_no_gap_left_and_escapes_what_it_is_given(self) -> None:
         page = self.page()
-        frame = page.replace(json.dumps(self.data(), ensure_ascii=False), "")
+        frame = page.replace(script_safe_json(self.data()), "")
         self.assertEqual(GAP.findall(re.sub(r'id="page-data">.*?</script>', "", frame)), [])
         self.assertIn("odd </script> __TITLE__", json.dumps(self.data()))
         self.assertIn("<title>Tom &amp; &quot;Ann&quot; &lt;Shop&gt;</title>", page)
@@ -202,7 +189,7 @@ class TestCreatedDashboard(unittest.TestCase):
         )
         file.write_text(text, encoding="utf-8-sig")  # as Excel saves it
         self.assertEqual(self.build("--reuse").returncode, 0)
-        self.assertIn('"definition": "Sold"', self.page())
+        self.assertIn('"definition":"Sold"', self.page())
         self.assertEqual(file.read_text(encoding="utf-8-sig"), text)
 
     def test_a_quick_rebuild_says_when_a_table_waits_for_the_full_build(self) -> None:
@@ -285,10 +272,12 @@ class TestCreatedDashboard(unittest.TestCase):
         self.assertEqual(said["leftOut"], ["gold.saved_query"])
         self.assertEqual(said["roles"], ["numeric", "category", "category", "date"])
 
-    def test_the_page_holds_every_file_of_its_folder(self) -> None:
+    def test_the_page_holds_every_shared_file_and_its_own(self) -> None:
         page = self.page()
-        for file in PAGE_FOLDER.rglob("[0-9]*.*"):
-            self.assertIn(file.read_text(encoding="utf-8").splitlines()[0], page, file.name)
+        own = STARTER_FOLDER / "page"
+        for file in (*PAGE_FOLDER.rglob("[0-9]*.*"), *own.rglob("[0-9]*.*")):
+            first_line = GAP.sub("", file.read_text(encoding="utf-8").splitlines()[0])
+            self.assertIn(first_line, page, file.name)
 
     def test_the_guide_has_the_exact_commands(self) -> None:
         guide = (self.folder / "START_HERE.md").read_text(encoding="utf-8")
@@ -402,40 +391,10 @@ class TestStarter(unittest.TestCase):
         for theme in get_args(ThemeName):
             self.assertRegex(notes, rf"[ :]{theme}\b")
 
-    def test_links_buttons_and_sql_numbers_are_readable_in_every_theme(self) -> None:
-        script = (PAGE_FOLDER / "scripts" / "00_theme_and_fonts.js").read_text(encoding="utf-8")
-        styles = (PAGE_FOLDER / "styles" / "1_colors_and_themes.css").read_text(encoding="utf-8")
-        numbers, texts = (
-            re.findall(rf'"--{name}": "(#\w+)"', script) for name in ("sql-number", "red-text")
-        )
-        themes = []
-        for line in re.findall(
-            r'^    "[a-z-]+": \[("[^"]+", "(?:light|dark)", .*)\],$', script, re.M
-        ):
-            _, mode, surface, wash, *_, accent, on_accent, _ = re.findall(r'"([^"]+)"', line)
-            number = "#4f3fb8" if '"Parchment"' in line else numbers[mode == "dark"]
-            themes.append((surface, wash, accent, on_accent, number, texts[mode == "dark"]))
-        named = [
-            re.findall(rf"--{name}: (#\w+);", styles)
-            for name in ("surface", "wash", "accent", "on-accent", "sql-number", "red-text")
-        ]
-        themes += zip(*named, strict=True)
-        self.assertEqual(len(themes), len(get_args(ThemeName)))
-        for surface, wash, accent, on_accent, *sql in themes:
-            self.assertGreaterEqual(min(contrast(color, wash) for color in sql), 4.5)
-            for other in (surface, wash, on_accent):
-                with self.subTest(accent=accent, other=other):
-                    self.assertGreaterEqual(contrast(accent, other), 4.5)
-
-    def test_every_page_file_opens_with_an_explanation_and_names_no_sport(self) -> None:
-        for file in PAGE_FOLDER.rglob("*.*"):
-            text = file.read_text(encoding="utf-8")
-            with self.subTest(file=file.name):
-                self.assertRegex(text, r"^(<!doctype html>\n)?(/\*|<!--) \S")
-                self.assertNotRegex(text, r"(?i)\b(nfl|mlb|nba|baseball|football|statcast|pff)\b")
-
     def test_the_example_tab_can_be_copied_by_changing_only_its_label(self) -> None:
-        text = (PAGE_FOLDER / "scripts" / "34_my_section.js").read_text(encoding="utf-8")
+        text = (STARTER_FOLDER / "page" / "scripts" / "34_my_section.js").read_text(
+            encoding="utf-8"
+        )
         copied = text.split("COPY FROM HERE\n")[1].split("// ↑↑↑ COPY TO HERE")[0]
         self.assertTrue(copied.startswith('addTab("My section", async panel => {'))
         self.assertIn("mountChart(panel, {", copied)
@@ -481,9 +440,6 @@ class TestStarter(unittest.TestCase):
                     self.assertRaisesRegex(RuntimeError, "5 rows"),
                 ):
                     export_table(connection, "gold.sales", Path(name))
-
-    def test_filled_text_is_not_searched_for_gaps(self) -> None:
-        self.assertEqual(fill("__A__ __B__ __C__", {"A": "__B__", "B": "x"}), "__B__ x __C__")
 
     def test_column_types(self) -> None:
         for given, file_type, role in (

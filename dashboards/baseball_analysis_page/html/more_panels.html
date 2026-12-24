@@ -1,0 +1,69 @@
+<div id="card-panel" role="tabpanel" aria-labelledby="tab-card" hidden>
+  <div class="stage">
+    <details class="card" id="player-card" open hidden>
+      <summary><h2>Player percentile card</h2></summary>
+      <div class="pc-controls">
+        <label class="field role" id="pc-role-field" hidden>Players<select id="pc-role"><option value="hitters">Hitters</option><option value="pitchers">Pitchers</option></select></label>
+        <label class="field grow"><span id="pc-player-label">Hitter</span><input type="search" id="pc-player" list="pc-players" placeholder="Type a name" autocomplete="off"></label>
+        <label class="field season">Season<select id="pc-season"></select></label>
+        <label class="field split" id="pc-hand-field" hidden>Split<select id="pc-hand"></select></label>
+        <label class="field pool">Rank against<select id="pc-pool"></select></label>
+        <label class="field grow">Side by side with<input type="search" id="pc-other" list="pc-players" placeholder="Another player" autocomplete="off"></label>
+      </div>
+      <div class="pc-years-line" id="pc-years-field" hidden>
+        <span class="eyebrow" id="pc-years-label">Compare seasons</span>
+        <div class="segments pc-years" id="pc-years" role="group" aria-labelledby="pc-years-label"></div>
+        <button type="button" class="link" id="pc-years-clear" hidden>Clear</button>
+      </div>
+      <datalist id="pc-players"></datalist>
+      <details class="pc-add" id="pc-add" hidden>
+        <summary>Add statistics</summary>
+        <div class="eyebrow" id="pc-extras-title">Ready-made statistics</div>
+        <div class="pc-extras" id="pc-extras"></div>
+        <form id="pc-form" class="pc-form">
+          <div class="eyebrow">Your own statistic</div>
+          <p class="def" id="pc-hint"></p>
+          <div class="pc-line">
+            <label class="field">Table<select id="pc-t-table"></select></label>
+            <label class="field">Column<select id="pc-t-column"></select></label>
+            <label class="field">Per season<select id="pc-t-agg"></select></label>
+            <button type="button" class="ghost" id="pc-t-write">Write query</button>
+          </div>
+          <div class="def" id="pc-t-def"></div>
+          <textarea id="pc-sql" class="sql-input" spellcheck="false" aria-label="Query for your statistic"></textarea>
+          <div class="pc-line">
+            <label class="field">Name<input type="text" id="pc-label" maxlength="40"></label>
+            <label class="field">Which is better<select id="pc-direction"><option value="higher">Higher</option><option value="lower">Lower</option><option value="neutral">Neither</option></select></label>
+            <label class="field">Decimals<input type="number" id="pc-decimals" min="0" max="4" value="1"></label>
+            <button type="submit" class="primary" id="pc-add-button">Add to card</button>
+          </div>
+          <div class="status" id="pc-form-status" role="status"></div>
+        </form>
+      </details>
+      <div class="pp-head" id="pp-head"></div>
+      <div class="pc" id="pc-body" data-own-tips></div>
+      <div class="pc-share" id="pc-share"><button type="button" class="ghost" id="pc-share-png">Download card image</button><button type="button" class="ghost" id="pc-share-copy">Copy card image</button><span class="def" id="pc-share-note" role="status"></span></div>
+      <div class="status" id="pc-status" role="status">Loading the cards…</div>
+      <div class="pp" id="pp" hidden>
+        <div class="pp-bar"><div class="segments pp-tabs" id="pp-tabs" role="group" aria-label="Player page panels"></div><button type="button" class="link" id="pp-link">Copy link to this player</button></div>
+        <div class="pp-controls" id="pp-controls"></div>
+        <div id="pp-body"></div>
+      </div>
+    </details>
+  </div>
+</div>
+<section id="leaderboard-panel" role="tabpanel" aria-labelledby="tab-leaderboard" hidden>
+  <div class="card">
+    <h2>Leaderboard</h2>
+    <div class="pc-controls" id="lb-controls">
+      <label class="field role">Card<select id="lb-role"></select></label>
+      <label class="field grow">Statistic<select id="lb-stat"></select></label>
+      <label class="field season">Season<select id="lb-season"></select></label>
+      <label class="field season">Rows<select id="lb-limit"><option value="0" selected>All</option><option>5</option><option>10</option><option>25</option><option>50</option><option>100</option></select></label>
+      <label class="lb-check"><input type="checkbox" id="lb-qualified"> Qualified only</label>
+    </div>
+    <div class="status" id="lb-status" role="status">Loading the leaderboard…</div>
+    <div id="lb-body"></div>
+  </div>
+</section>
+<section id="health-panel" role="tabpanel" aria-labelledby="tab-health" hidden></section>

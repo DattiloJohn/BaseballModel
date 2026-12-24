@@ -39,6 +39,9 @@ bronze, silver, gold or platinum file. Each isolated table is typed like the mai
 their own: their manifest entry lists the two files they union, so the page reads them as the
 warehouse does.
 
+The page itself is the one every dashboard shares (``sports_core.dashboard_page``); what only Baseball
+Analysis has, such as the player cards, is in ``baseball_analysis_page/``.
+
 Two facts from outside the snapshot ride in the manifest for the game views: the pre-game
 allowlist of ``platinum.game_features`` (``meta.feature_columns``, so the pre-game view shows only
 what the model may see) and the division of each team (``src.features.schedule_travel.DIVISIONS``,
@@ -52,7 +55,6 @@ Either way the data health facts (:mod:`dashboards.data_health`) are read from t
 
 from __future__ import annotations
 
-import json
 import shutil
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -60,24 +62,32 @@ from pathlib import Path
 from typing import Any, Final, Literal
 
 import duckdb
+from sports_core.dashboard_page import PageLook, fill, page_template, script_safe_json
 
 from dashboards.baseball_analysis_definitions import table_definitions
 from dashboards.data_health import read_health
 from dashboards.page_builder import (
     DASHBOARD_DIRECTORY,
     DashboardData,
-    DashboardFiles,
     compute_or_reuse,
     dashboard_files,
     refresh_time,
     refreshed_label,
     reuse_argument_parser,
-    write_page,
 )
 from src.features.schedule_travel import DIVISIONS
 from src.warehouse.warehouse import connect
 
 FILES = dashboard_files("baseball_analysis")
+LOOK: Final[PageLook] = PageLook(
+    short_name="baseball-analysis",
+    title="Baseball Analysis",
+    theme="parchment-dark",
+    text_size=125,
+    past_first_themes=("system ember", "system ember", "parchment"),
+)
+OWN_PAGE_FILES: Final[Path] = DASHBOARD_DIRECTORY / "baseball_analysis_page"
+"""What the page has besides the shared one."""
 PARQUET_FOLDER: Final[str] = "baseball_analysis_parquet"
 """The folder, next to the page, that holds the snapshot; the page reads files under this path."""
 PARQUET_DIRECTORY: Final[Path] = DASHBOARD_DIRECTORY / PARQUET_FOLDER
@@ -427,7 +437,6 @@ def compute() -> DashboardData:
 
 STABILITY_PAGE: Final = DASHBOARD_DIRECTORY / "stat_stability_dashboard.html"
 """The stability dashboard's built page, which the "Stat stability" tab shows in a frame."""
-STABILITY_PLACEHOLDER: Final = "__STABILITY_PAGE__"
 
 
 def stability_json(path: Path = STABILITY_PAGE) -> str:
@@ -440,22 +449,17 @@ def stability_json(path: Path = STABILITY_PAGE) -> str:
         raise FileNotFoundError(
             f"{path.name} is missing: python -m dashboards.build_stat_stability_dashboard builds it"
         )
-    return json.dumps(path.read_text(encoding="utf-8")).replace("<", "\\u003c")
+    return script_safe_json(path.read_text(encoding="utf-8"))
 
 
-def write_page_with_stability(files: DashboardFiles, data: DashboardData, embedded: str) -> None:
-    """Write the page, then put the stability dashboard (``embedded``: see :func:`stability_json`) in its tab.
+def template() -> str:
+    """The page without its data: the shared one with this dashboard's own files."""
+    return page_template(LOOK, OWN_PAGE_FILES)
 
-    The stability page goes in after the data, so any ``__DATA__`` text inside it is left alone.
 
-    Raises:
-        ValueError: If the template does not hold the stability placeholder exactly once (nothing is written).
-    """
-    if files.template.read_text(encoding="utf-8").count(STABILITY_PLACEHOLDER) != 1:
-        raise ValueError(f"the template must hold {STABILITY_PLACEHOLDER} exactly once")
-    write_page(files, data)
-    page = files.page.read_text(encoding="utf-8")
-    files.page.write_text(page.replace(STABILITY_PLACEHOLDER, embedded), encoding="utf-8")
+def page_html(data: DashboardData, embedded: str) -> str:
+    """The finished page, with the stability dashboard (``embedded``: see :func:`stability_json`) in its tab."""
+    return fill(template(), {"DATA": script_safe_json(data), "STABILITY_PAGE": embedded})
 
 
 def main() -> None:
@@ -464,7 +468,9 @@ def main() -> None:
     embedded = stability_json()  # first: a missing stability page must not cost a snapshot export
     data = compute_or_reuse(FILES, arguments.reuse, compute)
     data["health"] = read_health(data["tables"]).model_dump(mode="json")
-    write_page_with_stability(FILES, data, embedded)
+    page = page_html(data, embedded)
+    FILES.page.write_text(page, encoding="utf-8")
+    print(f"wrote {FILES.page} ({len(page) // 1024} KB)")
 
 
 if __name__ == "__main__":

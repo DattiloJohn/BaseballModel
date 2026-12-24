@@ -109,10 +109,10 @@ class DashboardSettings(_Section):
     def for_page(self) -> dict[str, Any]:
         """The settings the page itself reads."""
         wanted = {
-            "title", "first_query", "first_chart", "season_notes", "team_colors",
+            "first_query", "first_chart", "season_notes", "team_colors",
             "ai_background", "table_notes", "show_my_section",
         }  # fmt: skip
-        return {"short_name": SHORT_NAME, **self.model_dump(include=wanted)}
+        return self.model_dump(include=wanted)
 
 
 def parse_settings(text: str, source: str = "settings.toml") -> DashboardSettings:
