@@ -2,7 +2,7 @@
   "include": [
     "^src/(features|players|pitch_metrics|sequencing|strikeouts|totals|spreads)/[^/]+[.]py$",
     "^src/core/(functions|sql_helpers)[.]py$",
-    "^src/modeling/(backtest|datapoint_inputs|datapoint_ablation|elo_model|mean_search|model_experiments|run_models|tune_windows)[.]py$"
+    "^src/modeling/(backtest|datapoint_inputs|datapoint_ablation|elo_model|model_experiments|run_models|searches|tune_windows)[.]py$"
   ],
   "exclude": ["^dashboards/"],
   "rules": [
