@@ -1,4 +1,4 @@
-# `src.run_models`
+# `src.modeling.run_models`
 
 ## Purpose
 
@@ -24,6 +24,16 @@ Brier-focused design choices, all made here:
 Every split is positional, so the rows must be in time order (the model frame is sorted
 by game time).
 
+## Moved to `sports_core` (2026-12-23)
+
+The model lists and the search are shared with the NBA and NFL projects, so this file no longer
+defines them. Their documentation is in the code itself:
+
+- `sports_core.model_lists`: `ModelSpec` and `ParameterGrid`, and the models with their settings.
+- `sports_core.model_search`: the split into three slices, the search, the calibration, the
+  blend, the shrinkage, the `Features` and `Labels` types, their constants (`SCORING` is now `CLASSIFIER_SCORING`), `ProbabilityModel`
+  and the `ModelSearch...` results. `search_models` is now `run_searches`.
+
 ## Constants
 
 ### `logger`
@@ -38,34 +48,6 @@ logger = get_logger(__name__)
 SEED: Final[int] = 2025
 ```
 
-### `CV_SPLITS`
-
-```python
-CV_SPLITS: Final[int] = 5
-```
-
-### `SCORING`
-
-```python
-SCORING: Final[str] = 'neg_brier_score'
-```
-
-### `CALIBRATION_SLICE_FRACTION`
-
-```python
-CALIBRATION_SLICE_FRACTION: Final[float] = 0.2
-```
-
-Share of the training rows (after the fit slice) used to fit calibrators.
-
-### `SELECTION_SLICE_FRACTION`
-
-```python
-SELECTION_SLICE_FRACTION: Final[float] = 0.2
-```
-
-Final share of the training rows used to choose calibration, weights and shrinkage.
-
 ### `CALIBRATION_FRACTION`
 
 ```python
@@ -73,20 +55,6 @@ CALIBRATION_FRACTION: Final[float] = 0.2
 ```
 
 Tail share of the training seasons used for calibration in walk-forward evaluation.
-
-### `CALIBRATION_METHODS`
-
-```python
-CALIBRATION_METHODS: Final[tuple[str, ...]] = ('sigmoid', 'isotonic')
-```
-
-### `SHRINKAGE_IDENTITY_THRESHOLD`
-
-```python
-SHRINKAGE_IDENTITY_THRESHOLD: Final[float] = 0.999
-```
-
-Shrinkage weights at or above this are treated as no shrinkage.
 
 ### `N_JOBS`
 
@@ -109,30 +77,6 @@ data: a home win is called only when the model is more confident than the home-f
 prior. Affects accuracy only, never Brier, log-loss or AUC. Shared by the leaderboard and
 every ``predict`` so they cannot drift.
 
-### `ENSEMBLE_NAME`
-
-```python
-ENSEMBLE_NAME: Final[str] = 'Ensemble (XGB+LGBM+Cat)'
-```
-
-### `ENSEMBLE_MEMBERS`
-
-```python
-ENSEMBLE_MEMBERS: Final[tuple[str, ...]] = ('XGBoost', 'LightGBM', 'CatBoost')
-```
-
-### `Features`
-
-```python
-Features: TypeAlias = pd.DataFrame
-```
-
-### `Labels`
-
-```python
-Labels: TypeAlias = 'pd.Series[int]'
-```
-
 ### `Probabilities`
 
 ```python
@@ -146,12 +90,6 @@ EstimatorBuilder: TypeAlias = Callable[[Features, Labels, Features, Labels], Pro
 ```
 
 ``(x_fit, y_fit, x_cal, y_cal) -> fitted, calibrated model``.
-
-### `ParameterGrid`
-
-```python
-ParameterGrid: TypeAlias = dict[str, list[object]]
-```
 
 ### `SHALLOW_CAPACITY`
 
@@ -193,20 +131,6 @@ confirm on 2022-2025, June-September, paired date-block bootstrap), V2 walk-forw
 ``shallow`` and ``deep`` are kept to reproduce results recorded before each change.
 
 ## Classes
-
-### `ProbabilityModel`
-
-Anything that returns ``(n, 2)`` class probabilities.
-
-*Bases:* `Protocol`
-
-#### `predict_proba`
-
-```python
-def predict_proba(self, features: Features) -> Probabilities
-```
-
-Probabilities of (away win, home win) for each row.
 
 ### `ProbabilityEnsemble`
 
@@ -278,76 +202,6 @@ def predict(self, features: Features) -> NDArray[np.int64]
 
 Home win (1) when the shrunk probability reaches :data:`DECISION_THRESHOLD`.
 
-### `ModelSpec`
-
-One model family: an unfitted estimator, its search space and search budget.
-
-*Bases:* `BaseModel`
-
-**Fields:**
-
-- `estimator: object`
-- `parameter_space: ParameterGrid | list[ParameterGrid]`
-- `search_iterations: PositiveInt | None` — Randomised-search samples; ``None`` searches the full grid.
-
-### `SelectionSplits`
-
-The training rows split, in time order, into fit, calibration and selection slices.
-
-A ``NamedTuple`` rather than a Pydantic model: its fields are pandas objects, which
-Pydantic could only pass through unvalidated.
-
-*Bases:* `NamedTuple`
-
-**Fields:**
-
-- `x_fit: Features`
-- `y_fit: Labels`
-- `x_cal: Features`
-- `y_cal: Labels`
-- `x_sel: Features`
-- `y_sel: Labels`
-
-### `ModelSearchScore`
-
-The best hyper-parameters found for a family and their cross-validated score.
-
-*Bases:* `BaseModel`
-
-**Fields:**
-
-- `best_params: dict[str, object]`
-- `best_cv_negative_brier: float`
-
-### `ShrinkageFit`
-
-Shrinkage weight fitted on the selection slice and the resulting Brier score.
-
-*Bases:* `BaseModel`
-
-**Fields:**
-
-- `weight: float`
-- `selection_brier: float`
-
-### `ModelSearchResult`
-
-Everything :func:`run_all_models` produces.
-
-*Bases:* `BaseModel`
-
-**Fields:**
-
-- `best_model_name: str` — The model with the lowest deployed-form Brier on the selection slice.
-- `best_estimator: object` — The deployed winner: calibrated model or ensemble, shrunk when that helped.
-- `search_scores: dict[str, ModelSearchScore]`
-- `models: dict[str, object]` — Calibrated models plus the ensemble, unshrunk (``model.estimator`` stays reachable).
-- `deployed_models: dict[str, object]`
-- `shrinkage: dict[str, ShrinkageFit]`
-- `test_brier: dict[str, float]` — Deployed-form test Brier per model: an honest holdout score, never used to choose.
-- `base_rate: float`
-- `training_seconds: float`
-
 ### `BoosterCapacity`
 
 Tree size and minimum leaf size of the ``shallow`` walk-forward boosters.
@@ -382,32 +236,6 @@ Out-of-sample metrics for one test season.
 
 ## Functions
 
-### `home_win_probability`
-
-```python
-def home_win_probability(model: ProbabilityModel, features: Features) -> Probabilities
-```
-
-The model's home-win probability for each row.
-
-### `optimize_ensemble_weights`
-
-```python
-def optimize_ensemble_weights(member_probabilities: Sequence[Probabilities], labels: Labels) -> NDArray[np.float64]
-```
-
-Convex weights (non-negative, summing to 1) minimising the blend's Brier score.
-
-Falls back to equal weights if the optimiser does not converge.
-
-### `optimize_shrinkage`
-
-```python
-def optimize_shrinkage(probabilities: Probabilities, labels: Labels, base_rate: float) -> float
-```
-
-Blend weight in [0, 1] minimising the Brier score of ``w*p + (1-w)*base_rate``.
-
 ### `build_model_registry`
 
 ```python
@@ -440,52 +268,7 @@ fixed number of points however large the grid. Every booster space includes a
 "refuse the split" control (``gamma`` / ``min_split_gain`` / ``ccp_alpha``): on a
 target this weak the best decision is often not to split. Internal early stopping is
 off for every tree family, because scikit-learn draws its validation slice at random;
-only the MLP uses it (see :func:`_neural_specs` for the trade-off).
-
-### `split_for_selection`
-
-```python
-def split_for_selection(x_train: Features, y_train: Labels) -> SelectionSplits
-```
-
-Split the training rows by position into fit / calibration / selection slices.
-
-Raises:
-    ValueError: If a slice would be empty (too few training rows).
-
-### `make_search`
-
-```python
-def make_search(spec: ModelSpec, cv: TimeSeriesSplit) -> GridSearchCV | RandomizedSearchCV
-```
-
-Full grid search for small spaces, randomised search otherwise.
-
-### `search_models`
-
-```python
-def search_models(registry: Mapping[str, ModelSpec], x_fit: Features, y_fit: Labels, cv: TimeSeriesSplit) -> dict[str, GridSearchCV | RandomizedSearchCV]
-```
-
-Fit every family's hyper-parameter search on the fit slice.
-
-``ConvergenceWarning`` is silenced here only: the MLP's stopping rule usually ends
-training before ``max_iter``, and a warning when it does not is expected, not news.
-
-### `calibrate_prefit`
-
-```python
-def calibrate_prefit(estimator: object, method: str, x_cal: Features, y_cal: Labels) -> CalibratedClassifierCV
-```
-
-Calibrate an already-fitted estimator on ``(x_cal, y_cal)`` without refitting it.
-
-The single place calibration is built. It still uses ``cv="prefit"``, deprecated in
-scikit-learn 1.6 and removed in 1.8 (the warning is silenced here only). Its
-replacement, ``CalibratedClassifierCV(FrozenEstimator(estimator))``, fits the sigmoid
-to a marginally different optimum — XGBoost's calibrated probabilities move by up to
-7e-8 (checked 2026-09-27) — so it is not adopted yet to keep every recorded result
-reproducible; switch here before upgrading to 1.8.
+only the MLP uses it (see `sports_core.model_lists` for the trade-off).
 
 ### `underlying_estimator`
 
@@ -494,46 +277,6 @@ def underlying_estimator(model: CalibratedClassifierCV) -> object
 ```
 
 The fitted estimator inside a :func:`calibrate_prefit` model.
-
-### `calibrate_best_estimators`
-
-```python
-def calibrate_best_estimators(searches: Mapping[str, GridSearchCV | RandomizedSearchCV], splits: SelectionSplits) -> dict[str, CalibratedClassifierCV]
-```
-
-Keep each best estimator's better calibration (sigmoid or isotonic).
-
-The searches' ``best_estimator_`` is already refitted on the fit slice (``refit=True``),
-so it is calibrated as is. Calibrators are fit on the calibration slice and compared on
-the selection slice; :func:`underlying_estimator` recovers the fitted model for tree
-feature importances.
-
-Raises:
-    ValueError: If no calibration of a model scores a finite selection Brier.
-
-### `weighted_booster_ensemble`
-
-```python
-def weighted_booster_ensemble(models: Mapping[str, ProbabilityModel], splits: SelectionSplits) -> ProbabilityEnsemble | None
-```
-
-Brier-weighted soft vote of the calibrated boosters (``None`` if fewer than two).
-
-### `fit_shrinkage`
-
-```python
-def fit_shrinkage(models: Mapping[str, ProbabilityModel], splits: SelectionSplits, base_rate: float) -> dict[str, ShrinkageFit]
-```
-
-Per-model shrinkage weight fitted on the selection slice (never the test set).
-
-### `deploy_with_shrinkage`
-
-```python
-def deploy_with_shrinkage(models: Mapping[str, ProbabilityModel], shrinkage: Mapping[str, ShrinkageFit], base_rate: float, splits: SelectionSplits) -> dict[str, ProbabilityModel]
-```
-
-Wrap each model in its shrinkage unless the fitted weight is effectively 1.
 
 ### `run_all_models`
 

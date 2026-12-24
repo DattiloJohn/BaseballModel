@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
+from sports_core.run_models import list_tried, run_job
 
 from src.modeling import model_store, searches
-from src.modeling.run_models import build_model_registry
+from src.modeling.run_models import SEARCH_SETTINGS, build_model_registry
 from src.spreads.spread_models import build_spread_registry
 from src.strikeouts.strikeout_models import build_strikeout_registry
 from src.totals.total_models import build_total_registry
@@ -86,6 +90,51 @@ def test_the_search_is_saved_before_the_warehouse_is_touched(
     assert done == ["search file", "warehouse"]
 
 
+def test_a_winner_the_warehouse_missed_is_stored_by_the_next_run(
+    games: searches.Games, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from src.totals import total_models, total_store
+
+    searched: list[object] = []
+
+    def search(*given: object) -> SimpleNamespace:
+        searched.append(given)
+        return SimpleNamespace(
+            best_model_name="Ridge", best_estimator=None, training_mean=9.0,
+            test_metrics={"Ridge": None},
+        )  # fmt: skip
+
+    def locked(**_: object) -> None:
+        raise OSError("locked")
+
+    job = searches.TotalSearch()
+    in_tmp = total_models.total_search_path(games.features, games.labels, tmp_path)
+    for name, stand_in in {
+        "load": lambda: games,
+        "path": lambda _: in_tmp,
+        "search": search,
+        "scores": lambda *_: pd.DataFrame(),
+    }.items():
+        monkeypatch.setattr(job, name, stand_in)
+    for name in ("save_total_search", "load_total_search"):
+        kept = partial(getattr(total_models, name), directory=tmp_path)
+        monkeypatch.setattr(total_models, name, kept)
+    stored: list[object] = []
+    monkeypatch.setattr(
+        total_store, "save_total_model", lambda *_, **given: stored.append(given["name"])
+    )
+    monkeypatch.setattr(searches, "connect", locked)
+    with pytest.raises(OSError, match="locked"):
+        run_job(job, check=False, again=False)
+    monkeypatch.setattr(searches, "connect", lambda **_: nullcontext())
+    assert run_job(job, check=False, again=False).startswith("finished saving")
+    assert run_job(job, check=False, again=False).startswith("already saved")
+    assert stored == ["total Ridge (model search winner)"] and len(searched) == 1
+
+    in_tmp.write_bytes(in_tmp.read_bytes()[:-5])  # a damaged file is searched again, not a crash
+    assert job.saved(games) is None
+
+
 def test_an_untrusted_search_is_not_reused(
     games: searches.Games, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -94,3 +143,15 @@ def test_an_untrusted_search_is_not_reused(
 
     monkeypatch.setattr(model_store, "load_search", refuse)
     assert searches.SEARCHES["win"].saved(games) is None
+
+
+def test_the_models_settings_and_seed_are_the_agreed_ones() -> None:
+    # Changed on purpose, or a library now names its settings differently? Copy the new values.
+    tried = {name: list_tried(job.models())[:16] for name, job in searches.SEARCHES.items()}
+    assert tried == {
+        "win": "cde31bf09c0274af",
+        "totals": "d3e5272e20fc3065",
+        "spread": "590bd780de6b4cf1",
+        "strikeouts": "063a2953fe05bcb1",
+    }
+    assert SEARCH_SETTINGS.seed == 2025

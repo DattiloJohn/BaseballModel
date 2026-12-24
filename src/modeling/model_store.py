@@ -335,11 +335,33 @@ def save_search(
         labels: Its labels.
         directory: Where the file goes.
     """
-    path = search_path(features, labels, directory)
-    directory.mkdir(parents=True, exist_ok=True)
     saved = SavedSearch(result, input_hash(features, labels), environment(), datetime.now())
-    joblib.dump(saved, path)
+    return write_search_file(saved, search_path(features, labels, directory))
+
+
+def write_search_file(saved: object, path: Path) -> Path:
+    """Write a saved search, replacing an earlier one only once the new file is complete."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.partial")
+    try:
+        joblib.dump(saved, partial)
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
     return path
+
+
+def read_search_file[Saved](path: Path, saved_type: type[Saved]) -> Saved:
+    """What a saved search's file holds.
+
+    Raises:
+        ModelLoadError: If the file is damaged, as when the computer stopped while writing it.
+    """
+    content = path.read_bytes()
+    try:
+        return load_pickle(content, saved_type)
+    except Exception as error:  # a damaged file can raise almost anything
+        raise ModelLoadError(f"{path.name} cannot be read ({error!r}); run it again") from error
 
 
 def load_search(
@@ -355,8 +377,8 @@ def load_search(
     another row order is never returned.
 
     Raises:
-        ModelLoadError: If no search was saved for this data, or it was built with other
-            library versions (unless ``allow_version_mismatch``).
+        ModelLoadError: If no search was saved for this data, its file is damaged, or it was
+            built with other library versions (unless ``allow_version_mismatch``).
     """
     path = search_path(features, labels, directory)
     if not path.exists():
@@ -364,7 +386,7 @@ def load_search(
             f"no saved model search for these features and labels ({path.name}); "
             "run the search once and save it"
         )
-    saved = load_pickle(path.read_bytes(), SavedSearch)
+    saved = read_search_file(path, SavedSearch)
     current = environment()
     if saved.environment != current and not allow_version_mismatch:
         changed = [

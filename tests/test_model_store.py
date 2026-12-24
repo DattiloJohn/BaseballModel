@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, cast
+from unittest import mock
 
 import duckdb
 import joblib
@@ -20,7 +21,7 @@ from sklearn.linear_model import LogisticRegression
 from xgboost import XGBClassifier
 
 from src.modeling import model_store as ms
-from src.modeling import run_models
+from src.modeling import run_models, store_common
 from src.modeling.model_runs import to_json
 
 
@@ -250,6 +251,40 @@ class TestSavedSearch(unittest.TestCase):
     def test_nothing_saved_for_this_data_is_an_error(self) -> None:
         with self.assertRaisesRegex(ms.ModelLoadError, "no saved model search"):
             ms.load_search(self.features, self.labels, self.directory)
+
+    def test_a_write_that_stops_leaves_the_earlier_search(self) -> None:
+        path = ms.save_search(self.result, self.features, self.labels, self.directory)
+        earlier = path.read_bytes()
+
+        def stops(_: object, partial: Path) -> None:
+            partial.write_bytes(earlier[:10])
+            raise KeyboardInterrupt
+
+        with mock.patch.object(joblib, "dump", stops), self.assertRaises(KeyboardInterrupt):
+            ms.save_search(self.result, self.features, self.labels, self.directory)
+        self.assertEqual(path.read_bytes(), earlier)
+        self.assertEqual(list(self.directory.glob("*.partial")), [])
+
+    def test_every_kind_of_search_is_written_that_way(self) -> None:
+        path = self.directory / "total_search.joblib"
+        with mock.patch.object(store_common, "write_search_file") as write:
+            store_common.write_search("a search", path)
+        write.assert_called_once_with("a search", path)
+
+    def test_a_file_that_may_not_be_read_is_not_called_damaged(self) -> None:
+        with (
+            mock.patch.object(Path, "read_bytes", side_effect=PermissionError),
+            self.assertRaises(PermissionError),
+        ):
+            ms.read_search_file(self.directory / "search.joblib", ms.SavedSearch)
+
+    def test_a_damaged_file_is_refused(self) -> None:
+        path = ms.save_search(self.result, self.features, self.labels, self.directory)
+        whole = path.read_bytes()
+        for size in (0, 10, len(whole) // 2, len(whole) - 5):
+            path.write_bytes(whole[:size])
+            with self.assertRaisesRegex(ms.ModelLoadError, "cannot be read", msg=str(size)):
+                ms.load_search(self.features, self.labels, self.directory)
 
     def test_a_search_is_not_reused_for_other_columns_rows_or_labels(self) -> None:
         ms.save_search(self.result, self.features, self.labels, self.directory)

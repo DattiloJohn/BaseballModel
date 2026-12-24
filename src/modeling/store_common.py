@@ -46,7 +46,7 @@ from src.modeling.model_runs import (
     run_environment,
     to_json,
 )
-from src.modeling.model_store import ModelLoadError
+from src.modeling.model_store import ModelLoadError, read_search_file, write_search_file
 from src.modeling.run_models import SEED
 from src.warehouse.warehouse import connect
 
@@ -216,9 +216,7 @@ def search_file(
 
 def write_search(saved: object, path: Path) -> Path:
     """Write a saved search to ``path``, replacing an earlier one for the same data."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(saved, path)
-    return path
+    return write_search_file(saved, path)
 
 
 def read_search[Saved: SavedSearchFile](
@@ -241,8 +239,8 @@ def read_search[Saved: SavedSearchFile](
         allow_version_mismatch: Load a search built with other library versions.
 
     Raises:
-        ModelLoadError: If none was saved for this data, it was run with other families or search
-            spaces, or it was built with other library versions (unless
+        ModelLoadError: If none was saved for this data, its file is damaged, it was run with other
+            families or search spaces, or it was built with other library versions (unless
             ``allow_version_mismatch``).
     """
     if not path.exists():
@@ -250,7 +248,7 @@ def read_search[Saved: SavedSearchFile](
             f"no saved {kind} search for these features and {label_name} ({path.name}); "
             "run the search once and save it"
         )
-    saved = load_pickle(path.read_bytes(), saved_type)
+    saved = read_search_file(path, saved_type)
     if saved.registry != registry:
         raise ModelLoadError(
             f"the saved {kind} search was run with other model families or search spaces; "
