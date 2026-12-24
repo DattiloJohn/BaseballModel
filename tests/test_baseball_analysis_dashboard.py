@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import duckdb
@@ -20,6 +21,58 @@ from dashboards import baseball_analysis_definitions as definitions
 from dashboards import build_baseball_analysis_dashboard as analysis
 from dashboards.page_builder import DashboardData, DashboardFiles
 from src.mlb import fetch_schedule_info
+
+
+def contrast(one: str, other: str) -> float:
+    """How well two colors can be told apart (WCAG): 1 is not at all, and text needs 4.5."""
+
+    def brightness(color: str) -> float:
+        digits = color[1:] if len(color) == 7 else "".join(2 * digit for digit in color[1:])
+        parts = [int(digits[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+        linear = [p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    low, high = sorted((brightness(one), brightness(other)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def theme_colors(template: str) -> list[tuple[str, ...]]:
+    """Every theme's surface, wash, link color, text on it, and the number and red text colors."""
+    rows = re.findall(r'^    "[a-z-]+": \[("[^"]+", "(?:light|dark)", .*)\],$', template, re.M)
+    numbers, texts = (
+        dict(zip(("light", "dark"), re.findall(rf'"--{name}": "(#\w+)"', template), strict=True))
+        for name in ("sql-number", "red-text")
+    )
+    themes = []
+    for row in rows:
+        name, mode, surface, wash, *_, accent, on_accent, _ = re.findall(r'"([^"]+)"', row)
+        number = "#4f3fb8" if name == "Parchment" else numbers[mode]
+        themes.append((surface, wash, accent, on_accent, number, texts[mode]))
+    names = ("surface", "wash", "accent", "on-accent", "sql-number", "red-text")
+    plain = [re.findall(rf"^ +(?:.*; )?--{name}: (#\w+);", template, re.M)[:3] for name in names]
+    return themes + list(zip(*plain, strict=True))
+
+
+def run_functions(names: str, script: str) -> Any:
+    """What a script prints, run in Node with the named functions of the page."""
+    template = analysis.FILES.template.read_text(encoding="utf-8")
+    code = []
+    for name in names.split():
+        found = re.search(
+            rf"^(?:function {name}\([^\n]*(?:}}$|\n.*?\n}}$)|const {name} = [^\n]*;$)",
+            template,
+            re.M | re.S,
+        )
+        if found is None:
+            raise AssertionError(f"the page has no {name}")
+        code.append(found[0])
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", "\n".join([*code, script])],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(result.stdout)
 
 
 class TestPageFacts(unittest.TestCase):
@@ -264,6 +317,95 @@ class TestStabilityTab(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), list(cases.values()))
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_two_columns_of_one_name_keep_their_own_values(self) -> None:
+        template = analysis.FILES.template.read_text(encoding="utf-8")
+        start = template.index("function duckRole(")
+        run = template.index("async function runStatement(")
+        code = (
+            template[start : template.index("/** The result's columns", start)]
+            + template[run : template.index("\n}", run) + 2]
+        )
+        sql = "SELECT 1.5 AS a, 2 AS a, 3 AS a_2, 4 AS \"A\", DATE '2026-01-02' AS day"
+        names = ["a", "a_3", "a_2", "A_4", "day"]
+        with duckdb.connect() as connection:
+            types = connection.execute(f"DESCRIBE {sql}").fetchall()
+            described = json.dumps([{"column_name": n, "column_type": k} for n, k, *_ in types])
+            script = f"""{code}
+const q = name => `"${{name.replace(/"/g, '""')}}"`, keptRows = () => 10, sent = [];
+const reader = {{ open() {{}}, schema: {{}}, async *[Symbol.asyncIterator]() {{}} }};
+const described = {{ toArray: () => {described} }};
+const conn = {{ query: async () => described, send: async sql => {{ sent.push(sql); return reader; }} }};
+const {{ chartSql }} = await runStatement(conn, {{ check() {{}} }}, {json.dumps(sql)});
+console.log(JSON.stringify([sent[0], chartSql]));"""
+            result = subprocess.run(
+                ["node", "--input-type=module", "-e", script],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            shown, charted = json.loads(result.stdout)
+            table = connection.execute(shown)
+            self.assertEqual([c[0] for c in table.description], names)
+            self.assertEqual((table.fetchone() or ())[:4], (1.5, 2, 3, 4))
+            chart = connection.execute(charted)
+            self.assertEqual([c[0] for c in chart.description], names)
+            self.assertEqual((chart.fetchone() or ())[:4], (1.5, 2, 3, 4))
+
+    def test_links_buttons_and_sql_numbers_are_readable_in_every_theme(self) -> None:
+        themes = theme_colors(analysis.FILES.template.read_text(encoding="utf-8"))
+        self.assertEqual(len(themes), 21)
+        for surface, wash, accent, on_accent, *sql in themes:
+            with self.subTest(accent=accent, wash=wash):
+                for other in (surface, wash, on_accent):
+                    self.assertGreaterEqual(contrast(accent, other), 4.5)
+                self.assertGreaterEqual(min(contrast(color, wash) for color in sql), 4.5)
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_long_ids_stay_exact_and_notes_count_the_rows_left_out(self) -> None:
+        script = """
+const MAX_GROUPS = 8, state = { fields: { group: ["team"] } }, splitLabel = () => "team";
+const compareKeys = (a, b) => String(a).localeCompare(String(b));
+const normalise = value => (typeof value === "bigint" ? Number(value) : value);
+const isZoned = () => false;
+const schema = { fields: [{ name: "id" }, { name: "small" }] };
+const batch = { getChildAt: i => [[9007199254740993n, null], [5n, 6n]][i] };
+const columns = resultColumns(schema, [batch], [["id", "BIGINT"], ["small", "BIGINT"]]);
+const groups = groupKeys(["A", null, "B"], [0, 1, 2]);
+console.log(JSON.stringify([
+  columns.map(c => [c.role, c.values]), splitNote(groups), splitNote(groups, "put in “Other”"),
+  noteRows(1), noteRows(2000), duckRole("INTEGER[]"),
+]));
+"""
+        names = "duckRole resultColumns splitNote groupKeys noteRows counted"
+        expected = [
+            [["category", ["9007199254740993", None]], ["numeric", [5, 6]]],
+            " · 1 row with no team left out",
+            " · 1 row with no team put in “Other”",
+            "n = 1 row",
+            "n = 2,000 rows",
+            "category",
+        ]
+        self.assertEqual(run_functions(names, script), expected)
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_copied_cells_cannot_run_as_formulas(self) -> None:
+        script = """
+const values = ["=1+1", "@name", "-5", "-a", -5, 0.1 + 0.2, NaN, "plain"];
+console.log(JSON.stringify(values.map(csvValue)));"""
+        expected = ["'=1+1", "'@name", "-5", "'-a", "-5", "0.3", "", "plain"]
+        self.assertEqual(run_functions("csvValue", script), expected)
+
+    @unittest.skipIf(shutil.which("node") is None, "node is not installed")
+    def test_a_repeated_predictor_has_no_inverse_at_any_size(self) -> None:
+        script = """
+const twice = scale => [[2, 6, 12], [6, 28, 56], [12, 56, 112]].map(r => r.map(v => v * scale));
+console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
+  .concat([invertMatrix([[2, 0], [0, 4]]), pText(NaN)])));"""
+        expected = [None, None, [[0.5, 0], [0, 0.25]], "–"]
+        self.assertEqual(run_functions("invertMatrix pText", script), expected)
 
     def test_a_play_that_is_only_a_runners_is_not_a_plate_appearance(self) -> None:
         template = analysis.FILES.template.read_text(encoding="utf-8")

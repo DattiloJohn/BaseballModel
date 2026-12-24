@@ -182,12 +182,16 @@ const duckdb = async () => ({ db: { connect: async () => ({ query: async () => "
 let ppQueue = new Promise(done => setTimeout(done, 20)), ppEngine = null, ppConn = null;
 """
     use = """
-const answer = snapshotTable("SELECT * FROM gold.card, silver.pitches");
+const answer = snapshotTable("SELECT *, 'silver.nope' AS note FROM gold.card, silver.pitches");
 const before = [...log];
 const rows = await answer;
 process.stdout.write(JSON.stringify({ before, rows }));
 """
-    code = page_part("function prefetch(", "\n}\n") + page_part("function snapshotTable(", "\n}\n")
+    code = (
+        page_part("const SQL_PIECES = ", ";\n")
+        + page_part("function prefetch(", "\n}\n")
+        + page_part("function snapshotTable(", "\n}\n")
+    )
     assert node_output(stubs + code + use, tmp_path) == {
         "before": ["fetch card.parquet"],
         "rows": "rows",

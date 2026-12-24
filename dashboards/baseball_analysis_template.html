@@ -32,9 +32,9 @@
 :root {
   scrollbar-color: var(--rule) transparent;   /* inherited: every scrollbar follows the theme */
   --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #6d6b66;
-  --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6; --accent-rgb: 42, 120, 214; --on-accent: #fff;
+  --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #256bbe; --accent-rgb: 37, 107, 190; --on-accent: #fff;
   --pos-rgb: 42, 120, 214; --neg-rgb: 200, 50, 47; --ref: #c8322f;
-  --pc-low: #2a78d6; --pc-mid: #a8a69d; --pc-high: #c8322f; --pc-neutral: #6250d6;
+  --pc-low: #2a78d6; --pc-mid: #a8a69d; --pc-high: #c8322f; --pc-neutral: #6250d6; --sql-number: #6250d6; --red-text: #a82523;
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #6250d6; --s8: #e34948;
   --single: var(--s1);   /* the color of a chart's only series */
   --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
@@ -46,16 +46,16 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {   /* "Match the computer": no theme chosen */
     --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #8c8a84;
-    --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229; --on-accent: #10100f;
-    --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767; --pc-low: #3987e5; --pc-mid: #77756e; --pc-high: #e66767; --pc-neutral: #9085e9;
+    --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #438de6; --accent-rgb: 67, 141, 230; --on-accent: #10100f;
+    --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767; --pc-low: #3987e5; --pc-mid: #77756e; --pc-high: #e66767; --pc-neutral: #9085e9; --sql-number: #b0a7f5; --red-text: #f2a5a5;
     --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9; --s8: #e66767;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
   --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #8c8a84;
-  --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229; --on-accent: #10100f;
-  --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767; --pc-low: #3987e5; --pc-mid: #77756e; --pc-high: #e66767; --pc-neutral: #9085e9;
+  --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #438de6; --accent-rgb: 67, 141, 230; --on-accent: #10100f;
+  --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767; --pc-low: #3987e5; --pc-mid: #77756e; --pc-high: #e66767; --pc-neutral: #9085e9; --sql-number: #b0a7f5; --red-text: #f2a5a5;
   --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9; --s8: #e66767;
   color-scheme: dark;
 }
@@ -72,7 +72,7 @@ body {
   padding-left: max(5%, env(safe-area-inset-left, 0px)); padding-right: max(5%, env(safe-area-inset-right, 0px));
   padding-block: 24px 64px;
 }
-h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; text-wrap: balance; }
+h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
 h1 { font-size: calc(26px * var(--text-scale)); letter-spacing: -0.01em; }
 h2 { font-size: calc(18px * var(--text-scale)); }
 h3 { font-size: calc(14px * var(--text-scale)); margin-bottom: 6px; }
@@ -84,6 +84,7 @@ code, pre, .mono { font-family: var(--mono); font-size: calc(12.5px * var(--text
 /* every fact on one row: fitFacts shrinks the text until they fit; a phone too narrow even then swipes along the row */
 .facts { display: flex; white-space: nowrap; gap: 4px 1.2em; min-width: 0; overflow-x: auto; scrollbar-width: none; font-size: calc(13px * var(--text-scale)); color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .facts b { color: var(--ink); font-weight: 600; }
+@media (max-width: 600px) { .facts { flex-wrap: wrap; white-space: normal; justify-content: center; gap: 0 1.4em; } }
 details.left-out { font-size: calc(13px * var(--text-scale)); color: var(--ink-2); }
 details.left-out summary { cursor: pointer; color: var(--accent); }
 details.left-out ul { margin: 6px 0 0; padding-left: 18px; }
@@ -93,7 +94,7 @@ details.left-out ul { margin: 6px 0 0; padding-left: 18px; }
 .settings-fields .field { flex: 0 1 calc(170px * var(--text-scale)); }
 
 /* the rule is an inset shadow: a button overlapping a real border overflows by 1px, which draws a scroll bar */
-.tabs { display: flex; gap: 4px; box-shadow: inset 0 -1px var(--rule); margin-bottom: 18px; overflow-x: auto; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; box-shadow: inset 0 -1px var(--rule); margin-bottom: 18px; }
 .tabs button { flex: none; white-space: nowrap; font: 600 calc(13px * var(--text-scale)) var(--body); padding: 8px 16px; color: var(--ink-2);
   background: none; border: 0; border-bottom: 2px solid transparent; cursor: pointer; }
 .tabs button:hover { color: var(--ink); }
@@ -103,7 +104,7 @@ details.left-out ul { margin: 6px 0 0; padding-left: 18px; }
 #health-panel > .card { margin-bottom: 14px; }
 .health-summary { font-size: calc(14px * var(--text-scale)); }
 .health-ok { color: rgb(var(--pos-rgb)); }
-.health-stale, .health-missing { color: var(--ref); font-weight: 600; }
+.health-stale, .health-missing { color: var(--red-text); font-weight: 600; }
 table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
 #model-body { margin-top: 10px; }
 .model-part { border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; min-width: 0; }
@@ -116,10 +117,10 @@ table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
 .model-name input { max-width: 320px; }
 .model-calc input { min-width: 0; }
 .model-calc .model-expr { flex: 1 1 260px; font-family: var(--mono); }
-#model-status.error { color: var(--ref); }
+#model-status.error { color: var(--red-text); }
 /* Parchment, the first theme: one cream for page and cards, brown and amber serif headings, gold rules. Light and flat.
    Parchment dark is the NFL dashboard's: the layout and rules are shared, the paper is umber, the ink cream and amber. */
-:root[data-theme="parchment"] { --single: #9a6500; --head: #554000; --head-soft: #9a6b00; --field-edge: #8f7a2e; --fade: #a08a4d; --lift: rgba(85, 64, 0, 0.22); }
+:root[data-theme="parchment"] { --single: #9a6500; --head: #554000; --head-soft: #8a5f00; --field-edge: #8f7a2e; --fade: #a08a4d; --lift: rgba(85, 64, 0, 0.22); }
 :root[data-theme="parchment-dark"] { --single: #eeb347; --head: #fbf0c8; --head-soft: #eeb347; --field-edge: #a38f55; --fade: #8a7438; --lift: rgba(0, 0, 0, 0.55); }
 :root[data-theme^="parchment"]:not([style*="--display"]) :is(h1, h2, h3) { font-family: "Times New Roman", Times, serif; font-weight: 700; }
 :root[data-theme^="parchment"] h1 { color: var(--head); font-size: calc(32px * var(--text-scale)); }
@@ -152,7 +153,7 @@ table.data.health-table td:last-child { white-space: normal; min-width: 220px; }
 :root[data-theme^="parchment"] .rail .card { background: none; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; padding: 4px 6px 16px; }
 /* field edges at 3:1, and a darker number color on the editor's ground */
 :root[data-theme^="parchment"] :is(input[type="search"], input[type="text"], input[type="number"], input[type="date"], select, textarea, .picker) { border-color: var(--field-edge); }
-:root[data-theme="parchment"] .cm-editor { --pc-neutral: #4f3fb8; }
+:root[data-theme="parchment"] .cm-editor { --sql-number: #4f3fb8; }
 @media (max-width: 600px) {   /* all four tabs on a phone */
   :root[data-theme^="parchment"] .tabs svg { display: none; }
   :root[data-theme^="parchment"] .tabs button { flex: 1 1 auto; justify-content: center; white-space: normal; padding-inline: 6px; }
@@ -308,16 +309,16 @@ textarea.sql-input:focus-visible { outline: 2px solid var(--accent); outline-off
 .ask-chip button { all: unset; cursor: pointer; color: var(--muted); padding: 0 4px; margin-left: 2px; }
 .ask-chip button:hover { color: var(--ink); }
 .ask-chip button:focus-visible { outline: 2px solid var(--accent); }
-#ask-status.failed { color: var(--ref); }
+#ask-status.failed { color: var(--red-text); }
 .ask-help { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: help; }
 .ask-help:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ask .query-actions { margin: 0; }
-.ask-model { display: inline-flex; gap: 6px; align-items: center; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); }
-.ask-model select { width: auto; }
+.ask-model { display: inline-flex; flex-wrap: wrap; max-width: 100%; gap: 6px; align-items: center; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); }
+.ask-model select { width: auto; max-width: 100%; }
 .ask-warnings { margin: 0; padding-left: 18px; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); overflow-wrap: anywhere; }
-.ask-warnings li.failed { color: var(--ref); }
+.ask-warnings li.failed { color: var(--red-text); }
 .ask .def { margin: 0; max-width: none; }
-#query-status.error { white-space: pre-wrap; color: var(--ref); flex-basis: 100%; }
+#query-status.error { white-space: pre-wrap; color: var(--red-text); flex-basis: 100%; }
 .query-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 10px; }
 .save-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
 .save-form input[type="text"] { flex: 0 1 calc(320px * var(--text-scale)); }
@@ -336,7 +337,7 @@ textarea.sql-input:focus-visible { outline: 2px solid var(--accent); outline-off
 .cmp-line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .cmp-line select { width: auto; max-width: 100%; }
 .cmp-line input[type="number"] { width: calc(110px * var(--text-scale)); }
-.cmp-notes { margin: 0; padding-left: 18px; color: var(--ref); }
+.cmp-notes { margin: 0; padding-left: 18px; color: var(--red-text); }
 .compare details summary { cursor: pointer; color: var(--accent); }
 .compare .table-wrap { max-height: 320px; margin-top: 6px; }
 .cmp-old { color: var(--muted); text-decoration: line-through; }
@@ -360,10 +361,10 @@ table.data.pivot tr.grand td { font-weight: 700; border-top: 2px solid var(--rul
 .facets figure, .board-grid figure { margin: 0; border: 1px solid var(--rule); border-radius: 6px; padding: 8px; min-width: 0; }
 .facets figcaption, .board-grid figcaption { font-size: calc(12.5px * var(--text-scale)); font-weight: 600; color: var(--ink); display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .facets figcaption small, .board-grid figcaption small { font-weight: 400; color: var(--muted); }
-.board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; margin-top: 10px; }
+.board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: 12px; margin-top: 10px; }
 .board-bar { gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
 .board-bar input[type=text] { flex: 1; min-width: 180px; }
-.saved-row { display: flex; gap: 10px; align-items: center; padding: 4px 0; border-top: 1px solid var(--rule); }
+.saved-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 4px 0; border-top: 1px solid var(--rule); }
 .saved-row .table-meta { flex: 1; }
 .facet-box, .board-box { position: relative; height: 240px; }
 .facet-message { color: var(--muted); font-size: calc(12.5px * var(--text-scale)); padding: 16px 4px; }
@@ -374,7 +375,7 @@ table.data.pivot tr.grand td { font-weight: 700; border-top: 2px solid var(--rul
 .opt-details .def { font-size: calc(11.5px * var(--text-scale)); }
 @media (max-width: 600px) { .chart-box { height: min(340px, var(--chart-fit)); } }
 .status { font-size: calc(13px * var(--text-scale)); color: var(--ink-2); padding: 10px 0 0; }
-.status.error { color: var(--ref); }
+.status.error { color: var(--red-text); }
 .status[hidden] { display: none; }
 #summary-wrap { max-height: min(520px, 70vh); }   /* every column of a wide table scrolls inside the card */
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: calc(12px * var(--text-scale)); color: var(--ink-2); margin-top: 8px; }
@@ -407,6 +408,7 @@ pre.sql { margin: 8px 0 0; padding: 10px 12px; background: var(--wash); border-r
 details.card > summary { cursor: pointer; font: 600 calc(14px * var(--text-scale)) var(--display); }
 .muted { color: var(--muted); }
 .def { font-size: calc(12px * var(--text-scale)); line-height: 1.4; color: var(--muted); }
+.card p, .def, .scale { overflow-wrap: anywhere; }
 [data-col] { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: help; }
 #tip {
   position: fixed; z-index: 50; max-width: min(360px, calc(100vw - 16px)); padding: 8px 10px;
@@ -455,8 +457,8 @@ details.card > summary h2 { display: inline; font-size: calc(18px * var(--text-s
 .pc-controls .field.grow { flex: 1 1 200px; max-width: calc(320px * var(--text-scale)); }
 .pc-controls .field.role { flex: 0 0 calc(110px * var(--text-scale)); }
 .pc-controls .field.season { flex: 0 0 calc(100px * var(--text-scale)); }
-.pc-controls .field.split { flex: 0 0 calc(190px * var(--text-scale)); }
-.pc-controls .field.pool { flex: 0 0 calc(170px * var(--text-scale)); }
+.pc-controls .field.split { flex: 0 1 calc(190px * var(--text-scale)); }
+.pc-controls .field.pool { flex: 0 1 calc(170px * var(--text-scale)); }
 .pc-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 12px 32px; align-items: start; }
 .pc.both .pc-row, .pc.both .pc-scale { grid-template-columns: min(calc(118px * var(--text-scale)), 48%) minmax(0, 1fr) calc(46px * var(--text-scale)); gap: 8px; }
 .pc.three .pc-panels, .pc.compare .pc-panels { grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 12px 20px; }
@@ -602,7 +604,7 @@ details.card > summary h2 { display: inline; font-size: calc(18px * var(--text-s
 .pp-tabs { flex: 1 1 520px; grid-template-columns: repeat(auto-fill, minmax(calc(112px * var(--text-scale)), 1fr)); }
 .pp-controls { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: end; margin: 12px 0 10px; }
 .pp-controls:empty { display: none; }
-.pp-controls .field { flex: 0 0 calc(170px * var(--text-scale)); }
+.pp-controls .field { flex: 0 1 calc(170px * var(--text-scale)); }
 .pp-chart { position: relative; height: min(calc(340px * var(--text-scale)), var(--chart-fit)); }
 /* narrowed along with its height, so the two axes keep their proportion */
 .pp-chart.square { max-width: min(calc(520px * var(--text-scale)), calc(var(--chart-fit) * 520 / 460)); height: min(calc(460px * var(--text-scale)), var(--chart-fit)); }
@@ -632,7 +634,7 @@ button.pp-open:focus-visible { outline: 2px solid var(--accent); }
 .gt-title { margin: 6px 0 8px; font-size: calc(17px * var(--text-scale)); }
 .gt-title small { color: var(--muted); font-weight: 400; margin-left: 8px; }
 .gt h4 { margin: 14px 0 6px; font-size: calc(13.5px * var(--text-scale)); }
-.gt-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 12px 0; font-size: calc(13px * var(--text-scale)); }
+.gt-facts { display: grid; grid-template-columns: fit-content(50%) minmax(0, 1fr); overflow-wrap: anywhere; gap: 4px 16px; margin: 12px 0; font-size: calc(13px * var(--text-scale)); }
 .gt-facts dt { color: var(--ink-2); }
 .gt-facts dd { margin: 0; }
 .gt-line td, .gt-line th { text-align: center; }
@@ -710,11 +712,11 @@ window.pageSettings = (() => {
      page was designed with (picked by the theme's mode), so a color means the same thing in every theme. */
   const MODE = {
     light: { "--pos-rgb": "42, 120, 214", "--neg-rgb": "200, 50, 47",
-      "--pc-low": "#2a78d6", "--pc-mid": "#a8a69d", "--pc-high": "#c8322f", "--pc-neutral": "#6250d6",
+      "--pc-low": "#2a78d6", "--pc-mid": "#a8a69d", "--pc-high": "#c8322f", "--pc-neutral": "#6250d6", "--sql-number": "#6250d6", "--red-text": "#a82523",
       "--s1": "#2a78d6", "--s2": "#eb6834", "--s3": "#1baf7a", "--s4": "#eda100", "--s5": "#e87ba4", "--s6": "#008300",
       "--s7": "#6250d6", "--s8": "#e34948" },
     dark: { "--pos-rgb": "57, 135, 229", "--neg-rgb": "230, 103, 103",
-      "--pc-low": "#3987e5", "--pc-mid": "#77756e", "--pc-high": "#e66767", "--pc-neutral": "#9085e9",
+      "--pc-low": "#3987e5", "--pc-mid": "#77756e", "--pc-high": "#e66767", "--pc-neutral": "#9085e9", "--sql-number": "#b0a7f5", "--red-text": "#f2a5a5",
       "--s1": "#3987e5", "--s2": "#d95926", "--s3": "#199e70", "--s4": "#c98500", "--s5": "#d55181", "--s6": "#00a300",
       "--s7": "#9085e9", "--s8": "#e66767" },
   };
@@ -723,18 +725,18 @@ window.pageSettings = (() => {
     "parchment": ["Parchment", "light", "#f2f3c3", "#e9dc9c", "#cdb565", "#e2dc9f", "#100e00", "#3f3200", "#66571c", "#7a5009", "#fffbe0", "#b3261e"],
     "parchment-dark": ["Parchment dark", "dark", "#272112", "#332a16", "#6a5828", "#4a3e1e", "#fbf3d9", "#eadfb5", "#c9b98c", "#eeb347", "#1a1200", "#ff8a7a"],
     "ember": ["Ember", "dark", "#191613", "#231f1b", "#322c26", "#262220", "#f5f1ec", "#c9c2ba", "#8f877e", "#fd761b", "#1a0d03", "#ff5c7a"],
-    "solarized-light": ["Solarized Light", "light", "#fdf6e3", "#eee8d5", "#d9d2bd", "#ece6d2", "#073642", "#4f646b", "#546d72", "#2075b8", "#fff", "#dc322f"],
+    "solarized-light": ["Solarized Light", "light", "#fdf6e3", "#eee8d5", "#d9d2bd", "#ece6d2", "#073642", "#4f646b", "#546d72", "#1d6aa7", "#fff", "#dc322f"],
     "github-light": ["GitHub Light", "light", "#ffffff", "#eff2f5", "#d0d7de", "#eaeef2", "#1f2328", "#59636e", "#686f78", "#0969da", "#fff", "#cf222e"],
     "gruvbox-light": ["Gruvbox Light", "light", "#fbf1c7", "#f2e5bc", "#d5c4a1", "#ebdbb2", "#3c3836", "#5f5650", "#6f655c", "#076678", "#fff", "#9d0006"],
-    "catppuccin-latte": ["Catppuccin Latte", "light", "#eff1f5", "#e6e9ef", "#ccd0da", "#e1e4eb", "#4c4f69", "#5c5f77", "#65687e", "#1e66f5", "#fff", "#d20f39"],
+    "catppuccin-latte": ["Catppuccin Latte", "light", "#eff1f5", "#e6e9ef", "#ccd0da", "#e1e4eb", "#4c4f69", "#5c5f77", "#65687e", "#1c5ee1", "#fff", "#d20f39"],
     "high-contrast-light": ["High contrast light", "light", "#ffffff", "#ededed", "#5c5c5c", "#c4c4c4", "#000000", "#1a1a1a", "#454545", "#0040c0", "#fff", "#b00000"],
-    "solarized-dark": ["Solarized Dark", "dark", "#002b36", "#0d3f4c", "#24525e", "#0f3e49", "#eee8d5", "#a3b0b0", "#99a5a3", "#268bd2", "#00141a", "#e0524f"],
+    "solarized-dark": ["Solarized Dark", "dark", "#002b36", "#0d3f4c", "#24525e", "#0f3e49", "#eee8d5", "#a3b0b0", "#99a5a3", "#63abdf", "#00141a", "#e0524f"],
     "nord": ["Nord", "dark", "#2e3440", "#3b4252", "#4c566a", "#3a4150", "#eceff4", "#d8dee9", "#a6aebc", "#88c0d0", "#2e3440", "#e0838c"],
     "dracula": ["Dracula", "dark", "#282a36", "#383a4a", "#4b4e63", "#373949", "#f8f8f2", "#d9d9e3", "#9ca3cb", "#bd93f9", "#282a36", "#ff6e6e"],
     "monokai": ["Monokai", "dark", "#272822", "#3a3b33", "#4e4d43", "#383932", "#f8f8f2", "#d4d4c8", "#a7a492", "#66d9ef", "#272822", "#f92672"],
     "one-dark": ["One Dark", "dark", "#282c34", "#2f343f", "#3e4451", "#323741", "#e6e9ef", "#b9bfca", "#969ca7", "#61afef", "#21252b", "#e06c75"],
     "github-dark": ["GitHub Dark", "dark", "#0d1117", "#1c2128", "#30363d", "#21262d", "#e6edf3", "#c0c8d1", "#8b949e", "#4493f8", "#0d1117", "#f85149"],
-    "gruvbox-dark": ["Gruvbox Dark", "dark", "#282828", "#3c3836", "#504945", "#3a3735", "#fbf1c7", "#d5c4a1", "#afa089", "#83a598", "#282828", "#fb4934"],
+    "gruvbox-dark": ["Gruvbox Dark", "dark", "#282828", "#3c3836", "#504945", "#3a3735", "#fbf1c7", "#d5c4a1", "#afa089", "#89aa9d", "#282828", "#fb4934"],
     "tokyo-night": ["Tokyo Night", "dark", "#1a1b26", "#292e42", "#3b4261", "#2a2e42", "#c0caf5", "#a9b1d6", "#8e94b7", "#7aa2f7", "#1a1b26", "#f7768e"],
     "catppuccin-mocha": ["Catppuccin Mocha", "dark", "#1e1e2e", "#2c2c3f", "#45475a", "#313244", "#cdd6f4", "#bac2de", "#9399b2", "#89b4fa", "#1e1e2e", "#f38ba8"],
     "high-contrast-dark": ["High contrast dark", "dark", "#000000", "#1c1c1c", "#9e9e9e", "#3a3a3a", "#ffffff", "#f0f0f0", "#c8c8c8", "#6cb4ff", "#000000", "#ff6b6b"],
@@ -1172,7 +1174,7 @@ const $ = id => document.getElementById(id);
   const out = DATA.left_out;
   $("left-out").hidden = !out.length;
   $("left-out").innerHTML = `<summary>${out.length} tables are not in the snapshot</summary><ul>` +
-    out.map(t => `<li><code>${esc(t.table)}</code> · ${t.rows.toLocaleString()} rows. ${esc(t.reason)}</li>`).join("") + "</ul>";
+    out.map(t => `<li><code>${esc(t.table)}</code> · ${counted(t.rows, "row")}. ${esc(t.reason)}</li>`).join("") + "</ul>";
   fitFacts();
   // again when the row's width, the theme, the text size or a font changes
   new ResizeObserver(() => requestAnimationFrame(fitFacts)).observe($("facts"));
@@ -1812,7 +1814,7 @@ function renderTableSelect() {
 function renderTableMeta() {
   const m = meta();
   const roles = m.columns.reduce((a, c) => (a[c.role] = (a[c.role] || 0) + 1, a), {});
-  $("table-meta").textContent = `${m.rows.toLocaleString()} rows · ${m.columns.length} columns (${roles.numeric || 0} numeric, ${roles.category || 0} text, ${roles.date || 0} date) · ${m.table === QUERY_TABLE ? "the result of your SQL query" : m.spec ? `a data model built from ${m.spec.base}` : `${(m.bytes / 1e6).toFixed(1)} MB`}` +
+  $("table-meta").textContent = `${counted(m.rows, "row")} · ${counted(m.columns.length, "column")} (${roles.numeric || 0} numeric, ${roles.category || 0} text, ${roles.date || 0} date) · ${m.table === QUERY_TABLE ? "the result of your SQL query" : m.spec ? `a data model built from ${m.spec.base}` : `${(m.bytes / 1e6).toFixed(1)} MB`}` +
     (m.dropped.length ? ` · not exported: ${m.dropped.join(", ")}` : "");
 }
 
@@ -1881,7 +1883,7 @@ async function fillDatalist(i, column) {
   for (const v of cols[column]) if (v !== null) counts.set(v, (counts.get(v) || 0) + 1);
   const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 200);
   const list = $(`filter-${i}-list`);
-  if (list) list.innerHTML = top.map(([v, n]) => `<option value="${esc(v)}">${n.toLocaleString()} rows</option>`).join("");
+  if (list) list.innerHTML = top.map(([v, n]) => `<option value="${esc(v)}">${counted(n, "row")}</option>`).join("");
 }
 
 function renderControls() {
@@ -2053,20 +2055,21 @@ function splitValues(cols) {
   }
   return out;
 }
-function splitNote(groups) {
-  if (!groups || !groups.total || groups.total <= MAX_GROUPS) return "";
+function splitNote(groups, emptyAre = "left out") {
   const kind = state.fields.group.length > 1 ? "combinations" : "values";
-  return ` · the ${MAX_GROUPS} most common of ${groups.total.toLocaleString()} ${kind}`;
+  return (groups?.total > MAX_GROUPS ? ` · the ${MAX_GROUPS} most common of ${groups.total.toLocaleString()} ${kind}` : "") +
+    (groups?.empty ? ` · ${counted(groups.empty, "row")} with no ${splitLabel()} ${emptyAre}` : "");
 }
 
 function groupKeys(values, keep) {
   const counts = new Map();
-  for (const i of keep) { const v = values[i]; if (v !== null) counts.set(v, (counts.get(v) || 0) + 1); }
+  let empty = 0;
+  for (const i of keep) { const v = values[i]; if (v === null) empty++; else counts.set(v, (counts.get(v) || 0) + 1); }
   const ordered = [...counts.entries()].sort((a, b) => b[1] - a[1]);
   const top = ordered.slice(0, MAX_GROUPS).map(e => e[0]);
   const shown = [...top].sort(compareKeys);
   const index = new Map(shown.map((k, i) => [k, i]));
-  return { shown, index, other: ordered.length > MAX_GROUPS, total: ordered.length };
+  return { shown, index, other: ordered.length > MAX_GROUPS, total: ordered.length, empty };
 }
 function compareKeys(a, b) { return typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b), undefined, { numeric: true }); }
 
@@ -2126,7 +2129,7 @@ async function render() {
     destroyChart(); lastOut = null;
     $("chart-title").textContent = `${CHARTS[state.chart].label} needs a column this table does not have`;
     $("chart-note").textContent = "";
-    $("sql").textContent = "";
+    showSql("");
     renderLegend(null);
     setStatus(missing, true);
     return;
@@ -2141,7 +2144,7 @@ async function render() {
     cols = await loadColumns(m, names);
     if (state.opts.markers) await loadFirstGames();
   } catch (e) {
-    if (token_ === renderToken) setStatus(e.message || String(e), true);
+    if (token_ === renderToken) { showSql(""); setStatus(e.message || String(e), true); }
     return;
   }
   if (token_ !== renderToken) return;
@@ -2160,8 +2163,7 @@ async function render() {
     $("chart").setAttribute("aria-label", out.title);
     lastOut = out;
     $("chart-notice").hidden = !out.notice; $("chart-notice").textContent = out.notice || "";
-    $("sql").textContent = out.sql + (out.sqlExtra || []).map(e => `\n\n-- ${e.title} (run this on its own)\n${e.sql}`).join("");
-    $("sql").dataset.main = out.sql;
+    showSql(out.sql, out.sqlExtra);
     $("dl-svg").hidden = surface.heat.hidden || !surface.heat.querySelector("svg.plot");
     $("dl-png").hidden = !!out.noPicture;
     $("copy-csv").hidden = $("copy-md").hidden = !out.table;
@@ -2171,12 +2173,19 @@ async function render() {
   } catch (e) {
     console.error(e);
     destroyChart(); lastOut = null; $("chart-notice").hidden = true;
+    showSql("");
     $("chart-title").textContent = "Nothing to draw";
     $("chart-note").textContent = "";
     renderLegend(null);
     $("summary").innerHTML = "";
     setStatus(e.message || String(e), true);
   }
+}
+
+/** Writes the chart's query under it, and keeps it for “Load the chart's query”. Empty when there is no chart. */
+function showSql(sql, extra = []) {
+  $("sql").textContent = sql + extra.map(e => `\n\n-- ${e.title} (run this on its own)\n${e.sql}`).join("");
+  $("sql").dataset.main = sql;
 }
 
 function renderLegend(items) {
@@ -2207,7 +2216,7 @@ function renderSummary(cols, keep, names) {
 }
 
 // ---------------------------------------------------------------- the charts
-function noteRows(n) { return `n = ${n.toLocaleString()} rows`; }
+function noteRows(n) { return `n = ${counted(n, "row")}`; }
 
 function bucketOf(role, bucket) {
   if (role === "date") {
@@ -2398,13 +2407,13 @@ const DRAW = {
     const sqlExtra = smoothed ? [{ title: "Binned means", sql: `SELECT bin, avg(${xNum}) AS x, avg(${q(f.y)}) AS y, count(*) AS n\nFROM (\n  SELECT ${q(f.x)}, ${q(f.y)}, ntile(${smoothed.length}) OVER (ORDER BY ${q(f.x)}, ${q(f.y)}) AS bin\n  ${fromSql().replace(/\n/g, "\n  ")}${where.replace(/\n/g, "\n  ")}\n)\nGROUP BY bin\nORDER BY bin;` }] : [];
     return {
       sqlExtra,
-      notice: everyPoint ? `Every one of the ${rows.length.toLocaleString()} points is drawn by a canvas worker; the tooltips come from a seeded sample of ${sample.length.toLocaleString()}. The fitted line, r and the notes use all rows.`
-        : rows.length > sample.length ? `Showing a random sample of ${sample.length.toLocaleString()} of ${rows.length.toLocaleString()} points (seeded, so the same every time). The fitted line, r${smoothed ? ", the binned means" : ""} and the notes use all ${rows.length.toLocaleString()} rows.` : "",
+      notice: everyPoint ? `Every one of the ${counted(rows.length, "point")} is drawn by a canvas worker; the tooltips come from a seeded sample of ${sample.length.toLocaleString()}. The fitted line, r and the notes use all rows.`
+        : rows.length > sample.length ? `Showing a random sample of ${sample.length.toLocaleString()} of ${counted(rows.length, "point")} (seeded, so the same every time). The fitted line, r${smoothed ? ", the binned means" : ""} and the notes use all ${counted(rows.length, "row")}.` : "",
       refs: { axis: "y", values: rows.map(i => ys[i]), sqlColumn: f.y },
       brush: { x: { column: f.x, role: xInfo.role, integral: false }, y: { column: f.y, role: "numeric", integral: false } },
       table: () => ({ head: [f.x, f.y, ...(g ? [splitLabel()] : [])], rows: sample.map(i => [xs[i], ys[i], ...(g ? [g[i]] : [])]) }),
       title: `${f.y} against ${f.x}${g ? `, colored by ${splitLabel()}` : ""}`,
-      note: `${noteRows(rows.length)}${everyPoint ? " · every point drawn" : rows.length > sample.length ? ` · ${sample.length.toLocaleString()} drawn` : ""}${fit.r !== null ? ` · r = ${fit.r.toFixed(3)} · slope ${fmt(fit.slope)}` : ""}${splitNote(splitGroups)}${smoothed ? ` · binned means of all rows` : state.opts.smooth ? " · binned means need a number on X" : ""}`,
+      note: `${noteRows(rows.length)}${everyPoint ? " · every point drawn" : rows.length > sample.length ? ` · ${sample.length.toLocaleString()} drawn` : ""}${fit.r !== null ? ` · r = ${fit.r.toFixed(3)} · slope ${fmt(fit.slope)}` : ""}${splitNote(splitGroups, "put in “Other”")}${smoothed ? ` · binned means of all rows` : state.opts.smooth ? " · binned means need a number on X" : ""}`,
       legend,
       sql: `SELECT count(*) AS n, corr(${q(f.y)}, ${xNum}) AS r,\n       regr_slope(${q(f.y)}, ${xNum}) AS slope, regr_intercept(${q(f.y)}, ${xNum}) AS intercept\n${fromSql()}${sqlWhere([`${q(f.x)} IS NOT NULL`, `${q(f.y)} IS NOT NULL`])};`,
       summaryColumns: [f.x, f.y, ...f.group],
@@ -2508,7 +2517,7 @@ const DRAW = {
     const allY = rows.map(i => (ys ? ys[i] : 1));
     return {
       title: `${yTitle} by ${f.x}${g ? `, split by ${splitLabel()}` : ""}${compareOn ? `: ${f.y} and ${o.compare}` : ""}`,
-      note: `${noteRows(rows.length)} · ${points.toLocaleString()} points${g ? splitNote(groups) : ""}${intervalNoteFor(withCi, f.ci, anyThin, reason)}${notes.join("")}`,
+      note: `${noteRows(rows.length)} · ${counted(points, "point")}${g ? splitNote(groups) : ""}${intervalNoteFor(withCi, f.ci, anyThin, reason)}${notes.join("")}`,
       legend, sql, sqlExtra,
       summaryColumns: [f.x, ys ? f.y : null, ...f.group, weights ? o.weight : null, compareOn ? o.compare : null].filter(Boolean),
       refs: { axis: "y", values: series.flat().map(p => p.y), ofPlotted: true,
@@ -2655,7 +2664,7 @@ const DRAW = {
     const shaded = r => `rgba(${r >= 0 ? pos : neg}, ${Math.min(0.85, Math.abs(r) * 0.85).toFixed(3)})`;
     const cell = ({ r, n }) => r === null
       ? `<td class="cell muted" title="n = ${n}">–</td>`
-      : `<td class="cell" style="background: ${shaded(r)}; color: ${textOn(shaded(r), token("--ink"), 4.5)}" title="r = ${r.toFixed(4)}, n = ${n.toLocaleString()} rows with both">${r.toFixed(2)}</td>`;
+      : `<td class="cell" style="background: ${shaded(r)}; color: ${textOn(shaded(r), token("--ink"), 4.5)}" title="r = ${r.toFixed(4)}, n = ${counted(n, "row")} with both">${r.toFixed(2)}</td>`;
     const head = `<tr><th class="rowh"></th>${names.map(n => `<th data-col="${esc(n)}">${esc(short(n))}</th>`).join("")}</tr>`;
     const body = names.map((n, a) => `<tr><th class="rowh" data-col="${esc(n)}">${esc(short(n))}</th>${matrix[a].map(cell).join("")}</tr>`).join("");
     surface.heat.innerHTML = `<div class="table-wrap"><table class="data heat"><thead>${head}</thead><tbody>${body}</tbody></table></div>` +
@@ -2684,7 +2693,7 @@ const DRAW = {
       noPicture: true,
       table: () => ({ head: names, rows: rows.slice(0, 5000).map(i => names.map(n => (columnInfo(n).role === "date" && cols[n][i] !== null ? fmtDate(cols[n][i]) : cols[n][i]))) }),
       title: `${state.table}: ${everyColumn ? "every column" : `${names.length} column${names.length === 1 ? "" : "s"}`}`,
-      note: `${rows.length === keep.length ? "all" : "first"} ${rows.length.toLocaleString()} of ${keep.length.toLocaleString()} rows${orderLabel(order)} · ${names.length} column${names.length === 1 ? "" : "s"} · scroll to see more`,
+      note: `${rows.length === keep.length ? "all" : "first"} ${rows.length.toLocaleString()} of ${counted(keep.length, "row")}${orderLabel(order)} · ${names.length} column${names.length === 1 ? "" : "s"} · scroll to see more`,
       sql: `SELECT ${everyColumn ? "*" : names.map(q).join(", ")}\n${fromSql()}${sqlWhere()}${order !== "table" && orderColumn() ? `\nORDER BY ${q(orderColumn())} ${order === "newest" ? "DESC" : "ASC"} NULLS LAST` : ""}${Number.isFinite(limit) ? `\nLIMIT ${limit}` : ""};`,
       summaryColumns: names,
     };
@@ -2849,7 +2858,7 @@ function applyLogScale(chart, out, notes) {
       if (isFit(d)) continue;
       d.data = d.data.map(p => (p && finite(p.x) && p.x <= 0 ? (dropped++, kind === "scatter" ? null : { ...p, y: null }) : p)).filter(p => p !== null || kind !== "scatter");
     }
-  } else if (wantX) notes.push(" · log X needs a number on X: ignored");
+  } else if (wantX) notes.push(" · log X works in Scatter and Trend, with a number on X: ignored");
   if (kind === "scatter") {
     const fit = chart.data.datasets.findIndex(isFit);
     if (fit >= 0) { chart.data.datasets.splice(fit, 1); notes.push(" · fitted line hidden on a log axis (it is fitted to the values themselves)"); }
@@ -3546,7 +3555,7 @@ function drawArea(cols, keep) {
   let sql = measureStatement({ keys, from: fromSql(), where: sqlWhere([`${q(f.x)} IS NOT NULL`, ...split]), y: ys ? f.y : null, aggKey: f.agg, ciKind: null, weight: null, ranks: [], order: "ALL" });
   if (layout === "percent") sql = windowStatement(sql, "100 * value / sum(value) OVER (PARTITION BY x) AS share_pct", "ALL");
   const notes = { stack: " · layers add up", percent: " · each period adds to 100%", stream: " · layers centred on a flowing baseline: read thickness, not height", area: " · areas overlap", step: " · the value holds until the next period" };
-  return { title: `${yTitle} by ${f.x}${g ? `, split by ${splitLabel()}` : ""}`, note: `${noteRows(rows.length)} · ${at.length.toLocaleString()} points${g ? splitNote(groups) : ""}${notes[layout]}${stacked && !g ? " · split by a column to see layers" : ""}`,
+  return { title: `${yTitle} by ${f.x}${g ? `, split by ${splitLabel()}` : ""}`, note: `${noteRows(rows.length)} · ${counted(at.length, "point")}${g ? splitNote(groups) : ""}${notes[layout]}${stacked && !g ? " · split by a column to see layers" : ""}`,
     legend: g ? groups.shown.map((gk, k) => [String(gk), color(k)]) : null, sql, summaryColumns: [f.x, ys ? f.y : null, ...f.group].filter(Boolean),
     table: () => ({ head: ["x", ...(g ? [splitLabel()] : []), "value", "n"], rows: groups.shown.flatMap((gk, k) => at.map((x, j) => [keyLabel(x), ...(g ? [gk] : []), values[k][j], counts[k][j]]).filter(r => r.at(-1))) }) };
 }
@@ -3642,7 +3651,7 @@ function drawKpi(cols, keep) {
   const cards = [], one = (label, rows) => cards.push({ label, value: fmt(overallValue(cols, rows, agg, ys)), n: ys ? countFinite(rows.map(i => ys[i])) : rows.length, raw: overallValue(cols, rows, agg, ys) });
   let groups = null;
   if (g) {
-    const rows = keep.filter(i => g[i] !== null); groups = groupKeys(g, rows);
+    const rows = keep.filter(i => g[i] !== null); groups = groupKeys(g, keep);
     for (const gk of groups.shown) one(String(gk), rows.filter(i => g[i] === gk));
   } else one(measureTitle(f), keep);
   showSurface("chart"); destroyChart();
@@ -3817,7 +3826,7 @@ function pathNames(f, max) { return [f.x, ...f.group].slice(0, max); }
 function pathSetup(cols, keep, max) {
   const f = state.fields, names = pathNames(f, max), { cells, used, skipped } = pathTotals(cols, keep, names, f.agg === "count" ? null : f.y);
   if (!cells.length) throw new Error(`No positive ${measureTitle(f).toLowerCase()} for ${names.join(" and ")}.`);
-  return { f, names, cells, used, skipped, note: `${noteRows(used)}${skipped ? ` · ${skipped.toLocaleString()} rows with a missing value left out` : ""}` };
+  return { f, names, cells, used, skipped, note: `${noteRows(used)}${skipped ? ` · ${counted(skipped, "row")} with a missing value left out` : ""}` };
 }
 const pathTable = (names, cells) => () => ({ head: [...names, "value", "n"], rows: cells.map(c => [...c.key.map((k, i) => nameOf(names[i], k)), c.value, c.n]) });
 
@@ -4060,7 +4069,7 @@ function drawStrip(cols, keep) {
   Object.assign(opts.scales.x, { min: -0.6, max: cats.keys.length - 0.4 }); opts.scales.x.afterBuildTicks = axis => { const every = Math.max(1, Math.ceil(cats.keys.length / Math.max(2, Math.floor(axis.width / chartPx(72))))); axis.ticks = cats.keys.flatMap((_, i) => (i % every ? [] : [{ value: i }])); }; opts.scales.x.ticks.callback = v => cats.label(cats.keys[v]);
   opts.interaction = { mode: "nearest", intersect: true }; opts.plugins.tooltip.callbacks = { title: () => "", label: t => `${cats.label(cats.keys[Math.round(t.parsed.x)])}: ${fmt(t.parsed.y)}` };
   surface.chart = new Chart(surface.canvas, { type: "scatter", data: { datasets: [{ data: points, backgroundColor: alpha(color, 0.35), borderColor: "transparent", pointRadius: chartPx(2.5), pointHoverRadius: chartPx(5) }] }, options: opts });
-  return { title: `${f.y} by ${f.x}, every value`, note: `${noteRows(rows.length)}${stride > 1 ? ` · every ${stride}th row drawn (${shown.length.toLocaleString()} points)` : ""}${cats.total > cats.keys.length ? ` · the ${cats.keys.length} most common of ${cats.total.toLocaleString()} values` : ""} · sideways spread is only to separate points`,
+  return { title: `${f.y} by ${f.x}, every value`, note: `${noteRows(rows.length)}${stride > 1 ? ` · every ${stride}th row drawn (${counted(shown.length, "point")})` : ""}${cats.total > cats.keys.length ? ` · the ${cats.keys.length} most common of ${cats.total.toLocaleString()} values` : ""} · sideways spread is only to separate points`,
     legend: null, sql: `SELECT ${q(f.x)}, ${q(f.y)}\n${fromSql()}${sqlWhere([`${q(f.x)} IS NOT NULL`, `${q(f.y)} IS NOT NULL`])};`, summaryColumns: [f.x, f.y], table: () => ({ head: [f.x, f.y], rows: shown.map(i => [cats.label(xs[i]), ys[i]]) }) };
 }
 
@@ -4085,7 +4094,7 @@ function drawSpc(cols, keep) {
     { label: "Centre", ...flat(lim.centre, []) }, { label: "Upper limit", ...flat(lim.upper, [6, 4]) }, { label: "Lower limit", ...flat(lim.lower, [6, 4]) }] }, options: opts });
   const base = measureStatement({ keys: `${sqlKey} AS x`, from: fromSql(), where: sqlWhere([`${q(f.x)} IS NOT NULL`]), y: ys ? f.y : null, aggKey: f.agg, ciKind: null, weight: null, ranks: [], order: "ALL" });
   const sql = `WITH plotted AS (\n${base.replace(/;\s*$/, "")}\n), ranges AS (\n  SELECT *, abs(value - lag(value) OVER (ORDER BY x)) AS moving_range FROM plotted\n)\nSELECT x, value, n,\n  avg(value) OVER () AS centre,\n  avg(value) OVER () + 3 * avg(moving_range) OVER () / 1.128 AS upper_limit,\n  avg(value) OVER () - 3 * avg(moving_range) OVER () / 1.128 AS lower_limit\nFROM ranges\nORDER BY x;`;
-  return { title: `Control chart of ${measureTitle(f).toLowerCase()} by ${f.x}`, note: `${noteRows(rows.length)} · ${keys.length.toLocaleString()} steps · centre ${fmt(lim.centre)}, limits ${fmt(lim.lower)} to ${fmt(lim.upper)} (3 sigma from the average moving range) · ${out.filter(Boolean).length} step${out.filter(Boolean).length === 1 ? "" : "s"} outside`,
+  return { title: `Control chart of ${measureTitle(f).toLowerCase()} by ${f.x}`, note: `${noteRows(rows.length)} · ${counted(keys.length, "step")} · centre ${fmt(lim.centre)}, limits ${fmt(lim.lower)} to ${fmt(lim.upper)} (3 sigma from the average moving range) · ${out.filter(Boolean).length} step${out.filter(Boolean).length === 1 ? "" : "s"} outside`,
     legend: [[measureTitle(f), color], ["Outside the limits", alarm]], sql, summaryColumns: [f.x, ys ? f.y : null].filter(Boolean),
     table: () => ({ head: ["x", "value", "centre", "upper_limit", "lower_limit", "outside"], rows: keys.map((k, i) => [keyLabel(k), values[i], lim.centre, lim.upper, lim.lower, out[i] ? "yes" : ""]) }) };
 }
@@ -4101,7 +4110,7 @@ function drawHighLow(cols, keep) {
   const body = candle ? { type: "bar", data: stats.map(s => [s.first, s.last]), backgroundColor: stats.map(s => (s.last >= s.first ? pos : neg)), barPercentage: 0.7, categoryPercentage: 0.9, borderSkipped: false } : { type: "line", data: stats.map(s => s.mean), showLine: false, borderColor: color, backgroundColor: color, pointRadius: chartPx(3.5) };
   surface.chart = new Chart(surface.canvas, { type: "bar", data: { labels: keys.map(keyLabel), datasets: [{ type: "bar", label: "range", data: stats.map(s => [s.lo, s.hi]), backgroundColor: candle ? token("--ink-2") : alpha(color, 0.35), barThickness: candle ? 2 : chartPx(10), borderSkipped: false, order: 2 }, { label: candle ? "open to close" : "mean", order: 1, ...body }] }, options: opts });
   const sql = `SELECT ${sqlKey} AS x, min(${q(f.y)}) AS low, max(${q(f.y)}) AS high, ${candle ? `arg_min(${q(f.y)}, {'x': ${q(f.x)}, 'y': ${q(f.y)}}) AS open, arg_max(${q(f.y)}, {'x': ${q(f.x)}, 'y': ${q(f.y)}}) AS close` : `avg(${q(f.y)}) AS mean`}, count(${q(f.y)}) AS n\n${fromSql()}${sqlWhere([`${q(f.x)} IS NOT NULL`, `${q(f.y)} IS NOT NULL`])}\nGROUP BY ALL\nORDER BY ALL;`;
-  return { title: `${candle ? "Candlestick" : "High and low"} of ${f.y} by ${f.x}`, note: `${noteRows(rows.length)} · ${keys.length.toLocaleString()} steps${candle ? " · open and close are the first and last values in each step by " + f.x + " (ties: the lowest value opens, the highest closes); closes up are the positive colour, closes down the negative one" : " · the bar runs from the lowest to the highest value, the dot is the mean"}`,
+  return { title: `${candle ? "Candlestick" : "High and low"} of ${f.y} by ${f.x}`, note: `${noteRows(rows.length)} · ${counted(keys.length, "step")}${candle ? " · open and close are the first and last values in each step by " + f.x + " (ties: the lowest value opens, the highest closes); closes up are the positive colour, closes down the negative one" : " · the bar runs from the lowest to the highest value, the dot is the mean"}`,
     legend: null, sql, summaryColumns: [f.x, f.y], table: () => ({ head: ["x", "low", "high", candle ? "open" : "mean", ...(candle ? ["close"] : []), "n"], rows: keys.map((k, i) => [keyLabel(k), stats[i].lo, stats[i].hi, candle ? stats[i].first : stats[i].mean, ...(candle ? [stats[i].last] : []), stats[i].n]) }) };
 }
 
@@ -4115,10 +4124,10 @@ function drawGantt(cols, keep) {
   showSurface("chart"); destroyChart();
   const opts = baseOptions({ xTitle: f.x, yTitle: "Date", indexAxis: "y" }), span = Math.max(...list.map(s => s.end)) - Math.min(...list.map(s => s.start)) || 86400000;
   Object.assign(opts.scales.x, { min: Math.min(...list.map(s => s.start)) - span * 0.02, max: Math.max(...list.map(s => s.end)) + span * 0.02 }); opts.scales.x.ticks.callback = v => fmtDate(v); opts.scales.x.ticks.maxTicksLimit = surface.box.clientWidth < 520 ? 4 : 8; opts.interaction = { mode: "nearest", intersect: true, axis: "y" };
-  opts.plugins.tooltip.callbacks = { label: t => { const s = list[t.dataIndex]; return [`${fmtDate(s.start)} to ${fmtDate(s.end)}`, `${Math.round((s.end - s.start) / 86400000).toLocaleString()} days, ${s.n.toLocaleString()} rows`]; } };
+  opts.plugins.tooltip.callbacks = { label: t => { const s = list[t.dataIndex]; return [`${fmtDate(s.start)} to ${fmtDate(s.end)}`, `${counted(Math.round((s.end - s.start) / 86400000), "day")}, ${counted(s.n, "row")}`]; } };
   growForRows(opts, list.length, 20);
   surface.chart = new Chart(surface.canvas, { type: "bar", data: { labels: list.map(s => nameOf(f.x, s.key)), datasets: [{ data: list.map(s => [s.start, Math.max(s.end, s.start + 86400000)]), backgroundColor: alpha(color, 0.85), borderRadius: 3, borderSkipped: false, barPercentage: 0.7, categoryPercentage: 0.95 }] }, options: opts });
-  return { title: `${f.x}: from ${f.start} to ${f.end}`, note: `${noteRows(rows.length)} · ${all.length.toLocaleString()} items${all.length > list.length ? `, the ${list.length} that start first` : ""} · each bar runs from the earliest start to the latest end`, legend: null,
+  return { title: `${f.x}: from ${f.start} to ${f.end}`, note: `${noteRows(rows.length)} · ${counted(all.length, "item")}${all.length > list.length ? `, the ${list.length} that start first` : ""} · each bar runs from the earliest start to the latest end`, legend: null,
     sql: `SELECT ${q(f.x)}, min(${q(f.start)}) AS start, max(${q(f.end)}) AS "end", count(*) AS n\n${fromSql()}${sqlWhere([...new Set([f.x, f.start, f.end])].map(n => `${q(n)} IS NOT NULL`))}\nGROUP BY ALL\nORDER BY start, 1\nLIMIT ${limit};`,
     summaryColumns: [f.x, f.start, f.end], table: () => ({ head: [f.x, "start", "end", "n"], rows: list.map(s => [nameOf(f.x, s.key), fmtDate(s.start), fmtDate(s.end), s.n]) }) };
 }
@@ -4149,7 +4158,7 @@ function drawCalendar(cols, keep) {
   });
   const cellSize = Math.max(3, Math.min(chartPx(18), (surface.box.clientWidth - 52) / 54, (surface.box.clientHeight - 30) / (years.length * 9))), chartHeight = years.length * cellSize * 9 + 30;
   if (chartHeight > surface.box.clientHeight) surface.canvas.parentElement.style.height = `${chartHeight}px`;
-  return { title: `${measureTitle(f)} by day of ${f.x}`, note: `${noteRows(rows.length)} · ${days.size.toLocaleString()} days with rows${years.length < new Set([...days.keys()].map(d => new Date(d).getUTCFullYear())).size ? ` · the latest ${years.length} year${years.length === 1 ? "" : "s"} that fit; widen the chart or filter the dates to see more` : ""} · darker is a larger value`, legend: null,
+  return { title: `${measureTitle(f)} by day of ${f.x}`, note: `${noteRows(rows.length)} · ${counted(days.size, "day")} with rows${years.length < new Set([...days.keys()].map(d => new Date(d).getUTCFullYear())).size ? ` · the latest ${years.length} year${years.length === 1 ? "" : "s"} that fit; widen the chart or filter the dates to see more` : ""} · darker is a larger value`, legend: null,
     sql: `SELECT CAST(${q(f.x)} AS DATE) AS day, ${agg.sql(ys ? q(f.y) : "")} AS value, ${ys ? `count(${q(f.y)})` : "count(*)"} AS n\n${fromSql()}${sqlWhere([`${q(f.x)} IS NOT NULL`])}\nGROUP BY ALL\nORDER BY ALL;`, summaryColumns: [f.x, ys ? f.y : null].filter(Boolean),
     table: () => ({ head: ["day", "value", "n"], rows: [...values].sort((a, b) => a[0] - b[0]).map(([d, v]) => [fmtDate(d), v.value, v.n]) }) };
 }
@@ -4170,7 +4179,7 @@ function drawWithOptions(cols, keep) {
     }
     tallRows = 0;
     const out = DRAW[state.chart === "scatter" && o.style === "hex" ? "hex" : state.chart](drawCols, keep);
-    if (tallRows) out.note = `${out.note || ""} · ${tallRows.toLocaleString()} rows: scroll inside the chart to see them all`;
+    if (tallRows) out.note = `${out.note || ""} · ${counted(tallRows, "row")}: scroll inside the chart to see them all`;
     if (!MORE_CHARTS[state.chart]) decorate(out);   // log scales, reference lines and brushing read Cartesian axes
     if (asked) out.note = (out.note || "") + asked;
     out.cols = drawCols;
@@ -4180,8 +4189,14 @@ function drawWithOptions(cols, keep) {
 
 // -------- chart tools: copy the numbers, download the picture, brush a range (ideas 129, 132, 133)
 let lastOut = null;   // what the chart on show returned, for the buttons under it
+function csvValue(v) {
+  if (Number.isNaN(v)) return "";
+  if (typeof v === "number") return String(Number.isInteger(v) ? v : Number(v.toPrecision(15)));
+  const text = String(v);
+  return /^[=+\-@\t\r]/.test(text) && Number.isNaN(Number(text)) ? `'${text}` : text;
+}
 function csvText(t) {
-  const cell = v => { const s = v === null || v === undefined ? "" : String(v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const cell = v => { const s = v === null || v === undefined ? "" : csvValue(v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   return [t.head, ...t.rows].map(r => r.map(cell).join(",")).join("\n") + "\n";
 }
 function markdownText(t) {
@@ -4429,7 +4444,7 @@ DRAW.heat = function (cols, keep) {
       const cx = Math.floor(key / 1000), cy = key % 1000, v = value(key);
       const x0 = rx.lo + cx * rx.w, y0 = ry.lo + cy * ry.w;
       const share = zs ? (highest > lowest ? (v - lowest) / (highest - lowest) : 1) : v / highest;
-      return `<rect x="${sx(x0)}" y="${sy(y0 + ry.w)}" width="${Math.max(0.5, sx(x0 + rx.w) - sx(x0))}" height="${Math.max(0.5, sy(y0) - sy(y0 + ry.w))}" fill="${shade(share)}"><title>${esc(`${f.x} ${fmt(x0)} to ${fmt(x0 + rx.w)}, ${f.y} ${fmt(y0)} to ${fmt(y0 + ry.w)}: ${zs ? `mean ${f.z} ${fmt(v)}, ` : ""}${counts.get(key).toLocaleString()} rows`)}</title></rect>`;
+      return `<rect x="${sx(x0)}" y="${sy(y0 + ry.w)}" width="${Math.max(0.5, sx(x0 + rx.w) - sx(x0))}" height="${Math.max(0.5, sy(y0) - sy(y0 + ry.w))}" fill="${shade(share)}"><title>${esc(`${f.x} ${fmt(x0)} to ${fmt(x0 + rx.w)}, ${f.y} ${fmt(y0)} to ${fmt(y0 + ry.w)}: ${zs ? `mean ${f.z} ${fmt(v)}, ` : ""}${counted(counts.get(key), "row")}`)}</title></rect>`;
     }).join("") });
   placeSvg(plot.svg, scaleBar(zs ? `Shade: mean of ${f.z}, from ${fmt(lowest)} to ${fmt(highest)}` : "Shade: rows in the cell", zs ? fmt(highest) : highest.toLocaleString()));
   const num = v => String(+v.toPrecision(15));
@@ -4485,14 +4500,14 @@ DRAW.hex = function (cols, keep) {
   const plot = svgPlot({ w, h, x: { lo: xlo, hi: xhi }, y: { lo: ylo, hi: yhi }, xTitle: f.x, yTitle: f.y,
     body: (sx, sy, { m }) => cells.map(cell => {
       const cx = m.l + (cell.c + (cell.r % 2) / 2) * dx, cy = m.t + cell.r * dy;
-      return `<polygon points="${corners.map(([a, b]) => `${(cx + a).toFixed(2)},${(cy + b).toFixed(2)}`).join(" ")}" fill="${shade(cell.n / biggest)}" stroke="${token("--surface")}" stroke-width="0.5"><title>${esc(`${cell.n.toLocaleString()} rows`)}</title></polygon>`;
+      return `<polygon points="${corners.map(([a, b]) => `${(cx + a).toFixed(2)},${(cy + b).toFixed(2)}`).join(" ")}" fill="${shade(cell.n / biggest)}" stroke="${token("--surface")}" stroke-width="0.5"><title>${esc(`${counted(cell.n, "row")}`)}</title></polygon>`;
     }).join("") });
   placeSvg(plot.svg, scaleBar("Shade: rows in the hexagon", biggest.toLocaleString()));
   const sqlWhereText = sqlWhere([`${q(f.x)} IS NOT NULL`, `${q(f.y)} IS NOT NULL`]);
   const sql = `-- Hexagons are regular in pixels: ${across} across a ${Math.round(W)} × ${Math.round(H)} px plot area (this window), radius ${num(r)} px.\nWITH p AS (\n  SELECT (${q(f.x)} - ${num(xlo)}) / ${num(xRange)} * ${num(W)} AS ux, (${num(yhi)} - ${q(f.y)}) / ${num(yRange)} * ${num(H)} AS uy\n  ${fromSql().replace(/\n/g, "\n  ")}${sqlWhereText.replace(/\n/g, "\n  ")}\n),\na AS (SELECT *, uy / ${num(dy)} AS py, floor(uy / ${num(dy)} + 0.5) AS pj FROM p),\nb AS (SELECT *, ux / ${num(dx)} - (CAST(pj AS BIGINT) % 2) / 2.0 AS px FROM a),\nc AS (SELECT *, floor(px + 0.5) AS pi, py - pj AS py1 FROM b),\nd AS (SELECT *, px - pi AS px1, pi + CASE WHEN px < pi THEN -0.5 ELSE 0.5 END AS pi2, pj + CASE WHEN py < pj THEN -1 ELSE 1 END AS pj2 FROM c),\ne AS (SELECT *, abs(py1) * 3 > 1 AND (px1 * ${num(dx)}) * (px1 * ${num(dx)}) + (py1 * ${num(dy)}) * (py1 * ${num(dy)}) > ((px - pi2) * ${num(dx)}) * ((px - pi2) * ${num(dx)}) + ((py - pj2) * ${num(dy)}) * ((py - pj2) * ${num(dy)}) AS flip FROM d)\nSELECT CASE WHEN flip THEN pi2 + CASE WHEN CAST(pj AS BIGINT) % 2 = 1 THEN 0.5 ELSE -0.5 END ELSE pi END AS hex_col,\n       CASE WHEN flip THEN pj2 ELSE pj END AS hex_row, count(*) AS n\nFROM e\nGROUP BY ALL\nORDER BY ALL;`;
   return {
     title: `${f.y} against ${f.x}, in hexagonal bins`,
-    note: `${noteRows(rows.length)} · ${cells.length.toLocaleString()} hexagons · up to ${biggest.toLocaleString()} rows in one · every row is counted (no sample)`,
+    note: `${noteRows(rows.length)} · ${counted(cells.length, "hexagon")} · up to ${counted(biggest, "row")} in one · every row is counted (no sample)`,
     sql, summaryColumns: [f.x, f.y],
     table: () => ({ head: ["hex_col", "hex_row", "n"], rows: cells.map(c => [c.c, c.r, c.n]) }),
   };
@@ -4565,10 +4580,11 @@ DRAW.violin = function (cols, keep) {
 /** Inverse of a symmetric positive-definite matrix by Gauss-Jordan elimination, or null when it is (nearly) singular. */
 function invertMatrix(a) {
   const n = a.length, m = a.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
+  const tiny = 1e-9 * Math.max(...a.map((row, i) => Math.abs(row[i])));   // relative: the diagonal grows with the rows
   for (let c = 0; c < n; c++) {
     let p = c;
     for (let r = c + 1; r < n; r++) if (Math.abs(m[r][c]) > Math.abs(m[p][c])) p = r;
-    if (Math.abs(m[p][c]) < 1e-10) return null;
+    if (!(Math.abs(m[p][c]) > tiny)) return null;
     [m[c], m[p]] = [m[p], m[c]];
     const d = m[c][c];
     for (let j = 0; j < 2 * n; j++) m[c][j] /= d;
@@ -4576,7 +4592,7 @@ function invertMatrix(a) {
   }
   return m.map(row => row.slice(n));
 }
-const pText = p => (p < 0.0001 ? "< 0.0001" : p.toFixed(4));
+const pText = p => (!Number.isFinite(p) ? "–" : p < 0.0001 ? "< 0.0001" : p.toFixed(4));
 /** OLS of ``y`` on the columns ``x`` (arrays of equal length, no missing values): coefficients, errors, t, p, R². */
 function olsFit(names, x, y) {
   const n = y.length, p = names.length;
@@ -4587,7 +4603,7 @@ function olsFit(names, x, y) {
   const A = Array.from({ length: p }, (_, i) => Array.from({ length: p }, (_, j) => { let s = 0; for (let r = 0; r < n; r++) s += z[i][r] * z[j][r]; return s; }));
   const bvec = z.map(c => { let s = 0; for (let r = 0; r < n; r++) s += c[r] * (y[r] - my); return s; });
   const inv = invertMatrix(A);
-  if (!inv) return { error: "The predictors are collinear (one is a combination of the others), so the coefficients are not defined." };
+  if (!inv || inv.some((row, i) => !(row[i] > 0))) return { error: "The predictors are collinear (one is a combination of the others), so the coefficients are not defined." };
   const bz = inv.map(row => row.reduce((s, v, j) => s + v * bvec[j], 0));
   let sse = 0, sst = 0;
   for (let r = 0; r < n; r++) { let fit = my; for (let j = 0; j < p; j++) fit += bz[j] * z[j][r]; sse += (y[r] - fit) ** 2; sst += (y[r] - my) ** 2; }
@@ -5311,7 +5327,7 @@ function duckdb() {
     // block DuckDB-WASM 1.32.0 takes a missing forceFullHTTPReads as true and downloads the whole file without
     // asking, reliableHeadRequests makes it check for range support, and allowFullHTTPReads false makes a server
     // without ranges an error instead of an 800 MB download.
-    await db.open({ filesystem: { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false } });
+    await db.open({ query: { castDecimalToDouble: true }, filesystem: { reliableHeadRequests: true, allowFullHTTPReads: false, forceFullHTTPReads: false } });
     return { db, conn: await db.connect(), lib };
   })().catch(e => { duck = null; throw e; });
   return duck;
@@ -5414,38 +5430,64 @@ async function ensureTables(names, wait = promise => promise) {
 }
 
 function duckRole(type) {
+  if (type.endsWith("]")) return "category";   // a list, shown as text
   if (/^(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT|UTINYINT|USMALLINT|UINTEGER|UBIGINT|UHUGEINT|FLOAT|DOUBLE|REAL|DECIMAL)/.test(type)) return "numeric";
   if (/^(DATE|TIMESTAMP)/.test(type)) return "date";
   return "category";
 }
-function castFor(name, type) {
-  const c = q(name);
-  if (/^(DECIMAL|HUGEINT|UHUGEINT|UBIGINT)/.test(type)) return `CAST(${c} AS DOUBLE) AS ${c}`;
-  if (/^DATE$/.test(type)) return `CAST(epoch_ms(CAST(${c} AS TIMESTAMP)) AS DOUBLE) AS ${c}`;
-  if (/^TIMESTAMP/.test(type)) return `CAST(epoch_ms(${c}) AS DOUBLE) AS ${c}`;
-  if (duckRole(type) === "numeric" || type === "VARCHAR" || type === "BOOLEAN") return c;
-  return `CAST(${c} AS VARCHAR) AS ${c}`;
+function castFor(name, type, source = q(name)) {
+  const as = `AS ${q(name)}`;
+  if (/^(DECIMAL|HUGEINT|UHUGEINT)/.test(type)) return `CAST(${source} AS DOUBLE) ${as}`;
+  if (/^DATE$/.test(type)) return `CAST(epoch_ms(CAST(${source} AS TIMESTAMP)) AS DOUBLE) ${as}`;
+  if (/^TIMESTAMP/.test(type)) return `CAST(epoch_ms(${source}) AS DOUBLE) ${as}`;
+  if (duckRole(type) === "numeric" || type === "VARCHAR" || type === "BOOLEAN") return `${source} ${as}`;
+  return `CAST(${source} AS VARCHAR) ${as}`;
+}
+
+/** Names with each repeat numbered (season, season_2), so that two columns of one name keep their own values. */
+function distinctNames(names) {
+  const key = name => name.toLowerCase(), taken = new Set(names.map(key)), given = new Set();   // DuckDB ignores capitals in names
+  return names.map(name => {
+    let own = name;
+    for (let n = 2; given.has(key(own)) || (own !== name && taken.has(key(own))); n++) own = `${name}_${n}`;
+    given.add(key(own));
+    return own;
+  });
+}
+/** `sql` with each column written by `cast(name, type, source)`. Columns are read by place, as two may share a name. */
+function convertedQuery(sql, types, cast) {
+  const places = types.map((_, i) => `c${i}`);
+  return `SELECT ${types.map(([name, type], i) => cast(name, type, places[i])).join(", ")} FROM (\n${sql}\n) AS query(${places.join(", ")})`;
+}
+/** The columns `sql` gives, as [name, type, name in the query]; `ask` runs a query. */
+async function describedColumns(sql, ask) {
+  const found = (await ask(`DESCRIBE\n${sql}\n`)).toArray();
+  const written = found.map(c => String(c.column_name)), names = distinctNames(written);
+  return found.map((c, i) => [names[i], String(c.column_type), written[i]]);
 }
 
 /** The result's columns, each one's values joined across the record batches DuckDB sent. */
 function resultColumns(schema, batches, types) {
+  // whole numbers a browser would round, such as long ids, are kept as text
+  const tooLong = v => typeof v === "bigint" && !Number.isSafeInteger(Number(v)), longNumbers = new Set();
+  schema.fields.forEach((field, i) => {
+    if (/BIGINT$/.test(types?.[i][1]) && batches.some(batch => { for (const v of batch.getChildAt(i) ?? []) if (tooLong(v)) return true; })) longNumbers.add(field.name);
+  });
   return schema.fields.map((field, i) => {
     const type = types ? types[i][1] : String(field.type);
     const role = types ? duckRole(type) : "category";
     const zone = types ? isZoned(type) : false;
     const values = [];
-    for (const batch of batches) for (const v of batch.getChildAt(i) ?? []) values.push(normalise(v, role, zone));   // iterating keeps nulls
+    for (const batch of batches) for (const v of batch.getChildAt(i) ?? []) values.push(longNumbers.has(field.name) && v !== null ? String(v) : normalise(v, role, zone));   // iterating keeps nulls
     const sniffed = !types && values.every(v => v === null || typeof v === "number") ? "numeric" : role;
-    return { name: field.name, type, role: sniffed, values };
+    return { name: field.name, type, role: longNumbers.has(field.name) ? "category" : sniffed, values };
   });
 }
 
 function queryDefinition(name, type, sources) {
-  for (const table of sources) {
-    const definition = TABLES.get(table).columns.find(c => c.name === name)?.definition;
-    if (definition) return `From ${table}: ${definition}`;
-  }
-  return `A column your query computes (${type}).`;
+  const owners = sources.map(table => [table, TABLES.get(table).columns.find(c => c.name === name)]).filter(([, column]) => column);
+  const [table, column] = owners.find(([, column]) => column.definition) ?? owners[0] ?? [];
+  return column ? `From ${table}: ${column.definition || "no description yet"}` : `A column your query computes (${type}).`;
 }
 
 // the pieces a script is made of: strings, quoted names, comments, semicolons and everything between them
@@ -5477,7 +5519,7 @@ function showRunLabel() { $("run-query").textContent = editorSql().picked ? "Run
 /** One statement on the editor's connection: its column types (a SELECT only), batches and time. */
 async function runStatement(conn, run, sql) {
   let types = null;
-  try { types = (await conn.query(`DESCRIBE\n${sql}\n`)).toArray().map(r => [String(r.column_name), String(r.column_type)]); }
+  try { types = await describedColumns(sql, text => conn.query(text)); }
   catch (e) { types = null; }   // not a single SELECT: run it as written
   run.check();
   const started = performance.now();
@@ -5486,7 +5528,7 @@ async function runStatement(conn, run, sql) {
   if (types) {
     // sent, not queried: DuckDB then works in steps, and a cancel gets in between two of them
     run.sending = conn;
-    const reader = await conn.send(`SELECT ${types.map(([n, t]) => castFor(n, t)).join(", ")} FROM (\n${sql}\n) AS query LIMIT ${keptRows(types.length) + 1}`);
+    const reader = await conn.send(`${convertedQuery(sql, types, castFor)} LIMIT ${keptRows(types.length) + 1}`);
     await reader.open();
     schema = reader.schema;   // read now: a reader forgets it once it is used up
     for await (const batch of reader) { run.check(); batches.push(batch); }
@@ -5495,10 +5537,14 @@ async function runStatement(conn, run, sql) {
     schema = table.schema;
     batches.push(...table.batches);
   }
-  return { types, schema, batches, ms: performance.now() - started };
+  const ms = performance.now() - started;
+  // a chart of this result asks for its columns by name, so a repeated name must be the numbered one there too
+  const renamed = types?.some(([name, , written]) => name !== written);
+  const chartSql = renamed ? convertedQuery(sql, types, (name, type, source) => `${source} AS ${q(name)}`) : sql;
+  return { types, schema, batches, ms, chartSql };
 }
 
-const counted = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+function counted(n, word) { return `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`; }
 function resultStatus({ columns, rows, capped, limit, ms }) {
   return `${counted(rows, "row")} · ${counted(columns.length, "column")} · ${Math.round(ms)} ms${capped ? ` · kept the first ${limit.toLocaleString()}${limit < MAX_RESULT_ROWS ? ` (at most ${(MAX_RESULT_VALUES / 1e6).toFixed(0)} million values)` : ""}` : ""}`;
 }
@@ -5506,9 +5552,9 @@ function resultStatus({ columns, rows, capped, limit, ms }) {
 let ran = { results: [], sources: [], at: "" };   // the statements of the last run that answered
 /** Puts one statement's result in the table, and makes it the one to chart, pin and export. */
 function showResult(index) {
-  const { columns, rows, capped, sql } = ran.results[index];
+  const { columns, rows, capped, sql, chartSql } = ran.results[index];
   [...$("result-tabs").children].forEach((tab, i) => tab.setAttribute("aria-pressed", String(i === index)));
-  showQueryResult(columns, rows, sql, ran.sources);
+  showQueryResult(columns, rows, chartSql, ran.sources);
   offerExport(columns.length ? { columns, rows, capped, sql, at: ran.at } : null);
 }
 function showResults(results, sources, at) {
@@ -5547,7 +5593,7 @@ async function runQuery() {
     const conn = await run.wait(editorConnection());
     for (sql of statements) {
       say(many ? `Running statement ${results.length + 1} of ${statements.length}…` : "Running…");
-      const { types, schema, batches, ms } = await untilStopped(run, runStatement(conn, run, sql));
+      const { types, schema, batches, ms, chartSql } = await untilStopped(run, runStatement(conn, run, sql));
       run.check();
       run.sending = null;
       const columns = resultColumns(schema, batches, types);
@@ -5555,7 +5601,7 @@ async function runQuery() {
       const limit = keptRows(columns.length);
       const capped = rows > limit;
       if (capped) { rows = limit; columns.forEach(c => { c.values.length = limit; }); }
-      results.push({ sql, columns, rows, capped, limit, ms });
+      results.push({ sql, chartSql, columns, rows, capped, limit, ms });
       askAfterRun(sql, rows ? null : "It ran but returned no rows.");
     }
     clearInterval(timer);
@@ -5638,8 +5684,9 @@ const structure = { added: [], open: new Map(), runs: 0, shown: "", needle: "" }
 
 /** The tables the query names that the snapshot does not hold. */
 function leftOutNamed(sql) {
+  const written = sql.toLowerCase().replace(/"|\s*(\.)\s*/g, "$1");   // "gold" . "games" is gold.games
   return DATA.left_out.map(t => t.table)
-    .filter(name => new RegExp(`\\b${name.replace(".", '"?\\s*\\.\\s*"?')}\\b`, "i").test(sql));
+    .filter(name => written.split(name.toLowerCase().replaceAll('"', "")).some((after, i, parts) => i && !/^\w/.test(after) && !/\w$/.test(parts[i - 1])));
 }
 
 /** What the section shows, in order, as [table, why it is there]. */
@@ -5666,7 +5713,7 @@ function structureBlock(name, why, needle, open) {
   }
   const columns = table.columns.map((c, i) => [c, i + 1])
     .filter(([c]) => `${c.name} ${c.definition || ""}`.toLowerCase().includes(needle));
-  const count = ` · ${table.rows.toLocaleString()} rows · ${needle ? `${columns.length} of ` : ""}${table.columns.length} columns`;
+  const count = ` · ${counted(table.rows, "row")} · ${needle ? `${columns.length} of ` : ""}${counted(table.columns.length, "column")}`;
   const dropped = table.dropped.length ? `<div class="table-meta">Not in the snapshot, so a query cannot use them: ${esc(table.dropped.join(", "))}</div>` : "";
   const rows = columns.map(([c, n]) => `<tr><td class="num">${n}</td>` +
     `<td class="st-name"><button type="button" data-insert="${esc(c.name)}" title="Add to the query">${esc(c.name).replaceAll("_", "_<wbr>")}</button></td>` +
@@ -5734,7 +5781,10 @@ function startStructure() {
   $("table").addEventListener("change", renderStructure);
   $("chart-query").addEventListener("click", renderStructure);
   $("structure-filter").addEventListener("input", renderStructure);
-  $("structure-add").addEventListener("change", e => { if (showStructureOf(e.target.value.trim().toLowerCase())) e.target.value = ""; });
+  $("structure-add").addEventListener("change", e => {
+    const typed = e.target.value.trim().toLowerCase(), found = [...DATA.tables, ...DATA.left_out].find(t => t.table.toLowerCase() === typed);
+    if (found && showStructureOf(found.table)) e.target.value = "";
+  });
   $("structure-elsewhere").addEventListener("click", e => {
     const button = e.target.closest("[data-show]");
     if (button) showStructureOf(button.dataset.show);
@@ -5777,8 +5827,8 @@ function csvField(text) {
 }
 /** UTF-8 with a byte-order mark (so Excel reads accented names), a missing value as an empty field. */
 function csvFile({ columns, rows }) {
-  const parts = [`﻿${columns.map(c => csvField(c.name)).join(",")}\r\n`];
-  const cell = (c, v) => v === null || v === undefined ? "" : c.role === "date" && typeof v === "number" ? exportDate(v, c.type) : csvField(String(v));
+  const parts = [`﻿${columns.map(c => csvField(csvValue(c.name))).join(",")}\r\n`];
+  const cell = (c, v) => v === null || v === undefined ? "" : c.role === "date" && typeof v === "number" ? exportDate(v, c.type) : csvField(csvValue(v));
   for (let start = 0; start < rows; start += 10000) {
     let part = "";
     for (let i = start; i < Math.min(rows, start + 10000); i++) part += `${columns.map(c => cell(c, c.values[i])).join(",")}\r\n`;
@@ -7052,7 +7102,7 @@ function sqlSchema() {
   for (const t of DATA.tables) {
     const [name, base] = t.table.split(".");
     schema[name] ||= {};
-    schema[name][base] = { self: { label: base, type: "type", detail: `${t.rows.toLocaleString()} rows` }, children: t.columns.map(c => columnOption(c)) };
+    schema[name][base] = { self: { label: base, type: "type", detail: `${counted(t.rows, "row")}` }, children: t.columns.map(c => columnOption(c)) };
   }
   return schema;
 }
@@ -7075,7 +7125,7 @@ function bareCompletions(syntaxTree) {
     const before = context.state.sliceDoc(Math.max(0, word.from - 200), word.from);
     if (before.endsWith(".") || /^\d/.test(context.state.sliceDoc(word.from, word.to))) return null;
     const options = /\b(from|join)\s+$/i.test(before)
-      ? DATA.tables.map(t => ({ label: t.table, type: "type", detail: `${t.rows.toLocaleString()} rows`, boost: 1 }))
+      ? DATA.tables.map(t => ({ label: t.table, type: "type", detail: `${counted(t.rows, "row")}`, boost: 1 }))
       : namedColumns(context.state.doc.toString());
     return options.length ? { from: word.from, options, validFor: /^\w*$/ } : null;
   };
@@ -7099,9 +7149,9 @@ async function startEditors() {
   const dialect = SQLDialect.define({ ...PostgreSQL.spec, caseInsensitiveIdentifiers: true, keywords: `${PostgreSQL.spec.keywords} qualify pivot unpivot asof anti semi` });
   const colors = HighlightStyle.define([
     { tag: [tags.keyword, tags.typeName], color: "var(--accent)" },
-    { tag: tags.string, color: "var(--ref)" },
+    { tag: tags.string, color: "var(--red-text)" },
     { tag: tags.special(tags.string), color: "var(--ink)" },   // "quoted" names
-    { tag: [tags.number, tags.bool, tags.null], color: "var(--pc-neutral)" },
+    { tag: [tags.number, tags.bool, tags.null], color: "var(--sql-number)" },
     { tag: tags.comment, color: "var(--muted)", fontStyle: "italic" },
   ]);
   const shared = [
@@ -7156,12 +7206,16 @@ $("cancel-query").addEventListener("click", () => {
   activeRun.cancel();
   $("query-status").textContent = "Cancelling…";
 });
+const queryNote = text => { $("query-status").classList.remove("error"); $("query-status").textContent = text; };
+const chooseTableFirst = () => queryNote("The Explorer shows a result, not a table of the database. Choose a table there first.");
 $("insert-table").addEventListener("click", () => {
-  if (!meta().sql) insertSql("query", state.table);
+  if (meta().sql) return chooseTableFirst();
+  insertSql("query", state.table);
 });
 $("load-chart-sql").addEventListener("click", () => {
-  if (state.table === QUERY_TABLE) return;
-  setSql("query", $("sql").dataset.main || $("sql").textContent);
+  if (state.table === QUERY_TABLE) return chooseTableFirst();
+  if (!$("sql").dataset.main) return queryNote("The Explorer has no chart now. Choose one there that can be drawn.");
+  setSql("query", $("sql").dataset.main);
   focusSql("query");
 });
 $("export-csv").addEventListener("click", e => exportResult(e.currentTarget, "csv", csvFile));
@@ -7431,7 +7485,7 @@ $("model-body").addEventListener("click", async e => {
       const { table: built, rows, base, warnings } = await buildModel({ name: d.name, base: d.base, joins: d.joins, calcs: d.calcs });
       modelDraft = null;
       useTable(built); renderModelCard(); renderBoard();
-      modelStatus([`${built}: ${rows.toLocaleString()} rows; the base table has ${base.toLocaleString()}.`, ...warnings]);
+      modelStatus([`${built}: ${counted(rows, "row")}; the base table has ${base.toLocaleString()}.`, ...warnings]);
     } catch (error) {
       b.disabled = false;
       modelStatus([errorText(error.message || String(error))], true);
@@ -7453,11 +7507,14 @@ function placeTip(e) {
   tip.style.left = `${Math.max(8, x)}px`;
   tip.style.top = `${Math.max(8, y)}px`;
 }
+function hoverText(name, table) {
+  return TABLES.get(table)?.columns.some(c => c.name === name) ? defOf(name, table) : PSEUDO_COLUMNS[name]?.definition;
+}
 document.addEventListener("mouseover", e => {
   if (e.target.closest("#pc-body")) return;
   if (e.target.closest("#ask-help")) { showAskHelp(); placeTip(e); return; }
   const el = e.target.closest("[data-col]");
-  const definition = el ? defOf(el.dataset.col, el.dataset.table || state.table) : "";
+  const definition = el ? hoverText(el.dataset.col, el.dataset.table || state.table) : "";
   if (!definition) { tip.hidden = true; return; }
   tip.innerHTML = `<b>${esc(el.dataset.col)}</b><br>${esc(definition)}`;
   tip.hidden = false;
@@ -8447,7 +8504,8 @@ function prefetch(names) {
 function snapshotTable(sql) {
   prefetch(referencedTables(sql));
   const run = ppQueue.then(async () => {
-    const missing = [...sql.matchAll(/\b(platinum|gold|silver|bronze|isolated)\.(\w+)/g)].map(m => `${m[1]}.${m[2]}`).filter(t => !TABLES.has(t));
+    const code = sql.replace(SQL_PIECES, piece => (/^('|--|\/\*|\$\$)/.test(piece) ? " " : piece));   // without texts and comments
+    const missing = [...code.matchAll(/\b(platinum|gold|silver|bronze|isolated)\.(\w+)/g)].map(m => `${m[1]}.${m[2]}`).filter(t => !TABLES.has(t));
     if (missing.length) throw new Error(`this snapshot has no ${missing.join(", ")}`);
     await ensureTables(referencedTables(sql));
     const engine = await duckdb();
@@ -8790,6 +8848,7 @@ function mountChart(config, id = "pp-canvas") {
   const canvas = $(id);
   if (!canvas) return;
   charts.get(id)?.destroy();
+  Object.assign(Chart.defaults.font, { family: token("--body"), size: chartPx(12) });   // the font and text size chosen under Settings
   charts.set(id, new Chart(canvas, config));
 }
 
