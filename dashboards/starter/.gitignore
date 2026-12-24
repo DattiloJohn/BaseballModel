@@ -1,0 +1,7 @@
+# Made by the build: large, or remade by one command.
+*_parquet/
+*_parquet.staging/
+*_dashboard.html
+*_data.json
+# Queries and charts saved on the page.
+dashboard_state/

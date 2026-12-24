@@ -1,0 +1,56 @@
+/* The page as a whole: margins, headings, the line under the title and the tabs. */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }   /* a hidden element stays hidden whatever its own display */
+a { color: var(--accent); }
+input { accent-color: var(--accent); }
+::placeholder { color: var(--muted); opacity: 1; }
+html, body { margin: 0; }
+html { background: var(--surface); }   /* every theme: the page is the color of its cards; on <html>, not <body> */
+body {
+  color: var(--ink); font: calc(14px * var(--text-scale))/1.5 var(--body);
+  /* 5% of the window stays empty on each side; everything between stretches. */
+  padding-left: max(5%, env(safe-area-inset-left, 0px)); padding-right: max(5%, env(safe-area-inset-right, 0px));
+  padding-block: 24px 64px;
+}
+h1, h2, h3 { font-family: var(--display); font-weight: 600; margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
+h1 { font-size: calc(26px * var(--text-scale)); letter-spacing: -0.01em; }
+h2 { font-size: calc(18px * var(--text-scale)); }
+h3 { font-size: calc(14px * var(--text-scale)); margin-bottom: 6px; }
+p { margin: 0 0 10px; max-width: 72ch; color: var(--ink-2); }
+code, pre, .mono { font-family: var(--mono); font-size: calc(12.5px * var(--text-scale)); }
+.eyebrow { font: 500 calc(11px * var(--text-scale))/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.masthead { border-bottom: 1px solid var(--rule); padding-bottom: 14px; margin-bottom: 18px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.masthead p { margin: 0; }
+/* The header facts are one row (on a phone, as many as they need): masthead() shrinks the text when it would not fit. */
+.facts { display: flex; align-items: baseline; gap: 1.4em; max-width: 100%; white-space: nowrap; font-size: calc(13px * var(--text-scale)); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.facts b { color: var(--ink); font-weight: 600; }
+.facts .times { display: contents; }
+@media (max-width: 600px) { .facts { flex-wrap: wrap; white-space: normal; justify-content: center; gap: 0 1.4em; } }
+details.left-out { font-size: calc(13px * var(--text-scale)); color: var(--ink-2); }
+details.left-out summary { cursor: pointer; color: var(--accent); }
+details.left-out ul { margin: 6px 0 0; padding-left: 18px; }
+
+.settings { justify-self: start; max-width: 100%; padding: 8px 12px; }
+.settings-fields { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin: 10px 0 6px; }
+.settings-fields .field { flex: 0 1 calc(170px * var(--text-scale)); }
+
+/* tabs wrap and the line under them is drawn inside: no scrollbar either way */
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; box-shadow: inset 0 -1px var(--rule); margin-bottom: 18px; }
+.tabs button { flex: none; white-space: nowrap; font: 600 calc(13px * var(--text-scale)) var(--body); padding: 8px 16px; color: var(--ink-2);
+  background: none; border: 0; border-bottom: 2px solid transparent; cursor: pointer; }
+.tabs button:hover { color: var(--ink); }
+.tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.stability-frame { display: block; width: 100%; height: 70vh; border: 0; }
+#model-body { margin-top: 10px; }
+.model-part { border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; min-width: 0; }
+.model-part .row, .model-calc, .model-actions { flex-wrap: wrap; gap: 8px; }
+#model-body.group, .model-part, .model-part .field { grid-template-columns: minmax(0, 1fr); }
+.model-part { display: grid; gap: 8px; }
+.model-part select:not([multiple]) { width: auto; max-width: 100%; justify-self: start; }
+.model-key select { flex: 1 1 160px; }
+.model-part select[multiple] { width: 100%; font-family: var(--mono); }
+.model-name input { max-width: 320px; }
+.model-calc input { min-width: 0; }
+.model-calc .model-expr { flex: 1 1 260px; font-family: var(--mono); }
+#model-status.error { color: var(--red-text); }

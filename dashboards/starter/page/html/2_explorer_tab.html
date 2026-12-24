@@ -1,0 +1,83 @@
+<!-- The Explorer tab: controls on the left, the chart and its summary on the right. The scripts fill it in. -->
+<div id="explorer-panel" role="tabpanel" aria-labelledby="tab-explorer">
+<main class="layout">
+  <aside class="rail" aria-label="Chart settings">
+    <div class="card group">
+      <div class="eyebrow">Table</div>
+      <input type="search" id="table-search" placeholder="Search tables" aria-label="Search tables">
+      <select id="table" aria-label="Table"></select>
+      <div class="table-meta" id="table-meta"></div>
+      <select id="presets" aria-label="Start from a preset" hidden></select>
+    </div>
+    <div class="card group">
+      <div class="eyebrow">Chart</div>
+      <div class="segments" id="chart-types" role="group" aria-label="Chart type"></div>
+      <div class="group" id="fields"></div>
+      <details class="group opt-details" id="options-card" hidden><summary>Chart options</summary><div class="group" id="options-body"></div></details>
+    </div>
+    <div class="card group">
+      <div class="row" style="justify-content: space-between;">
+        <div class="eyebrow">Filters</div>
+        <button type="button" class="link" id="add-filter">Add filter</button>
+      </div>
+      <div class="group" id="filters"></div>
+      <div class="table-meta" id="filter-note">No filters: every row is used.</div>
+    </div>
+  </aside>
+
+  <section class="stage">
+    <details class="card" id="model-card">
+      <summary>Join tables and add calculated columns</summary>
+      <div id="model-body" class="group"></div>
+      <div class="table-meta" id="model-status" role="status"></div>
+    </details>
+    <div class="card" id="chart-card">
+      <div class="chart-head">
+        <h2 id="chart-title">Loading</h2>
+        <span class="chart-note" id="chart-note"></span>
+      </div>
+      <div class="chart-notice" id="chart-notice" role="note" hidden></div>
+      <div class="chart-box" id="chart-box"><div class="chart-fit"><canvas id="chart" role="img" aria-label="Chart"></canvas></div></div>
+      <div id="heatmap" hidden></div>
+      <div id="table-view" hidden></div>
+      <div class="facets" id="facets" hidden></div>
+      <div class="legend" id="legend" hidden></div>
+      <div class="play-bar" id="play-bar" hidden>
+        <button type="button" class="ghost" id="play-toggle" aria-label="Play">Play</button>
+        <input type="range" id="play-slider" min="0" max="0" value="0" aria-label="Frame">
+        <span class="table-meta" id="play-label" role="status"></span>
+      </div>
+      <div class="status" id="status" hidden></div>
+      <div class="chart-tools" id="chart-tools">
+        <button type="button" class="ghost" id="dl-png">Download PNG</button>
+        <button type="button" class="ghost" id="dl-svg" hidden>Download SVG</button>
+        <button type="button" class="ghost" id="copy-csv">Copy numbers (CSV)</button>
+        <button type="button" class="ghost" id="copy-md">Copy as Markdown</button>
+        <span class="table-meta" id="tools-note" role="status"></span>
+      </div>
+    </div>
+    <details class="card" id="board-card" open>
+      <summary>Chart board</summary>
+      <p class="table-meta">Save the chart on show, put several on the board, and drag across one to filter the others that read the same table.</p>
+      <div class="row board-bar">
+        <input type="text" id="board-name" placeholder="Name this chart" aria-label="Chart name" autocomplete="off">
+        <button type="button" class="ghost" id="board-save">Save this chart</button>
+        <label class="check"><input type="checkbox" id="board-link" checked>Link cards on the same table</label>
+      </div>
+      <div class="table-meta" id="board-note" role="status"></div>
+      <div id="board-list"></div>
+      <div class="board-grid" id="board-grid" hidden></div>
+    </details>
+    <div class="card">
+      <h3>Summary of the columns in use</h3>
+      <div class="table-wrap" id="summary-wrap"><table class="data" id="summary"></table></div>
+    </div>
+    <details class="card" id="sql-card">
+      <summary>The same query against the warehouse</summary>
+      <p style="margin-top: 8px;">Run it in your DuckDB database to check the chart. The page itself does the last steps, such as leaving out extreme values, grouping a histogram’s dates and turning counts into shares.</p>
+      <div class="row"><button type="button" class="ghost" id="copy-sql">Copy SQL</button><span class="table-meta" id="copy-note"></span></div>
+      <pre class="sql" id="sql"></pre>
+    </details>
+  </section>
+</main>
+</div>

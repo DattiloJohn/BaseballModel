@@ -1,0 +1,67 @@
+/* The Data tab: the SQL box, the AI helper, saved queries and comparisons. */
+textarea.sql-input {
+  width: 100%; min-height: 9em; resize: vertical; font: calc(12.5px * var(--text-scale))/1.5 var(--mono); color: var(--ink);
+  background: var(--wash); border: 1px solid var(--rule); border-radius: 6px; padding: 10px 12px; tab-size: 2;
+}
+textarea.sql-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The SQL boxes once CodeMirror has loaded, in the page's own colours. */
+/* CodeMirror adopts its own sheet after this one, so every rule here names both editor classes. */
+.cm-editor.sql-editor { font-size: calc(12.5px * var(--text-scale)); color: var(--ink); background: var(--wash); border: 1px solid var(--rule); border-radius: 6px; }
+.cm-editor.sql-editor.cm-focused { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cm-editor.sql-editor .cm-scroller { font-family: var(--mono); line-height: 1.5; max-height: 55vh; border-radius: 6px; }
+.cm-editor.sql-editor .cm-content { min-height: 9em; padding: 10px 0; caret-color: var(--ink); }
+.cm-editor.sql-editor .cm-line { padding: 0 12px; }
+.cm-editor.sql-editor .cm-placeholder { color: var(--muted); }
+.cm-editor.sql-editor.cm-focused .cm-matchingBracket { background: rgba(var(--accent-rgb), 0.22); }
+.cm-editor.sql-editor .cm-tooltip { background: var(--surface); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18); }
+.cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: var(--mono); font-size: calc(12px * var(--text-scale)); max-height: 15em; max-width: min(460px, calc(100vw - 24px)); }
+.cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li { padding: 3px 8px; }
+.cm-editor.sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent); color: var(--on-accent); }
+.cm-editor.sql-editor .cm-completionDetail { color: var(--muted); font-style: normal; margin-left: 1em; }
+.cm-editor.sql-editor li[aria-selected] .cm-completionDetail { color: var(--on-accent); }
+.cm-editor.sql-editor .cm-tooltip.cm-completionInfo { font: calc(12.5px * var(--text-scale))/1.45 var(--body); color: var(--ink-2); padding: 8px 10px; max-width: min(320px, calc(100vw - 24px)); }
+/* on a phone the definition panel would cover the suggestions */
+@media (max-width: 520px) { .cm-editor.sql-editor .cm-tooltip.cm-completionInfo { display: none; } }
+.ask { border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; }
+.ask > summary { cursor: pointer; color: var(--accent); font-size: calc(13px * var(--text-scale)); }
+.ask-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 8px; }
+.ask textarea { width: 100%; resize: vertical; font: calc(13px * var(--text-scale))/1.5 var(--body); color: var(--ink); background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; }
+.ask textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ask-tables { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ask-tables input[type="search"] { width: calc(220px * var(--text-scale)); max-width: 100%; }
+.ask-chip { font: calc(12px * var(--text-scale)) var(--mono); color: var(--ink); background: var(--wash); border: 1px solid var(--rule); border-radius: 999px; padding: 2px 6px 2px 10px; overflow-wrap: anywhere; }
+.ask-chip button { all: unset; cursor: pointer; color: var(--muted); padding: 0 4px; margin-left: 2px; }
+.ask-chip button:hover { color: var(--ink); }
+.ask-chip button:focus-visible { outline: 2px solid var(--accent); }
+#ask-status.failed { color: var(--red-text); }
+.ask-help { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; cursor: help; }
+.ask-help:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ask .query-actions { margin: 0; }
+.ask-model { display: inline-flex; flex-wrap: wrap; max-width: 100%; gap: 6px; align-items: center; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); }
+.ask-model select { width: auto; max-width: 100%; }
+.ask-warnings { margin: 0; padding-left: 18px; font-size: calc(12.5px * var(--text-scale)); color: var(--ink-2); overflow-wrap: anywhere; }
+.ask-warnings li.failed { color: var(--red-text); }
+.ask .def { margin: 0; max-width: none; }
+#query-status.error { white-space: pre-wrap; color: var(--red-text); flex-basis: 100%; }
+.query-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 10px; }
+.save-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.save-form input[type="text"] { flex: 0 1 calc(320px * var(--text-scale)); }
+#library-note { margin-bottom: 8px; overflow-wrap: anywhere; }
+#library-note:empty { display: none; }
+.library { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(calc(360px * var(--text-scale)), 100%), 1fr)); gap: 14px; margin-top: 8px; align-items: start; }
+.library section { min-width: 0; }
+.library h3 { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; }
+.lib-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
+.lib-list li { display: flex; gap: 10px; align-items: flex-start; justify-content: space-between; padding: 6px 2px; border-top: 1px solid var(--grid); }
+.lib-main { min-width: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.lib-main .lib-name { font-weight: 600; overflow-wrap: anywhere; }
+.lib-sql { display: block; font: calc(12px * var(--text-scale)) var(--mono); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-actions { display: flex; gap: 10px; flex: none; }
+.compare { border: 1px solid var(--rule); border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; font-size: calc(13px * var(--text-scale)); overflow-wrap: anywhere; }
+.cmp-line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.cmp-line select { width: auto; max-width: 100%; }
+.cmp-line input[type="number"] { width: calc(110px * var(--text-scale)); }
+.cmp-notes { margin: 0; padding-left: 18px; color: var(--red-text); }
+.compare details summary { cursor: pointer; color: var(--accent); }
+.compare .table-wrap { max-height: 320px; margin-top: 6px; }
+.cmp-old { color: var(--muted); text-decoration: line-through; }

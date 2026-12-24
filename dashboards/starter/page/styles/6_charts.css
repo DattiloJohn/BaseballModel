@@ -1,0 +1,42 @@
+/* The filters, the box around a chart and the chart board. */
+.filter { display: grid; gap: 6px; padding: 8px; border: 1px dashed var(--rule); border-radius: 6px; }
+.filter .row > * { flex: 1 1 90px; }
+.filter .remove { flex: 0 0 auto; }
+
+.chart-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; margin-bottom: 10px; }
+.chart-note { font-size: calc(12.5px * var(--text-scale)); color: var(--muted); font-variant-numeric: tabular-nums; }
+/* A chart and its title and buttons fit on one screen; a longer bar list scrolls inside its box. */
+:root { --chart-fit: max(260px, calc(100vh - 170px * var(--text-scale))); }
+@supports (height: 100svh) { :root { --chart-fit: max(260px, calc(100svh - 170px * var(--text-scale))); } }
+.chart-box { position: relative; height: min(460px, var(--chart-fit)); overflow-y: auto; }
+.board-box { overflow-y: auto; }
+.chart-fit { position: relative; height: 100%; }
+.chart-notice { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--s4); background: var(--surface-2, rgba(128,128,128,0.08)); color: var(--ink-2); font-size: calc(12.5px * var(--text-scale)); }
+table.data.pivot tr.subtotal td { font-weight: 600; background: rgba(128, 128, 128, 0.07); }
+table.data.pivot tr.grand td { font-weight: 700; border-top: 2px solid var(--rule); }
+.chart-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+.facets { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.facets figure, .board-grid figure { margin: 0; border: 1px solid var(--rule); border-radius: 6px; padding: 8px; min-width: 0; }
+.facets figcaption, .board-grid figcaption { font-size: calc(12.5px * var(--text-scale)); font-weight: 600; color: var(--ink); display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.facets figcaption small, .board-grid figcaption small { font-weight: 400; color: var(--muted); }
+.board-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: 12px; margin-top: 10px; }
+.board-bar { gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.board-bar input[type=text] { flex: 1; min-width: 180px; }
+.saved-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 4px 0; border-top: 1px solid var(--rule); }
+.saved-row .table-meta { flex: 1; }
+.facet-box, .board-box { position: relative; height: 240px; }
+.facet-message { color: var(--muted); font-size: calc(12.5px * var(--text-scale)); padding: 16px 4px; }
+.play-bar { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
+.play-bar input[type=range] { flex: 1; }
+.opt-details > summary { cursor: pointer; font-size: calc(12.5px * var(--text-scale)); font-weight: 600; color: var(--ink-2); }
+.opt-details[open] > summary { margin-bottom: 8px; }
+.opt-details .def { font-size: calc(11.5px * var(--text-scale)); }
+@media (max-width: 600px) { .chart-box { height: min(340px, var(--chart-fit)); } }
+.status { font-size: calc(13px * var(--text-scale)); color: var(--ink-2); padding: 10px 0 0; }
+.status.error { color: var(--red-text); }
+.status[hidden] { display: none; }
+#summary-wrap { max-height: min(520px, 70vh); }   /* every column of a wide table scrolls inside the card */
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: calc(12px * var(--text-scale)); color: var(--ink-2); margin-top: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+

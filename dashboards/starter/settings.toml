@@ -1,0 +1,85 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# THE SETTINGS OF THIS DASHBOARD
+#
+# Change what is to the right of an "=" sign. Keep the quotation marks.
+# A line that starts with "#" is a note for you; the computer skips it.
+# Two quotation marks with nothing between them ("") mean "not used".
+#
+# Afterwards, run the "quick rebuild" command in START_HERE.md and reload the page.
+# Changing warehouse, schemas, leave_out or latest_date needs the "full build" command instead.
+# After changing port, also stop "open the page" with Control-C and run it again.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The name at the top of the page.
+title = "My Dashboard"
+
+# The database the numbers come from, starting from the project's folder.
+warehouse = "data/warehouse.duckdb"
+
+# Which groups of tables to show, in this order.
+schemas = ["gold", "silver", "bronze"]
+
+# The number at the end of the page's address. Each dashboard needs its own.
+port = 8785
+
+# The look a first-time visitor sees. Everyone can change it under "Settings" on the page.
+# Light: parchment, light, solarized-light, github-light, gruvbox-light, catppuccin-latte, high-contrast-light
+# Dark:  parchment-dark, dark, ember, solarized-dark, github-dark, gruvbox-dark, catppuccin-mocha, nord,
+#        dracula, monokai, one-dark, tokyo-night, high-contrast-dark
+# system: light or dark, whichever the visitor's computer uses.
+theme = "parchment"
+
+# The size of the text in percent: 70 to 200, in steps of 5.
+text_size = 110
+
+# The example tab "My section" (page/scripts/34_my_section.js): true shows it, false hides it.
+show_my_section = true
+
+# Another finished web page to show under the tab "Stat stability", starting from the project's folder.
+stability_page = ""
+
+# The query waiting in the SQL box on the first visit. Empty: the first 100 rows of the first table.
+first_query = ""
+
+# What an AI should know about your data before it writes a query (the "Ask a local AI" box).
+# Example: "A season is named by the year it ends. Home teams are in home_team."
+ai_background = ""
+
+# ─── The settings below are grouped. Each group starts with its name in square brackets. ───
+# To use an example, remove the "# " at the start of its line and change the words.
+
+[latest_date]
+# How recent the data is, shown under the title, for example "Games through 12/22/2026":
+# the latest value of one date column. "only_where" can narrow it, for example "played".
+label = "Data through"
+table = ""
+column = ""
+only_where = ""
+
+[first_chart]
+# The first chart a visitor sees: a line of the average of "up" for each value of "across",
+# for example table = "gold.games", across = "season", up = "home_points".
+table = ""
+across = ""
+up = ""
+
+[leave_out]
+# Tables to leave off the page, and why.
+# "bronze.raw_events" = "Too large to open in a browser."
+
+[table_notes]
+# One line about a table, for the "Ask a local AI" box.
+# "gold.games" = "One row per game."
+
+[team_colors]
+# Two colors for each team, used when a chart is split by team and "Color teams by their own colors" is on.
+# "Boston Celtics" = ["#007a33", "#ba9653"]
+
+# Dotted lines on charts over seasons, for a rule change or a shortened season.
+# Use all three lines below, and repeat all three for the next one.
+# [[season_notes]]
+# season = 2020
+# label = "Shortened season"
+#
+# For charts over days, the note can also have a day, on a fourth line:
+# date = "2020-03-11"

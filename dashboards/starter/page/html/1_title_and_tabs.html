@@ -1,0 +1,21 @@
+<!-- The top of the page: the title, the Settings box and the row of tabs. -->
+<header class="masthead">
+  <h1>__TITLE__</h1>
+  <div class="facts" id="facts"></div>
+  <details class="left-out" id="left-out"></details>
+  <details class="card settings" id="settings">
+    <summary>Settings</summary>
+    <div class="settings-fields" id="settings-fields">
+      <button type="button" class="ghost" id="settings-reset">Reset to defaults</button>
+    </div>
+    <div class="table-meta">Saved in this browser.</div>
+  </details>
+</header>
+
+<div class="tabs" id="tabs" role="tablist" aria-label="Dashboard sections" hidden>
+  <button type="button" role="tab" id="tab-explorer" data-tab="explorer" aria-controls="explorer-panel" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Explorer</button>
+  <button type="button" role="tab" id="tab-data" data-tab="data" aria-controls="data-panel" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>Data</button>
+  <button type="button" role="tab" id="tab-stability" data-tab="stability" aria-controls="stability-panel" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h4l3-7 5 14 3-7h5"/></svg>Stat stability</button>
+</div>
+<!-- The stability dashboard's whole page, as one JSON string (the builder puts it here). -->
+<script type="application/json" id="stability-page">__STABILITY_PAGE__</script>
