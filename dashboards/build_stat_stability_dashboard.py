@@ -3,9 +3,10 @@
 In plain words: builds the page showing how many games it takes before a statistic can be trusted.
 
 Reads the warehouse through ``src.analysis.stat_stability`` (the same calls the StatStability
-notebook makes), embeds the results in ``stat_stability_template.html`` and writes one
-self-contained page. Takes about 20 minutes: every stat's reliability curve and its
-predictive power are computed.
+notebook makes) and puts the results in the page every dashboard shares
+(``sports_core.dashboard_page.stability_page``) with this sport's settings
+(``stat_stability_settings.js``). The result is one self-contained page. Takes about 20 minutes:
+every stat's reliability curve and its predictive power are computed.
 
     python -m dashboards.build_stat_stability_dashboard            # compute and build
     python -m dashboards.build_stat_stability_dashboard --reuse    # rebuild from the last data
@@ -18,22 +19,26 @@ from typing import Any, Literal, NamedTuple
 
 import duckdb
 import pandas as pd
+from sports_core.dashboard_page import stability_page
 
 from dashboards.page_builder import (
+    DASHBOARD_DIRECTORY,
     DashboardData,
     dashboard_files,
     json_records,
     json_safe,
+    page_data,
     read_saved_data,
     refresh_time,
     reuse_argument_parser,
     save_data,
-    write_page,
 )
 from src.analysis import stat_stability
 from src.warehouse.warehouse import connect
 
 FILES = dashboard_files("stat_stability")
+SETTINGS = DASHBOARD_DIRECTORY / "stat_stability_settings.js"
+"""What the shared page needs to know about baseball."""
 DECIMALS = 4
 """Decimals every correlation and reliability on the page is rounded to."""
 CORRELATION_FIELDS: tuple[str, ...] = ("r", "ci_low", "ci_high", "players")
@@ -284,7 +289,10 @@ def main() -> None:
         data = compute()
         save_data(FILES, data)
     check_pairs_against_library(data)
-    write_page(FILES, with_definitions(data))
+    settings = SETTINGS.read_text(encoding="utf-8")
+    page = stability_page("Stat Stability", settings, page_data(with_definitions(data)))
+    FILES.page.write_text(page, encoding="utf-8")
+    print(f"wrote {FILES.page} ({len(page) // 1024} KB)")
 
 
 if __name__ == "__main__":

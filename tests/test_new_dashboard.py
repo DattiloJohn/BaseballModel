@@ -337,7 +337,8 @@ class TestCreatedDashboard(unittest.TestCase):
     def test_the_page_holds_every_shared_file_and_its_own(self) -> None:
         page = self.page()
         own = STARTER_FOLDER / "page"
-        for file in (*PAGE_FOLDER.rglob("[0-9]*.*"), *own.rglob("[0-9]*.*")):
+        shared = [f for f in PAGE_FOLDER.rglob("[0-9]*.*") if f.parent.name != "stability"]
+        for file in (*shared, *own.rglob("[0-9]*.*")):  # the stability page is a page of its own
             first_line = GAP.sub("", file.read_text(encoding="utf-8").splitlines()[0])
             self.assertIn(first_line, page, file.name)
 

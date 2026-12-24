@@ -42,35 +42,37 @@ def card() -> Iterator[duckdb.DuckDBPyConnection]:
 
 
 def leader_rows(
-    card: duckdb.DuckDBPyConnection, tmp_path: Path, **choice: Any
-) -> list[tuple[str, str, int, int, int]]:
-    """(statistic, player, season, place, players level with them) in the page's order."""
-    template = analysis.template()
-    start = template.index("function leaderSql(")
-    function = template[start : template.index("\n}\n", start) + 3]
-    options = {"table": "card", "season": 2025, "stat": "", "qualified": False, "limit": 0} | choice
-    script = tmp_path / "sql.mjs"
-    script.write_text(
-        f"{function}\nprocess.stdout.write(leaderSql({json.dumps(options)}));", encoding="utf-8"
+    card: duckdb.DuckDBPyConnection, tmp_path: Path, stat: str, **choice: Any
+) -> list[tuple[str, int, int]]:
+    """(player, season, place) in the page's order, ranked by ``stat``."""
+    options = {"table": "card", "season": 2025, "stats": [stat], "sort": stat} | choice
+    options = {"qualified": False, "limit": 100} | options
+    script = (
+        page_part("const sqlText = ", ";\n")
+        + page_part("function cardCells(", "\n}\n")
+        + page_part("function rankedCellsSql(", "\n}\n")
+        + f"const choice = {json.dumps(options)};\n"
+        + "process.stdout.write(JSON.stringify(rankedCellsSql({ ...choice, cells: cardCells(choice) })));"
     )
-    run = subprocess.run(["node", str(script)], capture_output=True, text=True, check=True)
-    result = card.execute(run.stdout)
-    names = [column[0] for column in result.description]
-    rows = [dict(zip(names, row, strict=True)) for row in result.fetchall()]
-    return [(r["stat"], r["name"], r["season"], r["place"], r["level"]) for r in rows]
+    sql = node_output(script, tmp_path)
+    return card.execute(f"SELECT name, season, place FROM ({sql}) ORDER BY line").fetchall()
 
 
 @needs_node
 def test_the_best_value_comes_first_whichever_way_is_better_and_ties_share_a_place(
     card: duckdb.DuckDBPyConnection, tmp_path: Path
 ) -> None:
-    assert leader_rows(card, tmp_path) == [
-        ("Home Runs", "Able", 2025, 1, 1),
-        ("Home Runs", "Baker", 2025, 2, 2),
-        ("Home Runs", "Cole", 2025, 2, 2),
-        ("K %", "Baker", 2025, 1, 1),
-        ("K %", "Able", 2025, 2, 1),
-    ]
+    runs = [("Able", 2025, 1), ("Baker", 2025, 2), ("Cole", 2025, 2)]
+    assert leader_rows(card, tmp_path, "Home Runs") == runs
+    assert leader_rows(card, tmp_path, "K %") == [("Baker", 2025, 1), ("Able", 2025, 2)]
+
+
+@needs_node
+def test_turned_around_the_worst_comes_first_and_keeps_its_place(
+    card: duckdb.DuckDBPyConnection, tmp_path: Path
+) -> None:
+    turned = leader_rows(card, tmp_path, "Home Runs", worst=True)
+    assert turned == [("Baker", 2025, 2), ("Cole", 2025, 2), ("Able", 2025, 1)]
 
 
 @needs_node
@@ -78,27 +80,33 @@ def test_rates_that_differ_only_in_their_last_bits_share_a_place(
     card: duckdb.DuckDBPyConnection, tmp_path: Path
 ) -> None:
     card.execute(
-        "UPDATE card SET value = CASE player_id WHEN 1 THEN 0.1 + 0.2 ELSE 0.3 END "
+        "UPDATE card SET value = CASE player_id WHEN 1 THEN 0.1::DOUBLE + 0.2::DOUBLE ELSE 0.3::DOUBLE END "
         "WHERE stat = 'K %'"
     )
-    rows = leader_rows(card, tmp_path, stat="K %")
-    assert [(row[3], row[4]) for row in rows] == [(1, 2), (1, 2)]
+    assert [place for _, _, place in leader_rows(card, tmp_path, "K %")] == [1, 1]
 
 
 @needs_node
 def test_qualified_only_and_the_row_limit(card: duckdb.DuckDBPyConnection, tmp_path: Path) -> None:
-    qualified = leader_rows(card, tmp_path, stat="Home Runs", qualified=True)
-    assert [row[1] for row in qualified] == ["Able", "Baker"]
-    limited = leader_rows(card, tmp_path, stat="Home Runs", limit=2)
-    assert [(row[1], row[4]) for row in limited] == [("Able", 1), ("Baker", 2)]
+    qualified = leader_rows(card, tmp_path, "Home Runs", qualified=True)
+    assert [name for name, _, _ in qualified] == ["Able", "Baker"]
+    limited = leader_rows(card, tmp_path, "Home Runs", limit=2)
+    assert [name for name, _, _ in limited] == ["Able", "Baker"]
+
+
+@needs_node
+def test_a_row_holds_the_players_other_statistics_too(
+    card: duckdb.DuckDBPyConnection, tmp_path: Path
+) -> None:
+    rows = leader_rows(card, tmp_path, "Home Runs", stats=["Home Runs", "K %"], limit=1)
+    assert rows == [("Able", 2025, 1), ("Able", 2025, 1)]
 
 
 @needs_node
 def test_all_seasons_ranks_every_season_together(
     card: duckdb.DuckDBPyConnection, tmp_path: Path
 ) -> None:
-    rows = leader_rows(card, tmp_path, season=0, stat="Home Runs")
-    assert [(row[1], row[2], row[3]) for row in rows] == [
+    assert leader_rows(card, tmp_path, "Home Runs", season=0) == [
         ("Able", 2025, 1),
         ("Able", 2024, 2),
         ("Baker", 2025, 3),
@@ -110,17 +118,15 @@ def test_all_seasons_ranks_every_season_together(
 def test_a_quote_in_a_statistic_name_is_escaped(
     card: duckdb.DuckDBPyConnection, tmp_path: Path
 ) -> None:
-    assert leader_rows(card, tmp_path, stat="Pitcher's K %") == []
+    assert leader_rows(card, tmp_path, "Pitcher's K %") == []
 
 
 def test_the_leaderboard_sits_between_the_card_and_stat_stability() -> None:
     template = analysis.template()
     order = [template.index(f'id="tab-{name}"') for name in ("card", "leaderboard", "stability")]
     assert order == sorted(order)
-    for control in ("lb-role", "lb-stat", "lb-season", "lb-limit", "lb-qualified", "lb-body"):
-        assert f'id="{control}"' in template
     assert 'tabs.register("leaderboard"' in template
-    assert template.count("percentileTrack(") == 4  # defined once; the cards and the board use it
+    assert template.count("percentileTrack(") == 3  # defined once; the cards use it
 
 
 def page_part(start: str, end: str) -> str:
@@ -203,19 +209,3 @@ def test_the_games_start_when_their_own_tab_opens() -> None:
     template = analysis.template()
     assert 'tabs.register("games", () => { startGames();' in template
     assert "\nstartGames();" not in template  # at page load its files held up every other tab
-
-
-@needs_node
-def test_a_list_cut_among_equal_values_says_how_many_more_there_are(tmp_path: Path) -> None:
-    script = (
-        "const esc = text => String(text);\n"
-        + page_part("function tiedNote(", "\n}\n")
-        + """
-const row = (value, level) => ({ value, level, display: String(value) });
-process.stdout.write(JSON.stringify([
-  tiedNote([row(3, 1), row(2, 5), row(2, 5)]), tiedNote([row(3, 1), row(2, 1)]), tiedNote([])]));
-"""
-    )
-    note, *none = node_output(script, tmp_path)
-    assert "3 more tied at 2." in note
-    assert none == ["", ""]

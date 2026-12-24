@@ -11,6 +11,7 @@ from unittest import mock
 
 import numpy as np
 import pandas as pd
+from sports_core.dashboard_page import PAGE_FOLDER
 
 from dashboards import page_builder
 
@@ -125,16 +126,18 @@ class TestRefreshTime(unittest.TestCase):
 
     def test_every_dashboard_stores_and_shows_the_refresh_time(self) -> None:
         directory = page_builder.DASHBOARD_DIRECTORY
-        templates = sorted(directory.glob("*_template.html"))
-        self.assertEqual(len(templates), 4)  # Baseball Analysis is built from the shared page
-        for template in templates:
-            text = template.read_text(encoding="utf-8")
-            self.assertIn("Last refreshed", text, template.name)
-            self.assertIn("DATA.refreshed", text, template.name)
-            self.assertNotIn("DATA.built", text, template.name)
-            builder = (
-                directory / f"build_{template.name.removesuffix('_template.html')}_dashboard.py"
-            )
+        pages = {
+            path.name.removesuffix("_template.html"): path
+            for path in directory.glob("*_template.html")
+        }
+        self.assertEqual(len(pages), 3)  # the others are built from the shared pages
+        pages["stat_stability"] = PAGE_FOLDER / "stability" / "3_page.js"
+        for name, page in pages.items():
+            text = page.read_text(encoding="utf-8")
+            self.assertIn("Last refreshed", text, name)
+            self.assertIn("DATA.refreshed", text, name)
+            self.assertNotIn("DATA.built", text, name)
+            builder = directory / f"build_{name}_dashboard.py"
             self.assertIn(
                 '"built": refresh_time(),', builder.read_text(encoding="utf-8"), builder.name
             )
