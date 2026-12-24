@@ -197,7 +197,13 @@ class TestStabilityTab(unittest.TestCase):
         card_panel = template.index('id="card-panel"')
         self.assertLess(card_panel, template.index('id="player-card"'))
         self.assertLess(template.index('id="player-card"'), template.index('id="stability-panel"'))
-        self.assertLess(template.index('id="games-card"'), card_panel)
+
+    def test_the_games_are_on_their_own_tab_beside_the_explorer(self) -> None:
+        template = analysis.template()
+        tabs = [template.index(f'id="tab-{name}"') for name in ("explorer", "games", "data")]
+        self.assertEqual(tabs, sorted(tabs))
+        self.assertLess(template.index('id="games-panel"'), template.index('id="games-card"'))
+        self.assertLess(template.index('id="games-card"'), template.index('id="card-panel"'))
 
     def test_the_query_and_table_structure_are_on_the_data_tab(self) -> None:
         template = analysis.template()

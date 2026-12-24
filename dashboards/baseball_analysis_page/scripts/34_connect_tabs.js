@@ -9,4 +9,5 @@ if (Object.values(ROLES).some(r => TABLES.has(r.table))) {
 if (DATA.health) tabs.register("health", buildHealth);
 else { $("tab-health").remove(); $("health-panel").remove(); }
 startCardShare();
-tabs.register("explorer", () => { startGames(); return {}; });   // its files would hold up the other tabs' queries
+if (TABLES.has("silver.games") && TABLES.has("silver.pitches")) tabs.register("games", () => { startGames(); return {}; });
+else { $("tab-games").remove(); $("games-panel").remove(); }

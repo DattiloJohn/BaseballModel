@@ -199,9 +199,9 @@ process.stdout.write(JSON.stringify({ before, rows }));
     }
 
 
-def test_the_games_card_starts_with_the_explorer_only() -> None:
+def test_the_games_start_when_their_own_tab_opens() -> None:
     template = analysis.template()
-    assert 'tabs.register("explorer", () => { startGames();' in template
+    assert 'tabs.register("games", () => { startGames();' in template
     assert "\nstartGames();" not in template  # at page load its files held up every other tab
 
 

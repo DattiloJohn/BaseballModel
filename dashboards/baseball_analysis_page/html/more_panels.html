@@ -1,3 +1,21 @@
+<section id="games-panel" role="tabpanel" aria-labelledby="tab-games" hidden>
+  <div class="card" id="games-card">
+    <h2>Games, teams and pitches</h2>
+    <div class="segments gt-groups" id="gt-groups" role="group" aria-label="What to look at"></div>
+    <div class="pc-controls gt-pick">
+      <label class="field season" id="gt-season-field">Season<select id="gt-season"></select></label>
+      <label class="field" id="gt-date-field">Date<input type="date" id="gt-date"></label>
+      <label class="field grow" id="gt-game-field">Game<select id="gt-game"></select></label>
+      <label class="field grow" id="gt-team-field">Team<select id="gt-team"></select></label>
+    </div>
+    <div class="pp gt">
+      <div class="segments pp-tabs" id="gt-tabs" role="group" aria-label="Views"></div>
+      <div class="pp-controls" id="gt-controls"></div>
+      <div id="gt-body"></div>
+    </div>
+    <div class="status" id="gt-status" role="status"></div>
+  </div>
+</section>
 <div id="card-panel" role="tabpanel" aria-labelledby="tab-card" hidden>
   <div class="stage">
     <details class="card" id="player-card" open hidden>

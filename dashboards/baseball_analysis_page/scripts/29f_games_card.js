@@ -206,8 +206,6 @@ function sortTable(th) {
 }
 
 async function startGames() {
-  if (!TABLES.has("silver.games") || !TABLES.has("silver.pitches")) return;
-  $("games-card").hidden = false;
   $("gt-status").textContent = "Loading the games…";
   try {
     gtData = await gtBase();
