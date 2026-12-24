@@ -44,7 +44,7 @@ const ASK_ROLES = ["system", "user", "assistant"];
  * The inclusive [first, last] bytes a single-range Range header asks for, or null when it is not one byte range
  * this Worker answers (several ranges, another unit, malformed): the whole object is sent then. Throws a
  * RangeError for a range starting past the end of an object of `size` bytes (answered with 416).
- * Same rules as byte_range in dashboards/serve.py.
+ * Same rules as byte_range in sports_core.dashboard_server.
  */
 export function byteRange(header, size) {
   const match = RANGE_PATTERN.exec(header.trim());

@@ -16,7 +16,6 @@ import tomllib
 import unittest
 import urllib.error
 import urllib.request
-from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, get_args
@@ -24,6 +23,7 @@ from unittest.mock import patch
 
 import duckdb
 from sports_core.dashboard_page import GAP, PAGE_FOLDER, script_safe_json
+from sports_core.dashboard_server import write_state_value
 
 from dashboards.new_dashboard import STARTER_FOLDER, NewDashboard, create_dashboard
 from dashboards.starter.descriptions import parse_descriptions
@@ -37,8 +37,7 @@ from dashboards.starter.export_tables import (
     open_warehouse,
     staged_folder,
 )
-from dashboards.starter.saved_choices import write_state_value
-from dashboards.starter.serve import PAGE_NAME, THIS_COMPUTER, DashboardHandler
+from dashboards.starter.serve import PAGE_NAME, THIS_COMPUTER, page_handler
 from dashboards.starter.settings import ThemeName, parse_settings
 
 NODE = shutil.which("node")
@@ -527,10 +526,7 @@ class TestServe(unittest.TestCase):
         self.folder = Path(temporary.name)
         (self.folder / PARQUET_FOLDER).mkdir()
         (self.folder / PARQUET_FOLDER / "file.bin").write_bytes(b"0123456789")
-        handler = partial(
-            DashboardHandler, directory=str(self.folder), state_folder=self.folder / "state"
-        )
-        server = ThreadingHTTPServer((THIS_COMPUTER, 0), handler)
+        server = ThreadingHTTPServer((THIS_COMPUTER, 0), page_handler(self.folder))
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -592,13 +588,6 @@ class TestServe(unittest.TestCase):
         ):
             self.assertEqual(self.ask(path, headers=elsewhere, **options)[0], 403)
         self.assertEqual(self.ask("/__state__/other", data=body, method="PUT")[0], 404)
-
-    def test_a_damaged_store_is_moved_aside(self) -> None:
-        state = self.folder / "state"
-        state.mkdir()
-        (state / "dashboard_state.json").write_text("{broken", encoding="utf-8")
-        write_state_value(state, "saved-queries", [])
-        self.assertEqual(len(list(state.glob("*.corrupt-*.json"))), 1)
 
 
 if __name__ == "__main__":

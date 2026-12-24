@@ -60,7 +60,7 @@ database  →  one file per table  →  the page  →  your browser
 3. `export_tables.py` copies each table into a small file. The database is never changed.
 4. `descriptions.py` adds new columns to `column_descriptions.csv`.
 5. `page_builder.py` joins the shared page and the files in `page/` into one finished page.
-6. `serve.py` shows the page on this computer; `saved_choices.py` keeps the queries and charts you save.
+6. `serve.py` shows the page on this computer and keeps the queries and charts you save.
 
 `page/` holds only what is this dashboard's own. Everything else is the shared page.
 
