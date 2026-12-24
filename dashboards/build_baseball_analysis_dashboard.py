@@ -462,15 +462,19 @@ def page_html(data: DashboardData, embedded: str) -> str:
     return fill(template(), {"DATA": script_safe_json(data), "STABILITY_PAGE": embedded})
 
 
-def main() -> None:
-    """Build the page from the warehouse, or from the saved data with ``--reuse``."""
-    arguments = reuse_argument_parser(__doc__).parse_args()
-    embedded = stability_json()  # first: a missing stability page must not cost a snapshot export
-    data = compute_or_reuse(FILES, arguments.reuse, compute)
+def save_page(data: DashboardData, embedded: str) -> None:
+    """Write the finished page, with the health facts read from the warehouse anew."""
     data["health"] = read_health(data["tables"]).model_dump(mode="json")
     page = page_html(data, embedded)
     FILES.page.write_text(page, encoding="utf-8")
     print(f"wrote {FILES.page} ({len(page) // 1024} KB)")
+
+
+def main() -> None:
+    """Build the page from the warehouse, or from the saved data with ``--reuse``."""
+    arguments = reuse_argument_parser(__doc__).parse_args()
+    embedded = stability_json()  # first: a missing stability page must not cost a snapshot export
+    save_page(compute_or_reuse(FILES, arguments.reuse, compute), embedded)
 
 
 if __name__ == "__main__":

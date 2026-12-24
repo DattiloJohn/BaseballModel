@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from dashboards import build_baseball_analysis_dashboard as analysis
 from dashboards import publish_hosted as hosted
 
 ENVIRONMENT = {
@@ -203,6 +204,48 @@ class TestCheckedPage(unittest.TestCase):
         with mock.patch("subprocess.run", side_effect=fake_run):
             hosted.mark_checked("snap", "bkt", ENVIRONMENT, "now")
         self.assertEqual(sent, [hosted.checked_page(self.PAGE_HTML, "snap", "now")])
+
+
+class TestPageChanges(unittest.TestCase):
+    LOCAL = '<p>layout</p>\n{"folder":"snap","health":"today"}\n<p>end</p>'
+
+    def rebuilt(self, live: str) -> tuple[bool, bool]:
+        """Whether ``live`` counts as changed, and whether the local page was then written."""
+        with (
+            mock.patch.object(hosted, "read_saved_data", return_value={"folder": "snap"}),
+            mock.patch.object(hosted, "live_page", return_value=live),
+            mock.patch.object(analysis, "stability_json", return_value=""),
+            mock.patch.object(analysis, "page_html", return_value=self.LOCAL),
+            mock.patch.object(analysis, "save_page") as saved,
+        ):
+            return hosted.rebuild_if_changed("bkt", ENVIRONMENT), saved.called
+
+    def test_only_a_difference_outside_the_data_counts(self) -> None:
+        live = self.LOCAL.replace('"snap"', '"snap/v111111111111","last_checked":"6:00 AM"')
+        live = live.replace("today", "yesterday")
+        self.assertEqual(self.rebuilt(live), (False, False))
+        self.assertEqual(self.rebuilt(live.replace("layout", "old layout")), (True, True))
+        self.assertEqual(self.rebuilt(""), (True, True))
+
+    def test_the_built_page_keeps_all_its_data_on_the_line_left_out(self) -> None:
+        pages = [
+            analysis.page_html({"folder": "snap", "health": health}, '"stability"')
+            for health in ("one\ntwo", "three")
+        ]
+        self.assertNotEqual(*pages)
+        self.assertEqual(*(hosted.without_data(page, "snap") for page in pages))
+
+    def test_an_unchanged_page_sends_nothing(self) -> None:
+        with (
+            mock.patch.object(hosted, "rebuild_if_changed", return_value=False),
+            mock.patch.object(hosted, "build_plan") as planned,
+            mock.patch("sys.stdout", new_callable=io.StringIO) as printed,
+        ):
+            self.assertEqual(hosted.main(["--upload", "--if-changed"]), 0)
+        planned.assert_not_called()
+        self.assertIn("nothing was sent", printed.getvalue())
+        with mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+            hosted.main(["--if-changed"])
 
 
 def _plan_with_version(version: str) -> hosted.UploadPlan:

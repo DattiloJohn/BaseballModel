@@ -26,6 +26,7 @@ and handed to ``rclone`` through its own environment, never on a command line:
 
     python -m dashboards.publish_hosted              # the plan only
     python -m dashboards.publish_hosted --upload     # send it, then delete older versions
+    python -m dashboards.publish_hosted --upload --if-changed  # only if the page itself has changed
     python -m dashboards.publish_hosted --checked    # only note the daily check on the live page
     python -m dashboards.publish_hosted --upload --keep-old    # ... without deleting old versions
 
@@ -50,7 +51,13 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
-from dashboards.page_builder import DASHBOARD_DIRECTORY, refresh_time, refreshed_label
+from dashboards import build_baseball_analysis_dashboard as analysis
+from dashboards.page_builder import (
+    DASHBOARD_DIRECTORY,
+    read_saved_data,
+    refresh_time,
+    refreshed_label,
+)
 from src.core.config import get_logger
 
 logger = get_logger(__name__)
@@ -298,6 +305,22 @@ def live_page(bucket: str, env: Mapping[str, str]) -> str:
     ).stdout
 
 
+def without_data(page: str, folder: str) -> str:
+    """``page`` without the line that holds its data, whose times change at every build."""
+    return "\n".join(line for line in page.split("\n") if f'"folder":"{folder}' not in line)
+
+
+def rebuild_if_changed(bucket: str, environment: Mapping[str, str]) -> bool:
+    """Rebuild the local page if it would differ from the live one in anything but its data."""
+    data, embedded = read_saved_data(analysis.FILES), analysis.stability_json()
+    folder = str(data["folder"])
+    live = live_page(bucket, rclone_environment(environment))
+    if without_data(analysis.page_html(data, embedded), folder) == without_data(live, folder):
+        return False
+    analysis.save_page(data, embedded)
+    return True
+
+
 def version_setting(folder: str) -> re.Pattern[str]:
     """The page's embedded setting naming the version folder it reads."""
     return re.compile(rf'"folder":"{re.escape(folder)}/v([0-9a-f]{{12}})"')
@@ -361,6 +384,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--keep-old", action="store_true", help="do not delete older version folders afterwards"
     )
     parser.add_argument(
+        "--if-changed", action="store_true", help="with --upload: only if the page has changed"
+    )
+    parser.add_argument(
         "--checked", action="store_true", help="only write the daily check time into the live page"
     )
     arguments = parser.parse_args(argv)
@@ -371,9 +397,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         mark_checked(str(manifest["folder"]), bucket, os.environ, label)
         print(f"Marked the hosted page as checked {label}")
         return 0
-    if arguments.keep_old and not arguments.upload:
-        parser.error("--keep-old needs --upload")
+    if (arguments.keep_old or arguments.if_changed) and not arguments.upload:
+        parser.error("--keep-old and --if-changed need --upload")
     bucket = os.environ.get("R2_BUCKET", DEFAULT_BUCKET)
+    if arguments.if_changed and not rebuild_if_changed(bucket, os.environ):
+        print("The live page is up to date: nothing was sent.")
+        return 0
     plan = build_plan()
     print(describe(plan, bucket))
     if not arguments.upload:

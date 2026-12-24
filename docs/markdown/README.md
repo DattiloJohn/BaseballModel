@@ -2159,6 +2159,7 @@ $PY -m dashboards.build_baseball_analysis_dashboard   # Parquet snapshot + Baseb
 $PY -m dashboards.serve                                # serve dashboards/ at localhost:8765 with byte ranges and the shared store (Baseball Analysis needs it)
 $PY -m dashboards.new_dashboard --title "NBA Analysis" --project ~/NBA   # create a new dashboard there from dashboards/starter/ (its START_HERE.md has the next steps)
 $PY -m dashboards.publish_hosted                       # plan the hosted upload (dry run; --upload sends it with rclone and deletes older versions; --keep-old keeps them)
+$PY -m dashboards.publish_hosted --upload --if-changed  # rebuild and send the page only if it differs from the live one outside its data
 $PY -m dashboards.publish_hosted --checked             # only write "Last checked" into the live page (a manual --upload removes it until the next daily run)
 $PY -m src.pitch_metrics.tunnel_gate                   # pitch-level tunneling gate (read-only)
 $PY -m pytest -q                         # about 2,400 tests
@@ -2199,9 +2200,10 @@ rather than opening it. Local use is unchanged (`dashboards.serve`).
 ### Daily update (6 AM Eastern, added 2026-12-07)
 
 `src/warehouse/daily_update.py`, started by launchd from `scripts/com.baseball.daily-update.plist`
-(the Mac's own clock, Eastern). With no new games it makes one schedule request and writes "Last checked"
-into the hosted page (only there; the data folder is not touched), so off-season days cost one small
-upload. The header also shows "Games through", the latest game in the snapshot. The owner approved the daily MLB Stats API and Baseball Savant requests on
+(the Mac's own clock, Eastern). With no new games it makes one schedule request, sends the page again if anything
+but its data has changed (since 2026-12-24: a new layout, for example, after a change here or in
+`~/sports-core`), and writes "Last checked" into the hosted page. The data files are not sent again,
+so off-season days cost one or two small uploads. The header also shows "Games through", the latest game in the snapshot. The owner approved the daily MLB Stats API and Baseball Savant requests on
 2026-12-07, knowing MLB's terms restrict automated collection.
 
 ```bash

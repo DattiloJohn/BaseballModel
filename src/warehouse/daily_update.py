@@ -4,11 +4,11 @@ In plain words: every morning it adds the new games to a copy of the database, c
 only then replaces the real one.
 
 Run by launchd at 6 AM Eastern (``scripts/com.baseball.daily-update.plist``). With no new games it
-makes one schedule request and notes the check time on the hosted page. Otherwise it downloads the
-games' pitches, clones the warehouse (APFS copy-on-write), runs the README §1 build steps against the
-clone, checks it, and
-only then swaps it in, keeping the replaced file as ``warehouse_previous.duckdb``. Any failure
-leaves the live warehouse and the hosted site as they were and raises a macOS notification.
+makes one schedule request, sends the page again only if its layout or code has changed, and notes
+the check time on it. Otherwise it downloads the games' pitches, clones the warehouse (APFS
+copy-on-write), runs the README §1 build steps against the clone, checks it, and only then swaps it
+in, keeping the replaced file as ``warehouse_previous.duckdb``. Any failure leaves the live warehouse
+and the hosted site as they were and raises a macOS notification.
 
 It never asks the Odds API, never records a model run, and republishes Baseball Analysis only.
 
@@ -312,6 +312,15 @@ def publish(runner: Runner = run_step) -> None:
     runner(("dashboards.publish_hosted", "--upload"), environment)
 
 
+def publish_page_changes(runner: Runner = run_step) -> None:
+    """Rebuild and upload the page if anything but its data differs from the hosted one.
+
+    Raises:
+        UpdateError: If the build or upload fails; the hosted page then stays as it was.
+    """
+    runner(("dashboards.publish_hosted", "--upload", "--if-changed"), r2_environment(os.environ))
+
+
 def mark_checked(runner: Runner = run_step) -> None:
     """Note on the hosted page that the data was checked today.
 
@@ -322,10 +331,12 @@ def mark_checked(runner: Runner = run_step) -> None:
 
 
 def update_site(pending: Path) -> None:
-    """Publish waiting data, if any, then record the check on the hosted page."""
+    """Publish waiting data or a changed page, then record the check on the hosted page."""
     if pending.exists():
         publish()
         pending.unlink()
+    else:
+        publish_page_changes()
     mark_checked()
 
 

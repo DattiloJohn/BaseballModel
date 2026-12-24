@@ -203,6 +203,7 @@ def stub_run(monkeypatch: pytest.MonkeyPatch, games: list[FinishedGame]) -> list
     monkeypatch.setattr(daily_fetch, "new_games", lambda season, stored: games)
     monkeypatch.setattr(daily_update, "update_warehouse", lambda *_: calls.append("update"))
     monkeypatch.setattr(daily_update, "publish", lambda: calls.append("publish"))
+    monkeypatch.setattr(daily_update, "publish_page_changes", lambda: calls.append("page"))
     monkeypatch.setattr(daily_update, "mark_checked", lambda: calls.append("checked"))
     return calls
 
@@ -250,15 +251,25 @@ def test_a_failing_check_time_also_pauses_on_days_without_games(
             daily_update.run(2026)
     with pytest.raises(daily_update.UpdateError, match="paused"):
         daily_update.run(2026)
-    assert calls == ["checked"] * daily_update.MAX_PUBLISH_FAILURES
+    assert calls == ["page", "checked"] * daily_update.MAX_PUBLISH_FAILURES
 
 
-def test_no_new_games_only_marks_the_check(live: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_page_change_is_sent_with_the_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[tuple[daily_update.Step, Mapping[str, str]]] = []
+    monkeypatch.setattr(daily_update, "r2_environment", lambda environment: {"KEYS": "added"})
+    daily_update.publish_page_changes(lambda step, environment: ran.append((step, environment)))
+    step = ("dashboards.publish_hosted", "--upload", "--if-changed")
+    assert ran == [(step, {"KEYS": "added"})]
+
+
+def test_no_new_games_sends_page_changes_and_marks_the_check(
+    live: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     calls = stub_run(monkeypatch, [])
     assert daily_update.run(2026) == "no new games in 2026"
-    assert calls == ["checked"]
+    assert calls == ["page", "checked"]
     assert daily_update.run(2026, publishing=False) == "no new games in 2026"
-    assert calls == ["checked"], "--no-publish must not touch the site"
+    assert calls == ["page", "checked"], "--no-publish must not touch the site"
 
 
 def test_an_unprepared_season_stops(live: Path, monkeypatch: pytest.MonkeyPatch) -> None:
