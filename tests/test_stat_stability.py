@@ -148,6 +148,23 @@ class TestPairing(unittest.TestCase):
         self.assertEqual((row["x"], row["x_events"]), (1.0, 5))  # games 1-5 only
         self.assertEqual((row["y"], row["y_events"]), (3.0, 5))  # games 6-10 only
 
+    def test_game_totals_pair_exactly_as_the_events_do(self) -> None:
+        events = pd.concat([self.events] * 3).sort_index().reset_index(drop=True)
+        events["value"] = np.random.default_rng(1).normal(size=len(events))
+        events.loc[0, "value"] = np.nan  # an event without a value still counts as an event
+        with mock.patch.object(ss, "load_events", return_value=events):
+            totals = ss.load_game_totals("k_pct", "batter")
+        for horizon, window in ((5, 5), (2, 3)):
+            pd.testing.assert_frame_equal(
+                ss.paired_samples(totals, totals, horizon, window, self.games),
+                ss.paired_samples(events, events, horizon, window, self.games),
+            )
+
+    def test_game_totals_cannot_give_a_top_percent(self) -> None:
+        totals = pd.DataFrame({"player_id": [1], "total": [1.0], "valued": [1], "events": [1]})
+        with self.assertRaisesRegex(ValueError, "means only"):
+            ss.summarize(totals, ss.TopPercent(percent=10), ["player_id"])
+
     def test_in_season_needs_window_and_games(self) -> None:
         with self.assertRaises(ValueError):
             ss.paired_samples(self.events, self.events, 5)
@@ -296,6 +313,29 @@ class TestSeasonToSeason(unittest.TestCase):
         self.assertTrue(
             all(c["target"] == "xwoba" and c["min_horizon_events"] == 250 for c in calls)
         )
+
+
+class TestReuseLoads(unittest.TestCase):
+    def test_a_repeated_load_is_read_once_inside_the_block_only(self) -> None:
+        load = mock.Mock(side_effect=lambda: pd.DataFrame({"x": [1]}))
+        with ss.reuse_loads():
+            self.assertIs(ss._reused("a", load), ss._reused("a", load))
+        self.assertEqual(load.call_count, 1)
+        ss._reused("a", load)
+        self.assertEqual(load.call_count, 2)
+
+    def test_the_least_recently_used_frame_is_dropped_first(self) -> None:
+        load = mock.Mock(side_effect=lambda: pd.DataFrame({"x": [1]}))
+        with ss.reuse_loads():
+            for key in range(ss.KEPT_LOADS):
+                ss._reused(key, load)
+            ss._reused(0, load)  # used again, so 1 is now the oldest
+            ss._reused("new", load)
+            before = load.call_count
+            ss._reused(0, load)
+            self.assertEqual(load.call_count, before)
+            ss._reused(1, load)
+            self.assertEqual(load.call_count, before + 1)
 
 
 class TestEndToEnd(unittest.TestCase):
