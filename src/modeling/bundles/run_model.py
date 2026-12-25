@@ -43,35 +43,33 @@ def _advance(bases: int, event: int) -> tuple[int, int]:
 TRANSITIONS: Final[tuple[tuple[tuple[int, int], ...], ...]] = tuple(
     tuple(_advance(bases, event) for bases in range(_BASES)) for event in range(5)
 )
+_NEW_BASES, _SCORED = np.moveaxis(np.array(TRANSITIONS), 2, 0)
+_MOVES: Final[NDArray[np.float64]] = np.eye(_BASES)[_NEW_BASES]
+"""1 where an event (first axis) takes a base state (second) to another (third)."""
 
 
 def half_inning(
-    events: NDArray[np.float64], leadoff: int
+    out: NDArray[np.float64],
+    moves: NDArray[np.float64],
+    scored: NDArray[np.float64],
+    leadoff: int,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Expected runs and next-leadoff distribution of a half-inning started by slot ``leadoff``.
 
-    ``events`` is (games, 9 slots, 5) probabilities of free base, 1B, 2B, 3B, HR; the rest is out.
+    Each array is (games, 9 slots, ...): the chance of an out, the chance of moving from one
+    base state to another, and the runs expected from each base state.
     """
-    games = len(events)
-    state = np.zeros((games, 3, _BASES))
+    games = len(out)
+    state: NDArray[np.float64] = np.zeros((games, 3, _BASES))
     state[:, 0, 0] = 1.0
     runs = np.zeros(games)
     following = np.zeros((games, SLOTS))
     for step in range(MAX_BATTERS_PER_INNING):
         slot = (leadoff + step) % SLOTS
-        chances = events[:, slot, :]
-        out = 1.0 - chances.sum(axis=1)
-        advanced = np.zeros_like(state)
-        advanced[:, 1:, :] += state[:, :2, :] * out[:, None, None]
-        following[:, (slot + 1) % SLOTS] += state[:, 2, :].sum(axis=1) * out
-        for event in range(5):
-            chance = chances[:, event]
-            for bases in range(_BASES):
-                new_bases, scored = TRANSITIONS[event][bases]
-                moved = state[:, :, bases] * chance[:, None]
-                advanced[:, :, new_bases] += moved
-                if scored:
-                    runs += scored * moved.sum(axis=1)
+        runs += (state.sum(axis=1) * scored[:, slot]).sum(axis=1)
+        following[:, (slot + 1) % SLOTS] += state[:, 2].sum(axis=1) * out[:, slot]
+        advanced = state @ moves[:, slot]
+        advanced[:, 1:] += state[:, :2] * out[:, slot, None, None]
         state = advanced
         if state.sum(axis=(1, 2)).max() < 1e-9:
             break
@@ -79,8 +77,14 @@ def half_inning(
 
 
 def expected_runs(events: NDArray[np.float64]) -> NDArray[np.float64]:
-    """Nine innings of expected runs for each row of ``events`` (games, 9, 5)."""
-    halves = [half_inning(events, leadoff) for leadoff in range(SLOTS)]
+    """Nine innings of expected runs for each row of ``events``.
+
+    ``events`` is (games, 9 slots, 5) probabilities of free base, 1B, 2B, 3B, HR; the rest is out.
+    """
+    out = 1.0 - events.sum(axis=2)
+    moves = np.einsum("gse,ebn->gsbn", events, _MOVES)
+    scored = events @ _SCORED
+    halves = [half_inning(out, moves, scored, leadoff) for leadoff in range(SLOTS)]
     runs = np.column_stack([half[0] for half in halves])
     following = np.stack([half[1] for half in halves], axis=1)
     leadoffs = np.zeros((len(events), SLOTS))

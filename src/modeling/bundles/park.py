@@ -108,14 +108,14 @@ def park_translation(
     tables = ball_values(balls)
     lineups = context.lineups
     rows = hitter_talent.windows(balls, lineups, 365)
-    bins = balls["bin"].to_numpy()
+    numbers, bins = np.unique(balls["bin"].to_numpy(), return_inverse=True)
     sides = lineups[["season", "venue_id"]].to_numpy()
     result = np.zeros(len(context.sides))
     positions = {
         key: index
         for index, key in enumerate(zip(context.sides["game_pk"], context.sides["is_home"], strict=True))
     }  # fmt: skip
-    lookup: dict[tuple[int, int], tuple[dict[int, float], dict[int, float]]] = {}
+    lookup: dict[tuple[int, int], tuple[NDArray[np.float64], NDArray[np.float64]]] = {}
     keys = list(zip(lineups["game_pk"], lineups["is_home"], strict=True))
     for first in range(0, len(lineups), 9):
         season, venue = int(sides[first][0]), int(sides[first][1])
@@ -123,16 +123,18 @@ def park_translation(
             continue
         if (season, venue) not in lookup:
             league, venues = tables[season]
-            neutral = league.to_dict()
-            there = dict(neutral)
+            neutral = league.reindex(numbers, fill_value=0.0).to_numpy()
+            there = neutral.copy()
             if venue in venues.index.get_level_values(0):
-                for number, (total, count) in venues.loc[venue].iterrows():
-                    there[number] = (total + BALL_PRIOR * neutral[number]) / (count + BALL_PRIOR)
+                local = venues.loc[venue]
+                at = np.searchsorted(numbers, local.index)
+                there[at] = (local["sum"] + BALL_PRIOR * neutral[at]) / (
+                    local["count"] + BALL_PRIOR
+                )
             lookup[(season, venue)] = (neutral, there)
         neutral, there = lookup[(season, venue)]
-        chosen = np.concatenate(rows[first : first + 9])
-        base_total = sum(neutral.get(number, 0.0) for number in bins[chosen])
-        park_total = sum(there.get(number, neutral.get(number, 0.0)) for number in bins[chosen])
+        chosen = bins[np.concatenate(rows[first : first + 9])]
+        base_total, park_total = neutral[chosen].sum(), there[chosen].sum()
         if base_total > 0:
             result[positions[keys[first]]] = park_total / base_total - 1
     return result
