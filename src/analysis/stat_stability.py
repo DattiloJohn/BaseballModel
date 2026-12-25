@@ -52,7 +52,7 @@ from __future__ import annotations
 import argparse
 import math
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from statistics import NormalDist
@@ -1043,6 +1043,37 @@ def _warehouse(connection: duckdb.DuckDBPyConnection | None) -> Iterator[duckdb.
         yield owned
 
 
+KEPT_LOADS: Final[int] = 6
+"""Frames :func:`reuse_loads` keeps: a stat's and a target's events and game totals, and the games."""
+_kept_loads: dict[Hashable, pd.DataFrame] | None = None
+
+
+@contextmanager
+def reuse_loads() -> Iterator[None]:
+    """Inside the block, a repeated load returns the frame already read (the last few are kept).
+
+    For callers that ask several questions about one stat before moving to the next. Every load in
+    the block must read the same warehouse.
+    """
+    global _kept_loads
+    _kept_loads = {}
+    try:
+        yield
+    finally:
+        _kept_loads = None
+
+
+def _reused(key: Hashable, load: Callable[[], pd.DataFrame]) -> pd.DataFrame:
+    """``load()``, or inside :func:`reuse_loads` the frame it gave last time for ``key``."""
+    if _kept_loads is None:
+        return load()
+    frame = _kept_loads.pop(key) if key in _kept_loads else load()
+    _kept_loads[key] = frame  # last in the dictionary: the most recently used
+    while len(_kept_loads) > KEPT_LOADS:
+        del _kept_loads[next(iter(_kept_loads))]
+    return frame
+
+
 def _season_filter(column: str, seasons: Sequence[int] | None) -> str:
     if seasons is None:
         return "TRUE"
@@ -1101,7 +1132,30 @@ def load_events(
             missing = seasons_without_woba_weights(warehouse, seasons)
             if missing:
                 raise ValueError(f"{name!r} needs WOBA_WEIGHTS for seasons {missing}")
-        return warehouse.execute(events_sql(stat, entity, seasons, pitch_types)).df()
+        sql = events_sql(stat, entity, seasons, pitch_types)
+        return _reused(sql, lambda: warehouse.execute(sql).df())
+
+
+def load_game_totals(
+    name: str,
+    entity: Entity,
+    seasons: Sequence[int] | None = None,
+    pitch_types: Sequence[str] | None = None,
+    connection: duckdb.DuckDBPyConnection | None = None,
+) -> pd.DataFrame:
+    """:func:`load_events` with one row per player and game, for means over any set of games.
+
+    Columns ``player_id``, ``season``, ``game_pk``, ``total`` (the sum of the values), ``valued``
+    (the events with a value) and ``events``.
+    """
+
+    def load() -> pd.DataFrame:
+        events = load_events(name, entity, seasons, pitch_types, connection)
+        by_game = events.groupby(["player_id", "season", "game_pk"], sort=False)["value"]
+        return by_game.agg(total="sum", valued="count", events="size").reset_index()
+
+    sql = events_sql(stat_definition(name, entity), entity, seasons, pitch_types)
+    return _reused(("game totals", sql), load)
 
 
 def seasons_without_woba_weights(
@@ -1137,8 +1191,9 @@ def load_player_games(
     connection: duckdb.DuckDBPyConnection | None = None,
 ) -> pd.DataFrame:
     """Each player-season's games in the role (``game_number`` 1, 2, … in date order)."""
+    sql = player_games_sql(entity, seasons)
     with _warehouse(connection) as warehouse:
-        return warehouse.execute(player_games_sql(entity, seasons)).df()
+        return _reused(sql, lambda: warehouse.execute(sql).df())
 
 
 # ---------------------------------------------------------------------------
@@ -1332,8 +1387,17 @@ def correlation_with_interval(
 
 
 def summarize(events: pd.DataFrame, aggregate: Aggregate, keys: Sequence[str]) -> pd.DataFrame:
-    """Per group of ``keys``: the aggregated ``value`` and the number of ``events``."""
+    """Per group of ``keys``: the aggregated ``value`` and the number of ``events``.
+
+    ``events`` has one row per event (:func:`load_events`) or, for a mean, one row per game
+    (:func:`load_game_totals`).
+    """
     keys = list(keys)
+    if "valued" in events:
+        if aggregate != "mean":
+            raise ValueError("game totals give means only: pass the events")
+        sums = events.groupby(keys)[["total", "valued", "events"]].sum()
+        return pd.DataFrame({"value": sums["total"] / sums["valued"], "events": sums["events"]})
     counts = events.groupby(keys)["value"].size()
     if aggregate == "mean":
         values = events.groupby(keys)["value"].mean()
@@ -1345,6 +1409,15 @@ def summarize(events: pd.DataFrame, aggregate: Aggregate, keys: Sequence[str]) -
         keep = rank <= np.maximum(1, np.ceil(size * aggregate.percent / 100))
         values = ordered[keep].groupby(keys)["value"].mean()
     return pd.DataFrame({"value": values, "events": counts})
+
+
+def _with_game_numbers(events: pd.DataFrame, player_games: pd.DataFrame) -> pd.DataFrame:
+    """``events`` with each game's number in the player's season and the season's last number."""
+    if "game_number" in events:
+        return events
+    last = player_games.groupby(["player_id", "season"])["game_number"].transform("max")
+    numbered = player_games[["player_id", "season", "game_pk", "game_number"]]
+    return events.merge(numbered.assign(season_games=last), on=["player_id", "season", "game_pk"])
 
 
 def paired_samples(
@@ -1372,18 +1445,14 @@ def paired_samples(
     else:
         if window_games is None or player_games is None:
             raise ValueError("an in-season horizon needs window_games and player_games")
-        numbered = player_games[["player_id", "season", "game_pk", "game_number"]]
-        span = player_games.groupby(keys)["game_number"].max().rename("season_games")
-        stat_rows = stat_events.merge(numbered, on=["player_id", "season", "game_pk"])
-        target_rows = target_events.merge(numbered, on=["player_id", "season", "game_pk"])
-        in_window = stat_rows[stat_rows["game_number"] <= window_games]
+        stat_rows = _with_game_numbers(stat_events, player_games)
+        target_rows = _with_game_numbers(target_events, player_games)
+        complete = stat_rows["season_games"] >= window_games + horizon
+        in_window = stat_rows[complete & (stat_rows["game_number"] <= window_games)]
         in_horizon = target_rows[
             target_rows["game_number"].between(window_games + 1, window_games + horizon)
         ]
-        window = summarize(in_window, aggregate, keys).join(span)
-        window = window[window["season_games"] >= window_games + horizon].drop(
-            columns="season_games"
-        )
+        window = summarize(in_window, aggregate, keys)
         following = summarize(in_horizon, "mean", keys)
     paired = window.join(following, lsuffix="_x", rsuffix="_y", how="inner").reset_index()
     return paired.rename(
@@ -1436,17 +1505,21 @@ def predictive_power(
     ``target``, ``window``, ``horizon``, ``bin``, ``players``, ``r``, ``ci_low``, ``ci_high``.
     """
     bins = list(sample_bins) if sample_bins else [SampleBin(label="all", low=min_window_events)]
+    load_stat = load_game_totals if aggregate == "mean" else load_events
     rows: list[dict[str, float | int | str]] = []
     with _warehouse(connection) as warehouse:
         games = None if horizon == "next_season" else load_player_games(entity, seasons, warehouse)
         for name in stats:
             target_name = target or name
-            stat_events = load_events(name, entity, seasons, pitch_types, warehouse)
+            stat_events = load_stat(name, entity, seasons, pitch_types, warehouse)
             target_events = (
                 stat_events
                 if target_name == name
-                else load_events(target_name, entity, seasons, pitch_types, warehouse)
+                else load_game_totals(target_name, entity, seasons, pitch_types, warehouse)
             )
+            if games is not None:  # once for every window
+                stat_events = _with_game_numbers(stat_events, games)
+                target_events = _with_game_numbers(target_events, games)
             windows: Sequence[int | None] = [None] if horizon == "next_season" else window_games
             for window in windows:
                 paired = paired_samples(
