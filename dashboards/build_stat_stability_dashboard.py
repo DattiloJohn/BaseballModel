@@ -5,8 +5,8 @@ In plain words: builds the page showing how many games it takes before a statist
 Reads the warehouse through ``src.analysis.stat_stability`` (the same calls the StatStability
 notebook makes) and puts the results in the page every dashboard shares
 (``sports_core.dashboard_page.stability_page``) with this sport's settings
-(``stat_stability_settings.js``). The result is one self-contained page. Takes about 20 minutes:
-every stat's reliability curve and its predictive power are computed.
+(``stat_stability_settings.js``). The result is one self-contained page. Every stat's events are read
+once, for its reliability curve and its predictive power.
 
     python -m dashboards.build_stat_stability_dashboard            # compute and build
     python -m dashboards.build_stat_stability_dashboard --reuse    # rebuild from the last data
@@ -15,9 +15,11 @@ every stat's reliability curve and its predictive power are computed.
 from __future__ import annotations
 
 import warnings
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal, NamedTuple
 
 import duckdb
+import numpy as np
 import pandas as pd
 from sports_core.dashboard_page import stability_page
 
@@ -43,6 +45,8 @@ DECIMALS = 4
 """Decimals every correlation and reliability on the page is rounded to."""
 CORRELATION_FIELDS: tuple[str, ...] = ("r", "ci_low", "ci_high", "players")
 """A correlation as the page stores it: r, its 95% interval and the players behind it."""
+STAT_SECTIONS: tuple[str, ...] = ("curves", "points", "next_games", "next_season")
+"""The parts of the page's data that hold one entry per stat of each entity."""
 
 
 class NextGames(NamedTuple):
@@ -76,7 +80,9 @@ def stat_names(entity: stat_stability.Entity) -> list[str]:
     return names
 
 
-def reliability(entity: stat_stability.Entity) -> tuple[dict[str, Any], dict[str, Any]]:
+def reliability(
+    names: Sequence[str], entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Each stat's reliability curves, and the sample sizes where they reach 0.5 and 0.7.
 
     Returns:
@@ -84,7 +90,7 @@ def reliability(entity: stat_stability.Entity) -> tuple[dict[str, Any], dict[str
         players at each size), and by stat the sample size where each method first reaches
         each level (keys such as ``alpha_0.5``).
     """
-    curves = stat_stability.stabilization(stat_names(entity), entity, method="both")
+    curves = stat_stability.stabilization(names, entity, method="both", connection=connection)
     curves_by_stat = {
         str(stat): {
             "n": stat_curve["n"].astype(int).tolist(),
@@ -107,12 +113,12 @@ def reliability(entity: stat_stability.Entity) -> tuple[dict[str, Any], dict[str
 
 
 def next_games(
-    entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
+    names: Sequence[str], entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
 ) -> dict[str, Any]:
     """Each stat over a player's first K games against the same stat over his next N games."""
     settings = NEXT_GAMES[entity]
     predictions = stat_stability.predictive_power(
-        stat_names(entity), entity, horizon=settings.horizon, window_games=settings.windows,
+        names, entity, horizon=settings.horizon, window_games=settings.windows,
         connection=connection,
     )  # fmt: skip
     fields = ["window", *CORRELATION_FIELDS]
@@ -123,14 +129,13 @@ def next_games(
 
 
 def next_season(
-    entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
+    names: Sequence[str], entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
 ) -> dict[str, Any]:
     """Each stat over a full season against next season's same stat and next season's xwOBA.
 
     Every stat records its full-season minimum (``minimum``, in its own unit); ``same`` and
     ``xwoba`` hold the correlation when enough players qualify.
     """
-    names = stat_names(entity)
     results: dict[str, dict[str, object]] = {
         name: {"minimum": stat_stability.season_minimum_events(name, entity)} for name in names
     }
@@ -158,45 +163,42 @@ def full_season_values(
 ) -> pd.DataFrame:
     """Each player-season's value of ``name``, for seasons with its full-season minimum."""
     keys = ["player_id", "season"]
-    events = stat_stability.load_events(name, entity, connection=connection)
-    per_season = stat_stability.summarize(events, "mean", keys)
+    totals = stat_stability.load_game_totals(name, entity, connection=connection)
+    per_season = stat_stability.summarize(totals, "mean", keys)
     minimum = stat_stability.season_minimum_events(name, entity)
     full_seasons: pd.DataFrame = per_season[per_season["events"] >= minimum]
     return full_seasons[["value"]]
 
 
-def season_pairs(
-    entity: stat_stability.Entity, connection: duckdb.DuckDBPyConnection
-) -> dict[str, Any]:
+def season_pairs(season_values: Mapping[str, pd.DataFrame]) -> dict[str, Any]:
     """Every stat over a full season against every stat the next season.
 
     The same pairing as ``stat_stability.season_to_season``, for all targets at once: a
     predictor needs its full-season minimum in season s, the target its own minimum in season
     s + 1, and a correlation is reported for ``stat_stability.MIN_PLAYERS`` pairs or more.
-    ``r[i][j]`` is predictor ``stats[i]`` against target ``stats[j]``.
+    ``r[i][j]`` is predictor ``stats[i]`` against target ``stats[j]``. ``season_values`` holds each
+    stat's :func:`full_season_values`.
     """
-    names = stat_names(entity)
-    this_season: dict[str, pd.DataFrame] = {}
-    next_season_values: dict[str, pd.DataFrame] = {}
-    for name in names:
-        values = full_season_values(name, entity, connection)
-        this_season[name] = values.rename(columns={"value": "x"})
-        shifted = values.rename(columns={"value": "y"}).reset_index()
-        shifted["season"] -= 1  # season s + 1 lines up with season s
-        next_season_values[name] = shifted.set_index(["player_id", "season"])
+    names = list(season_values)
+    by_season = pd.concat({name: values["value"] for name, values in season_values.items()}, axis=1)
+    following = by_season.rename(index=lambda season: season - 1, level="season")
+    this_season = by_season.to_numpy(float)  # season s + 1 lines up with season s
+    next_values = following.reindex(by_season.index).to_numpy(float)
+    has_this, has_next = ~np.isnan(this_season), ~np.isnan(next_values)
     matrix: dict[str, list[list[object]]] = {field: [] for field in CORRELATION_FIELDS}
-    for predictor in names:
+    for predictor in range(len(names)):
         matrix_row: dict[str, list[object]] = {field: [] for field in CORRELATION_FIELDS}
-        for target in names:
-            pairs = this_season[predictor].join(next_season_values[target], how="inner")
+        for target in range(len(names)):
+            both = has_this[:, predictor] & has_next[:, target]
+            players = int(both.sum())
             correlation, interval_low, interval_high = stat_stability.correlation_with_interval(
-                pairs["x"].to_numpy(float), pairs["y"].to_numpy(float)
+                this_season[both, predictor], next_values[both, target]
             )
-            enough_players = len(pairs) >= stat_stability.MIN_PLAYERS
+            enough_players = players >= stat_stability.MIN_PLAYERS
             matrix_row["r"].append(rounded(correlation) if enough_players else None)
             matrix_row["ci_low"].append(rounded(interval_low) if enough_players else None)
             matrix_row["ci_high"].append(rounded(interval_high) if enough_players else None)
-            matrix_row["players"].append(len(pairs))
+            matrix_row["players"].append(players)
         for field in CORRELATION_FIELDS:
             matrix[field].append(matrix_row[field])
     return {"stats": names, **matrix}
@@ -250,14 +252,20 @@ def compute() -> DashboardData:
             ).fetchall()
         ]
         for entity in stat_stability.BOTH:
-            data["curves"][entity], data["points"][entity] = reliability(entity)
-            print(entity, "reliability done", flush=True)
-            data["next_games"][entity] = next_games(entity, connection)
-            print(entity, "next games done", flush=True)
-            data["next_season"][entity] = next_season(entity, connection)
-            print(entity, "next season done", flush=True)
-            data["season_pairs"][entity] = season_pairs(entity, connection)
-            print(entity, "season pairs done", flush=True)
+            data.update(  # one section per entity, filled below
+                {section: {**data[section], entity: {}} for section in STAT_SECTIONS}
+            )
+            season_values: dict[str, pd.DataFrame] = {}
+            with stat_stability.reuse_loads():
+                for name in stat_names(entity):
+                    curves, points = reliability([name], entity, connection)
+                    data["curves"][entity].update(curves)
+                    data["points"][entity].update(points)
+                    data["next_games"][entity].update(next_games([name], entity, connection))
+                    data["next_season"][entity].update(next_season([name], entity, connection))
+                    season_values[name] = full_season_values(name, entity, connection)
+            data["season_pairs"][entity] = season_pairs(season_values)
+            print(entity, "done", flush=True)
     return data
 
 
@@ -280,7 +288,13 @@ def main() -> None:
         data = read_saved_data(FILES)
         with connect(read_only=True) as connection:
             data["season_pairs"] = {
-                entity: season_pairs(entity, connection) for entity in stat_stability.BOTH
+                entity: season_pairs(
+                    {
+                        name: full_season_values(name, entity, connection)
+                        for name in stat_names(entity)
+                    }
+                )
+                for entity in stat_stability.BOTH
             }
         save_data(FILES, data)
     elif arguments.reuse:
