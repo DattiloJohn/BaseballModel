@@ -158,7 +158,8 @@ class TestClearLeftovers(unittest.TestCase):
 
         with mock.patch("subprocess.run", side_effect=fake_run):
             plan = _plan_with_version("222222222222")
-            return hosted.clear_leftovers(plan, "bkt", ENVIRONMENT), calls
+            live = hosted.live_version("snap", "bkt", ENVIRONMENT)
+            return hosted.clear_leftovers(plan, "bkt", ENVIRONMENT, live), calls
 
     def test_the_live_and_the_planned_versions_are_kept(self) -> None:
         deleted, calls = self.run_with_page('x{"folder":"snap/v111111111111"}x')
@@ -275,6 +276,16 @@ class TestCommands(unittest.TestCase):
         self.assertIn(f":s3:bkt/snap/v{plan.version}", commands[0])
         self.assertIn(":s3:bkt/" + hosted.PAGE, commands[1])
 
+    def test_unchanged_files_are_copied_from_another_live_version_only(self) -> None:
+        plan = _plan_with_version("222222222222")
+        paths = Path("local"), Path("files.txt"), Path("page.html")
+        copy, page = hosted.rclone_commands(plan, "bkt", *paths, "111111111111")
+        self.assertEqual(copy[copy.index("--copy-dest") + 1], ":s3:bkt/snap/v111111111111")
+        self.assertNotIn("--copy-dest", page)
+        for previous in (None, plan.version):
+            copy, _ = hosted.rclone_commands(plan, "bkt", *paths, previous)
+            self.assertNotIn("--copy-dest", copy)
+
     def test_inherited_rclone_settings_are_dropped(self) -> None:
         noisy = {**ENVIRONMENT, "RCLONE_VERBOSE": "2", "RCLONE_CONFIG": "/elsewhere"}
         env = hosted.rclone_environment(noisy)
@@ -343,6 +354,7 @@ class TestCommands(unittest.TestCase):
             plan = hosted.build_plan(Path(folder))
         with (
             mock.patch.object(hosted, "build_plan", return_value=plan),
+            mock.patch.object(hosted, "live_version", return_value="111111111111"),
             mock.patch.object(hosted, "upload") as sent,
             mock.patch.object(hosted, "clear_leftovers", return_value=[]) as cleared,
             mock.patch.object(hosted, "prune", return_value=["vold"]) as pruned,
@@ -355,6 +367,7 @@ class TestCommands(unittest.TestCase):
             self.assertIn("Dry run", printed.getvalue())
             self.assertEqual(hosted.main(["--upload"]), 0)
             sent.assert_called_once()
+            self.assertEqual(sent.call_args.args[-1], "111111111111")
             cleared.assert_called_once()
             pruned.assert_called_once()
             self.assertIn("Deleted old versions: vold", printed.getvalue())
@@ -365,6 +378,7 @@ class TestCommands(unittest.TestCase):
             plan = hosted.build_plan(Path(folder))
         with (
             mock.patch.object(hosted, "build_plan", return_value=plan),
+            mock.patch.object(hosted, "live_version", return_value="111111111111"),
             mock.patch.object(hosted, "upload") as sent,
             mock.patch.object(hosted, "clear_leftovers") as cleared,
             mock.patch.object(hosted, "prune") as pruned,
@@ -383,6 +397,7 @@ class TestCommands(unittest.TestCase):
             plan = hosted.build_plan(Path(folder))
         with (
             mock.patch.object(hosted, "build_plan", return_value=plan),
+            mock.patch.object(hosted, "live_version", return_value="111111111111"),
             mock.patch.object(hosted, "upload", side_effect=RuntimeError("boom")),
             mock.patch.object(hosted, "clear_leftovers", return_value=[]),
             mock.patch.object(hosted, "prune") as pruned,

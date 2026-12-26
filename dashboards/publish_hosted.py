@@ -12,7 +12,8 @@ match.
 
 Each upload goes into its own folder, ``baseball_analysis_parquet/v<12 hex>/`` (the hex is a hash of
 the files' names, sizes and times), and the page is sent last with its embedded folder rewritten to
-point there. A file is never replaced in place, so a viewer with the page open keeps reading the
+point there. Only files whose bytes changed are sent: the others are copied inside the bucket from the
+version the live page reads. A file is never replaced in place, so a viewer with the page open keeps reading the
 version it loaded, and a failed upload leaves the live page on the old, complete folder.
 Before an upload, folders left by failed uploads are deleted (all but the live page's version), and
 after a successful upload every other version folder is deleted (``--keep-old`` skips both): the
@@ -204,10 +205,24 @@ def rclone_environment(environment: Mapping[str, str]) -> dict[str, str]:
 
 
 def rclone_commands(
-    plan: UploadPlan, bucket: str, directory: Path, files_from: Path, page: Path
+    plan: UploadPlan,
+    bucket: str,
+    directory: Path,
+    files_from: Path,
+    page: Path,
+    previous: str | None = None,
 ) -> list[list[str]]:
-    """The two ``rclone`` commands, in order: the Parquet files from a list, then ``page`` (last)."""
+    """The two ``rclone`` commands, in order: the Parquet files from a list, then ``page`` (last).
+
+    ``previous`` is the version the live page reads: a file whose bytes it already holds is copied
+    inside the bucket, not sent again (rclone compares checksums, and sends a file it cannot compare).
+    """
     remote = f":s3:{bucket}"
+    reuse = (
+        ["--copy-dest", f"{remote}/{plan.folder}/v{previous}"]
+        if previous and previous != plan.version
+        else []
+    )
     return [
         [
             "rclone",
@@ -219,6 +234,7 @@ def rclone_commands(
             "--s3-upload-concurrency",
             "4",
             "--progress",
+            *reuse,
         ],
         ["rclone", "copyto", str(page), f"{remote}/{PAGE}"],
     ]
@@ -247,8 +263,11 @@ def upload(
     bucket: str,
     directory: Path,
     environment: Mapping[str, str],
+    previous: str | None = None,
 ) -> None:
     """Send the plan with ``rclone``: the Parquet files first, then the page.
+
+    Files unchanged since the version ``previous`` are copied inside the bucket, not sent.
 
     Raises:
         KeyError: If an ``R2_*`` variable is missing.
@@ -269,7 +288,7 @@ def upload(
             encoding="utf-8",
         )
         page.write_text(page_html, encoding="utf-8")
-        for command in rclone_commands(plan, bucket, directory, listing, page):
+        for command in rclone_commands(plan, bucket, directory, listing, page, previous):
             logger.info("running: %s", " ".join(command))
             subprocess.run(command, env=env, check=True)
 
@@ -356,23 +375,36 @@ def mark_checked(folder: str, bucket: str, environment: Mapping[str, str], label
         subprocess.run(["rclone", "copyto", str(page), f":s3:{bucket}/{PAGE}"], env=env, check=True)
 
 
-def clear_leftovers(plan: UploadPlan, bucket: str, environment: Mapping[str, str]) -> list[str]:
-    """Before an upload, delete the folders that failed uploads left behind.
-
-    Keeps the version the live page reads and the one about to be sent, so the bucket never holds
-    more than two copies. Deletes nothing when there is no live page to read.
+def live_version(folder: str, bucket: str, environment: Mapping[str, str]) -> str | None:
+    """The version the live page reads; ``None`` when there is no live page.
 
     Raises:
-        ValueError: If the live page does not name its version: nothing is deleted or sent.
+        ValueError: If the live page does not name its version.
         subprocess.CalledProcessError: If ``rclone`` fails.
     """
     page = live_page(bucket, rclone_environment(environment))
     if not page:
-        return []
-    live = version_setting(plan.folder).search(page)
+        return None
+    live = version_setting(folder).search(page)
     if live is None:
         raise ValueError("the live page does not name its version folder: check the bucket by hand")
-    current = plan.model_copy(update={"version": live.group(1)})
+    return live.group(1)
+
+
+def clear_leftovers(
+    plan: UploadPlan, bucket: str, environment: Mapping[str, str], live: str | None
+) -> list[str]:
+    """Before an upload, delete the folders that failed uploads left behind.
+
+    Keeps ``live``, the version the live page reads, and the one about to be sent, so the bucket
+    never holds more than two copies. Deletes nothing when there is no live version.
+
+    Raises:
+        subprocess.CalledProcessError: If ``rclone`` fails.
+    """
+    if live is None:
+        return []
+    current = plan.model_copy(update={"version": live})
     return prune(current, bucket, environment, also_keep=plan.version)
 
 
@@ -408,10 +440,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not arguments.upload:
         print("Dry run: nothing was sent. Add --upload to send it.")
         return 0
+    live = live_version(plan.folder, bucket, os.environ)
     if not arguments.keep_old:
-        leftovers = clear_leftovers(plan, bucket, os.environ)
+        leftovers = clear_leftovers(plan, bucket, os.environ, live)
         print(f"Cleared leftover versions: {', '.join(leftovers) if leftovers else 'none'}")
-    upload(plan, bucket, DASHBOARD_DIRECTORY, os.environ)
+    upload(plan, bucket, DASHBOARD_DIRECTORY, os.environ, live)
     print(f"Uploaded v{plan.version}. The Worker serves it straight away (it never caches).")
     if arguments.keep_old:
         print("Kept the older versions: they stay downloadable until deleted.")
