@@ -77,6 +77,14 @@ The full rebuild order is the runbook in README §1. Build into a copy, never th
 every table, check `meta.dq_results` (a failed quality gate still records the table as fresh) and
 replace the live file. Do not write one-off diff scripts.
 
+## Sharing the computer
+
+- **Tests:** while editing, run only the test files your change affects. Run the full suite once on the
+  final state, before a commit or PR, and again if the code changes after that.
+- **Heavy jobs:** `BASEBALL_N_JOBS` caps one process, not the Mac (8 cores, 16 GB). Run one model search,
+  notebook run or warehouse rebuild at a time across all sessions and projects; check with `uptime` and
+  `ps` first. If two must overlap, give each `BASEBALL_N_JOBS=2`.
+
 ## Conventions
 
 - Annotate every function. mypy runs strict with the Pydantic plugin. Pydantic models use
