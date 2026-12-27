@@ -136,6 +136,29 @@ class TestCardPanels(unittest.TestCase):
             run_functions("splitHeading cardShape", "const esc = String;" + script), [kept, kept]
         )
 
+    def test_the_card_image_names_the_hand_two_players_share(self) -> None:
+        script = """
+          const HAND_WORDS = { L: "left-handed" }, COMPARE_BANDS = { L: ["L"] }, role = "batter";
+          const kind = { opponents: "pitchers", splitNotes: [], overallNotes: [] }, spec = () => kind;
+          const stores = { batter: { splits: {} } }, cardColumns = {}, esc = String;
+          const extrasShown = () => [], ownStats = () => [], usageNotes = () => [], cardKey = () => "";
+          const compareColumn = () => "", drawAs = () => false, poolChoice = () => "card";
+          const node = (html, open) => ({ textContent: html, children: [], dataset: {},
+            classList: { contains: c => c === "pc-title" }, hasAttribute: a => open.includes(a) });
+          const body = { innerHTML: "", classList: { contains: () => true }, querySelectorAll: () =>
+            [...body.innerHTML.matchAll(/<div class="pc-title([^>]*)>([^<]*)</g)].map(m => node(m[2], m[1])) };
+          const $ = id => id === "pc-player" ? { value: "Juan Soto" } : body;
+          const shape = view => {
+            renderSideBySide("2025 percentile rankings", [], view, false);
+            return cardShape().map(i => i.text);
+          };
+          console.log(JSON.stringify([shape("L"), shape("all")]));
+        """
+        self.assertEqual(
+            run_functions("renderSideBySide cardShape", script),
+            [["2025 percentile rankings vs left-handed pitchers"], []],
+        )
+
     def test_a_suffix_does_not_stand_for_a_last_name(self) -> None:
         names = [
             "Vladimir Guerrero Jr.",

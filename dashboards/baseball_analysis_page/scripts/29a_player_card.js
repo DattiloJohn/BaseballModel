@@ -489,7 +489,7 @@ function renderSideBySide(heading, columns, view, bySeason) {
   notes.push(`Hover a row for its detail. Table${tables.length > 1 ? "s" : ""}: ${tables.map(t => `<code>${t}</code>`).join(", ")}`);
   if (html.includes("pu-row")) notes.push(...usageNotes(kind.usageTable));
   if (bands.includes("all") && poolChoice() !== "card") notes.push(poolNote());
-  body.innerHTML = `<div class="pc-title">${esc(heading)}${against}</div>` + html + cardKey(neutral, ...notes);
+  body.innerHTML = `<div class="pc-title"${against ? " data-split" : ""}>${esc(heading)}${against}</div>` + html + cardKey(neutral, ...notes);
 }
 
 function renderCard() {
