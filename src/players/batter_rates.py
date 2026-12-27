@@ -592,11 +592,6 @@ def require_league_seasons(seasons: Sequence[int]) -> None:
         )
 
 
-def league_rate_names() -> tuple[str, ...]:
-    """Names of the league-rate columns, which must match the batter rates."""
-    return tuple(LeagueBatterRates.model_fields)
-
-
 def _validate_league_columns() -> None:
     """Every batter rate has a league column of the same name, and no league column is extra."""
     rate_names = {rate.name for rate in BATTER_RATES}
