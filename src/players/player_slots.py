@@ -33,7 +33,6 @@ SlotGroup = Literal[
     "batter_expected", "batter_discipline", "batter_contact", "batter_decision", "batter_matchup"
 ]
 SlotSource = Literal["batter", "decision", "matchup"]
-Window = Literal["eb", "r30", "season", "matchup"]
 
 StarterGroup = Literal["starter_rates", "starter_stuff", "starter_recent", "starter_contact"]
 
@@ -59,30 +58,24 @@ class SlotFeature(BaseModel):
     name: FeatureName
     """Output stem, e.g. ``xwoba_eb`` gives ``home_batter_3_xwoba_eb``."""
     group: SlotGroup
-    source: SlotSource
-    """``batter``: ``gold.batter_game_stats``; ``decision``: ``gold.swing_decision_rolling``;
-    ``matchup``: computed from the hitter's split against the opposing starter's hand."""
     column: str
     """Column of the source. For ``matchup`` it is the split against left-handed starters; the
     split against right-handers is the same name with ``_vs_R_`` (:func:`matchup_split_columns`)."""
-    window: Window
     description: str
 
-    @model_validator(mode="after")
-    def _group_source_and_window_agree(self) -> SlotFeature:
-        """Each group takes its own source and window; a decision feature cannot read batter rates."""
+    @property
+    def source(self) -> SlotSource:
+        """Where the column is read, set by the group.
+
+        ``batter``: ``gold.batter_game_stats``; ``decision``: ``gold.swing_decision_rolling``;
+        ``matchup``: computed from the hitter's split against the opposing starter's hand.
+        """
         if self.group == "batter_decision":
-            required_source, required_window = "decision", "season"
-        elif self.group == "batter_matchup":
-            required_source, required_window = "matchup", "matchup"
-        else:
-            required_source, required_window = "batter", None
-        if self.source != required_source:
-            raise ValueError(f"{self.name}: group {self.group} needs source {required_source}")
-        if required_window is not None and self.window != required_window:
-            raise ValueError(f"{self.name}: group {self.group} needs window {required_window}")
-        if required_window is None and self.window not in ("eb", "r30"):
-            raise ValueError(f"{self.name}: batter rates use the eb or r30 window")
+            return "decision"
+        return "matchup" if self.group == "batter_matchup" else "batter"
+
+    @model_validator(mode="after")
+    def _matchup_column_names_the_left_split(self) -> SlotFeature:
         if self.source == "matchup" and LEFT_SPLIT_MARKER not in self.column:
             raise ValueError(
                 f"{self.name}: a matchup column names the split against left-handers "
@@ -107,145 +100,109 @@ SLOT_FEATURES: Final[tuple[SlotFeature, ...]] = (
     SlotFeature(
         name="xwoba_eb",
         group="batter_expected",
-        source="batter",
         column="xwoba_eb",
-        window="eb",
         description="expected wOBA, empirical Bayes",
     ),
     SlotFeature(
         name="xwoba_r30",
         group="batter_expected",
-        source="batter",
         column="xwoba_r30",
-        window="r30",
         description="expected wOBA over the last 30 games this season (NULL in the first game of the season)",
     ),
     SlotFeature(
         name="xba_eb",
         group="batter_expected",
-        source="batter",
         column="xba_eb",
-        window="eb",
         description="expected batting average, empirical Bayes",
     ),
     SlotFeature(
         name="k_pct_eb",
         group="batter_discipline",
-        source="batter",
         column="k_pct_eb",
-        window="eb",
         description="strikeout rate, empirical Bayes",
     ),
     SlotFeature(
         name="bb_pct_eb",
         group="batter_discipline",
-        source="batter",
         column="bb_pct_eb",
-        window="eb",
         description="walk rate, empirical Bayes",
     ),
     SlotFeature(
         name="chase_pct_eb",
         group="batter_discipline",
-        source="batter",
         column="chase_pct_eb",
-        window="eb",
         description="swings at out-of-zone pitches, empirical Bayes",
     ),
     SlotFeature(
         name="zswing_pct_eb",
         group="batter_discipline",
-        source="batter",
         column="zswing_pct_eb",
-        window="eb",
         description="swings at in-zone pitches, empirical Bayes",
     ),
     SlotFeature(
         name="whiff_pct_eb",
         group="batter_discipline",
-        source="batter",
         column="whiff_pct_eb",
-        window="eb",
         description="whiffs per swing, empirical Bayes",
     ),
     SlotFeature(
         name="barrel_pct_eb",
         group="batter_contact",
-        source="batter",
         column="barrel_pct_eb",
-        window="eb",
         description="barrels per batted ball, empirical Bayes",
     ),
     SlotFeature(
         name="hardhit_pct_eb",
         group="batter_contact",
-        source="batter",
         column="hardhit_pct_eb",
-        window="eb",
         description="hard-hit rate, empirical Bayes",
     ),
     SlotFeature(
         name="exit_velocity_eb",
         group="batter_contact",
-        source="batter",
         column="exit_velocity_eb",
-        window="eb",
         description="mean exit velocity (mph), empirical Bayes",
     ),
     SlotFeature(
         name="sweet_spot_pct_eb",
         group="batter_contact",
-        source="batter",
         column="sweet_spot_pct_eb",
-        window="eb",
         description="sweet-spot rate, empirical Bayes",
     ),
     SlotFeature(
         name="pull_air_pct_eb",
         group="batter_contact",
-        source="batter",
         column="pull_air_pct_eb",
-        window="eb",
         description="pulled fly balls and line drives, empirical Bayes",
     ),
     SlotFeature(
         name="decision_quality_plus_season",
         group="batter_decision",
-        source="decision",
         column="rolling_decision_quality_plus_season",
-        window="season",
         description="Swing Decision+ over the season to date",
     ),
     SlotFeature(
         name="chase_decision_plus_season",
         group="batter_decision",
-        source="decision",
         column="rolling_chase_decision_plus_season",
-        window="season",
         description="Chase Decision+ over the season to date",
     ),
     SlotFeature(
         name="two_strike_decision_plus_season",
         group="batter_decision",
-        source="decision",
         column="rolling_two_strike_decision_plus_season",
-        window="season",
         description="Two-Strike Decision+ over the season to date",
     ),
     SlotFeature(
         name="take_quality_plus_season",
         group="batter_decision",
-        source="decision",
         column="rolling_take_quality_plus_season",
-        window="season",
         description="Take Quality+ over the season to date",
     ),
     SlotFeature(
         name="woba_vs_sp_eb",
         group="batter_matchup",
-        source="matchup",
         column="woba_vs_L_eb",
-        window="matchup",
         description="the hitter's wOBA against the opposing starter's hand, empirical Bayes",
     ),
 )
@@ -317,20 +274,13 @@ STARTER_FEATURES: Final[tuple[StarterFeature, ...]] = (
 
 
 def _validate_registry(slots: Sequence[SlotFeature], starters: Sequence[StarterFeature]) -> None:
-    """Names unique within each block; every slot window matches the suffix of its name."""
+    """Names unique within each block."""
     slot_names = [slot.name for slot in slots]
     if len(set(slot_names)) != len(slot_names):
         raise ValueError(f"duplicate slot feature names: {sorted(slot_names)}")
     starter_names = [starter.name for starter in starters]
     if len(set(starter_names)) != len(starter_names):
         raise ValueError(f"duplicate starter feature names: {sorted(starter_names)}")
-    suffixes = {"eb": "_eb", "r30": "_r30", "season": "_season"}
-    for slot in slots:
-        expected = suffixes.get(slot.window)
-        if expected is not None and not slot.name.endswith(expected):
-            raise ValueError(
-                f"{slot.name} is a {slot.window} window but lacks the {expected} suffix"
-            )
 
 
 _validate_registry(SLOT_FEATURES, STARTER_FEATURES)

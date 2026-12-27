@@ -214,13 +214,11 @@ def _fastball_preference_sql() -> SqlText:
 
 
 def _pitch_group_case() -> SqlText:
-    groups = ("slider", "change", "curve", "splitter")
     branches = " ".join(
-        f"WHEN p.sec_type IN {sql_in_list([t for t, g in SECONDARY_PITCH_GROUPS.items() if g == group])} "
-        f"THEN '{group}'"
-        for group in groups
+        f"WHEN '{pitch_type}' THEN '{group}'"
+        for pitch_type, group in SECONDARY_PITCH_GROUPS.items()
     )
-    return f"CASE {branches} ELSE 'other' END"
+    return f"CASE p.sec_type {branches} ELSE 'other' END"
 
 
 def _scaled_score_columns() -> tuple[SqlText, SqlText]:

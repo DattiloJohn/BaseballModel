@@ -32,7 +32,8 @@ Savant's "shadow" region: between 67% and 133% of the zone's half-width or half-
 from its centre, the zone being the plate plus a ball's radius side to side and the
 batter's zone plus a ball's radius top and bottom. A starter's border share before a
 game is his share of border pitches over all earlier starts, shrunk toward the league's
-2016–2021 share by a number of pitches estimated the same way.
+2016–2021 share by a number of pitches estimated from how much starters truly differ
+(:func:`shrinkage_from_groups`).
 
 ``gold.umpire_game``          one row per MLB game: the plate umpire, the game's taken
                               pitches, called and expected strikes and league adjustment
@@ -58,7 +59,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
-from typing import Final, Literal, NamedTuple, TypeAlias
+from typing import Final, Literal, TypeAlias
 
 import duckdb
 import numpy as np
@@ -256,18 +257,10 @@ def league_adjustment(games: pd.DataFrame, prior_pitches: float) -> pd.Series[fl
     return pd.Series(adjustment.reindex(keys).to_numpy(), index=games.index)
 
 
-class ShrinkageEstimate(NamedTuple):
-    """Method-of-moments shrinkage: pseudo-observations at the prior."""
-
-    pseudo_count: float
-    between_variance: float
-    within_variance: float
-
-
 def shrinkage_from_groups(
     excess: pd.Series[float], counts: pd.Series[float], variance_sums: pd.Series[float]
-) -> ShrinkageEstimate:
-    """Pseudo-count = per-observation variance / true between-group variance.
+) -> float:
+    """Method-of-moments pseudo-count: per-observation / true between-group variance.
 
     ``excess`` is each group's summed deviation from its expectation, ``counts`` its
     observations and ``variance_sums`` its summed per-observation variance.
@@ -284,7 +277,7 @@ def shrinkage_from_groups(
     between = observed - chance
     if between <= 0:
         raise ValueError("no variance between groups beyond chance; cannot shrink")
-    return ShrinkageEstimate(within / between, between, within)
+    return within / between
 
 
 def prior_career_totals(
@@ -508,7 +501,7 @@ def starter_pitches_sql(settings: UmpireSettings = SETTINGS) -> str:
 
 def starter_edge_frame(
     connection: duckdb.DuckDBPyConnection, settings: UmpireSettings = SETTINGS
-) -> tuple[pd.DataFrame, ShrinkageEstimate, float]:
+) -> tuple[pd.DataFrame, float, float]:
     """Rows of ``gold.starter_edge_share``, the shrinkage used and the league share."""
     starts = connection.execute(starter_pitches_sql(settings)).df()
     late = starts["game_pk"].isin(load_finished_later(connection))
@@ -532,8 +525,8 @@ def starter_edge_frame(
     )
     starts["prior_starts"] = prior["prior_rows"]
     starts["prior_pitches"] = prior["pitches"]
-    starts["edge_share"] = (prior["edge_pitches"] + shrinkage.pseudo_count * league_share) / (
-        prior["pitches"] + shrinkage.pseudo_count
+    starts["edge_share"] = (prior["edge_pitches"] + shrinkage * league_share) / (
+        prior["pitches"] + shrinkage
     )
     return starts, shrinkage, league_share
 
@@ -583,7 +576,7 @@ def build_tables(
     logger.info(
         "  border share: league %.3f, shrinkage %.0f pitches",
         league_share,
-        edge_shrinkage.pseudo_count,
+        edge_shrinkage,
     )
     _materialize_frame(
         connection,

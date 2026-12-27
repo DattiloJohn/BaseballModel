@@ -236,18 +236,6 @@ Category thresholds, the league adjustment and the border-pitch region.
 - `shadow_inner: float = 0.67`
 - `shadow_outer: float = 1.33` — Savant's shadow region: 67%–133% of the zone's half-size from its centre.
 
-### `ShrinkageEstimate`
-
-Method-of-moments shrinkage: pseudo-observations at the prior.
-
-*Bases:* `NamedTuple`
-
-**Fields:**
-
-- `pseudo_count: float`
-- `between_variance: float`
-- `within_variance: float`
-
 ### `ScoreFit`
 
 How well pre-game scores predict the calls in the game itself.
@@ -325,7 +313,7 @@ the previous season in ``games`` (0 for the first) by ``prior_pitches``.
 ### `shrinkage_from_groups`
 
 ```python
-def shrinkage_from_groups(excess: pd.Series[float], counts: pd.Series[float], variance_sums: pd.Series[float]) -> ShrinkageEstimate
+def shrinkage_from_groups(excess: pd.Series[float], counts: pd.Series[float], variance_sums: pd.Series[float]) -> float
 ```
 
 Pseudo-count = per-observation variance / true between-group variance.
@@ -418,7 +406,7 @@ Per starter per game: pitches with a location and border (shadow-region) pitches
 ### `starter_edge_frame`
 
 ```python
-def starter_edge_frame(connection: duckdb.DuckDBPyConnection, settings: UmpireSettings = SETTINGS) -> tuple[pd.DataFrame, ShrinkageEstimate, float]
+def starter_edge_frame(connection: duckdb.DuckDBPyConnection, settings: UmpireSettings = SETTINGS) -> tuple[pd.DataFrame, float, float]
 ```
 
 Rows of ``gold.starter_edge_share``, the shrinkage used and the league share.

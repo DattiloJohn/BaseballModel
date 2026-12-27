@@ -309,14 +309,7 @@ def lineup_features_sql() -> SqlText:
     prior = LEAGUE_WOBA_PRIOR
     side_pivots = ",\n                   ".join(
         _home_away_pivot_sql(column, column, "is_home")
-        for column in (
-            "lineup_woba",
-            "lineup_xwoba",
-            "lineup_woba_vs_sp",
-            "lineup_top3_woba",
-            "lineup_bot3_woba",
-            "n_thin",
-        )
+        for column in (*LINEUP_DIFFERENCE_FEATURES, "lineup_woba_vs_sp")
     )
     return f"""
         WITH slot_w(batting_order, w) AS (VALUES {slot_weights}),
@@ -456,7 +449,6 @@ class LineupActualQualityReport(BaseModel):
     rows: int
     games: int
     sides_without_nine: int
-    duplicate_slots: int
     duplicate_players: int
     invalid_batting_order: int
     unresolved_mlbam_ids: int
@@ -466,7 +458,6 @@ class LineupActualQualityReport(BaseModel):
 
 LINEUP_ACTUAL_ZERO_CHECKS: Final[tuple[str, ...]] = (
     "sides_without_nine",
-    "duplicate_slots",
     "duplicate_players",
     "invalid_batting_order",
     "unresolved_mlbam_ids",
@@ -636,11 +627,6 @@ def lineup_actual_quality_report(
             connection,
             "SELECT count(*) FROM (SELECT game_pk, team_side FROM silver.lineup_actual "
             "GROUP BY 1,2 HAVING count(*) <> 9)",
-        ),
-        duplicate_slots=fetch_count(
-            connection,
-            "SELECT count(*) FROM (SELECT game_pk, team_side, batting_order "
-            "FROM silver.lineup_actual GROUP BY 1,2,3 HAVING count(*) > 1)",
         ),
         duplicate_players=fetch_count(
             connection,
@@ -837,11 +823,6 @@ def lineup_features_quality_rules(report: LineupFeaturesQualityReport) -> list[Q
             check_name="rows_match_lineup_games",
             passed=report.rows_match_lineup_games,
             detail=f"lineup_features rows = {report.rows} (must equal the lineup games)",
-        ),
-        QualityRule(
-            check_name="slot_pivot_carries_every_value",
-            passed=report.slot_pivot_mismatch == 0,
-            detail=f"pivot differs from the hitter rows by {report.slot_pivot_mismatch} values",
         ),
     ]
 

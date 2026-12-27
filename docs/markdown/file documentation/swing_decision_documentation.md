@@ -11,8 +11,8 @@ did not. Both sides are model expectations rather than the pitch's actual outcom
 the metric is free of outcome luck.
 
 Scope: the swing-timing ("commitment") component of the original idea is not built.
-Statcast exposes no commit time, and bat tracking exists only for ~2023-24 — too
-sparse to roll across 2016-24.
+Statcast exposes no commit time, and bat tracking starts in mid-2023 — after the
+seasons the models train on.
 
 Pipeline
 --------
@@ -186,14 +186,6 @@ Hitters that must carry a value before a lineup aggregate is published.
 A batting-order-weighted mean over 4 of 9 hitters still returns a number and would
 reach the model looking as reliable as a full lineup. Below the floor the value is
 NULL, which the model median-fills. Seven of nine hitters cover ~78% of a side's PAs.
-
-### `UNKNOWN_SLOT_WEIGHT`
-
-```python
-UNKNOWN_SLOT_WEIGHT: Final[float] = 4.0
-```
-
-Weight for a batting-order slot outside 1-9 (not expected in clean lineups).
 
 ### `QUALITY_ZERO_CHECKS`
 

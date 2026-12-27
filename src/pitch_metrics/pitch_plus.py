@@ -95,7 +95,7 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger, get_settings
-from src.core.duckdb_queries import single_threaded
+from src.core.duckdb_queries import query_row, single_threaded
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams, frozen_categories
 from src.core.sql_helpers import (
     ALL_COUNTED,
@@ -137,7 +137,7 @@ BUILDER_COMMAND: Final[str] = "python -m src.pitch_metrics.pitch_plus"
 TARGET_COLUMN: Final[str] = "delta_run_exp"
 """Run value from the batting team's perspective (lower = better for the pitcher)."""
 FASTBALL_TYPES: Final[tuple[str, ...]] = ("FF", "SI", "FC")
-"""Pitch types averaged into each pitcher-season's fastball reference."""
+"""Pitch types averaged into each pitcher's season-to-date fastball reference."""
 TRAINING_SAMPLE_ROWS: Final[int] = 1_500_000
 """Cap on training rows (RAM/CPU); these surfaces are smooth and every pitch is still graded."""
 SAMPLE_RANDOM_STATE: Final[int] = 17
@@ -613,30 +613,26 @@ def pitch_features_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
             CASE WHEN p.description = 'hit_into_play'
                  THEN p.estimated_woba_using_speedangle END AS xwoba_contact,
             COALESCE(p.pitch_type, 'UN') AS pitch_type,
-            (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END) AS _sp,
-            (CASE WHEN p.stand   = 'L' THEN -1.0 ELSE 1.0 END) AS _sb,
             -- Stuff+ inputs (physical only)
             p.release_speed AS velo,
             p.release_spin_rate AS spin,
             p.release_extension AS ext,
-            p.pfx_x * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END) AS pfx_x_adj,
+            p.pfx_x * {arm_side} AS pfx_x_adj,
             p.pfx_z AS pfx_z,
-            p.release_pos_x * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END) AS rel_x_adj,
+            p.release_pos_x * {arm_side} AS rel_x_adj,
             p.release_pos_z AS rel_z,
             (p.release_speed - COALESCE(fb.fb_velo, p.release_speed)) AS velo_diff_fb,
             (p.pfx_x - COALESCE(fb.fb_pfx_x, p.pfx_x))
-                * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END) AS pfx_x_diff_fb,
+                * {arm_side} AS pfx_x_diff_fb,
             (p.pfx_z - COALESCE(fb.fb_pfx_z, p.pfx_z)) AS pfx_z_diff_fb,
             -- approach angles at the front of the plate: plate_z never enters the formula
             degrees(atan2(p.vz0 + p.az*{flight_time},
                           abs(p.vy0 + p.ay*{flight_time}))) AS vaa_raw,
             degrees(atan2(p.vx0 + p.ax*{flight_time}, abs(p.vy0 + p.ay*{flight_time})))
-                * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END) AS haa_raw,
+                * {arm_side} AS haa_raw,
             -- era-safe stand-in for Statcast's arm_angle, which is empty before 2021
             -- (r = 0.73-0.77 with it where both exist)
-            degrees(atan2(p.release_pos_z - 5.0,
-                          abs(p.release_pos_x
-                              * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END)))) AS arm_slot,
+            degrees(atan2(p.release_pos_z - 5.0, abs(p.release_pos_x))) AS arm_slot,
             sqrt(p.pfx_x*p.pfx_x + p.pfx_z*p.pfx_z) AS mov_total,
             p.release_spin_rate / NULLIF(p.release_speed, 0) AS bauer,
             -- batter side and the fastball reference for each side
@@ -657,7 +653,7 @@ def pitch_features_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
             asp.arsenal_types, asp.arsenal_velo_spread, asp.arsenal_move_spread,
             nr.nearest_move_gap, nr.nearest_velo_gap,
             -- the approach-angle bins locate the pitch at the front of the plate in every season
-            {plate_at_front_sql("p", "x")} * (CASE WHEN p.p_throws = 'L' THEN -1.0 ELSE 1.0 END)
+            {plate_at_front_sql("p", "x")} * {arm_side}
                 AS _plate_x_pit,
             {plate_at_front_sql("p", "z")} AS _plate_z_front,
             -- Location+ inputs (location and count only), as stored: from 2026 they compare the
@@ -1140,10 +1136,9 @@ def _log_run_values(tables: RunValueTables) -> None:
 def grade_pitcher_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Grade every pitch with both graders and average the grades per (pitcher, game).
 
-    The run-value tables and pitch features are read on one DuckDB thread: Stuff+'s
-    fastball-difference and approach-angle inputs are float averages that otherwise differ
-    in their last bits between runs, and the grader turned that into a median 0.3-point
-    (max 5) run-to-run difference in per-start Stuff+.
+    The run-value tables and pitch features are read on one DuckDB thread: the run values are
+    float averages that otherwise differ in their last bits between runs, which the grader can
+    turn into a run-to-run difference in per-start Stuff+.
     """
     with single_threaded(connection):
         tables = run_value_tables(connection)
@@ -1390,20 +1385,9 @@ class PitchPlusBenchmark(BaseModel):
     scale_by_season: list[SeasonScale]
 
 
-def _optional_float(value: object) -> float | None:
-    return None if value is None else float(str(value))
-
-
-def _fetch_row(connection: duckdb.DuckDBPyConnection, sql: SqlText) -> tuple[object, ...]:
-    row = connection.execute(sql).fetchone()
-    if row is None:
-        raise ValueError("benchmark query returned no rows")
-    return tuple(row)
-
-
 def benchmark(connection: duckdb.DuckDBPyConnection) -> PitchPlusBenchmark:
     """Compute :class:`PitchPlusBenchmark` (read-only)."""
-    year_over_year = _fetch_row(
+    year_over_year = query_row(
         connection,
         """
         WITH ps AS (SELECT pitcher_id, season, avg(stuff_plus) s, avg(location_plus) l
@@ -1411,7 +1395,7 @@ def benchmark(connection: duckdb.DuckDBPyConnection) -> PitchPlusBenchmark:
         SELECT round(corr(a.s,b.s),4), round(corr(a.l,b.l),4), count(*)
         FROM ps a JOIN ps b ON a.pitcher_id=b.pitcher_id AND b.season=a.season+1""",
     )
-    split_half = _fetch_row(
+    split_half = query_row(
         connection,
         """
         WITH r AS (SELECT pitcher_id, season, stuff_plus, location_plus,
@@ -1426,7 +1410,7 @@ def benchmark(connection: duckdb.DuckDBPyConnection) -> PitchPlusBenchmark:
               FROM r GROUP BY 1,2 HAVING count(*)>=10)
         SELECT round(corr(s_odd,s_even),4), round(corr(l_odd,l_even),4), count(*) FROM h""",
     )
-    prediction = _fetch_row(
+    prediction = query_row(
         connection,
         """
         WITH ps AS (SELECT pitcher_id, season, avg(stuff_plus) s, avg(location_plus) l
@@ -1439,7 +1423,7 @@ def benchmark(connection: duckdb.DuckDBPyConnection) -> PitchPlusBenchmark:
         FROM ps a JOIN xw n1 ON n1.pid=a.pitcher_id AND n1.season=a.season+1
                   JOIN xw x0 ON x0.pid=a.pitcher_id AND x0.season=a.season""",
     )
-    walks = _fetch_row(
+    walks = query_row(
         connection,
         """
         WITH ps AS (SELECT pitcher_id, season, avg(location_plus) l
@@ -1460,26 +1444,26 @@ def benchmark(connection: duckdb.DuckDBPyConnection) -> PitchPlusBenchmark:
                round(avg(location_plus),2), round(stddev_samp(location_plus),2)
         FROM gold.pitcher_game_plus GROUP BY 1 ORDER BY 1""").fetchall()
     return PitchPlusBenchmark(
-        year_over_year_stuff=_optional_float(year_over_year[0]),
-        year_over_year_location=_optional_float(year_over_year[1]),
-        year_over_year_pitcher_seasons=int(str(year_over_year[2])),
-        split_half_stuff=_optional_float(split_half[0]),
-        split_half_location=_optional_float(split_half[1]),
-        split_half_pitcher_seasons=int(str(split_half[2])),
-        stuff_vs_next_xwoba=_optional_float(prediction[0]),
-        location_vs_next_xwoba=_optional_float(prediction[1]),
-        xwoba_vs_next_xwoba=_optional_float(prediction[2]),
-        prediction_pitcher_seasons=int(str(prediction[3])),
-        location_vs_next_walk_rate=_optional_float(walks[0]),
-        walk_rate_vs_next_walk_rate=_optional_float(walks[1]),
-        walk_pitcher_seasons=int(str(walks[2])),
+        year_over_year_stuff=year_over_year[0],
+        year_over_year_location=year_over_year[1],
+        year_over_year_pitcher_seasons=year_over_year[2],
+        split_half_stuff=split_half[0],
+        split_half_location=split_half[1],
+        split_half_pitcher_seasons=split_half[2],
+        stuff_vs_next_xwoba=prediction[0],
+        location_vs_next_xwoba=prediction[1],
+        xwoba_vs_next_xwoba=prediction[2],
+        prediction_pitcher_seasons=prediction[3],
+        location_vs_next_walk_rate=walks[0],
+        walk_rate_vs_next_walk_rate=walks[1],
+        walk_pitcher_seasons=walks[2],
         scale_by_season=[
             SeasonScale(
                 season=int(row[0]),
-                mean_stuff=_optional_float(row[1]),
-                sd_stuff=_optional_float(row[2]),
-                mean_location=_optional_float(row[3]),
-                sd_location=_optional_float(row[4]),
+                mean_stuff=row[1],
+                sd_stuff=row[2],
+                mean_location=row[3],
+                sd_location=row[4],
             )
             for row in season_rows
         ],

@@ -5,8 +5,8 @@ card: one row per (season, pitcher, statistic) for every pitcher who faced a reg
 batter, in the sections Value (pitching run value, and by fastball, breaking and offspeed
 pitches) and Pitching. The splits table holds the Pitching rows again against right-handed and
 left-handed batters. The Baseball Analysis page draws both: the sixteen rows of Savant's card
-(``shown_by_default``), and further pitching statistics the viewer can add (:data:`EXTRAS`), in
-``neutral`` ones ranked higher for a higher value.
+(``shown_by_default``), and further pitching statistics the viewer can add (:data:`EXTRAS`); the
+``neutral`` ones are ranked higher for a higher value.
 
 **Not a model input.** A row describes the whole season it is filed under.
 
@@ -27,7 +27,8 @@ Wins, losses, saves, innings, strikeouts, ERA and WHIP are the season totals of
 ``gold.pitcher_season_stats`` (:mod:`src.players.season_stats`); an ERA or WHIP qualifies from one
 inning per team game.
 
-**Percentiles** run from 1 to 100, higher always better for the pitcher. Savant's rank where its
+**Percentiles** run from 1 to 100, higher better for the pitcher (for a ``neutral``
+statistic, higher only means a higher value). Savant's rank where its
 percentile board gives one (its xERA rank equals its xwOBA rank); otherwise computed here against
 the pitchers Savant ranked, or, where it ranks none, against those who face
 :data:`BF_PER_TEAM_GAME` batters per team game. In the splits every percentile is computed,
@@ -104,7 +105,6 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
 )
 BF_PER_TEAM_GAME: Final[float] = 1.25
 """Savant's pitching qualifier: batters faced per team game."""
-SIDES: Final[tuple[str, ...]] = ("L", "R")
 FASTBALL_VELOCITY_TYPES: Final[tuple[str, ...]] = ("FF", "SI")
 CURVE_TYPES: Final[tuple[str, ...]] = ("CU", "KC")
 NOT_A_STRIKE: Final[tuple[str, ...]] = ("ball", "blocked_ball", "hit_by_pitch", "pitchout")

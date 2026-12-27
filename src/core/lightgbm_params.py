@@ -15,7 +15,7 @@ is deterministic, so a rebuild reproduces them.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Final, Literal, Self
+from typing import TYPE_CHECKING, Any, Final, Literal, Self
 
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -73,30 +73,27 @@ class LightGBMParams(BaseModel):
             raise ValueError("num_class must be set exactly when objective is 'multiclass'")
         return self
 
+    def _keywords(self, n_jobs: int) -> dict[str, Any]:
+        """The estimator arguments both kinds share.
+
+        Fits are reproducible: the same rows and parameters give the same model
+        (``force_row_wise`` pins the histogram layout LightGBM would pick by timing).
+        """
+        return {
+            **self.model_dump(exclude={"num_class"}),
+            "n_jobs": n_jobs,
+            "verbose": SILENT,
+            "deterministic": True,
+            "force_row_wise": True,
+        }
+
     def regressor(self, n_jobs: int) -> lgb.LGBMRegressor:
         """A new, unfitted ``LGBMRegressor`` with these parameters."""
         import lightgbm as lgb  # deferred: only model training needs LightGBM loaded
 
         if self.objective != "regression":
             raise ValueError(f"a {self.objective} parameter set cannot build a regressor")
-        return lgb.LGBMRegressor(
-            objective=self.objective,
-            n_estimators=self.n_estimators,
-            learning_rate=self.learning_rate,
-            num_leaves=self.num_leaves,
-            min_child_samples=self.min_child_samples,
-            subsample=self.subsample,
-            subsample_freq=self.subsample_freq,
-            colsample_bytree=self.colsample_bytree,
-            reg_lambda=self.reg_lambda,
-            n_jobs=n_jobs,
-            random_state=self.random_state,
-            verbose=SILENT,
-            # reproducible fits: the same rows and parameters give the same model
-            # (``force_row_wise`` pins the histogram layout LightGBM would pick by timing)
-            deterministic=True,
-            force_row_wise=True,
-        )
+        return lgb.LGBMRegressor(**self._keywords(n_jobs))
 
     def classifier(self, n_jobs: int) -> lgb.LGBMClassifier:
         """A new, unfitted ``LGBMClassifier`` (multiclass or binary) with these parameters."""
@@ -104,24 +101,7 @@ class LightGBMParams(BaseModel):
 
         if self.objective == "regression":
             raise ValueError("a regression parameter set cannot build a classifier")
-        classifier = lgb.LGBMClassifier(
-            objective=self.objective,
-            n_estimators=self.n_estimators,
-            learning_rate=self.learning_rate,
-            num_leaves=self.num_leaves,
-            min_child_samples=self.min_child_samples,
-            subsample=self.subsample,
-            subsample_freq=self.subsample_freq,
-            colsample_bytree=self.colsample_bytree,
-            reg_lambda=self.reg_lambda,
-            n_jobs=n_jobs,
-            random_state=self.random_state,
-            verbose=SILENT,
-            # reproducible fits: the same rows and parameters give the same model
-            # (``force_row_wise`` pins the histogram layout LightGBM would pick by timing)
-            deterministic=True,
-            force_row_wise=True,
-        )
+        classifier = lgb.LGBMClassifier(**self._keywords(n_jobs))
         if self.num_class is not None:
             classifier.set_params(num_class=self.num_class)
         return classifier

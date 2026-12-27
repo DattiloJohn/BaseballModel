@@ -136,7 +136,8 @@ PLATOON_CONSTANTS: Final[dict[HandGroup, HandConstants]] = {
     "RHP": HandConstants(gap=0.0154, stabilization=763.0),
     "LHP": HandConstants(gap=0.0293, stabilization=440.0),
 }
-"""Fitted on 2016-2021 (2020 excluded) on 2026-10-19 and frozen (``--fit`` recomputes them).
+"""Fitted on 2016-2021 (2020 excluded) on 2026-10-19 and frozen. ``--fit``
+now includes 2020, a normal season since 2026-12-16, so it no longer reproduces them exactly.
 Right-handed hitters' true split skill barely varies (year-to-year covariance near zero), so
 their splits stay near the league gap: the known result that right-handed hitters' platoon
 splits are mostly noise."""
@@ -266,15 +267,15 @@ def _constant_case(role_hand: str, field: Literal["gap", "stabilization"]) -> Sq
     return f"CASE {role_hand} {branches} END"
 
 
-def player_sql(settings: PlatoonSettings = SETTINGS, counted: SqlText = ALL_COUNTED) -> SqlText:
+def player_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """SELECT for :data:`PLAYER_TABLE`: each target's career through his previous game.
 
     ``last_seq`` is the place of the latest game counted, always before the row's own game.
     """
-    share, minimum = settings.switch_min_share, settings.switch_min_pa
-    prior = settings.level_prior_pa
+    share, minimum = SETTINGS.switch_min_share, SETTINGS.switch_min_pa
+    prior = SETTINGS.level_prior_pa
     league = f"coalesce(lg.lg_woba, {PRIORS.fallback_league_woba})"
-    margin = settings.group_margin
+    margin = SETTINGS.group_margin
     return f"""
         WITH {league_constants_cte()},
         games AS ({game_order_sql(counted)}),
@@ -483,7 +484,7 @@ def load_game_features(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame | 
     return connection.execute(game_features_sql()).df()
 
 
-def fit_sql(settings: PlatoonSettings = SETTINGS) -> SqlText:
+def fit_sql() -> SqlText:
     """SELECT refitting :data:`PLATOON_CONSTANTS` on the frozen seasons (one row per group).
 
     A player's hand here is the one over all the fit seasons; the gap and the variance are
@@ -491,13 +492,13 @@ def fit_sql(settings: PlatoonSettings = SETTINGS) -> SqlText:
     consecutive seasons (``season`` and ``season + 1``), each with harmonic-mean split size at
     least :attr:`PlatoonSettings.fit_min_harmonic_pa`.
     """
-    share, minimum = settings.switch_min_share, settings.switch_min_pa
+    share, minimum = SETTINGS.switch_min_share, SETTINGS.switch_min_pa
     return f"""
         WITH pa AS (
             SELECT p.batter, p.pitcher, p.stand, p.p_throws, g.season,
                    CAST({EXPECTED_WOBA} AS DOUBLE) AS x
             FROM silver.pitches p JOIN silver.games g USING (game_pk)
-            WHERE p.woba_denom > 0 AND g.season <= {settings.fit_last_season}
+            WHERE p.woba_denom > 0 AND g.season <= {SETTINGS.fit_last_season}
         ),
         rows AS (
             SELECT batter AS player_id, 'batter' AS role, stand AS own_side,
@@ -545,8 +546,8 @@ def fit_sql(settings: PlatoonSettings = SETTINGS) -> SqlText:
             FROM seasons a
             JOIN seasons b ON b.player_id = a.player_id AND b.role = a.role
              AND b.season = a.season + 1
-            WHERE a.split_pa >= {settings.fit_min_harmonic_pa}
-              AND b.split_pa >= {settings.fit_min_harmonic_pa}
+            WHERE a.split_pa >= {SETTINGS.fit_min_harmonic_pa}
+              AND b.split_pa >= {SETTINGS.fit_min_harmonic_pa}
         )
         SELECT l.hand_group, l.gap, l.pa_variance, count(*) AS pairs,
                avg((p.first - l.gap) * (p.second - l.gap)) AS skill_variance,
@@ -566,16 +567,14 @@ def _build(table: str, depends_on: tuple[str, ...]) -> TableBuild:
     )
 
 
-def build_tables(
-    connection: duckdb.DuckDBPyConnection, settings: PlatoonSettings = SETTINGS
-) -> None:
+def build_tables(connection: duckdb.DuckDBPyConnection) -> None:
     """Materialise the three tables, in dependency order."""
     spine = ("silver.games", "silver.lineup_actual", "silver.game_boxscore")
     materialize_table(connection, _build(SPLITS_TABLE, ("silver.pitches",)), splits_sql())
     materialize_table(
         connection,
         _build(PLAYER_TABLE, (SPLITS_TABLE, *spine)),
-        player_sql(settings, counted_condition(connection)),
+        player_sql(counted_condition(connection)),
     )
     materialize_table(connection, _build(GAME_TABLE, (PLAYER_TABLE, *spine)), side_sql())
 

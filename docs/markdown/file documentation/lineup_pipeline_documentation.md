@@ -114,7 +114,7 @@ unchanged; a model opts in by reading the ``*_lineup`` view.
 ### `LINEUP_ACTUAL_ZERO_CHECKS`
 
 ```python
-LINEUP_ACTUAL_ZERO_CHECKS: Final[tuple[str, ...]] = ('sides_without_nine', 'duplicate_slots', 'duplicate_players', 'invalid_batting_order', 'unresolved_mlbam_ids')
+LINEUP_ACTUAL_ZERO_CHECKS: Final[tuple[str, ...]] = ('sides_without_nine', 'duplicate_players', 'invalid_batting_order', 'unresolved_mlbam_ids')
 ```
 
 ### `STATCAST_AGREEMENT_ZERO_CHECKS`
@@ -142,7 +142,6 @@ Structural invariants on ``silver.lineup_actual``.
 - `rows: int`
 - `games: int`
 - `sides_without_nine: int`
-- `duplicate_slots: int`
 - `duplicate_players: int`
 - `invalid_batting_order: int`
 - `unresolved_mlbam_ids: int`

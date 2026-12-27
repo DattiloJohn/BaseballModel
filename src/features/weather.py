@@ -51,7 +51,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from src.core.config import get_logger
-from src.core.sql_helpers import fetch_count, fetch_optional_float
+from src.core.sql_helpers import fetch_count, fetch_optional_float, sql_in_list
 from src.retrosheet.config import FIRST_SEASON as RETROSHEET_FIRST_SEASON
 from src.retrosheet.config import LAST_SEASON as RETROSHEET_LAST_SEASON
 from src.warehouse.warehouse import connect
@@ -305,10 +305,6 @@ MAX_GAMES_WITHOUT_CATEGORIES: Final[int] = 25
 """Five unmatched games and two missing temperatures exist today; this allows a little slack."""
 
 
-def _sql_list(values: tuple[str, ...]) -> str:
-    return ", ".join(f"'{value}'" for value in values)
-
-
 def quality_report(connection: duckdb.DuckDBPyConnection) -> WeatherQualityReport:
     """Compute :class:`WeatherQualityReport` (read-only)."""
     return WeatherQualityReport(
@@ -324,11 +320,11 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> WeatherQualityRepor
         invalid_temperature_category=fetch_count(
             connection,
             f"SELECT count(*) FROM {TABLE} WHERE temperature_category NOT IN "
-            f"({_sql_list(TEMPERATURE_CATEGORIES)})",
+            f"{sql_in_list(TEMPERATURE_CATEGORIES)}",
         ),
         invalid_wind_category=fetch_count(
             connection,
-            f"SELECT count(*) FROM {TABLE} WHERE wind_category NOT IN ({_sql_list(WIND_CATEGORIES)})",
+            f"SELECT count(*) FROM {TABLE} WHERE wind_category NOT IN {sql_in_list(WIND_CATEGORIES)}",
         ),
         dome_mismatch=fetch_count(
             connection,
