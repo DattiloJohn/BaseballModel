@@ -62,9 +62,9 @@ DATA_TABLES: Final[tuple[str, ...]] = (
     "silver.games",
     "silver.game_boxscore",
     "silver.game_crosswalk",
+    "silver.finished_later",
     "bronze.retro_games",
     "bronze.mlb_schedule_info",
-    "bronze.mlb_first_pitch",
     "platinum.game_spread_total",
 )
 """The warehouse tables a totals model reads; their builds are recorded with it."""
@@ -219,7 +219,7 @@ def load_total_model(
         directory=directory,
         artifact_type=TotalModelArtifact,
         fitted_type=FittedTotalModel,
-        kind="totals",
+        kind="totals model",
         allow_version_mismatch=allow_version_mismatch,
     )
     return SavedTotalModel(artifact, fitted)

@@ -561,25 +561,15 @@ def game_power(frame: pd.DataFrame, inputs: list[Input]) -> list[dict[str, Any]]
 
 def drift(frame: pd.DataFrame, names: list[str]) -> dict[str, Any]:
     """Standardised season means (z against all games) and missing share, per input and season."""
-    seasons = frame_seasons(frame)
-    overall_mean = frame[names].mean()
-    overall_sd = frame[names].std()
-    z_by_input: list[list[Any]] = []
-    missing_by_input: list[list[Any]] = []
-    for name in names:
-        season_z, season_missing = [], []
-        for season in seasons:
-            season_values = frame.loc[frame["season"] == season, name]
-            z_score = (
-                (season_values.mean() - overall_mean[name]) / overall_sd[name]
-                if overall_sd[name]
-                else np.nan
-            )
-            season_z.append(rounded(z_score) if not pd.isna(z_score) else None)
-            season_missing.append(rounded(season_values.isna().mean()))
-        z_by_input.append(season_z)
-        missing_by_input.append(season_missing)
-    return {"seasons": seasons, "features": names, "z": z_by_input, "missing": missing_by_input}
+    by_season = frame.groupby("season")
+    z_scores = (by_season[names].mean() - frame[names].mean()) / frame[names].std()
+    missing = frame[names].isna().groupby(frame["season"]).mean()
+    return {
+        "seasons": frame_seasons(frame),
+        "features": names,
+        "z": [[rounded(value) for value in z_scores[name]] for name in names],
+        "missing": [[rounded(value) for value in missing[name]] for name in names],
+    }
 
 
 def redundancy(frame: pd.DataFrame, names: list[str]) -> list[dict[str, Any]]:

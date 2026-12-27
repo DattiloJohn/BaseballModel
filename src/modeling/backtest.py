@@ -137,31 +137,8 @@ def value_bets(
         stake: Flat stake per bet.
         band: Optional ``(low, high)`` home-probability band restricting the games.
     """
-    if band is not None:
-        low, high = band
-        games = games[(games["p_home"] >= low) & (games["p_home"] <= high)]
-    home_edge = games["p_home"] - 1 / games["close_home_dec"]
-    away_edge = (1 - games["p_home"]) - 1 / games["close_away_dec"]
-    bet_home = (home_edge >= away_edge) & (home_edge > min_edge)
-    bet_away = (away_edge > home_edge) & (away_edge > min_edge)
-    profit = pd.Series(0.0, index=games.index)
-    profit[bet_home] = (games["close_home_dec"][bet_home] - 1) * stake
-    profit[bet_home & (games["home_win"] == 0)] = -stake
-    profit[bet_away] = (games["close_away_dec"][bet_away] - 1) * stake
-    profit[bet_away & (games["home_win"] == 1)] = -stake
-    wins = int(
-        ((bet_home & (games["home_win"] == 1)) | (bet_away & (games["home_win"] == 0))).sum()
-    )
-    bets = int(bet_home.sum() + bet_away.sum())
-    total_profit = profit.sum()
-    return BacktestResultRow(
-        min_edge=min_edge,
-        n_bets=bets,
-        record=f"{wins}-{bets - wins}",
-        win_pct=round(wins / bets, 3) if bets else 0.0,
-        profit=float(round(total_profit, 0)),
-        roi_pct=float(round(total_profit / (bets * stake) * 100, 2)) if bets else 0.0,
-    )
+    winner = np.where(games["home_win"] == 1, MONEYLINE.first, MONEYLINE.second)
+    return two_sided_value_bets(games.assign(result=winner), min_edge, stake, band, MONEYLINE)
 
 
 class TwoSidedMarket(NamedTuple):
@@ -179,6 +156,12 @@ class TwoSidedMarket(NamedTuple):
     first_odds: str
     """Column with the first side's closing decimal odds."""
     second_odds: str
+
+
+MONEYLINE: Final[TwoSidedMarket] = TwoSidedMarket(
+    "p_home", "home", "away", "close_home_dec", "close_away_dec"
+)
+"""The home-win market (it cannot push): its chance column, side labels and closing-odds columns."""
 
 
 def in_market_band(

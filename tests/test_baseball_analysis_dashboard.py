@@ -8,7 +8,6 @@ import json
 import math
 import re
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,6 +20,7 @@ from dashboards import baseball_analysis_definitions as definitions
 from dashboards import build_baseball_analysis_dashboard as analysis
 from dashboards.page_builder import DASHBOARD_DIRECTORY, DashboardData
 from src.mlb import fetch_schedule_info
+from tests.support import run_page_functions, run_script
 
 
 def contrast(one: str, other: str) -> float:
@@ -53,30 +53,9 @@ def theme_colors(template: str) -> list[tuple[str, ...]]:
     return themes + list(zip(*plain, strict=True))
 
 
-def run_script(script: str) -> Any:
-    """What ``script`` prints under Node, read as JSON; Node's own message if it fails."""
-    result = subprocess.run(
-        ["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=False
-    )
-    if result.returncode:
-        raise AssertionError(result.stderr)
-    return json.loads(result.stdout)
-
-
 def run_functions(names: str, script: str) -> Any:
     """What a script prints, run in Node with the named functions of the page."""
-    template = analysis.template()
-    code = []
-    for name in names.split():
-        found = re.search(
-            rf"^(?:(?:async )?function {name}\([^\n]*(?:(?<=}})$|\n.*?\n}}$)|const {name} = [^\n]*;$)",
-            template,
-            re.M | re.S,
-        )
-        if found is None:
-            raise AssertionError(f"the page has no {name}")
-        code.append(found[0])
-    return run_script("\n".join([*code, script]))
+    return run_page_functions(analysis.template(), names.split(), script)
 
 
 PANEL_STUBS = """
@@ -252,6 +231,18 @@ class TestGamesThrough(unittest.TestCase):
                 "INSERT INTO silver.games VALUES ('2026-09-27 15:10'), ('2026-09-26 22:05')"
             )
             self.assertEqual(analysis.games_through(connection), "09/27/2026")
+
+
+@unittest.skipIf(shutil.which("node") is None, "node is not installed")
+class TestPercentiles(unittest.TestCase):
+    def test_ties_count_half_and_a_low_statistic_is_turned_round(self) -> None:
+        script = """
+        const pool = [1, 2, 2, 3];
+        const rank = (value, lower) => percentileAmong(pool, value, lower);
+        console.log(JSON.stringify([rank(2, false), rank(3, false), rank(3, true), rank(0, false), rank(9, false)]));
+        """
+        result = run_functions("finite percentileAmong", script)
+        self.assertEqual(result, [50, 88, 13, 1, 100])
 
 
 class TestStabilityTab(unittest.TestCase):

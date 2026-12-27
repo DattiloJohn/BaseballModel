@@ -17,6 +17,7 @@ import pandas as pd
 from sklearn.metrics import brier_score_loss
 
 from src.modeling import model_runs as mr
+from src.modeling import store_common
 
 
 def _git(root: Path, *args: str) -> None:
@@ -113,8 +114,8 @@ class TestRecordRun(unittest.TestCase):
         self.assertFalse(stored.loc[0, "dirty"])
         # The run notes the shared code's version; the check on saved models must not read it, or
         # every update of the shared code would stop them from loading.
-        self.assertIn(mr.SHARED_PACKAGE, json.loads(str(stored.loc[0, "environment"])))
-        self.assertNotIn(mr.SHARED_PACKAGE, mr.environment())
+        self.assertIn(store_common.SHARED_PACKAGE, json.loads(str(stored.loc[0, "environment"])))
+        self.assertNotIn(store_common.SHARED_PACKAGE, store_common.environment())
 
         seasons_stored = self.connection.execute(
             f"SELECT season, n_train, n_test FROM {mr.RUN_SEASONS_TABLE} ORDER BY season"
@@ -166,7 +167,8 @@ class TestRecordRun(unittest.TestCase):
 
     def test_absent_build_state_records_no_data_versions(self) -> None:
         self.assertEqual(
-            mr.data_versions(self.connection), {table: None for table in mr.DATA_TABLES}
+            store_common.data_versions(self.connection, mr.DATA_TABLES),
+            {table: None for table in mr.DATA_TABLES},
         )
 
 
@@ -202,16 +204,16 @@ class TestCodeState(unittest.TestCase):
             root = Path(tmp)
             commit = _repository(root)
             (root / "new.txt").write_text("a\n")
-            first = mr.code_state(root)
+            first = store_common.code_state(root)
             self.assertTrue(first.dirty)
             self.assertTrue(first.version.startswith(f"{commit}+"))
 
             (root / "new.txt").write_text("b\n")
-            second = mr.code_state(root)
+            second = store_common.code_state(root)
             self.assertNotEqual(first.version, second.version)
 
             (root / "tracked.txt").write_text("v2\n")
-            third = mr.code_state(root)
+            third = store_common.code_state(root)
             self.assertNotEqual(second.version, third.version)
 
 

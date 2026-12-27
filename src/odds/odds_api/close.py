@@ -664,22 +664,34 @@ def moneyline_consensus(closes: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def _line_row(group: pd.DataFrame, market: Market, line_column: str) -> dict[str, object]:
-    """One game's consensus line: the most quoted, a tie going to the line priced nearest even."""
-    counts = group[line_column].value_counts()
+def consensus_line(quotes: pd.DataFrame, line_column: str, prob_column: str) -> tuple[float, bool]:
+    """The line most books quote, a tie going to the one priced nearest even, then to the lower.
+
+    Returns:
+        The line, and whether another line was quoted by as many books.
+    """
+    counts = quotes[line_column].value_counts()
     top_lines = counts[counts == counts.max()].index
     distance = {
-        float(value): abs(float(group.loc[group[line_column] == value, market.prob].median()) - 0.5)
+        float(value): abs(
+            float(quotes.loc[quotes[line_column] == value, prob_column].median()) - 0.5
+        )
         for value in top_lines
     }
     nearest = min(distance.values())
     line = min(value for value, gap in distance.items() if gap <= nearest + BALANCE_TOLERANCE)
+    return line, len(top_lines) > 1
+
+
+def _line_row(group: pd.DataFrame, market: Market, line_column: str) -> dict[str, object]:
+    """One game's consensus line (:func:`consensus_line`) and the median prices at it."""
+    line, tied = consensus_line(group, line_column, market.prob)
     at_line = group[group[line_column] == line]
     return {
         "n_books": len(group),
         "line": line,
         "n_books_at_line": len(at_line),
-        "line_tied": len(top_lines) > 1,
+        "line_tied": tied,
         "prob": float(at_line[market.prob].median()),
         "first_dec": float(at_line[market.decimal_columns[0]].median()),
         "second_dec": float(at_line[market.decimal_columns[1]].median()),

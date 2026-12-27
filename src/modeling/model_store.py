@@ -29,29 +29,22 @@ CLI
 from __future__ import annotations
 
 import argparse
-import hashlib
-import io
-import json
 import sys
-import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple
 
 import duckdb
-import joblib
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
-from sports_core.database import insert_frame
 from sports_core.run_records import input_hash, to_json
 
 from src.core.config import PROJECT_ROOT
-from src.core.duckdb_queries import qualified_table_exists
-from src.core.moved_modules import load_pickle
-from src.modeling.model_runs import DATA_TABLES, code_state, data_versions, environment
+from src.modeling import store_common
+from src.modeling.model_runs import DATA_TABLES
 from src.modeling.run_models import (
     DECISION_THRESHOLD,
     ModelSearchResult,
@@ -59,6 +52,7 @@ from src.modeling.run_models import (
     ProbabilityModel,
     home_win_probability,
 )
+from src.modeling.store_common import ModelLoadError as ModelLoadError
 from src.warehouse.warehouse import connect
 
 MODELS_DIR: Final[Path] = PROJECT_ROOT / "data" / "models"
@@ -68,9 +62,6 @@ ADOPTED_V2_ARTIFACT_ID: Final[str] = "cf0b32705c6e4ec2b776024feae18e35"
 Brier 0.24362 on the last 40% of games; saved 2026-12-21, before it ``f689a789`` with 0.24398
 on a warehouse without 2020 in the frame). Pinned by id: later notebook runs saved models under
 the same name with extra experiment inputs, so "the newest model with this name" is not it."""
-ADOPTED_ELO_ARTIFACT_ID: Final[str] = "227ea7c17f0a4013aad1c4bf9bedca9f"
-"""The saved Elo-anchored model, the primary home-win model: fitted on every season 2016-2026
-(saved 2026-12-21), so it has no holdout scores; its run is its out-of-sample record."""
 SEARCHES_DIR: Final[Path] = MODELS_DIR / "searches"
 """Saved model searches, one file per training matrix: ``search_<input hash>.joblib``."""
 _TABLE_DDL: Final[str] = f"""
@@ -81,10 +72,6 @@ _TABLE_DDL: Final[str] = f"""
         training_seasons VARCHAR, training_rows INTEGER, base_rate DOUBLE, test_brier DOUBLE,
         test_games INTEGER, test_log_loss DOUBLE, test_roc_auc DOUBLE, test_accuracy DOUBLE
     )"""
-
-
-class ModelLoadError(RuntimeError):
-    """A saved model cannot be loaded safely: unknown, altered, or built with other libraries."""
 
 
 class FittedModel(NamedTuple):
@@ -142,12 +129,6 @@ class SavedModel(NamedTuple):
     fitted: FittedModel
 
 
-def ensure_artifact_table(connection: duckdb.DuckDBPyConnection) -> None:
-    """Create :data:`ARTIFACTS_TABLE` in the ``meta`` schema if it is absent."""
-    connection.execute("CREATE SCHEMA IF NOT EXISTS meta")
-    connection.execute(_TABLE_DDL)
-
-
 def holdout_metrics(labels: pd.Series[int], probabilities: Probabilities) -> HoldoutMetrics:
     """Score holdout probabilities as :func:`src.modeling.model_runs.record_run` scores a run.
 
@@ -192,70 +173,26 @@ def save_model(
         root: The checkout whose git state is recorded.
         data_tables: The tables the model was trained from; their builds are recorded.
     """
-    payload = io.BytesIO()
-    joblib.dump(fitted, payload)
-    content = payload.getvalue()
-    state = code_state(root)
-    artifact_id = uuid.uuid4().hex
+    content = store_common.serialize(fitted)
     artifact = ModelArtifact(
-        artifact_id=artifact_id,
-        saved_at=datetime.now(),
+        **store_common.artifact_stamp(connection, content, data_tables, root),
         name=name,
-        file_name=f"{artifact_id}.joblib",
-        sha256=hashlib.sha256(content).hexdigest(),
-        size_bytes=len(content),
-        code_version=state.version,
-        dirty=state.dirty,
-        data_versions=to_json(data_versions(connection, data_tables)),
-        environment=to_json(environment()),
         feature_columns=to_json(list(fitted.feature_columns)),
         training_seasons=training_seasons,
         training_rows=training_rows,
         base_rate=base_rate,
-        test_brier=None if holdout is None else holdout.brier,
-        test_games=None if holdout is None else holdout.games,
-        test_log_loss=None if holdout is None else holdout.log_loss,
-        test_roc_auc=None if holdout is None else holdout.roc_auc,
-        test_accuracy=None if holdout is None else holdout.accuracy,
+        **store_common.holdout_fields(holdout, HoldoutMetrics._fields),
     )
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / artifact.file_name
-    path.write_bytes(content)
-    try:
-        ensure_artifact_table(connection)
-        insert_frame(connection, ARTIFACTS_TABLE, pd.DataFrame([artifact.model_dump()]))
-    except duckdb.Error:
-        path.unlink(missing_ok=True)
-        raise
+    store_common.write_artifact(
+        connection,
+        artifact,
+        content,
+        file_name=artifact.file_name,
+        directory=directory,
+        table=ARTIFACTS_TABLE,
+        ddl=[_TABLE_DDL],
+    )
     return artifact
-
-
-def _artifact_row(connection: duckdb.DuckDBPyConnection, artifact_id: str) -> ModelArtifact:
-    if not qualified_table_exists(connection, ARTIFACTS_TABLE):
-        raise ModelLoadError(f"no saved model with id {artifact_id}")
-    result = connection.execute(
-        f"SELECT * FROM {ARTIFACTS_TABLE} WHERE artifact_id = ?", [artifact_id]
-    )
-    row = result.fetchone()
-    if row is None:
-        raise ModelLoadError(f"no saved model with id {artifact_id}")
-    columns = [description[0] for description in result.description]
-    return ModelArtifact(**dict(zip(columns, row, strict=True)))
-
-
-def _require_same_environment(saved: Mapping[str, str], built: str) -> None:
-    """Raise a :class:`ModelLoadError` unless the library versions are the ones ``saved``."""
-    current = environment()
-    changed = [
-        f"{key} {saved.get(key)} -> {current.get(key)}"
-        for key in sorted(set(saved) | set(current))
-        if saved.get(key) != current.get(key)
-    ]
-    if changed:
-        raise ModelLoadError(
-            f"{built} with different library versions ({', '.join(changed)}); "
-            "pass allow_version_mismatch=True to load it anyway"
-        )
 
 
 def load_model(
@@ -272,16 +209,16 @@ def load_model(
             from the index, or it was built with other library versions (unless
             ``allow_version_mismatch``).
     """
-    artifact = _artifact_row(connection, artifact_id)
-    path = directory / artifact.file_name
-    if not path.exists():
-        raise ModelLoadError(f"{path} is missing")
-    content = path.read_bytes()
-    if hashlib.sha256(content).hexdigest() != artifact.sha256:
-        raise ModelLoadError(f"{path} does not match the checksum recorded for it")
-    if not allow_version_mismatch:
-        _require_same_environment(json.loads(artifact.environment), "built")
-    fitted = load_pickle(content, FittedModel)
+    artifact, fitted = store_common.read_artifact(
+        connection,
+        artifact_id,
+        table=ARTIFACTS_TABLE,
+        directory=directory,
+        artifact_type=ModelArtifact,
+        fitted_type=FittedModel,
+        kind="model",
+        allow_version_mismatch=allow_version_mismatch,
+    )
     return SavedModel(artifact, fitted)
 
 
@@ -315,33 +252,10 @@ def save_search(
         labels: Its labels.
         directory: Where the file goes.
     """
-    saved = SavedSearch(result, input_hash(features, labels), environment(), datetime.now())
-    return write_search_file(saved, search_path(features, labels, directory))
-
-
-def write_search_file(saved: object, path: Path) -> Path:
-    """Write a saved search, replacing an earlier one only once the new file is complete."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f"{path.name}.partial")
-    try:
-        joblib.dump(saved, partial)
-        partial.replace(path)
-    finally:
-        partial.unlink(missing_ok=True)
-    return path
-
-
-def read_search_file[Saved](path: Path, saved_type: type[Saved]) -> Saved:
-    """What a saved search's file holds.
-
-    Raises:
-        ModelLoadError: If the file is damaged, as when the computer stopped while writing it.
-    """
-    content = path.read_bytes()
-    try:
-        return load_pickle(content, saved_type)
-    except Exception as error:  # a damaged file can raise almost anything
-        raise ModelLoadError(f"{path.name} cannot be read ({error!r}); run it again") from error
+    saved = SavedSearch(
+        result, input_hash(features, labels), store_common.environment(), datetime.now()
+    )
+    return store_common.write_search(saved, search_path(features, labels, directory))
 
 
 def load_search(
@@ -366,9 +280,9 @@ def load_search(
             f"no saved model search for these features and labels ({path.name}); "
             "run the search once and save it"
         )
-    saved = read_search_file(path, SavedSearch)
+    saved = store_common.read_search_file(path, SavedSearch)
     if not allow_version_mismatch:
-        _require_same_environment(saved.environment, "the saved search was built")
+        store_common.require_same_environment(saved.environment, "the saved search was built")
     return saved.result
 
 
@@ -378,21 +292,14 @@ def home_win_probabilities(fitted: FittedModel, features: pd.DataFrame) -> Proba
     Raises:
         ValueError: If a feature column the model was fitted on is missing.
     """
-    missing = [column for column in fitted.feature_columns if column not in features.columns]
-    if missing:
-        raise ValueError(
-            f"features are missing {len(missing)} column(s) the model needs, e.g. {missing[:3]}"
-        )
-    filled = features[list(fitted.feature_columns)].fillna(fitted.medians).fillna(0)
+    filled = store_common.filled_features(fitted.feature_columns, fitted.medians, features)
     probabilities: Probabilities = home_win_probability(fitted.estimator, filled)
     return probabilities
 
 
 def load_artifacts(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Every indexed model, newest first (empty if none is saved yet)."""
-    if not qualified_table_exists(connection, ARTIFACTS_TABLE):
-        return pd.DataFrame()
-    return connection.execute(f"SELECT * FROM {ARTIFACTS_TABLE} ORDER BY saved_at DESC").df()
+    return store_common.newest_first(connection, ARTIFACTS_TABLE, "saved_at")
 
 
 def main(argv: list[str] | None = None) -> int:

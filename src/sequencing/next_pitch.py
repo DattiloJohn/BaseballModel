@@ -82,6 +82,7 @@ ROLLING_BASELINES: Final[dict[str, str]] = {
     "rolling_pitcher": "all", "rolling_pitcher_side": "side",
     "rolling_pitcher_count": "group", "rolling_pitcher_transition": "trans",
 }  # fmt: skip
+MODELS: Final[tuple[str, ...]] = ("lightgbm", "logistic")
 Matrix = NDArray[np.float64]
 
 
@@ -100,7 +101,6 @@ class NextPitchSettings(BaseModel):
     min_child_samples: int = 200
     early_stopping_rounds: int = 30
     logistic_rows: int = 300_000
-    catboost_iterations: int = 400
     n_jobs: int = 4
 
     def lightgbm(self) -> LightGBMParams:
@@ -153,71 +153,16 @@ def fit_logistic(
     return model
 
 
-def fit_catboost(train: pd.DataFrame, columns: Sequence[str], settings: NextPitchSettings) -> Any:
-    """Multiclass CatBoost on the same rows and columns (class codes as categorical features)."""
-    from catboost import CatBoostClassifier
-
-    categorical = [name for name in CATEGORICAL if name in columns]
-    frame = train[list(columns)].copy()
-    frame[categorical] = frame[categorical].astype("int64")
-    model = CatBoostClassifier(
-        loss_function="MultiClass", iterations=settings.catboost_iterations, depth=6,
-        learning_rate=0.1, thread_count=settings.n_jobs, random_seed=settings.seed, verbose=0,
-        cat_features=categorical,
-    )  # fmt: skip
-    model.fit(frame, train["y"].to_numpy())
-    return model
-
-
-def fit_xgboost(train: pd.DataFrame, columns: Sequence[str], settings: NextPitchSettings) -> Any:
-    """Multiclass XGBoost (histogram trees) on the same rows and columns."""
-    from xgboost import XGBClassifier
-
-    model = XGBClassifier(
-        objective="multi:softprob", n_estimators=settings.n_estimators, max_depth=7,
-        learning_rate=settings.learning_rate, subsample=0.8, colsample_bytree=0.7,
-        tree_method="hist", n_jobs=settings.n_jobs, random_state=settings.seed,
-        min_child_weight=20,
-    )  # fmt: skip
-    model.fit(train[list(columns)], train["y"].to_numpy())
-    return model
-
-
 def predict_with(model: Any, rows: pd.DataFrame, columns: Sequence[str]) -> Matrix:
     """Class probabilities (all classes present, in :data:`PITCH_CLASSES` order)."""
     frame = rows[list(columns)].copy()
     categorical = [name for name in CATEGORICAL if name in columns]
     if isinstance(model, Pipeline):
         frame[categorical] = frame[categorical].astype(str)
-    elif type(model).__name__ == "CatBoostClassifier":
-        frame[categorical] = frame[categorical].astype("int64")
     raw = np.asarray(model.predict_proba(frame), dtype=np.float64)
     out = np.zeros((len(rows), len(PITCH_CLASSES)))
     out[:, [int(c) for c in model.classes_]] = raw
     return out
-
-
-def predict_next_pitch(
-    rows: pd.DataFrame, model: Any, columns: Sequence[str] | None = None
-) -> pd.DataFrame:
-    """Class probabilities of the next pitch for each row of a feature matrix.
-
-    Args:
-        rows: Rows with the model's feature columns (``load_season_matrix`` builds them).
-        model: A fitted LightGBM or pipeline from this module, or a saved model read with
-            :func:`src.modeling.model_store.load_model` (its estimator and column order are used).
-        columns: The feature columns, when ``model`` is a bare estimator.
-
-    Returns:
-        One column per class in :data:`PITCH_CLASSES` order, rows summing to 1, aligned with
-        ``rows``.
-    """
-    estimator = getattr(getattr(model, "fitted", None), "estimator", model)
-    names = tuple(getattr(getattr(model, "fitted", None), "feature_columns", columns or ()))
-    if not names:
-        raise ValueError("the feature columns are needed to score rows")
-    probabilities = predict_with(estimator, rows, names)
-    return pd.DataFrame(probabilities, index=rows.index, columns=list(PITCH_CLASSES))
 
 
 def apply_arsenal_mask(probabilities: Matrix, rows: pd.DataFrame, floor: float) -> Matrix:
@@ -286,7 +231,7 @@ class WalkForward:
         connection: duckdb.DuckDBPyConnection,
         settings: NextPitchSettings | None = None,
         blocks: Sequence[str] = DEFAULT_BLOCKS,
-        models: Sequence[str] = ("lightgbm", "logistic"),
+        models: Sequence[str] = MODELS,
         baselines: Sequence[str] = tuple(BASELINE_LEVELS),
     ) -> None:
         """Hold the connection and the choices (feature blocks, models, baselines)."""
@@ -340,14 +285,6 @@ class WalkForward:
                 out["lightgbm_masked"] = apply_arsenal_mask(
                     out["lightgbm"], test, self.settings.mask_floor
                 )
-        if "catboost" in self.models:
-            out["catboost"] = predict_with(
-                fit_catboost(train, self.columns, self.settings), test, self.columns
-            )
-        if "xgboost" in self.models:
-            out["xgboost"] = predict_with(
-                fit_xgboost(train, self.columns, self.settings), test, self.columns
-            )
         if "logistic" in self.models:
             out["logistic"] = predict_with(
                 fit_logistic(train, self.columns, self.settings), test, self.columns
@@ -447,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Next-pitch model, walk-forward")
     parser.add_argument("--seasons", type=int, nargs="+", default=list(SELECTION_SEASONS))
     parser.add_argument("--blocks", nargs="+", default=list(DEFAULT_BLOCKS))
-    parser.add_argument("--models", nargs="+", default=["lightgbm", "logistic"])
+    parser.add_argument("--models", nargs="+", choices=MODELS, default=list(MODELS))
     parser.add_argument("--rows", type=int, default=NextPitchSettings().train_rows_per_season)
     parser.add_argument("--json", help="write the score table to this JSON file")
     parser.add_argument("--ablate", action="store_true", help="LightGBM by cumulative blocks")

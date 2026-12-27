@@ -7,6 +7,8 @@ are checkable. Every published value must come from games before the one it desc
 from __future__ import annotations
 
 import unittest
+from collections.abc import Hashable
+from typing import Any
 
 import duckdb
 import numpy as np
@@ -89,10 +91,22 @@ def _game_one_pitches(game_pk: int, date: str, year: int) -> list[dict[str, obje
     ]
 
 
-def _scored_pitches() -> pd.DataFrame:
-    """Game 100 (2023) and game 200 (2023): the same five-pitch batter line twice."""
-    rows = _game_one_pitches(100, "2023-04-01", 2023) + _game_one_pitches(200, "2023-04-02", 2023)
-    return pd.DataFrame(rows)
+GAME_ONE = _game_one_pitches(100, "2023-04-01", 2023)
+GAME_TWO = _game_one_pitches(200, "2023-04-02", 2023)
+"""The same five-pitch batter line in a second 2023 game."""
+NEXT_SEASON_GAME = _game_one_pitches(300, "2024-04-01", 2024)
+
+
+def _game_stats(pitches: list[dict[str, object]]) -> dict[Hashable, dict[str, Any]]:
+    """``gold.batter_game_stats`` built from ``pitches``: each game's row by ``game_pk``."""
+    frame = pd.DataFrame(pitches)
+    with duckdb.connect() as connection:
+        connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
+        create_table(connection, "silver.pitches", frame)
+        create_game_spine(connection, frame)
+        pf.build_batter_game_stats(connection)
+        stats = connection.execute("SELECT * FROM gold.batter_game_stats").df()
+    return stats.set_index("game_pk", verify_integrity=True).to_dict("index")
 
 
 class TestBatterRateDefinitions(unittest.TestCase):
@@ -240,27 +254,8 @@ class TestPriorSumColumns(unittest.TestCase):
 
 class TestBatterRateColumns(unittest.TestCase):
     def setUp(self) -> None:
-        self.connection = duckdb.connect()
-        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
-        create_table(self.connection, "silver.pitches", _scored_pitches())
-        create_game_spine(
-            self.connection,
-            pd.DataFrame({"game_pk": [100, 200], "game_date": ["2023-04-01", "2023-04-02"]}),
-        )
-        pf.build_batter_game_stats(self.connection)
-        self.row_100 = (
-            self.connection.execute("SELECT * FROM gold.batter_game_stats WHERE game_pk = 100")
-            .df()
-            .iloc[0]
-        )
-        self.row_200 = (
-            self.connection.execute("SELECT * FROM gold.batter_game_stats WHERE game_pk = 200")
-            .df()
-            .iloc[0]
-        )
-
-    def tearDown(self) -> None:
-        self.connection.close()
+        stats = _game_stats([*GAME_ONE, *GAME_TWO, *NEXT_SEASON_GAME])
+        self.row_100, self.row_200, self.row_300 = (stats[game] for game in (100, 200, 300))
 
     def test_first_game_has_no_prior_values(self) -> None:
         for name in ("chase_pct", "zswing_pct", "whiff_pct", "exit_velocity", "xba"):
@@ -294,152 +289,64 @@ class TestBatterRateColumns(unittest.TestCase):
         self.assertLess(self.row_200["chase_pct_eb"], 0.5)
 
     def test_season_reset_keeps_the_career(self) -> None:
-        # a 2024 game for the same batter: season restarts, career continues
-        pitches_2024 = pd.DataFrame(_game_one_pitches(300, "2024-04-01", 2024))
-        self.connection.register("_extra_pitches", pitches_2024)
-        self.connection.execute("INSERT INTO silver.pitches SELECT * FROM _extra_pitches")
-        self.connection.unregister("_extra_pitches")
-        # the spine replaces silver.games, so it lists every game
-        create_game_spine(
-            self.connection,
-            pd.DataFrame(
-                {
-                    "game_pk": [100, 200, 300],
-                    "game_date": ["2023-04-01", "2023-04-02", "2024-04-01"],
-                }
-            ),
-        )
-        pf.build_batter_game_stats(self.connection)
-        row = self.connection.execute(
-            "SELECT chase_pct_std, chase_pct_career FROM gold.batter_game_stats WHERE game_pk = 300"
-        ).fetchone()
-        assert row is not None
-        self.assertIsNone(row[0])
-        self.assertAlmostEqual(row[1], 0.5, places=4)
+        self.assertTrue(pd.isna(self.row_300["chase_pct_std"]))
+        self.assertAlmostEqual(self.row_300["chase_pct_career"], 0.5, places=4)
 
 
 class TestSacrificeBuntsAreNotBattedBalls(unittest.TestCase):
     """A sacrifice bunt is in play but ends no plate appearance, so no batted-ball rate counts it."""
 
     def setUp(self) -> None:
-        self.connection = duckdb.connect()
-        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
         bunt = _pitch(
             100, "2023-04-01", 2023, description="hit_into_play", zone=5.0, type_code="X",
             woba_denom=0, events=None, launch_speed=60.0, launch_angle=-30.0,
             hc_x=120.0, hc_y=150.0, estimated_ba=np.nan,
         )  # fmt: skip
-        pitches = pd.DataFrame([*_game_one_pitches(100, "2023-04-01", 2023), bunt])
-        pitches = pitches.copy()
-        pitches.loc[pitches.index[-1], "launch_speed_angle"] = 1.0
-        create_table(self.connection, "silver.pitches", pitches)
-        create_game_spine(self.connection, pd.DataFrame({"game_pk": [100, 200],
-                          "game_date": ["2023-04-01", "2023-04-02"]}))  # fmt: skip
-        extra = pd.DataFrame(_game_one_pitches(200, "2023-04-02", 2023))
-        self.connection.register("_later", extra)
-        self.connection.execute("INSERT INTO silver.pitches SELECT * FROM _later")
-        self.connection.unregister("_later")
-        pf.build_batter_game_stats(self.connection)
-        row = self.connection.execute(
-            "SELECT exit_velocity_std, barrel_pct_std, hardhit_pct_std, sweet_spot_pct_std, "
-            "pull_air_pct_std FROM gold.batter_game_stats WHERE game_pk = 200"
-        ).fetchone()
-        assert row is not None
-        self.row_200: tuple[float, ...] = tuple(float(value) for value in row)
-
-    def tearDown(self) -> None:
-        self.connection.close()
+        bunt["launch_speed_angle"] = 1.0
+        self.row_200 = _game_stats([*GAME_ONE, bunt, *GAME_TWO])[200]
 
     def test_exit_velocity_ignores_the_bunt(self) -> None:
         # game 100's batted ball is the single at 100 mph; the 60 mph bunt is excluded
-        self.assertAlmostEqual(self.row_200[0], 100.0, places=2)
+        self.assertAlmostEqual(self.row_200["exit_velocity_std"], 100.0, places=2)
 
     def test_batted_ball_rates_ignore_the_bunt(self) -> None:
         # one batted ball in game 100, a barrel-free single: barrel 0, hard-hit 1, sweet 1, pull 1
-        self.assertAlmostEqual(self.row_200[1], 0.0, places=4)
-        self.assertAlmostEqual(self.row_200[2], 1.0, places=4)
-        self.assertAlmostEqual(self.row_200[3], 1.0, places=4)
-        self.assertAlmostEqual(self.row_200[4], 1.0, places=4)
+        self.assertAlmostEqual(self.row_200["barrel_pct_std"], 0.0, places=4)
+        self.assertAlmostEqual(self.row_200["hardhit_pct_std"], 1.0, places=4)
+        self.assertAlmostEqual(self.row_200["sweet_spot_pct_std"], 1.0, places=4)
+        self.assertAlmostEqual(self.row_200["pull_air_pct_std"], 1.0, places=4)
 
 
 class TestPriorUsesEarlierSeasonsOnly(unittest.TestCase):
     """A later season's prior is the career through the previous seasons, not the current one."""
 
-    def setUp(self) -> None:
-        self.connection = duckdb.connect()
-        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
-        pitches = pd.DataFrame(
-            _game_one_pitches(100, "2023-04-01", 2023)
-            + _game_one_pitches(200, "2023-04-02", 2023)
-            + _game_one_pitches(300, "2024-04-01", 2024)
-        )
-        create_table(self.connection, "silver.pitches", pitches)
-        create_game_spine(
-            self.connection,
-            pd.DataFrame(
-                {
-                    "game_pk": [100, 200, 300],
-                    "game_date": ["2023-04-01", "2023-04-02", "2024-04-01"],
-                }
-            ),
-        )
-        pf.build_batter_game_stats(self.connection)
-        row = self.connection.execute(
-            "SELECT chase_pct_eb FROM gold.batter_game_stats WHERE game_pk = 300"
-        ).fetchone()
-        assert row is not None
-        self.eb_2024: float = float(row[0])
-
-    def tearDown(self) -> None:
-        self.connection.close()
-
     def test_the_2024_prior_is_the_2023_rate(self) -> None:
         # 2023's two games: 2 out-of-zone swings in 4 out-of-zone pitches; the 2024 season has no
         # game yet, so its season term is empty and the estimate is the prior alone.
+        stats = _game_stats([*GAME_ONE, *GAME_TWO, *NEXT_SEASON_GAME])
         league = br.LEAGUE_BATTER_RATES[2024]
         k = 48.0
         prior = (2 + league.chase_pct * k) / (4 + k)
-        self.assertAlmostEqual(self.eb_2024, prior, places=4)
+        self.assertAlmostEqual(stats[300]["chase_pct_eb"], prior, places=4)
 
 
 class TestStrikeoutOnlyWindowReadsZero(unittest.TestCase):
     """A window whose only at-bat is a strikeout has an expected batting average of 0, not no value."""
 
-    def setUp(self) -> None:
-        self.connection = duckdb.connect()
-        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
+    def test_the_next_game_reads_zero(self) -> None:
         strikeout = _pitch(
             100, "2023-04-01", 2023, description="swinging_strike", zone=5.0, type_code="S",
             woba_denom=1, events="strikeout",
         )  # fmt: skip
-        pitches = pd.DataFrame([strikeout, *_game_one_pitches(200, "2023-04-02", 2023)])
-        create_table(self.connection, "silver.pitches", pitches)
-        create_game_spine(
-            self.connection,
-            pd.DataFrame({"game_pk": [100, 200], "game_date": ["2023-04-01", "2023-04-02"]}),
-        )
-        pf.build_batter_game_stats(self.connection)
-        row = self.connection.execute(
-            "SELECT xba_std, xba_r15, xba_career FROM gold.batter_game_stats WHERE game_pk = 200"
-        ).fetchone()
-        assert row is not None
-        self.row_200 = row
-
-    def tearDown(self) -> None:
-        self.connection.close()
-
-    def test_the_next_game_reads_zero(self) -> None:
-        for value in self.row_200:
-            self.assertIsNotNone(value)
-            self.assertAlmostEqual(float(value), 0.0, places=4)
+        row = _game_stats([strikeout, *GAME_TWO])[200]
+        for window in ("std", "r15", "career"):
+            self.assertAlmostEqual(row[f"xba_{window}"], 0.0, places=4)
 
 
 class TestPlaysWithoutAWobaDenominator(unittest.TestCase):
     """Savant sends some strikeouts and walks with no wOBA denominator: counts keep them, wOBA not."""
 
-    def setUp(self) -> None:
-        self.connection = duckdb.connect()
-        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
+    def test_the_strikeout_and_walk_count_but_not_the_untracked_out(self) -> None:
         first = [
             _pitch(100, "2023-04-01", 2023, description="swinging_strike", zone=5.0,
                    type_code="S", events="strikeout"),
@@ -450,36 +357,18 @@ class TestPlaysWithoutAWobaDenominator(unittest.TestCase):
         for row in first:
             row["woba_denom"] = np.nan
             row["woba_value"] = 0.7 if row["events"] == "walk" else 0.0
-        pitches = pd.DataFrame([*first, *_game_one_pitches(200, "2023-04-02", 2023)])
-        create_table(self.connection, "silver.pitches", pitches)
-        create_game_spine(
-            self.connection,
-            pd.DataFrame({"game_pk": [100, 200], "game_date": ["2023-04-01", "2023-04-02"]}),
-        )
-        pf.build_batter_game_stats(self.connection)
-
-    def tearDown(self) -> None:
-        self.connection.close()
-
-    def test_the_strikeout_and_walk_count_but_not_the_untracked_out(self) -> None:
-        row = self.connection.execute(
-            "SELECT pa_std, k_pct_std, bb_pct_std, woba_std, xba_std FROM gold.batter_game_stats "
-            "WHERE game_pk = 200"
-        ).fetchone()
-        assert row is not None
-        self.assertEqual(int(row[0]), 2)  # the strikeout and the walk; not the out
-        self.assertAlmostEqual(float(row[1]), 0.5, places=4)
-        self.assertAlmostEqual(float(row[2]), 0.5, places=4)
-        self.assertIsNone(row[3])  # no wOBA denominator yet
-        self.assertAlmostEqual(float(row[4]), 0.0, places=4)  # the strikeout is an at-bat
+        stats = _game_stats([*first, *GAME_TWO])[200]
+        self.assertEqual(stats["pa_std"], 2)  # the strikeout and the walk; not the out
+        self.assertAlmostEqual(stats["k_pct_std"], 0.5, places=4)
+        self.assertAlmostEqual(stats["bb_pct_std"], 0.5, places=4)
+        self.assertTrue(pd.isna(stats["woba_std"]))  # no wOBA denominator yet
+        self.assertAlmostEqual(stats["xba_std"], 0.0, places=4)  # the strikeout is an at-bat
 
 
 class TestZoneAndSweetSpotBoundaries(unittest.TestCase):
     """Zones 1-9 are in the zone and 11-14 out of it; launch angles 8 and 32 are in the sweet spot."""
 
     def setUp(self) -> None:
-        self.connection = duckdb.connect()
-        self.connection.execute("CREATE SCHEMA silver; CREATE SCHEMA gold")
         unzoned = float("nan")
 
         def batted(launch_angle: float) -> dict[str, object]:
@@ -488,7 +377,7 @@ class TestZoneAndSweetSpotBoundaries(unittest.TestCase):
                 woba_denom=1, events="field_out", launch_speed=90.0, launch_angle=launch_angle,
             )  # fmt: skip
 
-        pitches = pd.DataFrame(
+        self.row_200 = _game_stats(
             [
                 _pitch(100, "2023-04-01", 2023, description="foul", zone=9.0),
                 _pitch(100, "2023-04-01", 2023, description="called_strike", zone=1.0),
@@ -499,35 +388,20 @@ class TestZoneAndSweetSpotBoundaries(unittest.TestCase):
                 batted(32.0),
                 batted(7.0),
                 batted(33.0),
-                *_game_one_pitches(200, "2023-04-02", 2023),
+                *GAME_TWO,
             ]
-        )
-        create_table(self.connection, "silver.pitches", pitches)
-        create_game_spine(
-            self.connection,
-            pd.DataFrame({"game_pk": [100, 200], "game_date": ["2023-04-01", "2023-04-02"]}),
-        )
-        pf.build_batter_game_stats(self.connection)
-        row = self.connection.execute(
-            "SELECT zswing_pct_std, chase_pct_std, sweet_spot_pct_std "
-            "FROM gold.batter_game_stats WHERE game_pk = 200"
-        ).fetchone()
-        assert row is not None
-        self.zone_swing, self.chase, self.sweet_spot = (float(value) for value in row)
-
-    def tearDown(self) -> None:
-        self.connection.close()
+        )[200]
 
     def test_zone_nine_is_in_the_zone(self) -> None:
         # in the zone: the zone-9 foul (a swing) and the zone-1 called strike; the unzoned foul is neither
-        self.assertAlmostEqual(self.zone_swing, 1 / 2, places=4)
+        self.assertAlmostEqual(self.row_200["zswing_pct_std"], 1 / 2, places=4)
 
     def test_zones_eleven_and_fourteen_are_out_of_the_zone(self) -> None:
-        self.assertAlmostEqual(self.chase, 1 / 2, places=4)
+        self.assertAlmostEqual(self.row_200["chase_pct_std"], 1 / 2, places=4)
 
     def test_eight_and_thirty_two_degrees_are_in_the_sweet_spot(self) -> None:
         # 8 and 32 degrees count; 7 and 33 do not
-        self.assertAlmostEqual(self.sweet_spot, 2 / 4, places=4)
+        self.assertAlmostEqual(self.row_200["sweet_spot_pct_std"], 2 / 4, places=4)
 
 
 if __name__ == "__main__":

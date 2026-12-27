@@ -73,6 +73,16 @@ class TestPageWrite(unittest.TestCase):
             '<script>const DATA = {"built":"2026-10-13","name":"\\u00e9","refreshed":"10/13/2026"};</script>',
         )
 
+    def test_the_shared_script_goes_where_the_template_asks_for_it(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            files = files_in(Path(directory))
+            files.template.write_text("const DATA = __DATA__;\n__SHARED_SCRIPT__", encoding="utf-8")
+            page_builder.write_page(files, {"built": "2026-10-13", "note": "__SHARED_SCRIPT__"})
+            page = files.page.read_text(encoding="utf-8")
+        shared = page_builder.SHARED_SCRIPT.read_text(encoding="utf-8")
+        self.assertTrue(page.endswith(shared))
+        self.assertIn('"note":"__SHARED_SCRIPT__"', page)  # the data itself is never rewritten
+
     def test_reuse_reads_the_saved_data_without_computing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             files = files_in(Path(directory))

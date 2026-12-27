@@ -26,14 +26,13 @@ from sports_core.dashboard_page import stability_page
 from dashboards.page_builder import (
     DASHBOARD_DIRECTORY,
     DashboardData,
+    compute_or_reuse,
     dashboard_files,
     json_records,
     json_safe,
     page_data,
-    read_saved_data,
     refresh_time,
     reuse_argument_parser,
-    save_data,
 )
 from src.analysis import stat_stability
 from src.warehouse.warehouse import connect
@@ -278,30 +277,9 @@ def with_definitions(data: DashboardData) -> DashboardData:
 
 def main() -> None:
     """Command-line entry point: compute (or reuse) the data, check it and write the page."""
-    parser = reuse_argument_parser(__doc__)
-    parser.add_argument(
-        "--add-season-pairs", action="store_true", help="recompute only the season-pair matrix"
-    )
-    arguments = parser.parse_args()
+    arguments = reuse_argument_parser(__doc__).parse_args()
     warnings.filterwarnings("ignore")
-    if arguments.add_season_pairs:
-        data = read_saved_data(FILES)
-        with connect(read_only=True) as connection:
-            data["season_pairs"] = {
-                entity: season_pairs(
-                    {
-                        name: full_season_values(name, entity, connection)
-                        for name in stat_names(entity)
-                    }
-                )
-                for entity in stat_stability.BOTH
-            }
-        save_data(FILES, data)
-    elif arguments.reuse:
-        data = read_saved_data(FILES)
-    else:
-        data = compute()
-        save_data(FILES, data)
+    data = compute_or_reuse(FILES, arguments.reuse, compute)
     check_pairs_against_library(data)
     settings = SETTINGS.read_text(encoding="utf-8")
     page = stability_page("Stat Stability", settings, page_data(with_definitions(data)))

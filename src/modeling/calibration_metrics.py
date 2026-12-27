@@ -32,6 +32,7 @@ __all__ = [
     "calibration_slope_intercept",
     "calibration_summary",
     "calibration_table",
+    "mean_bins",
     "paired_brier_difference",
     "paired_squared_error_difference",
     "probability_columns",
@@ -85,6 +86,32 @@ def calibration_summary(
     """:func:`sports_core.calibration.calibration_summary`, for probabilities or fitted models."""
     columns = probability_columns(probabilities, features)
     return calibration.calibration_summary(y_true, columns, n_bins, strategy)
+
+
+def mean_bins(predicted: ArrayLike, actual: ArrayLike, bins: int = 10) -> pd.DataFrame:
+    """Predicted and actual mean per quantile bin of the prediction, with the standard error.
+
+    Returns:
+        ``predicted, actual, se, n, z`` per bin; ``se`` is the actual mean's standard error and
+        ``z`` the gap ``(actual - predicted) / se``.
+    """
+    pred = np.asarray(predicted, dtype=np.float64)
+    real = np.asarray(actual, dtype=np.float64)
+    edges = np.unique(np.quantile(pred, np.linspace(0, 1, bins + 1)))
+    index = np.clip(np.searchsorted(edges, pred, side="left") - 1, 0, len(edges) - 2)
+    table = (
+        pd.DataFrame({"bin": index, "predicted": pred, "actual": real})
+        .groupby("bin")
+        .agg(
+            predicted=("predicted", "mean"),
+            actual=("actual", "mean"),
+            sd=("actual", "std"),
+            n=("actual", "size"),
+        )
+    )
+    table["se"] = table["sd"] / np.sqrt(table["n"])
+    table["z"] = (table["actual"] - table["predicted"]) / table["se"]
+    return table.drop(columns="sd")
 
 
 def paired_squared_error_difference(

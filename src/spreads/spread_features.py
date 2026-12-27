@@ -230,11 +230,6 @@ def require_pre_game_spread_features(
     Raises:
         FeatureLeakageError: Naming the offending columns.
     """
-    forbidden = [
-        column
-        for column in feature_set.columns
-        if column in FORBIDDEN_COLUMNS or column.startswith(FORBIDDEN_PREFIXES)
-    ]
-    if forbidden:
-        raise feature_sets.FeatureLeakageError(f"result or market columns as inputs: {forbidden}")
-    feature_sets.require_pre_game_features(feature_set, allowed_columns, exempt)
+    total_features.require_pre_game_total_features(
+        feature_set, allowed_columns, exempt, FORBIDDEN_COLUMNS, FORBIDDEN_PREFIXES
+    )

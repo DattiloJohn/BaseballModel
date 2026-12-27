@@ -37,7 +37,6 @@ from sports_core.run_records import input_hash
 from xgboost import XGBRegressor
 
 from src.modeling import store_common
-from src.modeling.model_runs import environment
 from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import N_JOBS, SEED, Features
 from src.totals import total_models
@@ -139,7 +138,7 @@ def save_strikeout_search(
     saved = SavedStrikeoutSearch(
         result,
         input_hash(features, strikeouts),
-        environment(),
+        store_common.environment(),
         datetime.now(),
         registry_fingerprint(),
     )

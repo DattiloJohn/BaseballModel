@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import re
+import subprocess
+from collections.abc import Iterable
 from typing import Any
 
 import duckdb
@@ -116,3 +120,28 @@ def front_minus_middle_ft(
         return velocity * time + acceleration * time * time / 2
 
     return position(FRONT_OF_PLATE_FT) - position(MIDDLE_OF_PLATE_FT)
+
+
+def run_script(script: str) -> Any:
+    """What ``script`` prints under Node, read as JSON; Node's own message if it fails."""
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=False
+    )
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
+def page_function(page: str, name: str) -> str:
+    """The source of a top-level function or constant of a dashboard page's script."""
+    function = rf"(?:async )?function {name}\([^\n]*(?:(?<=}})$|\n.*?\n}}$)"
+    constant = rf"const {name} = [^\n]*(?:\n[ \])}}][^\n]*)*"  # and its indented or closing lines
+    found = re.search(rf"^(?:{function}|{constant})", page, re.M | re.S)
+    if found is None:
+        raise AssertionError(f"the page has no {name}")
+    return found[0]
+
+
+def run_page_functions(page: str, names: Iterable[str], script: str, prelude: str = "") -> Any:
+    """What ``script`` prints, run in Node after ``prelude`` and the named functions of ``page``."""
+    return run_script("\n".join([prelude, *(page_function(page, name) for name in names), script]))

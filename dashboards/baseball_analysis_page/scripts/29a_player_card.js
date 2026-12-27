@@ -601,16 +601,6 @@ function choosePlayer() {
 }
 
 // ---------------------------------------------------------------- your own statistics
-// The same ranking as src.players.batter_card.percentile_against: the share of the pool a value
-// beats, ties counting half, from 1 to 100.
-function percentileAgainst(value, pool, lower) {
-  if (!pool.length) return null;
-  const firstNot = test => { let lo = 0, hi = pool.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (test(pool[mid])) lo = mid + 1; else hi = mid; } return lo; };
-  let share = (firstNot(v => v < value) + firstNot(v => v <= value)) / (2 * pool.length);
-  if (lower) share = 1 - share;
-  return Math.min(100, Math.max(1, Math.floor(100 * share + 0.5)));
-}
-
 function formatStat(value, decimals) {
   let text = value.toFixed(decimals);
   // an exact tie (31.25) rounds to the even digit, as the table's Python formatting does
@@ -660,7 +650,7 @@ async function computeCustom(def, kind) {
     const pool = [...players].filter(([id]) => qualified.has(id)).map(([, v]) => v).sort((a, b) => a - b);
     const ranked = new Map();
     for (const [id, v] of players) {
-      const pct = percentileAgainst(v, pool, def.direction === "lower");
+      const pct = pool.length ? percentileAmong(pool, v, def.direction === "lower") : null;
       ranked.set(id, { value: formatStat(v, def.decimals), pct, qualified: pct !== null && qualified.has(id) });
       matched++;
     }

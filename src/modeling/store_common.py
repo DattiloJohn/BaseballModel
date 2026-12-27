@@ -1,8 +1,9 @@
 """The mechanics every model store shares: saving, loading and recording.
 
-In plain words: the shared steps for saving, loading and recording models of runs, margins and
-strikeouts.
+In plain words: the shared steps for saving, loading and recording models of wins, runs, margins
+and strikeouts.
 
+:mod:`src.modeling.model_store` and :mod:`src.modeling.model_runs` (home wins),
 :mod:`src.totals.total_store`, :mod:`src.spreads.spread_store` and
 :mod:`src.strikeouts.strikeout_store` each keep their own tables, schemas and scores. What they
 do with them is the same, and lives here once:
@@ -26,22 +27,100 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 import duckdb
 import joblib
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
+from sports_core import run_records
 from sports_core.database import create_meta_tables, insert_frame
-from sports_core.run_records import input_hash, to_json
+from sports_core.run_records import CodeState, input_hash, to_json
 
+from src.core.config import PROJECT_ROOT
 from src.core.duckdb_queries import qualified_table_exists
 from src.core.moved_modules import load_pickle
-from src.modeling.model_runs import code_state, data_versions, environment, run_environment
-from src.modeling.model_store import ModelLoadError, read_search_file, write_search_file
 from src.modeling.run_models import SEED
 from src.warehouse.warehouse import connect
+from src.warehouse.warehouse_meta import read_build_state
+
+ENVIRONMENT_PACKAGES: Final[tuple[str, ...]] = (
+    "numpy",
+    "pandas",
+    "scikit-learn",
+    "lightgbm",
+    "xgboost",
+    "catboost",
+    "duckdb",
+)
+SHARED_PACKAGE: Final[str] = "sports-core"
+"""The package of code shared with the NBA and NFL projects (README §2, Foundations)."""
+
+
+class ModelLoadError(RuntimeError):
+    """A saved model cannot be loaded safely: unknown, altered, or built with other libraries."""
+
+
+# ---------------------------------------------------------------------------
+# The code, data and library versions recorded with a model or a run
+# ---------------------------------------------------------------------------
+def code_state(root: Path = PROJECT_ROOT) -> CodeState:
+    """The version of this project's code, and whether it has uncommitted changes."""
+    return run_records.code_state(root)
+
+
+def environment() -> dict[str, str]:
+    """Python and the numerical packages a run depends on, by version."""
+    return run_records.environment(ENVIRONMENT_PACKAGES)
+
+
+def run_environment() -> dict[str, str]:
+    """:func:`environment` plus the version of the shared code, for the record of a run.
+
+    Saved models are checked against :func:`environment` alone, so an update of the shared code
+    does not stop them from loading.
+    """
+    return {**environment(), **run_records.environment([SHARED_PACKAGE])}
+
+
+def data_versions(
+    connection: duckdb.DuckDBPyConnection, tables: Sequence[str]
+) -> dict[str, dict[str, object] | None]:
+    """The build each of ``tables`` was read from: its rows, build time and code fingerprint.
+
+    Recorded with a run or a saved model so the exact inputs can be identified later. A table
+    with no build record maps to None.
+    """
+    state = read_build_state(connection)
+    versions: dict[str, dict[str, object] | None] = {}
+    for table in tables:
+        build = state.get(table)
+        versions[table] = (
+            None
+            if build is None
+            else {
+                "rows": build.rows,
+                "built_at": build.built_at.isoformat(),
+                "code_fingerprint": build.code_fingerprint,
+            }
+        )
+    return versions
+
+
+def require_same_environment(saved: Mapping[str, str], built: str) -> None:
+    """Raise a :class:`ModelLoadError` unless the library versions are the ones ``saved``."""
+    current = environment()
+    changed = [
+        f"{key} {saved.get(key)} -> {current.get(key)}"
+        for key in sorted(set(saved) | set(current))
+        if saved.get(key) != current.get(key)
+    ]
+    if changed:
+        raise ModelLoadError(
+            f"{built} with different library versions ({', '.join(changed)}); "
+            "pass allow_version_mismatch=True to load it anyway"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +200,7 @@ def artifact_stamp(
     }
 
 
-def holdout_fields(holdout: BaseModel | None, names: Sequence[str]) -> dict[str, Any]:
+def holdout_fields(holdout: object | None, names: Sequence[str]) -> dict[str, Any]:
     """``test_<name>`` for each score in ``names``: the holdout's value, or None without one."""
     return {f"test_{name}": None if holdout is None else getattr(holdout, name) for name in names}
 
@@ -169,7 +248,7 @@ def read_artifact[Artifact: BaseModel, Fitted](
         artifact_type: The index row's Pydantic model; it needs ``file_name``, ``sha256`` and
             ``environment``.
         fitted_type: What the file must hold.
-        kind: The model family as the error message names it, e.g. ``"totals"``.
+        kind: The model as the error message names it, e.g. ``"totals model"``.
         allow_version_mismatch: Load a model built with other library versions.
 
     Raises:
@@ -177,11 +256,11 @@ def read_artifact[Artifact: BaseModel, Fitted](
             with other library versions (unless ``allow_version_mismatch``).
     """
     if not qualified_table_exists(connection, table):
-        raise ModelLoadError(f"no saved {kind} model with id {artifact_id}")
+        raise ModelLoadError(f"no saved {kind} with id {artifact_id}")
     result = connection.execute(f"SELECT * FROM {table} WHERE artifact_id = ?", [artifact_id])
     row = result.fetchone()
     if row is None:
-        raise ModelLoadError(f"no saved {kind} model with id {artifact_id}")
+        raise ModelLoadError(f"no saved {kind} with id {artifact_id}")
     columns = [description[0] for description in result.description]
     values: dict[str, Any] = dict(zip(columns, row, strict=True))
     artifact = artifact_type(**values)
@@ -191,10 +270,8 @@ def read_artifact[Artifact: BaseModel, Fitted](
     content = path.read_bytes()
     if hashlib.sha256(content).hexdigest() != values["sha256"]:
         raise ModelLoadError(f"{path} does not match the checksum recorded for it")
-    if json.loads(values["environment"]) != environment() and not allow_version_mismatch:
-        raise ModelLoadError(
-            "built with different library versions; pass allow_version_mismatch=True to load it"
-        )
+    if not allow_version_mismatch:
+        require_same_environment(json.loads(values["environment"]), "built")
     return artifact, load_pickle(content, fitted_type)
 
 
@@ -246,8 +323,28 @@ def search_file(
 
 
 def write_search(saved: object, path: Path) -> Path:
-    """Write a saved search to ``path``, replacing an earlier one for the same data."""
-    return write_search_file(saved, path)
+    """Write a saved search, replacing an earlier one only once the new file is complete."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.partial")
+    try:
+        joblib.dump(saved, partial)
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
+    return path
+
+
+def read_search_file[Saved](path: Path, saved_type: type[Saved]) -> Saved:
+    """What a saved search's file holds.
+
+    Raises:
+        ModelLoadError: If the file is damaged, as when the computer stopped while writing it.
+    """
+    content = path.read_bytes()
+    try:
+        return load_pickle(content, saved_type)
+    except Exception as error:  # a damaged file can raise almost anything
+        raise ModelLoadError(f"{path.name} cannot be read ({error!r}); run it again") from error
 
 
 def read_search[Saved: SavedSearchFile](
@@ -285,11 +382,8 @@ def read_search[Saved: SavedSearchFile](
             f"the saved {kind} search was run with other model families or search spaces; "
             "run the search again"
         )
-    if saved.environment != environment() and not allow_version_mismatch:
-        raise ModelLoadError(
-            f"the saved {kind} search was built with different library versions; "
-            "pass allow_version_mismatch=True to load it anyway"
-        )
+    if not allow_version_mismatch:
+        require_same_environment(saved.environment, f"the saved {kind} search was built")
     return saved
 
 

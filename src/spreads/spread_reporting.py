@@ -20,7 +20,7 @@ from numpy.typing import ArrayLike, NDArray
 from pydantic import BaseModel, ConfigDict
 
 from src.modeling.backtest import BacktestSettings
-from src.modeling.calibration_metrics import calibration_summary, calibration_table
+from src.modeling.calibration_metrics import calibration_summary, calibration_table, mean_bins
 from src.modeling.run_models import Features
 from src.spreads.spread_backtest import (
     bet_every_side_roi_pct,
@@ -116,39 +116,13 @@ class MarginCalibration(BaseModel):
     scores about the number of bins (95% of the time below about 18 for ten bins)."""
 
 
-def margin_bins(predicted: ArrayLike, actual: ArrayLike, bins: int = 10) -> pd.DataFrame:
-    """Predicted and actual mean margin per quantile bin of the prediction, with the standard error.
-
-    Returns:
-        ``predicted, actual, se, n, z`` per bin; ``se`` is the actual mean's standard error and
-        ``z`` the gap ``(actual - predicted) / se``.
-    """
-    pred = np.asarray(predicted, dtype=np.float64)
-    real = np.asarray(actual, dtype=np.float64)
-    edges = np.unique(np.quantile(pred, np.linspace(0, 1, bins + 1)))
-    index = np.clip(np.searchsorted(edges, pred, side="left") - 1, 0, len(edges) - 2)
-    table = (
-        pd.DataFrame({"bin": index, "predicted": pred, "actual": real})
-        .groupby("bin")
-        .agg(
-            predicted=("predicted", "mean"),
-            actual=("actual", "mean"),
-            sd=("actual", "std"),
-            n=("actual", "size"),
-        )
-    )
-    table["se"] = table["sd"] / np.sqrt(table["n"])
-    table["z"] = (table["actual"] - table["predicted"]) / table["se"]
-    return table.drop(columns="sd")
-
-
 def margin_calibration(
     predicted: ArrayLike, actual: ArrayLike, bins: int = 10
 ) -> MarginCalibration:
     """Bias, slope and the bins' chi-square of expected margins against actual margins."""
     pred = np.asarray(predicted, dtype=np.float64)
     real = np.asarray(actual, dtype=np.float64)
-    table = margin_bins(pred, real, bins)
+    table = mean_bins(pred, real, bins)
     slope = float(np.polyfit(pred, real, 1)[0])
     return MarginCalibration(
         games=len(pred),
@@ -174,7 +148,7 @@ def plot_margin_calibration(
     _figure, axis = plt.subplots(figsize=(7, 6))
     low, high, half_band = np.inf, -np.inf, 0.0
     for name, predicted in predictions.items():
-        table = margin_bins(predicted, real, bins)
+        table = mean_bins(predicted, real, bins)
         summary = margin_calibration(predicted, real, bins)
         axis.plot(
             table["predicted"],

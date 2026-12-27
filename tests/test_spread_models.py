@@ -21,6 +21,7 @@ from sklearn.preprocessing import StandardScaler
 from sports_core.model_lists import ModelSpec
 from sports_core.model_search import ENSEMBLE_NAME
 
+from src.modeling.calibration_metrics import mean_bins
 from src.modeling.model_store import ModelLoadError
 from src.spreads import spread_models as sm
 
@@ -334,11 +335,9 @@ class TestMarginCalibration(unittest.TestCase):
         self.assertGreater(shifted.decile_chi2, 50.0)
 
     def test_bins_hold_their_means_and_standard_errors(self) -> None:
-        from src.spreads import spread_reporting as sr
-
         predicted = np.repeat([1.0, 2.0], 4)
         actual = np.array([0.0, 2.0, 0.0, 2.0, 1.0, 3.0, 1.0, 3.0])
-        table = sr.margin_bins(predicted, actual, bins=2)
+        table = mean_bins(predicted, actual, bins=2)
         self.assertEqual(table["n"].tolist(), [4, 4])
         np.testing.assert_allclose(table["actual"], [1.0, 2.0])
         np.testing.assert_allclose(table["se"], np.std([0, 2, 0, 2], ddof=1) / 2)

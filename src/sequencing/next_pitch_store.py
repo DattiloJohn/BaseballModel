@@ -36,8 +36,8 @@ import numpy as np
 import pandas as pd
 
 from src.core.config import get_logger, get_settings
-from src.modeling.model_runs import code_state
 from src.modeling.model_store import FittedModel, ModelArtifact, save_model
+from src.modeling.store_common import code_state
 from src.sequencing.next_pitch import (
     ALL_SEASONS,
     FoldScores,

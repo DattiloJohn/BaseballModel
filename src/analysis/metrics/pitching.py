@@ -9,8 +9,9 @@ functions grouped by ``pitcher``; this module adds what needs innings and runs:
   bases (caught stealing, pickoffs) count; they are credited to the pitcher of the pitch before
   the out. Innings are still labelled ``estimated`` (no official box score behind them).
 * **Runs allowed** are all runs (earned and unearned), from the batting team's score on the next
-  pitch of the half inning. Earned runs, and so ERA, are not in the pitch
-  data (see :func:`earned_run_average`).
+  pitch of the half inning. Earned runs, and so ERA, are not in the pitch data: they need the
+  official scorer's decisions (``bronze.mlb_boxscore`` has the starters').
+* **SIERA** is not built: its published coefficients could not be confirmed from a primary source.
 * **Context columns** (starter or reliever, times through the order, pitch count, runners) are
   added once by :func:`add_pitching_context` and then used as ``by`` columns like any other.
 
@@ -29,7 +30,6 @@ import pandas as pd
 
 from src.analysis.analytics_schemas import (
     Column,
-    DataUnavailableError,
     MetricInfo,
     metric_table,
     require_columns,
@@ -275,33 +275,6 @@ def pitching_rates(
             safe_ratio(13 * fly_balls + 3 * walks_hbp - 2 * c["strikeout"], innings) + constant
         )
     return out
-
-
-def earned_run_average(*_: object, **__: object) -> Column:
-    """ERA is not computable from pitch data.
-
-    Raises:
-        DataUnavailableError: Always; earned runs need the official scorer's decisions.
-    """
-    raise DataUnavailableError(
-        "ERA needs earned runs, which the pitch data does not hold (it has all runs: use ra9). "
-        "A starter's earned runs are in bronze.mlb_boxscore (homeSP_ER / awaySP_ER); relievers' "
-        "need the MLB Stats API player box scores, which are not loaded."
-    )
-
-
-def siera(*_: object, **__: object) -> Column:
-    """SIERA is not implemented.
-
-    Raises:
-        DataUnavailableError: Always; the published coefficients and the sign rule of the squared
-            net-ground-ball term could not be confirmed from a primary source.
-    """
-    raise DataUnavailableError(
-        "SIERA is not built: FanGraphs links to Matt Swartz's article for the formula and the "
-        "coefficients (and the sign rule of the squared net-ground-ball term) could not be "
-        "confirmed from it. Add it once the primary source is read."
-    )
 
 
 def game_log_volatility(game_rates: pd.DataFrame, column: str, by: Sequence[str]) -> pd.DataFrame:
