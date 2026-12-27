@@ -9,7 +9,7 @@
 :root {
   --bg: #f6f6f3; --surface: #fcfcfb; --ink: #14140f; --ink-2: #52514e; --muted: #898781;
   --rule: #dddcd4; --grid: #ecebe5; --wash: #efeee8; --accent: #2a78d6; --accent-rgb: 42, 120, 214;
-  --pos-rgb: 42, 120, 214; --neg-rgb: 200, 50, 47; --ref: #c8322f;
+  --pos-rgb: 42, 120, 214; --neg-rgb: 200, 50, 47;
   --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #4a3aa7;
   --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
   --body: "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
@@ -20,7 +20,7 @@
   :root:not([data-theme="light"]) {
     --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
     --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
-    --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767;
+    --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103;
     --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9;
     color-scheme: dark;
   }
@@ -28,7 +28,7 @@
 :root[data-theme="dark"] {
   --bg: #121211; --surface: #1a1a19; --ink: #f4f3ee; --ink-2: #c3c2b7; --muted: #898781;
   --rule: #383835; --grid: #2a2a28; --wash: #242422; --accent: #3987e5; --accent-rgb: 57, 135, 229;
-  --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103; --ref: #e66767;
+  --pos-rgb: 57, 135, 229; --neg-rgb: 230, 103, 103;
   --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #00a300; --s7: #9085e9;
   color-scheme: dark;
 }
@@ -94,7 +94,6 @@ dl.facts dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wra
 [data-defn] { cursor: help; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
 #defn { position: fixed; z-index: 20; max-width: min(360px, calc(100vw - 32px)); background: var(--ink); color: var(--bg); font: 12.5px/1.45 var(--body); padding: 8px 10px; border-radius: 6px; pointer-events: none; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
 @media (max-width: 560px) {
-  body { padding-inline: 16px; }
   h1 { font-size: 22px; }
   .chart-box { height: 280px; }
   .chart-box.tall { height: 420px; }
@@ -565,7 +564,6 @@ const seriesAdd = document.getElementById("rel-add");
 seriesAdd.append(el("option", { value: "" }, ["Choose a series…"]));
 seriesKeys.forEach((key) => seriesAdd.append(el("option", { value: key }, [seriesLabel(key)])));
 
-const teamBlock = (sizes, values) => sizes.map((n, i) => ({ n, r: values[i] }));
 const splitHalfRows = seriesKeys.map((key) => {
   const half = DATA.split_half[key];
   const stability = DATA.season_stability[key];
@@ -575,7 +573,6 @@ const splitHalfRows = seriesKeys.map((key) => {
     season: stability.r, season_low: stability.ci_low, season_high: stability.ci_high, season_pairs: stability.pairs,
   };
 });
-const relRows = splitHalfRows.slice();
 const relTable = table(
   [
     { id: "name", label: "Series", mono: true, get: (row) => row.name, defn: (row) => seriesDefn(row.id) },
@@ -587,7 +584,7 @@ const relTable = table(
     { id: "season_pairs", label: "Pairs", num: true },
     { id: "note", label: "Note", sortable: false, get: (row) => (row.carried ? "carried over" : "") },
   ],
-  relRows,
+  splitHalfRows,
   { sort: { id: "sb", dir: -1 } },
 );
 document.getElementById("rel-table").replaceChildren(relTable.node);

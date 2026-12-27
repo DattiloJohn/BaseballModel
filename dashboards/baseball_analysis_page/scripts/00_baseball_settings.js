@@ -117,8 +117,7 @@ ORDER BY season;`,
   ai_background: "Games, box scores, lineups and the play-by-play (bronze.mlb_pbp_ tables) start in 2000; pitches (silver.pitches, "
     + "Statcast tables) and what is built from them in 2016; Retrosheet weather and umpires in 2015; betting closing prices in 2024.",
   ai_table_help: "Tables with _rolling or _prior in their name, batter_game_stats, pitcher_game_stats, batter_swing_game and bullpen_game_stats " +
-    "hold what was known before a game, not what happened in it. " +
-    "isolated tables are the 2020 season only, except names ending _all, which include it. ",
+    "hold what was known before a game, not what happened in it. ",
   ai_example: "average game length by season",
   ai_tables_for: baseballTablesFor,
   table_notes: {

@@ -30,13 +30,11 @@ class TestDateColumns(unittest.TestCase):
         self.assertEqual(data_health.date_columns(columns), ["last_date", "first_date"])
 
     def test_the_games_a_key_points_to_come_before_a_scheduled_time(self) -> None:
-        odds = entry("isolated.odds", gamePk="numeric", commence_ts="date")
+        odds = entry("bronze.odds", gamePk="numeric", commence_ts="date")
         tiers = data_health.latest_queries(odds)
         labels = [[label for label, _ in tier] for tier in tiers]
         self.assertEqual(labels, [[], ["game_date of gamePk"], ["commence_ts"], []])
-        self.assertIn("JOIN isolated.games AS", tiers[1][0][1])
-        union = {**odds, "union_of": ["silver.odds", "isolated.odds"]}
-        self.assertIn("JOIN isolated.games_all", data_health.latest_queries(union)[1][0][1])
+        self.assertIn("JOIN silver.games AS", tiers[1][0][1])
 
 
 class TestWarehouseHealth(unittest.TestCase):

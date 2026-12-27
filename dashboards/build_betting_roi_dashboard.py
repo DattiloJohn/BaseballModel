@@ -378,34 +378,6 @@ def strikeout_page_data(
     }
 
 
-def resumed_games(connection: duckdb.DuckDBPyConnection) -> set[int]:
-    """Games finished on a later day than they started (suspended and resumed).
-
-    ``bronze.mlb_first_pitch`` lists such a game once per day it was played. Retrosheet marks
-    them too, but publishes a season only after it ends, so this works for every season.
-    """
-    resumed = connection.execute(
-        f"""SELECT game_pk FROM {odds_api_close.FIRST_PITCH_TABLE}
-            WHERE status IN ('Final', 'Completed Early')
-            GROUP BY game_pk HAVING count(DISTINCT local_date) > 1"""
-    ).fetchall()
-    return {int(game_pk) for (game_pk,) in resumed}
-
-
-def settlement_flags(history: pd.DataFrame, resumed: set[int]) -> pd.DataFrame:
-    """``game_pk, totals_action``: whether a totals bet on the game stands (1) or is void (0).
-
-    A total stands on a regulation game (:func:`src.totals.total_features.history_sql`: nine innings,
-    no tie) that was not suspended and finished on another day.
-    """
-    flags = history[["game_pk", total_features.REGULATION_COLUMN]].copy()
-    regulation = (
-        flags[total_features.REGULATION_COLUMN].astype("boolean").fillna(False).astype(bool)
-    )
-    stands = regulation & ~flags["game_pk"].isin(resumed)
-    return pd.DataFrame({"game_pk": flags["game_pk"], "totals_action": stands.astype(int)})
-
-
 def lead_consensus(prices: pd.DataFrame, minimum_books: int = MIN_CONSENSUS_BOOKS) -> pd.DataFrame:
     """``game_pk, lead, home_prob``: the median no-vig home chance over all books at each lead."""
     grouped = prices.groupby(["game_pk", "lead"])[odds_api_close.MONEYLINE.prob]
@@ -459,7 +431,6 @@ def compute() -> DashboardData:
         moneyline_models = moneyline_predictions(connection)
         inputs = total_features.load_total_inputs(connection)
         totals_models = total_predictions(connection, inputs)
-        flags = settlement_flags(inputs.history, resumed_games(connection))
         strikeout_models_frame = strikeout_predictions(connection)
         strikeout_lines = strikeout_lead_lines(connection)
         strikeout_closes = strikeout_backtest.load_strikeout_closes(connection)
@@ -469,7 +440,9 @@ def compute() -> DashboardData:
     games = (
         games.merge(moneyline_models, on="game_pk", how="left")
         .merge(totals_models, on="game_pk", how="left")
-        .merge(flags, on="game_pk", how="left")
+        .merge(
+            inputs.history[["game_pk", total_features.REGULATION_COLUMN]], on="game_pk", how="left"
+        )
     )
     books = sorted(
         set(moneyline["bookmaker_key"])
@@ -485,7 +458,7 @@ def compute() -> DashboardData:
     for lead in LEADS:
         at_lead = consensus[consensus["lead"] == lead].set_index("game_pk")["home_prob"]
         consensus_grid.append(scaled(order.map(at_lead), PROBABILITY_SCALE))
-    regulation = games["totals_action"].fillna(0).astype(int)
+    regulation = games[total_features.REGULATION_COLUMN].astype("boolean").fillna(False).astype(int)
     print(
         f"{len(games):,} games {games.groupby('season').size().to_dict()}; books {books}; "
         f"moneyline rows {len(moneyline):,}, totals rows {len(totals):,}; "
@@ -1097,8 +1070,6 @@ def calibration_weights(page_data: DashboardData) -> dict[str, Any]:
             )
             for lead_index in lead_indexes
         ]
-    if "strikeouts" not in page_data:  # data saved before the strikeout market
-        return weights
     start_season = _row_seasons(page_data, "strikeouts")
     for model in page_data["strikeouts"]["models"]:
         weights["strikeouts"][model["key"]] = [
@@ -1220,21 +1191,15 @@ def summarize(bets: Sequence[Bet]) -> Summary:
     )
 
 
+def _report_row(market: str, model: str, lead: int, bets: Sequence[Bet]) -> dict[str, Any]:
+    return {"market": market, "model": model, "lead": lead, **summarize(bets)._asdict()}
+
+
 def default_report(page_data: DashboardData) -> pd.DataFrame:
     """Returns at the page's default settings: every book, every season, June–September, edge above 0."""
     report_rows = []
     for lead_index, lead in enumerate(page_data["leads"]):
         filters = Filters(lead_index=lead_index, months=DEFAULT_MONTHS)
-
-        def report_row(
-            market: str, model_name: str, bets: Sequence[Bet], lead: int = lead
-        ) -> dict[str, Any]:
-            return {
-                "market": market,
-                "model": model_name,
-                "lead": lead,
-                **summarize(bets)._asdict(),
-            }
 
         moneyline_models = [
             (model["name"], model["p"]) for model in page_data["models"]["moneyline"]
@@ -1243,46 +1208,25 @@ def default_report(page_data: DashboardData) -> pd.DataFrame:
         moneyline_models.append(("Market consensus (no model)", consensus))
         for model_name, probability in moneyline_models:
             bets = moneyline_bets(page_data, probability, filters)
-            report_rows.append(report_row("moneyline", model_name, bets))
+            report_rows.append(_report_row("moneyline", model_name, lead, bets))
         report_rows.append(
-            report_row("moneyline", NO_SKILL, no_skill_moneyline_bets(page_data, filters))
+            _report_row("moneyline", NO_SKILL, lead, no_skill_moneyline_bets(page_data, filters))
         )
         for model in page_data["models"]["totals"]:
             bets = total_bets(page_data, model["mean"], model["size"], filters)
-            report_rows.append(report_row("totals", model["name"], bets))
-        report_rows.append(report_row("totals", NO_SKILL, no_skill_total_bets(page_data, filters)))
-    strikeouts = page_data.get("strikeouts", {"leads": [], "models": []})
+            report_rows.append(_report_row("totals", model["name"], lead, bets))
+        report_rows.append(_report_row("totals", NO_SKILL, lead, no_skill_total_bets(page_data, filters)))
+    strikeouts = page_data["strikeouts"]
     for lead_index, lead in enumerate(strikeouts["leads"]):
         filters = Filters(lead_index=lead_index, months=DEFAULT_MONTHS)
         for model in strikeouts["models"]:
             bets = total_bets(page_data, model["mean"], model["size"], filters, "strikeouts")
-            report_rows.append(
-                {
-                    "market": "strikeouts",
-                    "model": model["name"],
-                    "lead": lead,
-                    **summarize(bets)._asdict(),
-                }
-            )
+            report_rows.append(_report_row("strikeouts", model["name"], lead, bets))
         no_skill = no_skill_total_bets(page_data, filters, "strikeouts")
-        report_rows.append(
-            {
-                "market": "strikeouts",
-                "model": NO_SKILL,
-                "lead": lead,
-                **summarize(no_skill)._asdict(),
-            }
-        )
+        report_rows.append(_report_row("strikeouts", NO_SKILL, lead, no_skill))
     report = pd.DataFrame(report_rows)
     report["roi"] = report["profit"] / report["staked"]
     return report
-
-
-def compute_with_calibration() -> DashboardData:
-    """The page's data from the warehouse, with each model's calibration weights."""
-    page_data = compute()
-    page_data["calibration"] = calibration_weights(page_data)
-    return page_data
 
 
 def main() -> None:
@@ -1292,9 +1236,8 @@ def main() -> None:
         "--report", action="store_true", help="print the returns at the page's defaults"
     )
     arguments = parser.parse_args()
-    page_data = compute_or_reuse(FILES, arguments.reuse, compute_with_calibration)
-    if arguments.reuse:
-        page_data["calibration"] = calibration_weights(page_data)
+    page_data = compute_or_reuse(FILES, arguments.reuse, compute)
+    page_data["calibration"] = calibration_weights(page_data)
     if arguments.report:
         report = default_report(page_data)
         print(report.to_string(index=False, float_format=lambda value: f"{value:.4f}"))

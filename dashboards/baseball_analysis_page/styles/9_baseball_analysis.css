@@ -107,7 +107,6 @@ button.pp-open:focus-visible { outline: 2px solid var(--accent); }
 .gt-sql { white-space: pre-wrap; font: calc(12px * var(--text-scale)) var(--mono); background: var(--wash); padding: 10px; border-radius: 6px; }
 .gt-three { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(calc(300px * var(--text-scale)), 100%), 1fr)); gap: 16px; }
 .gt-wide svg { max-width: calc(700px * var(--text-scale)); }
-.gt-chips { grid-template-columns: repeat(auto-fill, minmax(calc(52px * var(--text-scale)), 1fr)); }
 .gt-flags { margin: 6px 0 12px; padding-left: 20px; }
 .gt-standings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 8px; align-items: start; }
 .gt-standings table.data th, .gt-standings table.data td { padding: 4px 3px; font-size: calc(11px * var(--text-scale)); font-variant-numeric: tabular-nums; }

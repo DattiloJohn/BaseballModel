@@ -474,6 +474,10 @@ const DATA = __DATA__;
   function gameOk(g) {
     return state.seasons.has(G.season[g]) && (state.months === "all" || (MONTH[g] >= 6 && MONTH[g] <= 9));
   }
+  // whether the Side control keeps a bet; the prices decide favorite and underdog
+  function sideKept(side, dec, other) {
+    return state.side === "both" || state.side === side || (state.side === "fav" && dec < other) || (state.side === "dog" && dec >= other);
+  }
   function inBand(p) { return state.band === "all" || (p >= 0.4 && p <= 0.6); }
   const bookOrder = () => BOOKS.map((b, k) => k).filter(k => state.books.has(k));
 
@@ -493,10 +497,7 @@ const DATA = __DATA__;
       if (!(edge > minEdge) || edge > state.maxEdge) continue;
       if (!inBand(p)) continue;
       const dec = isHome ? bh : ba, other = isHome ? ba : bh;
-      if (state.side === "home" && !isHome) continue;
-      if (state.side === "away" && isHome) continue;
-      if (state.side === "fav" && !(dec < other)) continue;
-      if (state.side === "dog" && !(dec >= other)) continue;
+      if (!sideKept(isHome ? "home" : "away", dec, other)) continue;
       const chance = isHome ? p : 1 - p;
       const bet = settleMoneyline(i, isHome, dec, isHome ? best.homeBooks : best.awayBooks, edge, chance * dec - 1);
       calibrateMoneyline(bet, model, li, p);
@@ -580,10 +581,7 @@ const DATA = __DATA__;
         if (!best) continue;
         for (const isHome of [true, false]) {
           const dec = isHome ? best.home : best.away, other = isHome ? best.away : best.home;
-          if (state.side === "home" && !isHome) continue;
-          if (state.side === "away" && isHome) continue;
-          if (state.side === "fav" && !(dec < other)) continue;
-          if (state.side === "dog" && !(dec >= other)) continue;
+          if (!sideKept(isHome ? "home" : "away", dec, other)) continue;
           const bet = settleMoneyline(i, isHome, dec, isHome ? best.homeBooks : best.awayBooks, NaN, NaN);
           calibrateMoneyline(bet, NO_SKILL, li, NaN);
           bets.push(bet);
@@ -603,8 +601,7 @@ const DATA = __DATA__;
       const most = Math.max(...counts.values());
       const line = Math.min(...Array.from(counts).filter(e => e[1] === most).map(e => e[0]));
       for (const side of ["over", "under"]) {
-        if (state.side === "over" && side !== "over") continue;
-        if (state.side === "under" && side !== "under") continue;
+        if (!sideKept(side)) continue;
         const prices = side === "over" ? q.over[li] : q.under[li];
         let dec = -Infinity;
         for (const b of books) if (q.line[li][b][i] === line && q.over[li][b][i] > 1 && q.under[li][b][i] > 1 && prices[b][i] > dec) dec = prices[b][i];
@@ -634,8 +631,7 @@ const DATA = __DATA__;
       }
       if (!pick || !(best > minEdge) || best > state.maxEdge) continue;
       if (!inBand(pick.decided)) continue;
-      if (state.side === "over" && pick.side !== "over") continue;
-      if (state.side === "under" && pick.side !== "under") continue;
+      if (!sideKept(pick.side)) continue;
       const win = pick.side === "over" ? pick.chances.over : pick.chances.under;
       const tied = tiedTotalBooks(li, books, i, pick.side, pick.line, pick.dec);
       const credit = [pick.book].concat(tied.filter(b => b !== pick.book));

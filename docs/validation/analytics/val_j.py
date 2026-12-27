@@ -27,5 +27,5 @@ for _, r in untracked.head(200).iterrows():
     except ValueError: ok += 1
 record("J3 pitches without a trajectory fit raise instead of getting an invented path", ok == min(200, len(untracked)), f"{len(untracked):,} untracked pitches in 2024; checked {min(200, len(untracked))}")
 fig = animate_pitches(p.dropna(subset=["vx0"]).head(2), frames=30)
-record("J4 animation frames stay inside the path and the clock only moves forward", all(len(f.data) == len(fig.frames[0].data) for f in fig.frames))
+record("J4 every animation frame has the same traces", all(len(f.data) == len(fig.frames[0].data) for f in fig.frames))
 print("FAILED", len([r for r in RESULTS if not r[1]]), "of", len(RESULTS))

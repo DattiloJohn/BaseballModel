@@ -33,7 +33,6 @@ const sqlSet = set => [...set].map(v => `'${v}'`).join(", ");
 let linked = null;          // the player an address names, until the card has shown them
 let ppFacts = null, ppFactsError = null;
 let ppToken = 0, ppShown = "", ppTab = null;
-const ppCache = new Map();
 
 // ---- facts per player and season: hand, teams, age, position, other sites' ids
 // Per role, `${season}|${id}` -> { hand, teams (most pitches first), age, position }; plus ids by MLB id.
@@ -242,32 +241,18 @@ function renderPlayerPage(force = false) {
 }
 
 async function drawPanel() {
-  const token = ++ppToken, body = $("pp-body"), panel = PANEL_DRAW[ppTab];
+  const token = ++ppToken, body = $("pp-body"), draw = PANEL_DRAW[ppTab];
   dropCharts("pp-");
   $("pp-controls").innerHTML = "";
   const season = Number($("pc-season").value), id = chosenPlayer();
   const ctx = { role, kind: spec(), id, season, name: playerName(id, season), live: () => token === ppToken };
-  if (panel.slow) body.innerHTML = `<div class="status" role="status">${panel.slow}</div>`;
+  body.innerHTML = `<div class="status" role="status">Loading…</div>`;
   try {
-    if (PANEL_NEEDS[ppTab] && (await isolatedSeasons()).has(season)) {
-      if (ctx.live()) body.innerHTML = `<div class="status">No ${season} data for this panel: it needs ${esc(PANEL_NEEDS[ppTab])}, which the warehouse holds only for the modeled seasons (${season} is held apart in the <code>isolated</code> schema, out of every model).</div>`;
-      return;
-    }
-    await panel.draw(ctx);
+    await draw(ctx);
   } catch (e) {
     if (ctx.live()) body.innerHTML = `<div class="status error">This panel did not load: ${esc(e.message)}</div>`;
   }
 }
-
-// 2020 is held apart (schema isolated): the pitch panels read it through the union views (gtRows), and the
-// panels built on gold tables, which hold no isolated season, say so.
-const PANEL_NEEDS = {
-  form: "the rolling game statistics (gold.batter_game_stats, gold.pitcher_game_stats)",
-  stuff: "Stuff+ by start (gold.pitcher_game_plus)", decisions: "Swing Decision+ (gold.swing_decision_rolling)",
-  tunnels: "the tunnel scores (gold.pitch_tunnel_game)", sequencing: "the next-pitch model (gold.pitch_sequence)",
-};
-const isolatedSeasons = () => cached("isolated-seasons", async () => new Set(TABLES.has("isolated.games")
-  ? (await snapshotRows("SELECT DISTINCT CAST(season AS INTEGER) AS season FROM isolated.games")).map(r => r.season) : []));
 
 // Panel options (statistic, pitch type, window…) are kept with the card's other choices, per port.
 const ppOption = (name, fallback) => cardChoice.ppOptions?.[name] ?? fallback;
@@ -352,6 +337,9 @@ FROM silver.pitches AS p LEFT JOIN silver.games AS g ON g.game_pk = p.game_pk
 WHERE p.game_year = ${season} AND p.${column} = ${id}
 ORDER BY g.game_date, p.game_pk, p.at_bat_number, p.pitch_number`));
 }
+
+/** The mean of `key` over the rows that hold a number for it (null for none). */
+const meanOf = (rows, key) => mean(rows.map(r => r[key]));
 
 /** Counting statistics and the rates built on them, over `rows` (pitches; PAs are the rows with `events`). */
 function tally(rows) {

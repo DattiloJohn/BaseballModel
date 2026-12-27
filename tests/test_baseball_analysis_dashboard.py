@@ -793,77 +793,6 @@ class TestExport(unittest.TestCase):
     def test_the_meta_and_archive_schemas_are_never_exported(self) -> None:
         for schema in ("meta", "archive"):
             self.assertNotIn(schema, analysis.SCHEMAS)
-        self.assertEqual(analysis.SCHEMAS[-1], "isolated")
-
-
-class TestIsolatedSeason(unittest.TestCase):
-    """2020 is exported apart, typed like the main tables, and the union views list both files."""
-
-    def setUp(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.directory = Path(temporary.name)
-        self.connection = duckdb.connect()
-        for statement in (
-            "CREATE SCHEMA silver",
-            "CREATE SCHEMA isolated",
-            "CREATE TABLE silver.pitches (game_pk BIGINT, game_year BIGINT, miss_distance DOUBLE)",
-            "INSERT INTO silver.pitches VALUES (1, 2019, 1.5), (2, 2021, NULL)",
-            "CREATE TABLE isolated.pitches (game_pk BIGINT, game_year BIGINT, miss_distance VARCHAR)",
-            "INSERT INTO isolated.pitches VALUES (3, 2020, NULL)",
-            "CREATE VIEW isolated.pitches_all AS (SELECT * FROM silver.pitches) "
-            "UNION ALL BY NAME (SELECT * FROM isolated.pitches)",
-        ):
-            self.connection.execute(statement)
-
-    def export(self) -> dict[str, dict[str, object]]:
-        return {
-            table: analysis.table_entry(self.connection, table, rows, self.directory)
-            for table, rows in (("silver.pitches", 2), ("isolated.pitches", 1))
-        }
-
-    def test_an_isolated_table_takes_the_main_tables_types(self) -> None:
-        entry = self.export()["isolated.pitches"]
-        types = {column["name"]: column["type"] for column in entry["columns"]}  # type: ignore[attr-defined]
-        self.assertEqual(types["miss_distance"], "DOUBLE")
-
-    def test_a_union_view_lists_both_files_and_their_sizes(self) -> None:
-        exported = self.export()
-        [entry] = analysis.union_entries(self.connection, exported)
-        self.assertEqual(entry["table"], "isolated.pitches_all")
-        self.assertEqual(entry["rows"], 3)
-        self.assertEqual(entry["files"], ["silver.pitches.parquet", "isolated.pitches.parquet"])
-        self.assertEqual(
-            [part["bytes"] for part in entry["parts"]],
-            [exported[t]["bytes"] for t in ("silver.pitches", "isolated.pitches")],
-        )
-        files = ", ".join(f"'{self.directory / name}'" for name in entry["files"])
-        read = self.connection.execute(
-            f"SELECT typeof(miss_distance), count(*) FROM read_parquet([{files}], union_by_name = true) "
-            "GROUP BY ALL"
-        ).fetchall()
-        self.assertEqual(read, [("DOUBLE", 3)])
-
-    def test_no_main_file_holds_the_isolated_season(self) -> None:
-        self.export()
-        seasons = self.connection.execute(
-            f"SELECT list(DISTINCT game_year ORDER BY game_year) FROM '{self.directory / 'silver.pitches.parquet'}'"
-        ).fetchone()
-        self.assertEqual(seasons, ([2019, 2021],))
-
-    def test_a_view_is_left_out_until_both_parts_are_exported(self) -> None:
-        exported = self.export()
-        del exported["isolated.pitches"]
-        self.assertEqual(analysis.union_entries(self.connection, exported), [])
-
-    def test_a_union_whose_rows_or_columns_disagree_stops_the_build(self) -> None:
-        exported = self.export()
-        parts = [exported["silver.pitches"], exported["isolated.pitches"]]
-        with self.assertRaises(RuntimeError):
-            analysis.union_entry("isolated.pitches_all", parts, 4)
-        renamed = {**parts[1], "columns": parts[1]["columns"][:2]}  # type: ignore[index]
-        with self.assertRaises(RuntimeError):
-            analysis.union_entry("isolated.pitches_all", [parts[0], renamed], 3)
 
 
 class TestSnapshotReplacement(unittest.TestCase):
@@ -952,14 +881,9 @@ class TestDefinitions(unittest.TestCase):
     def test_every_column_in_the_saved_manifest_has_a_definition(self) -> None:
         manifest = json.loads(analysis.FILES.data.read_text(encoding="utf-8"))
         for table in manifest["tables"]:
-            # An isolated table or union view is described by the main table it mirrors.
             name = table["table"]
-            source = (
-                analysis.ISOLATED_COUNTERPARTS.get(name)
-                or analysis.UNION_VIEWS.get(name, (name,))[0]
-            )
             for column in table["columns"]:
-                text = definitions.column_definition(source, column["name"])
+                text = definitions.column_definition(name, column["name"])
                 self.assertTrue(text, f"{name}.{column['name']}")
 
     def test_sides_and_differences_compose_with_the_stem(self) -> None:

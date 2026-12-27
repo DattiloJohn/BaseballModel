@@ -52,4 +52,3 @@ print("D6 starter runs: library minus box score R -> distribution", d.value_coun
 T.to_pickle("/tmp/analytics_validation/team_pitch.pkl")
 fails = [r for r in RESULTS if not r[1]]
 print("FAILED", len(fails), "of", len(RESULTS))
-SPL.to_pickle(f"{'/tmp/analytics_validation'}/spl.pkl"); SPB.to_pickle("/tmp/analytics_validation/spb.pkl"); B.to_pickle("/tmp/analytics_validation/boxteam.pkl")

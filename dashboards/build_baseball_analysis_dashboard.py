@@ -28,16 +28,8 @@ the page needs :mod:`dashboards.serve`.
 Left out of the snapshot:
 
 * the columns in ``DROPPED_COLUMNS`` (raw JSON responses);
-* views (the platinum views repeat rows of the platinum tables), except those in
-  ``UNION_VIEWS``;
+* views (the platinum views repeat rows of the platinum tables);
 * the schemas ``meta`` and ``archive``.
-
-The 2020 season is exported as the warehouse keeps it: apart, in the schema ``isolated``, never in a
-bronze, silver, gold or platinum file. Each isolated table is typed like the main table it copies
-(``ISOLATED_COUNTERPARTS``). The views in ``UNION_VIEWS`` (``isolated.games_all``,
-``pitches_all``, ``batter_card_all`` and the rest: a main table plus its 2020 rows) get no file of
-their own: their manifest entry lists the two files they union, so the page reads them as the
-warehouse does.
 
 The page itself is the one every dashboard shares (``sports_core.dashboard_page``); what only Baseball
 Analysis has, such as the player cards, is in ``baseball_analysis_page/``.
@@ -92,40 +84,8 @@ PARQUET_FOLDER: Final[str] = "baseball_analysis_parquet"
 """The folder, next to the page, that holds the snapshot; the page reads files under this path."""
 PARQUET_DIRECTORY: Final[Path] = DASHBOARD_DIRECTORY / PARQUET_FOLDER
 
-SCHEMAS: Final[tuple[str, ...]] = ("platinum", "gold", "silver", "bronze", "isolated")
+SCHEMAS: Final[tuple[str, ...]] = ("platinum", "gold", "silver", "bronze")
 """The exported schemas, in the order the page lists them."""
-ISOLATED_COUNTERPARTS: Final[Mapping[str, str]] = {
-    "isolated.games": "silver.games",
-    "isolated.team_game": "silver.team_game",
-    "isolated.game_boxscore": "silver.game_boxscore",
-    "isolated.pitches": "silver.pitches",
-    "isolated.mlb_boxscore": "bronze.mlb_boxscore",
-    "isolated.mlb_lineups": "bronze.mlb_lineups",
-    "isolated.statcast_pitches": "bronze.statcast_pitches",
-    "isolated.batter_card": "gold.batter_card",
-    "isolated.batter_card_splits": "gold.batter_card_splits",
-    "isolated.pitcher_card": "gold.pitcher_card",
-    "isolated.pitcher_card_splits": "gold.pitcher_card_splits",
-    "isolated.pitcher_pitch_usage": "gold.pitcher_pitch_usage",
-}
-"""Each isolated table and the main table whose columns, types and definitions it shares."""
-UNION_VIEWS: Final[Mapping[str, tuple[str, str]]] = {
-    "isolated.games_all": ("silver.games", "isolated.games"),
-    "isolated.team_game_all": ("silver.team_game", "isolated.team_game"),
-    "isolated.game_boxscore_all": ("silver.game_boxscore", "isolated.game_boxscore"),
-    "isolated.pitches_all": ("silver.pitches", "isolated.pitches"),
-    **{
-        f"isolated.{name}_all": (f"gold.{name}", f"isolated.{name}")
-        for name in (
-            "batter_card",
-            "batter_card_splits",
-            "pitcher_card",
-            "pitcher_card_splits",
-            "pitcher_pitch_usage",
-        )
-    },
-}
-"""The warehouse views that union a main table with its isolated copy (``UNION ALL BY NAME``)."""
 RANGE_READ_BYTES: Final[int] = 95_000_000
 """Files larger than this are read by the page in byte ranges, never loaded whole."""
 DROPPED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
@@ -183,17 +143,6 @@ def export_columns(
             continue
         kept.append((name, export_type(column_type) or column_type))
     return kept
-
-
-def aligned_columns(
-    columns: Sequence[tuple[str, str]], counterpart: Mapping[str, str]
-) -> list[tuple[str, str]]:
-    """``columns`` exported with their ``counterpart`` table's types where it has the column.
-
-    ``isolated.pitches.miss_distance`` is VARCHAR (2020 has no bat tracking, so it is empty) while
-    ``silver.pitches`` holds DOUBLE; exported alike, the two files union without turning it to text.
-    """
-    return [(name, counterpart.get(name, column_type)) for name, column_type in columns]
 
 
 def select_sql(table: str, columns: Sequence[tuple[str, str]], original: Mapping[str, str]) -> str:
@@ -322,17 +271,12 @@ def table_entry(
 ) -> dict[str, Any]:
     """Export ``table`` to ``directory`` and return its manifest entry.
 
-    An isolated table takes its counterpart's exported types and column definitions. The build
-    stops if the file's rows differ from the table's.
+    The build stops if the file's rows differ from the table's.
     """
     original = described(connection, table)
     dropped = DROPPED_COLUMNS.get(table, ())
     columns = export_columns(list(original.items()), dropped)
-    counterpart = ISOLATED_COUNTERPARTS.get(table)
-    if counterpart is not None:
-        main_types = dict(export_columns(list(described(connection, counterpart).items()), ()))
-        columns = aligned_columns(columns, main_types)
-    definitions = table_definitions(counterpart or table, [column for column, _ in columns])
+    definitions = table_definitions(table, [column for column, _ in columns])
     path = write_table(connection, table, select_sql(table, columns, original), directory)
     written_rows = parquet_rows(connection, path)
     if written_rows != rows:
@@ -358,49 +302,6 @@ def table_entry(
     }
 
 
-def union_entry(view: str, parts: Sequence[Mapping[str, Any]], rows: int) -> dict[str, Any]:
-    """The manifest entry of a union view: its parts' files, each with its own size.
-
-    ``rows`` is the view's count in the warehouse; the build stops if it is not the parts' sum, or
-    if the parts' columns differ (the page reads the files with ``union_by_name``).
-    """
-    if sum(int(part["rows"]) for part in parts) != rows:
-        raise RuntimeError(f"{view}: {rows:,} rows, not the sum of {[p['table'] for p in parts]}")
-    shapes = [[(c["name"], c["type"]) for c in part["columns"]] for part in parts]
-    if any(shape != shapes[0] for shape in shapes):
-        raise RuntimeError(f"{view}: its parts' columns differ")
-    return {
-        "table": view,
-        "schema": view.split(".")[0],
-        "rows": rows,
-        "bytes": sum(int(part["bytes"]) for part in parts),
-        "range_read": any(part["range_read"] for part in parts),
-        "files": [file for part in parts for file in part["files"]],
-        "parts": [
-            {"file": part["files"][0], "bytes": part["bytes"], "range_read": part["range_read"]}
-            for part in parts
-        ],
-        "union_of": [part["table"] for part in parts],
-        "columns": parts[0]["columns"],
-        "dropped": [],
-    }
-
-
-def union_entries(
-    connection: duckdb.DuckDBPyConnection, exported: Mapping[str, Mapping[str, Any]]
-) -> list[dict[str, Any]]:
-    """An entry for each view in ``UNION_VIEWS`` whose two parts were both exported."""
-    entries = []
-    for view, parts in UNION_VIEWS.items():
-        if not all(part in exported for part in parts):
-            continue
-        schema, name = view.split(".")
-        row = connection.execute(f"SELECT count(*) FROM {quoted(schema)}.{quoted(name)}").fetchone()
-        assert row is not None
-        entries.append(union_entry(view, [exported[part] for part in parts], int(row[0])))
-    return entries
-
-
 def games_through(connection: duckdb.DuckDBPyConnection) -> str:
     """The latest game's Eastern date as the page shows it (``09/27/2026``)."""
     row = connection.execute("SELECT max(CAST(game_date AS DATE)) FROM silver.games").fetchone()
@@ -421,16 +322,14 @@ def compute() -> DashboardData:
             entry = table_entry(connection, table, rows, directory)
             tables.append(entry)
             print(f"{table}: {rows:,} rows, {entry['bytes'] / 1e6:.1f} MB")
-        tables += union_entries(connection, {entry["table"]: entry for entry in tables})
         facts = {**page_facts(connection), "games_through": games_through(connection)}
-    total = sum(table["bytes"] for table in tables if "union_of" not in table)
+    total = sum(table["bytes"] for table in tables)
     print(f"snapshot: {len(tables)} tables, {total / 1e6:.1f} MB")
     return {
         "built": refresh_time(),
         "folder": PARQUET_FOLDER,
         "tables": tables,
         "left_out": [],
-        "total_bytes": total,
         **facts,
     }
 

@@ -1,6 +1,6 @@
-/* The card above the chart, "Games, teams and pitches": its choices, and what every view of it uses. */
+/* The card in the Games tab, "Games, teams and pitches": its choices, and what every view of it uses. */
 // ================================================================ games, teams and the league (ideas 23–58)
-// One card under the percentile card: a group (one game, one day, one team, the league), a view, and the date, game,
+// One card in its own tab: a group (one game, one day, one team, the league), a view, and the date, game,
 // season or team the view needs. Every view reads the snapshot through the page's own DuckDB connection (snapshotRows).
 const GT_GROUPS = [["game", "One game"], ["day", "One day"], ["team", "One team"], ["league", "The league"]];
 const GT_VIEWS = {
@@ -13,32 +13,7 @@ const GT_VIEWS = {
 };
 const GT_FIELDS = { game: ["date", "game"], day: ["date"], team: ["season", "team"], league: ["season"] };
 
-// ---- 2020: the warehouse keeps it apart in the schema isolated, out of every model. When the snapshot carries it,
-// the card reads the union views (isolated.*_all: every season, 2020 included) in place of the silver tables, and
-// builds 2020's starting lineups from isolated.mlb_lineups by silver.lineup_actual's rule (both sides list nine
-// different starters in nine slots). No other table holds 2020, so views that need one say so.
-const GT_UNIONS = { "silver.games": "isolated.games_all", "silver.pitches": "isolated.pitches_all",
-  "silver.game_boxscore": "isolated.game_boxscore_all", "silver.team_game": "isolated.team_game_all" };
-const LINEUPS_WITH_ISOLATED = `(SELECT game_pk, season, is_home, batting_order, mlbam_id, player_name, fielding_pos FROM silver.lineup_actual
-UNION ALL SELECT m.game_pk, CAST(g.season AS SMALLINT), m.team_side = 'home', m.batting_order, m.mlbam_id, m.player_name, m.fielding_pos
-FROM isolated.mlb_lineups AS m JOIN isolated.games AS g USING (game_pk)
-WHERE m.game_pk IN (SELECT game_pk FROM isolated.mlb_lineups GROUP BY game_pk
-  HAVING count(*) = 18 AND count(DISTINCT (team_side, batting_order)) = 18 AND count(DISTINCT (team_side, mlbam_id)) = 18))`;
-function gtSql(sql) {
-  let out = sql;
-  for (const [main, all] of Object.entries(GT_UNIONS)) if (TABLES.has(all)) out = out.replace(new RegExp(`\\b${main.replace(".", "\\.")}\\b`, "g"), all);
-  if (TABLES.has("isolated.mlb_lineups") && TABLES.has("isolated.games")) out = out.replace(/\bsilver\.lineup_actual\b/g, LINEUPS_WITH_ISOLATED);
-  return out;
-}
-const gtRows = sql => snapshotRows(gtSql(sql));
-/** What a view needs that the isolated seasons do not have. */
-const GT_NEEDS = {
-  pregame: "the model's pre-game inputs (platinum.game_features)", weather: "first-pitch times and airport weather (bronze.mlb_schedule_info)",
-  series: "series numbers (bronze.mlb_schedule_info)", travel: "the schedule facts (gold.schedule_travel)",
-  bullpen: "pitcher appearances and reliever availability (gold.pitcher_appearance, gold.reliever_availability)",
-  platoon: "the opposing starters' hands (gold.platoon_game)", elo: "Elo ratings (gold.team_strength)",
-  umpires: "plate umpires (gold.umpire_game)", parks: "ballparks and park factors (bronze.mlb_schedule_info, gold.park_ball)",
-};
+const gtRows = snapshotRows;
 const GT_KEY = "baseball-analysis-games-v1";   // per port, like the card's own choices
 let gtChoice = (() => { try { return JSON.parse(localStorage.getItem(GT_KEY) || "{}"); } catch (e) { return {}; } })();
 gtChoice = { group: "game", views: {}, options: {}, ...gtChoice };
@@ -66,11 +41,9 @@ ORDER BY g.game_date, g.game_pk`);
 WHERE mlbam_id IS NOT NULL AND name_last IS NOT NULL`);
     const codes = new Map(), seasonCodes = new Map();
     for (const g of games) for (const [id, code] of [[g.home_id, g.home_team], [g.away_id, g.away_team]]) { codes.set(id, code); seasonCodes.set(`${g.season}|${id}`, code); }
-    const isolated = TABLES.has("isolated.games") ? await gtRows("SELECT DISTINCT CAST(season AS INTEGER) AS season FROM isolated.games") : [];
     const byDate = groupBy(games, g => g.date);
     return { games, byPk: new Map(games.map(g => [g.game_pk, g])), byDate, dates: [...byDate.keys()], seasons: [...new Set(games.map(g => g.season))],
-      teamNames: groupBy(teams, t => t.id), names: new Map(people.map(p => [p.id, p.name])), codes, seasonCodes,
-      isolated: new Set(isolated.map(r => r.season)) };
+      teamNames: groupBy(teams, t => t.id), names: new Map(people.map(p => [p.id, p.name])), codes, seasonCodes };
   });
 }
 const personName = id => gtData?.names.get(id) || `#${id}`;
@@ -147,9 +120,6 @@ async function drawGt() {
   dropCharts("gt-");
   $("gt-controls").innerHTML = "";
   $("gt-body").innerHTML = `<div class="status" role="status">Loading…</div>`;
-  const apart = gtData.isolated.has(ctx.season);
-  $("gt-status").innerHTML = apart ? `${ctx.season} is held apart (the warehouse's <code>isolated</code> schema) and kept out of every model: its games, box scores, pitches and lineups are here, the rest is not.` : "";
-  if (apart && GT_NEEDS[view]) { $("gt-body").innerHTML = `<div class="status">No ${esc(String(ctx.season))} data for this view: it needs ${esc(GT_NEEDS[view])}, which the warehouse holds only for the modeled seasons.</div>`; return; }
   if (GT_PITCH_VIEWS.has(view) && ctx.season < FIRST_PITCH_SEASON) {
     $("gt-body").innerHTML = `<div class="status">This view needs pitch tracking, which starts in ${FIRST_PITCH_SEASON}: nothing to show for ${esc(String(ctx.season))}. Pick a later season.</div>`;
     return;

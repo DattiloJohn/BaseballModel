@@ -7,8 +7,6 @@ c = con()
 SEASONS = list(range(2016, 2027))
 
 # ---- A. raw -> silver -> loader --------------------------------------------------
-a = c.execute("""select count(*) from (select * from bronze.statcast_pitches b semi join silver.games g using(game_pk)
-                 except select * exclude(_ingested_at) replace(_game_date as _game_date) from silver.pitches)""").fetchone() if False else None
 cols = [r[0] for r in c.execute("select column_name from information_schema.columns where table_schema='silver' and table_name='pitches' and column_name not in ('_ingested_at')").fetchall()]
 cl = ", ".join(cols)
 n1 = c.execute(f"select count(*) from (select {cl} from bronze.statcast_pitches where game_pk in (select game_pk from silver.games) except select {cl} from silver.pitches)").fetchone()[0]
@@ -19,7 +17,6 @@ for y in SEASONS:
     p = load_pitches(PitchQuery(seasons=(y,), columns=PITCHING_COLUMNS))
     raw = c.execute("select count(*) from bronze.statcast_pitches where game_year=? and game_pk in (select game_pk from silver.games)", [y]).fetchone()[0]
     ok = len(p) == raw
-    order_ok = (p[["game_start", "game_pk", "at_bat_number", "pitch_number"]].apply(tuple, axis=1).is_monotonic_increasing) if False else None
     key = p[["game_start", "game_pk", "at_bat_number", "pitch_number"]].reset_index(drop=True)
     sorted_ok = key.equals(key.sort_values(list(key.columns), kind="stable").reset_index(drop=True))
     dup = int(p.duplicated(["game_pk", "at_bat_number", "pitch_number"]).sum())
@@ -36,12 +33,6 @@ for y in SEASONS:
 record("A4 loader returned every pitch", tot == c.execute("select count(*) from silver.pitches").fetchone()[0], f"{tot:,}")
 
 # ---- B. independent SQL recomputation of every count vs library -----------------------
-SW = "('bunt_foul_tip','foul','foul_bunt','foul_pitchout','foul_tip','hit_into_play','hit_into_play_no_out','hit_into_play_score','missed_bunt','swinging_pitchout','swinging_strike','swinging_strike_blocked')"
-WH = "('bunt_foul_tip','foul_tip','missed_bunt','swinging_pitchout','swinging_strike','swinging_strike_blocked')"
-P = "description NOT IN ('automatic_ball','automatic_strike')"
-PA = "(events IS NOT NULL AND events NOT IN ('truncated_pa','game_advisory'))"
-NOTAB = "('walk','intent_walk','hit_by_pitch','sac_fly','sac_bunt','sac_fly_double_play','sac_bunt_double_play','catcher_interf')"
-BIP = "(description = 'hit_into_play' AND type = 'X')"
 raw_sql = f"""
 SELECT batter, game_year,
  count(*) FILTER (WHERE {P}) AS pitch,

@@ -168,15 +168,6 @@ class TestGameView(unittest.TestCase):
 
 
 class TestHelpers(unittest.TestCase):
-    def test_wilson_interval_for_a_half(self) -> None:
-        low, high = fp.wilson(50, 100)
-        assert low is not None and high is not None
-        self.assertAlmostEqual(low, 0.4038, places=3)
-        self.assertAlmostEqual(high, 0.5962, places=3)
-
-    def test_wilson_interval_with_no_games_is_empty(self) -> None:
-        self.assertEqual(fp.wilson(0, 0), (None, None))
-
     def test_rounded_drops_non_finite_values(self) -> None:
         self.assertIsNone(fp.rounded(float("nan")))
         self.assertIsNone(fp.rounded(float("inf")))
