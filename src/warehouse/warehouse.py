@@ -46,10 +46,8 @@ from src.warehouse.warehouse_meta import (
     Layer,
     TableBuild,
     TableFreshness,
-    adopt_existing_table,
     ensure_meta_tables,
     freshness_report,
-    list_warehouse_tables,
     record_build,
     record_ingest,
     record_layer_run,
@@ -205,11 +203,10 @@ def _materialise(
 def build_bronze(
     connection: duckdb.DuckDBPyConnection, run_id: int, replace_statcast: bool = False
 ) -> None:
-    """Load Statcast landing files and Retrosheet parquet, and track bronze tables loaded elsewhere."""
+    """Load Statcast landing files and Retrosheet parquet."""
     logger.info("\nBRONZE (raw, as-received)")
     load_statcast_landing_files(connection, run_id, replace_statcast)
     load_retrosheet_parquet(connection, run_id)
-    adopt_bronze_tables_loaded_elsewhere(connection)
 
 
 def _statcast_landing_select(landing_glob: str) -> SqlText:
@@ -320,58 +317,6 @@ def load_retrosheet_parquet(connection: duckdb.DuckDBPyConnection, run_id: int) 
             )
 
         _materialise(connection, run_id, build, load_table, date_column=None)
-
-
-_BRONZE_EVENT_TABLES: Final[frozenset[str]] = frozenset(
-    {"retro_events", "retro_weather", "retro_substitutions", "retro_event_starts"}
-)
-
-
-def _bronze_build_for(table_name: str) -> TableBuild:
-    """Provenance of a bronze table loaded by another command."""
-    qualified_name = f"bronze.{table_name}"
-    if table_name == "mlb_boxscore":
-        return TableBuild(
-            table=qualified_name,
-            layer="bronze",
-            sources=("src/mlb/fetch_mlb_games.py",),
-            builder="python -m src.mlb.fetch_mlb_games --seasons <seasons>",
-        )
-    if table_name == "chadwick_register":
-        return TableBuild(
-            table=qualified_name,
-            layer="bronze",
-            sources=("src/warehouse/player_xwalk.py",),
-            builder="python -m src.warehouse.player_xwalk --refresh",
-        )
-    if table_name == "statcast_pitches":
-        return TableBuild(
-            table=qualified_name,
-            layer="bronze",
-            sources=("src/statcast/statcast_download.py", "src/warehouse/warehouse.py"),
-            builder="python -m src.statcast.statcast_download ... && python -m src.warehouse.warehouse --layers bronze",
-        )
-    if table_name in _BRONZE_EVENT_TABLES:
-        return TableBuild(
-            table=qualified_name,
-            layer="bronze",
-            sources=("src/retrosheet/events.py",),
-            builder="python -m src.retrosheet.events --seasons all",
-        )
-    return TableBuild(
-        table=qualified_name,
-        layer="bronze",
-        sources=("src/retrosheet/parse.py", "src/warehouse/warehouse.py"),
-        builder="python -m src.retrosheet.pipeline && python -m src.warehouse.warehouse --layers bronze",
-    )
-
-
-def adopt_bronze_tables_loaded_elsewhere(connection: duckdb.DuckDBPyConnection) -> None:
-    """Record provenance for bronze tables without moving their build time forward."""
-    for qualified_name in list_warehouse_tables(connection):
-        schema, table_name = qualified_name.split(".")
-        if schema == "bronze":
-            adopt_existing_table(connection, _bronze_build_for(table_name))
 
 
 # ---------------------------------------------------------------------------
@@ -748,9 +693,7 @@ def print_freshness(report: Sequence[TableFreshness]) -> int:
     """Print the freshness report and return the number of stale tables."""
     stale_count = 0
     for verdict in report:
-        marker = {"ok": " ok  ", "stale": "STALE", "legacy": "legacy", "untracked": "untracked"}[
-            verdict.status
-        ]
+        marker = {"ok": " ok  ", "stale": "STALE", "untracked": "untracked"}[verdict.status]
         print(f"  [{marker:9}] {verdict.table:40} {verdict.reason}")
         if verdict.status == "stale":
             stale_count += 1

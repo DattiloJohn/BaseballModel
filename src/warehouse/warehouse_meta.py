@@ -15,8 +15,7 @@ time that table took (loading, model fitting and the SQL). ``--timings`` lists t
 
 That makes freshness a per-table question with a precise answer. A table is
 **stale** when its own code has changed since it was built, or when one of its
-upstream tables was rebuilt later (or is itself stale). Rows written before
-provenance was tracked are reported as **legacy** rather than guessed at. Bronze
+upstream tables was rebuilt later (or is itself stale). Bronze
 tables are raw, as-received data: editing a loader does not invalidate data that has
 already been ingested, so bronze freshness depends only on being present.
 
@@ -35,19 +34,19 @@ import argparse
 import hashlib
 import sys
 import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
-from typing import Final, Literal, NamedTuple, TypeAlias
+from typing import Final, Literal, TypeAlias
 
 import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from src.core.config import PROJECT_ROOT, get_logger
-from src.core.sql_helpers import QualifiedTableName, SqlText, count_rows, fetch_count, table_exists
+from src.core.sql_helpers import QualifiedTableName, SqlText, count_rows, table_exists
 
 Layer: TypeAlias = Literal["bronze", "silver", "gold", "platinum"]
-FreshnessStatus: TypeAlias = Literal["ok", "stale", "legacy", "untracked"]
+FreshnessStatus: TypeAlias = Literal["ok", "stale", "untracked"]
 
 LAYER_ORDER: Final[tuple[Layer, ...]] = ("bronze", "silver", "gold", "platinum")
 WAREHOUSE_SCHEMAS: Final[tuple[str, ...]] = ("bronze", "silver", "gold", "platinum", "meta")
@@ -100,11 +99,11 @@ class BuildStateRow(BaseModel):
     rows: int
     code_fingerprint: str | None
     built_at: datetime
-    code_sources: tuple[str, ...] | None
-    depends_on: tuple[QualifiedTableName, ...] | None
-    builder: str | None
+    code_sources: tuple[str, ...]
+    depends_on: tuple[QualifiedTableName, ...]
+    builder: str
     build_seconds: float | None = None
-    """How long the build took (None for a table built before this was recorded, or adopted)."""
+    """How long the build took (None for a table built before this was recorded)."""
 
 
 class TableFreshness(BaseModel):
@@ -134,7 +133,7 @@ class QualityRule(BaseModel):
 # Schema
 # ---------------------------------------------------------------------------
 def ensure_meta_tables(connection: duckdb.DuckDBPyConnection) -> None:
-    """Create the ``meta`` tables if absent and add provenance columns to old warehouses."""
+    """Create the ``meta`` tables if absent."""
     connection.execute("CREATE SCHEMA IF NOT EXISTS meta")
     connection.execute("""
         CREATE TABLE IF NOT EXISTS meta.pipeline_run (
@@ -155,38 +154,24 @@ def ensure_meta_tables(connection: duckdb.DuckDBPyConnection) -> None:
     connection.execute("""
         CREATE TABLE IF NOT EXISTS meta.build_state (
             table_name VARCHAR PRIMARY KEY, layer VARCHAR, rows BIGINT,
-            code_fingerprint VARCHAR, built_at TIMESTAMP
+            code_fingerprint VARCHAR, built_at TIMESTAMP, code_sources VARCHAR[],
+            depends_on VARCHAR[], builder VARCHAR, build_seconds DOUBLE
         )""")
-    # Provenance columns, added in place so existing warehouses keep their history.
-    for column, column_type in (
-        ("code_sources", "VARCHAR[]"),
-        ("depends_on", "VARCHAR[]"),
-        ("builder", "VARCHAR"),
-        ("build_seconds", "DOUBLE"),
-    ):
-        connection.execute(
-            f"ALTER TABLE meta.build_state ADD COLUMN IF NOT EXISTS {column} {column_type}"
-        )
 
 
 # ---------------------------------------------------------------------------
 # Provenance
 # ---------------------------------------------------------------------------
 def source_fingerprint(sources: Sequence[str]) -> str:
-    """Short content hash over the given repository-relative source files.
+    """Short hash over each repository-relative source file's path and bytes, in path order.
 
     Raises:
         FileNotFoundError: If a source file does not exist.
     """
-    return _fingerprint((path, (PROJECT_ROOT / path).read_bytes()) for path in sources)
-
-
-def _fingerprint(files: Iterable[tuple[str, bytes]]) -> str:
-    """Short hash over each file's path and bytes, in path order."""
     digest = hashlib.sha256()
-    for relative_path, content in sorted(files):
+    for relative_path in sorted(sources):
         digest.update(relative_path.encode())
-        digest.update(content)
+        digest.update((PROJECT_ROOT / relative_path).read_bytes())
     return digest.hexdigest()[:FINGERPRINT_LENGTH]
 
 
@@ -198,20 +183,15 @@ def _seconds_since_last_build() -> float:
     return elapsed
 
 
-def record_build(
-    connection: duckdb.DuckDBPyConnection, build: TableBuild, *, timed: bool = True
-) -> int:
+def record_build(connection: duckdb.DuckDBPyConnection, build: TableBuild) -> int:
     """Record that ``build.table`` was just (re)built and return its row count.
 
     Args:
         connection: A read-write warehouse connection.
         build: What was built, from which sources and upstream tables.
-        timed: Record ``build_seconds`` (the time since this process started or last recorded
-            a build). False for a table that was not built just now.
     """
     ensure_meta_tables(connection)
     row_count = count_rows(connection, build.table)
-    build_seconds = _seconds_since_last_build()
     connection.execute("DELETE FROM meta.build_state WHERE table_name = ?", [build.table])
     connection.execute(
         "INSERT INTO meta.build_state "
@@ -225,7 +205,7 @@ def record_build(
             list(build.sources),
             list(build.depends_on),
             build.builder,
-            build_seconds if timed else None,
+            _seconds_since_last_build(),
         ],
     )
     return row_count
@@ -267,36 +247,6 @@ def materialize_table(
         "  %-32s %10s rows  (%.1fs)", build.table, f"{row_count:,}", time.time() - started_at
     )
     return row_count
-
-
-def adopt_existing_table(connection: duckdb.DuckDBPyConnection, build: TableBuild) -> bool:
-    """Record provenance for a table that was loaded earlier, without re-stamping it.
-
-    Used for raw bronze tables whose landing files are gone: the data is current, and
-    moving its build time forward would wrongly make every downstream table stale.
-
-    Returns:
-        ``True`` if a new record was written, ``False`` if one already existed.
-    """
-    ensure_meta_tables(connection)
-    existing = fetch_count(
-        connection, "SELECT count(*) FROM meta.build_state WHERE table_name = ?", [build.table]
-    )
-    if existing:
-        connection.execute(
-            "UPDATE meta.build_state SET code_sources = ?, depends_on = ?, builder = ?, "
-            "code_fingerprint = ? WHERE table_name = ? AND code_sources IS NULL",
-            [
-                list(build.sources),
-                list(build.depends_on),
-                build.builder,
-                source_fingerprint(build.sources),
-                build.table,
-            ],
-        )
-        return False
-    record_build(connection, build, timed=False)
-    return True
 
 
 def record_layer_run(
@@ -354,13 +304,9 @@ def read_build_state(
     """Return every ``meta.build_state`` row keyed by table name (empty if untracked)."""
     if not table_exists(connection, "meta", "build_state"):
         return {}
-    columns = {row[0] for row in connection.execute("DESCRIBE meta.build_state").fetchall()}
-    has_provenance = {"code_sources", "depends_on", "builder"} <= columns
-    provenance = "code_sources, depends_on, builder" if has_provenance else "NULL, NULL, NULL"
-    seconds = "build_seconds" if "build_seconds" in columns else "NULL"
     rows = connection.execute(
-        f"SELECT table_name, layer, rows, code_fingerprint, built_at, {provenance}, {seconds} "
-        "FROM meta.build_state"
+        "SELECT table_name, layer, rows, code_fingerprint, built_at, code_sources, depends_on, "
+        "builder, build_seconds FROM meta.build_state"
     ).fetchall()
     state: dict[QualifiedTableName, BuildStateRow] = {}
     for (
@@ -372,8 +318,8 @@ def read_build_state(
             rows=row_count,
             code_fingerprint=fingerprint,
             built_at=built_at,
-            code_sources=tuple(sources) if sources is not None else None,
-            depends_on=tuple(depends_on) if depends_on is not None else None,
+            code_sources=tuple(sources),
+            depends_on=tuple(depends_on),
             builder=builder,
             build_seconds=build_seconds,
         )
@@ -403,58 +349,6 @@ def build_timings(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     return timings.sort_values(
         ["build_seconds", "table"], ascending=[False, True], na_position="last"
     ).reset_index(drop=True)
-
-
-class RestampedBuild(NamedTuple):
-    """A build record :func:`restamp_moved_sources` rewrote."""
-
-    table: QualifiedTableName
-    was_current: bool
-    """Its fingerprint matched its sources before the move, so it was re-stamped as current."""
-
-
-def restamp_moved_sources(
-    connection: duckdb.DuckDBPyConnection,
-    previous_files: Mapping[str, bytes],
-    moved: Callable[[str], str],
-) -> list[RestampedBuild]:
-    """Point every build record at its sources' new paths after a move that changed no behaviour.
-
-    A record whose fingerprint matches its sources as they were (``previous_files``) was current
-    before the move: its source paths, builder command and fingerprint are rewritten, so it is
-    still current. Any other record gets the new paths and command but keeps its fingerprint, so
-    it is still stale. A record naming a file absent from ``previous_files`` is left as it is.
-    ``built_at`` never changes, so upstream order is kept. Run this only once the moved code is
-    proven to behave exactly as before; a second run changes nothing.
-
-    Args:
-        connection: Writable warehouse connection.
-        previous_files: Each source file's bytes before the move, by its path then.
-        moved: Rewrites an old path or command to the new one, leaving anything else as it is.
-
-    Returns:
-        The records that changed.
-    """
-    restamped: list[RestampedBuild] = []
-    for row in read_build_state(connection).values():
-        sources = row.code_sources
-        if sources is None or any(path not in previous_files for path in sources):
-            continue
-        was_current = row.code_fingerprint == _fingerprint(
-            (path, previous_files[path]) for path in sources
-        )
-        new_sources = tuple(moved(path) for path in sources)
-        fingerprint = source_fingerprint(new_sources) if was_current else row.code_fingerprint
-        builder = moved(row.builder) if row.builder is not None else None
-        if (new_sources, fingerprint, builder) == (sources, row.code_fingerprint, row.builder):
-            continue
-        connection.execute(
-            "UPDATE meta.build_state SET code_sources = ?, code_fingerprint = ?, builder = ? "
-            "WHERE table_name = ?",
-            [list(new_sources), fingerprint, builder, row.table],
-        )
-        restamped.append(RestampedBuild(row.table, was_current))
-    return restamped
 
 
 def list_warehouse_tables(connection: duckdb.DuckDBPyConnection) -> list[QualifiedTableName]:
@@ -496,8 +390,6 @@ class _FreshnessEvaluator:
     def _own_status(row: BuildStateRow) -> tuple[FreshnessStatus, str]:
         if row.layer == "bronze":
             return "ok", ""
-        if row.code_sources is None:
-            return "legacy", "built before provenance tracking; rebuild to track it"
         try:
             current = source_fingerprint(row.code_sources)
         except FileNotFoundError as error:
@@ -507,7 +399,7 @@ class _FreshnessEvaluator:
         return "ok", ""
 
     def _upstream_status(self, row: BuildStateRow) -> tuple[FreshnessStatus, str]:
-        for upstream in row.depends_on or ():
+        for upstream in row.depends_on:
             upstream_row = self._state.get(upstream)
             if upstream_row is None:
                 continue  # an untracked upstream has no build time to compare against

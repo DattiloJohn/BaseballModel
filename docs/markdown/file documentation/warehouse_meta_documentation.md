@@ -12,8 +12,7 @@ Every table a builder writes is recorded in ``meta.build_state`` together with
 
 That makes freshness a per-table question with a precise answer. A table is
 **stale** when its own code has changed since it was built, or when one of its
-upstream tables was rebuilt later (or is itself stale). Rows written before
-provenance was tracked are reported as **legacy** rather than guessed at. Bronze
+upstream tables was rebuilt later (or is itself stale). Bronze
 tables are raw, as-received data: editing a loader does not invalidate data that has
 already been ingested, so bronze freshness depends only on being present.
 
@@ -32,7 +31,7 @@ Layer: TypeAlias = Literal['bronze', 'silver', 'gold', 'platinum']
 ### `FreshnessStatus`
 
 ```python
-FreshnessStatus: TypeAlias = Literal['ok', 'stale', 'legacy', 'untracked']
+FreshnessStatus: TypeAlias = Literal['ok', 'stale', 'untracked']
 ```
 
 ### `LAYER_ORDER`
@@ -172,20 +171,6 @@ Create or replace ``build.table`` from ``select_sql``, record the build, log the
 
 Returns:
     The number of rows written.
-
-### `adopt_existing_table`
-
-```python
-def adopt_existing_table(connection: duckdb.DuckDBPyConnection, build: TableBuild) -> bool
-```
-
-Record provenance for a table that was loaded earlier, without re-stamping it.
-
-Used for raw bronze tables whose landing files are gone: the data is current, and
-moving its build time forward would wrongly make every downstream table stale.
-
-Returns:
-    ``True`` if a new record was written, ``False`` if one already existed.
 
 ### `record_layer_run`
 

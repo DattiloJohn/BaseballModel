@@ -38,7 +38,7 @@ from src.statcast.statcast_sql import (
     WHIFF_IN_LIST,
     tracked_batted_ball,
 )
-from src.warehouse.warehouse_meta import TableBuild, read_build_state, record_build, table_freshness
+from src.warehouse.warehouse_meta import TableBuild, record_build, table_freshness
 
 logger = get_logger(__name__)
 
@@ -504,21 +504,6 @@ def connection_is_read_only(connection: duckdb.DuckDBPyConnection) -> bool:
     return row is not None and row[0] == "read_only"
 
 
-def _cached_table_is_usable(connection: duckdb.DuckDBPyConnection, table: str) -> bool:
-    """A cached gold table is usable while its freshness verdict is ``ok``.
-
-    That is the verdict ``--check`` reports: its code is unchanged and none of its upstream
-    tables (``silver.pitches``, ``bronze.mlb_boxscore``) was rebuilt after it. Checking the
-    code alone reused aggregates that lacked newly loaded games. Tables recorded before
-    provenance tracking carry no source fingerprint; they are trusted (the previous
-    behaviour) until the next rebuild records one.
-    """
-    record = read_build_state(connection).get(table)
-    if record is None or record.code_sources is None:
-        return True
-    return table_freshness(connection, table) == "ok"
-
-
 def load_or_build_gold_table(
     connection: duckdb.DuckDBPyConnection,
     table_name: str,
@@ -527,13 +512,15 @@ def load_or_build_gold_table(
 ) -> pd.DataFrame:
     """Read ``gold.<table_name>``, rebuilding (and persisting) it when absent or stale.
 
-    DuckDB is the cache: a present table whose recorded source fingerprint still matches
-    is a cache hit. On a miss the aggregate is recomputed; it is written back only when
+    DuckDB is the cache: a present table is a cache hit while its freshness verdict (the one
+    ``--check`` reports) is ``ok``: its code is unchanged and no upstream table was rebuilt
+    after it, so it holds every loaded game. On a miss the aggregate is recomputed; it is written back only when
     the connection is writable, so read-only callers still get correct data.
     """
     qualified_name = f"gold.{table_name}"
-    if table_exists(connection, "gold", table_name) and _cached_table_is_usable(
-        connection, qualified_name
+    if (
+        table_exists(connection, "gold", table_name)
+        and table_freshness(connection, qualified_name) == "ok"
     ):
         return connection.execute(f"SELECT * FROM {qualified_name}").df()
     frame = build(connection)
