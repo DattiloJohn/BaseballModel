@@ -8,9 +8,9 @@ from __future__ import annotations
 import numpy as np
 
 from src.pitch_metrics.candidates import quantities as q
-from src.pitch_metrics.candidates.context import FeatureContext, FloatArray, IntArray
+from src.pitch_metrics.candidates.context import FeatureContext, FloatArray
 from src.pitch_metrics.candidates.kinematics import norm
-from src.pitch_metrics.candidates.references import by_group, group_codes, ols_residual
+from src.pitch_metrics.candidates.references import ols_residual, type_codes
 
 
 def move_axis_sin(context: FeatureContext) -> FloatArray:
@@ -68,15 +68,11 @@ def move_per_spin(context: FeatureContext) -> FloatArray:
     return ratio
 
 
-def _type_codes(context: FeatureContext) -> IntArray:
-    return group_codes([context.pitch_type])
-
-
 def spin_over_velo(context: FeatureContext) -> FloatArray:
     """37. Spin rate minus its per-type linear expectation from release speed (rpm)."""
     speed = context.column("release_speed")[:, None]
     spin = context.column("release_spin_rate")
-    return ols_residual(context, _type_codes(context), spin, speed)
+    return ols_residual(context, type_codes(context), spin, speed)
 
 
 def magnus_accel(context: FeatureContext) -> FloatArray:
@@ -89,7 +85,7 @@ def seam_break(context: FeatureContext) -> FloatArray:
     """39. Movement (ft) left unexplained by the measured spin axis, spin rate and speed.
 
     Per pitch type, each movement component is predicted linearly from ``spin·sin(axis)``,
-    ``spin·cos(axis)`` and speed, fitted on training pitches with a measured axis (2021).
+    ``spin·cos(axis)`` and speed, fitted on training pitches with a measured axis (2020-2021).
     The feature is the length of the two residuals.
     """
     axis = np.radians(q.measured_axis_degrees(context))
@@ -97,14 +93,5 @@ def seam_break(context: FeatureContext) -> FloatArray:
     predictors = np.column_stack(
         [spin * np.sin(axis), spin * np.cos(axis), context.column("release_speed")]
     )
-    moves = q.movement(context)
-    inputs = np.column_stack([predictors, moves])
-
-    def model(fit_at: IntArray, apply_at: IntArray) -> FloatArray:
-        design = np.column_stack([np.ones(len(fit_at)), predictors[fit_at]])
-        coefficients = np.linalg.lstsq(design, moves[fit_at], rcond=None)[0]
-        applied = np.column_stack([np.ones(len(apply_at)), predictors[apply_at]])
-        residual = moves[apply_at] - applied @ coefficients
-        return norm(residual[:, 0], residual[:, 1])
-
-    return by_group(context, _type_codes(context), inputs, model)
+    residual = ols_residual(context, type_codes(context), q.movement(context), predictors, width=2)
+    return norm(residual[:, 0], residual[:, 1])

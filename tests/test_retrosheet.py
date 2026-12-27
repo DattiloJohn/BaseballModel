@@ -155,7 +155,7 @@ class TestValidation(unittest.TestCase):
     def test_unknown_team_fails(self) -> None:
         result = validate.validate_games(_games([_gamelog_row(away="XXX")]))
         self.assertFalse(result.passed)
-        self.assertEqual(len(result.problem_rows["unknown_teams"]), 1)
+        self.assertEqual(result.stats.unknown_teams, 1)
 
     def test_report_lists_errors(self) -> None:
         result = validate.validate_games(_games([_gamelog_row(away="XXX")]))
@@ -218,7 +218,7 @@ class TestMatching(unittest.TestCase):
         crosswalk = match.build_crosswalk(retro, _mlb_games())
         matched = crosswalk[crosswalk["mlb_gamepk"].notna()]
         self.assertEqual(matched["mlb_gamepk"].nunique(), len(matched))
-        self.assertEqual(report.matching_stats(crosswalk).potential_collisions, 0)
+        self.assertEqual(report.matching_stats(crosswalk).duplicate_matches, 0)
 
     def test_2025_athletics_code_matches_the_mlb_athletics_name(self) -> None:
         mlb = _mlb_games()

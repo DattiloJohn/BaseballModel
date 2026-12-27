@@ -17,7 +17,7 @@ import duckdb
 import requests
 
 from src.odds.odds_api import props_pull as pp
-from src.odds.odds_api.pull import DEFAULT_BOOKS, OddsApiError, iso_utc
+from src.odds.odds_api.pull import DEFAULT_BOOKS, OddsApiError, credits_per_request, iso_utc
 from tests.test_odds_api_pull import FakeResponse, RecordingGetter
 
 KEY = "secret-key-123"
@@ -78,8 +78,8 @@ class TestPlan(unittest.TestCase):
         self.assertEqual(pp.OFFSETS_MINUTES, (0, 30, 60, 90, 120, 150, 180))
 
     def test_cost_is_ten_per_market_for_up_to_ten_books(self) -> None:
-        self.assertEqual(pp.credits_per_request(DEFAULT_BOOKS), 60)
-        self.assertEqual(pp.credits_per_request(DEFAULT_BOOKS, ("pitcher_outs",)), 10)
+        self.assertEqual(credits_per_request(DEFAULT_BOOKS, pp.PITCHER_MARKETS), 60)
+        self.assertEqual(credits_per_request(DEFAULT_BOOKS, ("pitcher_outs",)), 10)
 
     def test_six_standard_pitcher_markets_and_no_alternates(self) -> None:
         self.assertEqual(len(pp.PITCHER_MARKETS), 6)

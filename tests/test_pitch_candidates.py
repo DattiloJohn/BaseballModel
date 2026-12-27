@@ -106,7 +106,6 @@ class TestRegistry(unittest.TestCase):
         self.assertEqual([f.number for f in FEATURES], list(range(1, 101)))
         self.assertEqual(len({f.name for f in FEATURES}), 100)
         self.assertEqual(FEATURES[95].name, "value_map")
-        self.assertEqual([f.grader for f in (FEATURES[65], FEATURES[66])], ["stuff", "location"])
         for feature in FEATURES:
             self.assertEqual(
                 feature.function.__doc__.split(".")[0],  # type: ignore[union-attr]

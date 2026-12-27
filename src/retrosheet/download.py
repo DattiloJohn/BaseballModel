@@ -37,6 +37,9 @@ ERROR_LOG: Final[Path] = PROCESSED_DIR / "error_log.csv"
 HASH_CHUNK_BYTES: Final[int] = 1 << 20
 STREAM_CHUNK_BYTES: Final[int] = 1 << 16
 
+RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(attempts=4, first_wait_seconds=3.0, growth="linear")
+REQUEST_TIMEOUT_SECONDS: Final[int] = 60
+
 DownloadStatus = Literal["downloaded", "skipped", "failed"]
 
 
@@ -57,26 +60,6 @@ class DownloadResult(BaseModel):
     attempts: int
     sha256: str
     message: str
-
-
-class DownloadPolicy(BaseModel):
-    """Retry and timeout settings for archive downloads."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    max_attempts: int = 4
-    backoff_seconds: float = 3.0
-    """Sleep ``backoff_seconds x attempt`` between attempts."""
-    timeout_seconds: int = 60
-
-    def retry_policy(self) -> RetryPolicy:
-        """These settings as the shared :class:`src.core.http_client.RetryPolicy` (linear waits)."""
-        return RetryPolicy(
-            attempts=self.max_attempts, first_wait_seconds=self.backoff_seconds, growth="linear"
-        )
-
-
-DEFAULT_POLICY: Final[DownloadPolicy] = DownloadPolicy()
 
 
 def _now() -> str:
@@ -129,16 +112,14 @@ def _append_error(context: str, message: str) -> None:
     pd.DataFrame([row]).to_csv(ERROR_LOG, mode="a", header=not ERROR_LOG.exists(), index=False)
 
 
-def _fetch_archive(
-    session: requests.Session, url: str, zip_path: Path, timeout_seconds: int
-) -> Path:
+def _fetch_archive(session: requests.Session, url: str, zip_path: Path) -> Path:
     """Stream ``url`` to ``zip_path``, verify it and extract it; return the text member.
 
     Raises:
         requests.RequestException: On a transport or HTTP error.
         DownloadError: If the archive is truncated, corrupt or has no text member.
     """
-    response = session.get(url, timeout=timeout_seconds, stream=True)
+    response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS, stream=True)
     response.raise_for_status()
     expected_bytes = int(response.headers.get("Content-Length", 0))
     partial_path = zip_path.with_suffix(".zip.part")
@@ -167,7 +148,6 @@ def download_season(
     season: int,
     *,
     force: bool = False,
-    policy: DownloadPolicy = DEFAULT_POLICY,
     session: requests.Session | None = None,
 ) -> DownloadResult:
     """Download and extract one season's game-log archive (skipped if already valid)."""
@@ -191,20 +171,20 @@ def download_season(
 
     def fetch(attempt: int) -> tuple[Path, int]:
         logger.info(
-            "season %s: downloading %s (attempt %d/%d)", season, url, attempt, policy.max_attempts
+            "season %s: downloading %s (attempt %d/%d)", season, url, attempt, RETRY_POLICY.attempts
         )
-        return _fetch_archive(http, url, zip_path, policy.timeout_seconds), attempt
+        return _fetch_archive(http, url, zip_path), attempt
 
     def log_failure(attempt: int, error: Exception, _wait: float) -> None:
         logger.warning("season %s attempt %d failed: %s", season, attempt, _describe(error))
 
     try:
         extracted, attempt = with_retries(
-            fetch, policy.retry_policy(), download_errors, on_retry=log_failure
+            fetch, RETRY_POLICY, download_errors, on_retry=log_failure
         )
     except download_errors as error:
         last_error = _describe(error)
-        logger.warning("season %s attempt %d failed: %s", season, policy.max_attempts, last_error)
+        logger.warning("season %s attempt %d failed: %s", season, RETRY_POLICY.attempts, last_error)
     else:
         result = DownloadResult(
             timestamp=_now(), season=season, url=url, status="downloaded",
@@ -219,11 +199,13 @@ def download_season(
 
     result = DownloadResult(
         timestamp=_now(), season=season, url=url, status="failed", bytes=0,
-        attempts=policy.max_attempts, sha256="", message=last_error,
+        attempts=RETRY_POLICY.attempts, sha256="", message=last_error,
     )  # fmt: skip
     _append_log(result)
     _append_error(f"season={season}", last_error)
-    logger.error("season %s: FAILED after %d attempts: %s", season, policy.max_attempts, last_error)
+    logger.error(
+        "season %s: FAILED after %d attempts: %s", season, RETRY_POLICY.attempts, last_error
+    )
     return result
 
 

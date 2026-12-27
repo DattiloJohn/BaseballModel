@@ -23,11 +23,8 @@ from src.pitch_metrics.candidates.references import (
     group_mean,
     mahalanobis,
     ols_residual,
+    type_codes,
 )
-
-
-def _type_codes(context: FeatureContext) -> IntArray:
-    return group_codes([context.pitch_type])
 
 
 def _over_slot(context: FeatureContext, axis: int) -> FloatArray:
@@ -35,7 +32,7 @@ def _over_slot(context: FeatureContext, axis: int) -> FloatArray:
         f"over_slot_{axis}",
         lambda: ols_residual(
             context,
-            _type_codes(context),
+            type_codes(context),
             q.movement(context)[:, axis],
             q.arm_slot(context)[:, None],
         ),
@@ -82,12 +79,12 @@ def slot_surprise(context: FeatureContext) -> FloatArray:
         distance: FloatArray = np.sqrt(np.einsum("ij,jk,ik->i", delta, inverse, delta))
         return distance
 
-    return by_group(context, _type_codes(context), inputs, model)
+    return by_group(context, type_codes(context), inputs, model)
 
 
 def _over_release(context: FeatureContext, axis: int) -> FloatArray:
     return ols_residual(
-        context, _type_codes(context), q.movement(context)[:, axis], q.release_point(context)
+        context, type_codes(context), q.movement(context)[:, axis], q.release_point(context)
     )
 
 
@@ -109,7 +106,7 @@ def release_rarity(context: FeatureContext) -> FloatArray:
 def slot_vs_type(context: FeatureContext) -> FloatArray:
     """8. Arm slot minus the pitch type's league mean arm slot (degrees)."""
     slot = q.arm_slot(context)
-    return slot - group_mean(context, _type_codes(context), slot[:, None])
+    return slot - group_mean(context, type_codes(context), slot[:, None])
 
 
 def ax_adj(context: FeatureContext) -> FloatArray:
@@ -148,7 +145,7 @@ def _shape(context: FeatureContext) -> FloatArray:
 
 def shape_rarity(context: FeatureContext) -> FloatArray:
     """14. Mahalanobis distance of (velo, movement) from the pitch type's league shape."""
-    return mahalanobis(context, _type_codes(context), _shape(context))
+    return mahalanobis(context, type_codes(context), _shape(context))
 
 
 def _nearest_other_type(
@@ -257,6 +254,6 @@ def launch_v_std(context: FeatureContext) -> FloatArray:
 
 def vaa_std_over_height(context: FeatureContext) -> FloatArray:
     """28. ``vaa_std`` minus its per-type linear expectation from release height."""
-    codes = _type_codes(context)
+    codes = type_codes(context)
     height = context.column("release_pos_z")[:, None]
     return ols_residual(context, codes, vaa_std(context), height)

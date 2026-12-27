@@ -5,7 +5,6 @@ from __future__ import annotations
 from sports_core.downloads import (
     JsonGetter,
     JsonResponse,
-    RetryCallback,
     RetryPolicy,
     StatusGetter,
     StatusResponse,
@@ -15,7 +14,6 @@ from sports_core.downloads import (
 __all__ = [
     "JsonGetter",
     "JsonResponse",
-    "RetryCallback",
     "RetryPolicy",
     "StatusGetter",
     "StatusResponse",

@@ -20,6 +20,7 @@ from src.pitch_metrics.pitch_plus import (
     DESCRIPTIONS_BY_OUTCOME,
     EXCLUDED_DESCRIPTIONS,
     FASTBALL_TYPES,
+    OutcomeClass,
 )
 from src.warehouse.finished_later import counted_condition
 
@@ -207,10 +208,9 @@ class FeatureContext:
         """Each pitch's cross-fitting fold."""
         return self.pitcher % FOLDS
 
-    def outcome(self, name: str) -> BoolArray:
+    def outcome(self, name: OutcomeClass) -> BoolArray:
         """Pitches whose description belongs to a grader outcome class."""
-        for outcome, descriptions in DESCRIPTIONS_BY_OUTCOME.items():
-            if outcome == name:
-                member: BoolArray = self.description.isin(descriptions).to_numpy(dtype=bool)
-                return member
-        raise ValueError(f"unknown outcome class {name!r}")
+        member: BoolArray = self.description.isin(DESCRIPTIONS_BY_OUTCOME[name]).to_numpy(
+            dtype=bool
+        )
+        return member

@@ -15,7 +15,7 @@ A new table needs a contract in the same change that builds it.
 
 from __future__ import annotations
 
-from typing import Final, Literal
+from typing import Final
 
 import duckdb
 from pydantic import BaseModel, ConfigDict
@@ -33,7 +33,6 @@ class TableContract(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
     table: str
-    kind: Literal["table", "view"] = "table"
     grain: tuple[str, ...] = ()
     game_key: str | None = None
     """Column that must resolve to ``silver.games.game_pk``."""
@@ -116,12 +115,12 @@ WAREHOUSE_CONTRACTS: Final[tuple[TableContract, ...]] = (
     _contract("platinum.game_features", "game_pk", game_key="game_pk"),
     _contract("platinum.lineup_features", "game_pk", game_key="game_pk"),
     _contract("platinum.game_odds", "gamePk", game_key="gamePk"),
-    TableContract(table="platinum.training_features", kind="view"),
-    TableContract(table="platinum.training_labels", kind="view"),
-    TableContract(table="platinum.training_set", kind="view"),
-    TableContract(table="platinum.inference_set", kind="view"),
-    TableContract(table="platinum.training_set_lineup", kind="view"),
-    TableContract(table="platinum.inference_set_lineup", kind="view"),
+    _contract("platinum.training_features"),
+    _contract("platinum.training_labels"),
+    _contract("platinum.training_set"),
+    _contract("platinum.inference_set"),
+    _contract("platinum.training_set_lineup"),
+    _contract("platinum.inference_set_lineup"),
     _contract("bronze.asos_observations"),
     _contract("bronze.mlb_first_pitch", "game_pk, local_date, scheduled_ts"),
     _contract("bronze.mlb_schedule_games", "game_pk, local_date"),

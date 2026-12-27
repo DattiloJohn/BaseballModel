@@ -221,17 +221,15 @@ def match_events(events: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
         "status",
     ]
 
-    # events or games with an unmapped team are left out of the joins, so two Nones never meet
-    mapped_events = events[events["team_pair"].notna()]
-    mapped_games = games[games["team_pair"].notna()][game_cols]
+    mapped_games = games[game_cols]
 
-    same_day = mapped_events.merge(mapped_games, on=["local_date", "team_pair"])
+    same_day = events.merge(mapped_games, on=["local_date", "team_pair"])
     same_day["tier"] = TIER_SAME_DAY
     same_day["tier_rank"] = 0
 
     # adjacent-day candidates only for events with no game on their own date
     without_same_day = set(events["event_id"]) - set(same_day["event_id"])
-    loose = mapped_events[mapped_events["event_id"].isin(without_same_day)].merge(
+    loose = events[events["event_id"].isin(without_same_day)].merge(
         mapped_games, on=["team_pair"], suffixes=("", "_game")
     )
     day_apart = (

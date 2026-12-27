@@ -190,16 +190,16 @@ class TestResume(unittest.TestCase):
             )
             cut = '{"requested": "2024-06-01T04:15:00Z", "remaining": "9", "snapsh'
             path.write_text(good + "\n" + cut + "\n")
-            self.assertEqual(oap.completed_instants(path), {"2024-06-01T04:00:00Z"})
+            self.assertEqual(oap.completed_records(path), {"2024-06-01T04:00:00Z"})
 
     def test_a_cut_record_that_ends_in_a_brace_is_not_done(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "out.jsonl"
             path.write_text('{"requested": "2024-06-01T04:15:00Z", "snapshot": {"data": {}}')
-            self.assertEqual(oap.completed_instants(path), set())
+            self.assertEqual(oap.completed_records(path), set())
 
     def test_missing_file_means_nothing_done(self) -> None:
-        self.assertEqual(oap.completed_instants(Path("/nonexistent/odds.jsonl")), set())
+        self.assertEqual(oap.completed_records(Path("/nonexistent/odds.jsonl")), set())
 
 
 class TestFetch(unittest.TestCase):

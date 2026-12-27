@@ -93,7 +93,7 @@ class ValidateWarehouseTests(unittest.TestCase):
         self.connection.execute("CREATE TABLE gold.base AS SELECT 1 AS a")
         self.connection.execute("CREATE VIEW gold.broken AS SELECT a FROM gold.base")
         self.connection.execute("ALTER TABLE gold.base RENAME COLUMN a TO b")
-        found = self.checks(TableContract(table="gold.broken", kind="view"))
+        found = self.checks(_contract("gold.broken"))
         self.assertIn(("gold.broken", "binds"), found)
 
     def test_a_repeated_grain_is_counted(self) -> None:

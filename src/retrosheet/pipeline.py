@@ -57,13 +57,6 @@ class PipelineSummary(BaseModel):
     elapsed_seconds: float
 
 
-def _ensure_error_log() -> None:
-    """Guarantee ``error_log.csv`` exists (headers only) so the deliverable set is complete."""
-    path = PROCESSED_DIR / "error_log.csv"
-    if not path.exists():
-        pd.DataFrame(columns=["timestamp", "phase", "context", "error"]).to_csv(path, index=False)
-
-
 def _download(seasons: tuple[int, ...], force: bool) -> None:
     results = download.download_all(seasons, force=force)
     failed = [result.season for result in results if result.status == "failed"]
@@ -156,7 +149,6 @@ def run_pipeline(
     write_crosswalk(crosswalk)
     report.render_matching_report(crosswalk)
     stats = report.matching_stats(crosswalk)
-    _ensure_error_log()
 
     elapsed = (datetime.now(UTC) - started_at).total_seconds()
     summary = PipelineSummary(
@@ -167,7 +159,7 @@ def run_pipeline(
         exact=stats.exact_matches,
         manual_review=stats.manual_review,
         no_mlb_data=stats.no_mlb_data,
-        collisions=stats.potential_collisions,
+        collisions=stats.duplicate_matches,
         elapsed_seconds=round(elapsed, 1),
     )
     logger.info("pipeline done in %.1fs | %s", elapsed, summary.model_dump())

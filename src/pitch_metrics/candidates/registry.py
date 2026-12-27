@@ -33,11 +33,6 @@ class Feature(BaseModel):
     name: str
     function: FeatureFunction
 
-    @property
-    def grader(self) -> str:
-        """``stuff`` for features 1-66, ``location`` for 67-100."""
-        return "stuff" if self.number <= 66 else "location"
-
 
 _NAMES: Final[tuple[tuple[ModuleType, str], ...]] = (
     (

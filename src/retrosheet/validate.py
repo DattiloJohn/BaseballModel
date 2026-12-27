@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Final
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
 from src.core.teams import RETRO_TO_FULLNAME
@@ -55,15 +55,14 @@ class GameValidationStats(BaseModel):
 
 
 class ValidationResult(BaseModel):
-    """Outcome of validating the games table, with the offending rows for inspection."""
+    """Outcome of validating the games table."""
 
-    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     passed: bool
     stats: GameValidationStats
     errors: list[str]
     warnings: list[str]
-    problem_rows: dict[str, pd.DataFrame] = Field(default_factory=dict)
 
 
 def _incomplete_seasons(games_by_season: dict[int, int]) -> dict[int, IncompleteSeason]:
@@ -79,7 +78,6 @@ def validate_games(games: pd.DataFrame) -> ValidationResult:
     """Run every structural check on the games table."""
     errors: list[str] = []
     warnings: list[str] = []
-    problem_rows: dict[str, pd.DataFrame] = {}
     game_ids = games["retrosheet_game_id"]
 
     missing_ids = games[game_ids.isna() | (game_ids == "")]
@@ -88,13 +86,11 @@ def validate_games(games: pd.DataFrame) -> ValidationResult:
 
     duplicate_id_rows = games[game_ids.duplicated(keep=False)]
     duplicate_id_count = int(duplicate_id_rows["retrosheet_game_id"].nunique())
-    problem_rows["duplicate_game_ids"] = duplicate_id_rows.sort_values("retrosheet_game_id")
     if len(duplicate_id_rows):
         errors.append(f"{duplicate_id_count} duplicate retrosheet_game_id values")
 
     game_key = ["game_date", "home_team", "away_team", "doubleheader"]
     duplicate_games = games[games.duplicated(game_key, keep=False)]
-    problem_rows["duplicate_games"] = duplicate_games.sort_values(game_key)
     if len(duplicate_games):
         warnings.append(f"{len(duplicate_games)} rows share (date, home, away, doubleheader)")
 
@@ -103,7 +99,6 @@ def validate_games(games: pd.DataFrame) -> ValidationResult:
         errors.append(f"{len(missing_dates)} rows have an unparseable game_date")
 
     missing_scores = games[games["home_score"].isna() | games["away_score"].isna()]
-    problem_rows["missing_scores"] = missing_scores
     if len(missing_scores):
         warnings.append(f"{len(missing_scores)} rows have a missing score")
 
@@ -111,7 +106,6 @@ def validate_games(games: pd.DataFrame) -> ValidationResult:
     unknown_teams = games[
         ~games["home_team"].isin(known_codes) | ~games["away_team"].isin(known_codes)
     ]
-    problem_rows["unknown_teams"] = unknown_teams
     if len(unknown_teams):
         codes = sorted(
             (set(unknown_teams["home_team"]) | set(unknown_teams["away_team"])) - known_codes
@@ -121,7 +115,6 @@ def validate_games(games: pd.DataFrame) -> ValidationResult:
     outs = games["length_outs"]
     fewest_outs, most_outs = PLAUSIBLE_OUTS
     corrupt = games[outs.notna() & ((outs < fewest_outs) | (outs > most_outs))]
-    problem_rows["corrupt_records"] = corrupt
     if len(corrupt):
         warnings.append(f"{len(corrupt)} rows have implausible length_outs")
 
@@ -154,9 +147,7 @@ def validate_games(games: pd.DataFrame) -> ValidationResult:
         len(errors),
         len(warnings),
     )
-    return ValidationResult(
-        passed=passed, stats=stats, errors=errors, warnings=warnings, problem_rows=problem_rows
-    )
+    return ValidationResult(passed=passed, stats=stats, errors=errors, warnings=warnings)
 
 
 def validation_report_markdown(result: ValidationResult) -> str:

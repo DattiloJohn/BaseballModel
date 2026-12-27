@@ -8,7 +8,7 @@ The site asks for light use: this is :data:`STATIONS` requests in all, run one a
 :data:`VENUE_STATIONS` names the nearest practical station of every ballpark in the MLB schedule
 (``bronze.mlb_schedule_info.venue_id``); the stations' own positions come back with the data and
 :func:`quality_report` checks every pairing against the venue's coordinates (the gate allows
-:data:`MAX_DISTANCE_KM`) and against Retrosheet's temperature at first pitch.
+:data:`MAX_DISTANCE_KM`).
 
 CLI
 ---

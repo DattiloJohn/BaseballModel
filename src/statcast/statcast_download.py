@@ -35,6 +35,8 @@ from src.core.http_client import RetryPolicy, with_retries
 logger = get_logger(__name__)
 
 SECONDS_BETWEEN_REQUESTS: Final[float] = 1.0
+RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(attempts=5, first_wait_seconds=5.0, growth="linear")
+"""Waits five seconds times the attempt number between tries, and not after the last."""
 
 
 class StatcastDownloadError(RuntimeError):
@@ -49,16 +51,14 @@ class StatcastDownloadRequest(BaseModel):
     start_year: int
     end_year: int
     chunk_days: int = 30
-    max_retries: int = 5
-    backoff_seconds: float = 5.0
     force_redownload: bool = False
 
     @model_validator(mode="after")
     def _years_are_ordered_and_chunks_positive(self) -> StatcastDownloadRequest:
         if self.end_year < self.start_year:
             raise ValueError("end_year must not be before start_year")
-        if self.chunk_days < 1 or self.max_retries < 1:
-            raise ValueError("chunk_days and max_retries must be positive")
+        if self.chunk_days < 1:
+            raise ValueError("chunk_days must be positive")
         return self
 
 
@@ -76,19 +76,12 @@ def chunk_file_path(landing_dir: Path, first_day: date, last_day: date) -> Path:
     return landing_dir / f"statcast_{first_day:%Y%m%d}_{last_day:%Y%m%d}.csv"
 
 
-def fetch_statcast_window(
-    first_day: date, last_day: date, request: StatcastDownloadRequest
-) -> pd.DataFrame:
+def fetch_statcast_window(first_day: date, last_day: date) -> pd.DataFrame:
     """Fetch one window from Baseball Savant, retrying with a linear backoff.
-
-    Waits ``backoff_seconds`` times the attempt number between tries, and not after the last.
 
     Raises:
         StatcastDownloadError: If every attempt fails.
     """
-    policy = RetryPolicy(
-        attempts=request.max_retries, first_wait_seconds=request.backoff_seconds, growth="linear"
-    )
     # pybaseball surfaces network failures as requests errors and malformed responses as
     # parsing (ValueError) errors; both are worth retrying.
     fetch_errors = (requests.RequestException, ValueError, OSError)
@@ -103,17 +96,17 @@ def fetch_statcast_window(
             first_day,
             last_day,
             attempt,
-            request.max_retries,
+            RETRY_POLICY.attempts,
             error,
             wait_seconds,
         )
 
     try:
-        return with_retries(fetch, policy, fetch_errors, on_retry=log_failure)
+        return with_retries(fetch, RETRY_POLICY, fetch_errors, on_retry=log_failure)
     except fetch_errors as error:
         raise StatcastDownloadError(
             f"failed to fetch Statcast for {first_day} -> {last_day} "
-            f"after {request.max_retries} attempts"
+            f"after {RETRY_POLICY.attempts} attempts"
         ) from error
 
 
@@ -151,7 +144,7 @@ def _download_window(
 ) -> bool:
     """Fetch one window and write it to ``chunk_path``; return whether a file was written."""
     logger.info("Downloading statcast %s -> %s", first_day, last_day)
-    pitches = fetch_statcast_window(first_day, last_day, request)
+    pitches = fetch_statcast_window(first_day, last_day)
     if pitches.empty or pitches.shape[1] == 0:
         logger.info(
             "No pitches for %s -> %s (off-season window); nothing saved.", first_day, last_day
