@@ -41,6 +41,7 @@ import pandas as pd
 from src.core.config import get_logger, get_settings
 from src.core.duckdb_queries import query_row
 from src.core.sql_helpers import fetch_count
+from src.odds.odds_api.load import require_stored_requests
 from src.odds.odds_api.props_pull import OUTPUT_NAME, PITCHER_MARKETS
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import TableBuild, materialize_table
@@ -49,6 +50,7 @@ logger = get_logger(__name__, timestamped=True)
 
 SOURCES: Final[tuple[str, ...]] = (
     "src/odds/odds_api/props_load.py",
+    "src/odds/odds_api/load.py",
     "src/odds/odds_api/props_pull.py",
     "src/core/sql_helpers.py",
 )
@@ -361,6 +363,9 @@ def load_file(path: Path, connection: duckdb.DuckDBPyConnection) -> LoadSummary:
     if not staged:
         raise RuntimeError(f"no records in {path}")
     check_staging(connection)
+    require_stored_requests(
+        connection, BRONZE_TABLE, "_stage_prop_bronze", "event_id, offset_minutes"
+    )
     connection.execute("BEGIN TRANSACTION")
     try:
         materialize_table(connection, BRONZE_BUILD, "SELECT * FROM _stage_prop_bronze")

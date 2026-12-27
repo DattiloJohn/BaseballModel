@@ -49,7 +49,7 @@ import pandas as pd
 
 from src.core.config import get_logger, get_settings
 from src.core.duckdb_queries import query_row
-from src.core.sql_helpers import fetch_count
+from src.core.sql_helpers import fetch_count, table_exists
 from src.odds.odds_api.pull import default_output_name, parse_markets
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import TableBuild, materialize_table
@@ -455,6 +455,32 @@ def _check_staging(connection: duckdb.DuckDBPyConnection) -> dict[str, int]:
     return {name: fetch_count(connection, sql) for name, sql in WARNING_CHECKS.items()}
 
 
+def require_stored_requests(
+    connection: duckdb.DuckDBPyConnection, table: str, staging: str, keys: str
+) -> None:
+    """Refuse to replace ``table`` when ``staging`` lacks a request it holds.
+
+    A load replaces its tables whole, so a file with only new dates would erase the older ones.
+    ``keys`` are the columns that identify a request.
+
+    Raises:
+        RuntimeError: If a stored request is not staged.
+    """
+    if not table_exists(connection, *table.split(".")):
+        return
+    lost, first, last = query_row(
+        connection,
+        f"""SELECT count(*), min(requested_ts)::VARCHAR, max(requested_ts)::VARCHAR
+            FROM {table} ANTI JOIN {staging} USING ({keys})""",
+    )
+    if lost:
+        raise RuntimeError(
+            f"the pull file lacks {lost:,} requests stored in {table} ({first} to {last}), which "
+            "this load would erase: load a file that also holds them (the table's snapshot column "
+            "keeps every response)"
+        )
+
+
 def _publish(connection: duckdb.DuckDBPyConnection, targets: Targets, builds: Builds) -> None:
     """Replace the three tables from staging in one transaction: all of them or none."""
     connection.execute("BEGIN TRANSACTION")
@@ -502,6 +528,7 @@ def load_file(
     for name, groups in _check_staging(connection).items():
         if groups:
             logger.warning("%s: %d groups, kept as loaded", name, groups)
+    require_stored_requests(connection, targets.bronze, "_stage_bronze", "requested_ts")
     _publish(connection, targets, builds)
     listings = fetch_count(connection, f"SELECT count(*) FROM {targets.events}")
     distinct_events, books, prices = query_row(
