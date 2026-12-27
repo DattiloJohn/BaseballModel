@@ -65,6 +65,13 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/sequencing/pitch_types.py",
     "src/statcast/pitch_trajectory.py",
     "src/analysis/stat_stability.py",
+    "src/analysis/analytics_schemas.py",
+    "src/pitch_metrics/swing_timing.py",
+    "src/players/batter_card.py",
+    "src/players/batter_rates.py",
+    "src/players/player_slots.py",
+    "src/statcast/statcast_sql.py",
+    "src/warehouse/finished_later.py",
     "src/core/functions.py",
     "src/core/sql_helpers.py",
 )

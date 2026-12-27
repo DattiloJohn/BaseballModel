@@ -294,3 +294,26 @@ def test_every_build_step_names_a_module() -> None:
         assert (root / f"{step[0].replace('.', '/')}.py").is_file(), step[0]
         assert not any(argument.startswith("--rolling") for argument in step)
         assert "pull" not in step[0], "the daily job must never spend Odds API credits"
+
+
+OLD_GAME = GAME.model_copy(
+    update={"game_pk": 3, "first_day": dt.date(2026, 9, 1), "last_day": dt.date(2026, 9, 1)}
+)
+
+
+def test_an_old_game_savant_never_sent_does_not_block_the_others(
+    live: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    build = FakeBuild(f"{LOADS_THE_GAME}; INSERT INTO silver.games VALUES (3)")
+    with caplog.at_level("WARNING", logger=daily_update.logger.name):
+        daily_update.logger.propagate = True
+        daily_update.update_warehouse(live, 2026, [GAME, OLD_GAME], build)
+    assert game_count(live) == 3
+    assert "no pitches for [3]" in caplog.text
+
+
+def test_pitches_savant_sent_must_still_arrive(live: Path) -> None:
+    build = FakeBuild("INSERT INTO silver.games VALUES (2), (3)")
+    with pytest.raises(daily_update.UpdateError, match=r"silver\.pitches holds 0 of the 1"):
+        daily_update.update_warehouse(live, 2026, [GAME, OLD_GAME], build)
+    assert game_count(live) == 1

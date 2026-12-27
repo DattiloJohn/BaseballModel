@@ -102,6 +102,7 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.team_game",
     "silver.pitches",
     "silver.game_boxscore",
+    "silver.lineup_actual",
     "gold.pitcher_appearance",
     FINISHED_LATER_TABLE,
 )

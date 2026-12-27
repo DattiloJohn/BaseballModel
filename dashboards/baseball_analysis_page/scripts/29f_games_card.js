@@ -54,7 +54,7 @@ function gtBase() {
     const games = await gtRows(`SELECT CAST(g.game_pk AS INTEGER) AS game_pk, strftime(g.game_date, '%Y-%m-%d %H:%M') AS start,
   strftime(g.local_date, '%Y-%m-%d') AS date, CAST(g.season AS INTEGER) AS season, g.home_team, g.away_team,
   CAST(g.home_team_id AS INTEGER) AS home_id, CAST(g.away_team_id AS INTEGER) AS away_id, CAST(g.home_score AS INTEGER) AS home_score,
-  CAST(g.away_score AS INTEGER) AS away_score, g.is_tie, s.venue_name AS venue, CAST(s.venue_id AS INTEGER) AS venue_id, s.day_night,
+  CAST(g.away_score AS INTEGER) AS away_score, g.is_tie, s.venue_name AS venue, CAST(s.venue_id AS INTEGER) AS venue_id, CAST(s.scheduled_innings AS INTEGER) AS scheduled_innings, s.day_night,
   CAST(s.series_game_number AS INTEGER) AS series_game, CAST(s.games_in_series AS INTEGER) AS series_games, s.roof_type,
   epoch_ms(s.first_pitch_utc) AS first_pitch_ms, o.close_home_prob_novig AS close_home, o.close_home_dec, o.close_away_dec,
   o.close_source, CAST(o.n_books AS INTEGER) AS books, f.game_pk IS NOT NULL AS finished_later

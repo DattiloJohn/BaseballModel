@@ -133,8 +133,8 @@ function cvsPalette() {
 function cardShape() {
   const items = [], name = $("pc-player").value, compare = $("pc-body").classList.contains("compare");
   for (const node of $("pc-body").querySelectorAll(".pc-title, .pc-section, .pc-row, .pu-head, .pu-row")) {
-    // the image's header says what the card's own heading says; side by side, each player's panel keeps its name
-    if (node.classList.contains("pc-title") && (compare ? /percentile rankings/.test(node.textContent) : name && node.textContent.includes(name))) continue;
+    // the image's header says what the card's own heading says, except for a split's; side by side, each player's panel keeps its name
+    if (node.classList.contains("pc-title") && !node.hasAttribute("data-split") && (compare ? /percentile rankings/.test(node.textContent) : name && node.textContent.includes(name))) continue;
     if (node.classList.contains("pu-head")) { items.push({ kind: "usage-head", text: [...node.children].map(e => e.textContent.trim()) }); continue; }
     if (node.classList.contains("pu-row")) {
       const side = edge => ({ share: node.querySelector(`.pu-share.${edge}`).textContent.trim(), runs: node.querySelector(`.pu-runs.${edge}`).textContent.trim(), width: parseFloat(node.querySelector(`.pu-track.${edge} span`)?.style.width) || 0 });

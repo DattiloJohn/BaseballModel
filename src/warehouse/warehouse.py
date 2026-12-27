@@ -791,14 +791,16 @@ def run_validation() -> int:
 
 
 def run_auto_rebuild() -> int:
-    """``--auto``: rebuild stale layers owned here and list stale tables owned elsewhere."""
+    """``--auto``: rebuild stale layers owned here, then list every table still stale."""
     with connect(read_only=True) as connection:
         report = freshness_report(connection)
     layers_to_rebuild = owned_layers_to_rebuild(report)
     if layers_to_rebuild:
         build_layers(layers_to_rebuild)
+        with connect(read_only=True) as connection:
+            report = freshness_report(connection)
     for verdict in report:
-        if verdict.status == "stale" and verdict.layer not in layers_to_rebuild:
+        if verdict.status == "stale":
             print(f"  still stale: {verdict.table} — run: {verdict.builder}")
     return 0
 

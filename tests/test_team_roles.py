@@ -396,5 +396,11 @@ class TestBuild(unittest.TestCase):
         self.assertTrue(np.isnan(frame["home_der_r30"].iloc[0]))  # the first game has no history
 
 
+class TestDependencies(unittest.TestCase):
+    def test_the_lineups_that_name_position_players_are_listed(self) -> None:
+        self.assertIn("silver.lineup_actual", tr.appearance_lines_sql())
+        self.assertIn("silver.lineup_actual", tr.DEPENDS_ON)
+
+
 if __name__ == "__main__":
     unittest.main()

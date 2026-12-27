@@ -59,7 +59,7 @@ def run_functions(names: str, script: str) -> Any:
     code = []
     for name in names.split():
         found = re.search(
-            rf"^(?:function {name}\([^\n]*(?:(?<=}})$|\n.*?\n}}$)|const {name} = [^\n]*;$)",
+            rf"^(?:(?:async )?function {name}\([^\n]*(?:(?<=}})$|\n.*?\n}}$)|const {name} = [^\n]*;$)",
             template,
             re.M | re.S,
         )
@@ -73,6 +73,94 @@ def run_functions(names: str, script: str) -> Any:
         check=True,
     )
     return json.loads(result.stdout)
+
+
+PANEL_STUBS = """
+const shown = { controls: "", body: "" }, saved = {}, cardChoice = { ppOptions: saved };
+const esc = String, isNum = Number.isFinite, fixed = v => String(v), plusMinus = fixed, notes = () => "";
+const token = () => "", axis = () => ({}), chartOptions = () => ({}), panelChart = () => {}, flightCharts = () => {};
+const groupBy = (rows, keyOf) => rows.reduce((m, r) => m.set(keyOf(r), [...(m.get(keyOf(r)) || []), r]), new Map());
+const PITCH_COLORS = {}, PLATE = { commit: 23 }, TABLES = new Map(), panelHolder = (_, title) => title;
+const flightPath = () => [{ y: 0, x: 0, z: 0 }], meanShape = () => ({});
+const dataTable = (head, rows) => JSON.stringify(rows);
+const setControls = (_, html) => { shown.controls = html; }, setBody = (_, html) => { shown.body = html; return true; };
+const picked = name => shown.controls.match(new RegExp(`${name}"[^]*?value="(\\\\w+)" selected`))[1];
+"""
+"""What the panels of the player and games cards need from the rest of the page."""
+
+
+class TestCardPanels(unittest.TestCase):
+    def test_the_velocity_curve_ignores_a_pitch_this_pitcher_never_starts_with(self) -> None:
+        script = """
+          const pitch = (game_pk, inning, pitch_type) => ({ game_pk, inning, pitch_type, velo: 95 });
+          // a cutter thrown only in relief (a game he enters in the 7th) is no choice either
+          const rows = [pitch(1, 1, "FF"), pitch(1, 1, "FF"), pitch(1, 1, "SI"), pitch(2, 7, "FC")];
+          const needPitches = async () => rows;
+          saved["fatigue.type"] = "FC";
+          await drawFatigue({ name: "A", season: 2025 });
+          const fallback = picked("fatigue.type"), title = shown.body.includes("FF speed by pitch count");
+          saved["fatigue.type"] = "SI";
+          await drawFatigue({ name: "A", season: 2025 });
+          console.log(JSON.stringify([fallback, title, picked("fatigue.type"), shown.controls.includes("FC")]));
+        """
+        names = "ppOption optionField drawFatigue"
+        self.assertEqual(run_functions(names, PANEL_STUBS + script), ["FF", True, "SI", False])
+
+    def test_the_tunnel_controls_name_the_pitches_drawn(self) -> None:
+        script = """
+          const throws = (type, n) => Array.from({ length: n }, () => ({ pitch_type: type, pitch_name: type, vy0: 1 }));
+          const needPitches = async () => [...throws("FF", 50), ...throws("SL", 40), ...throws("CH", 30)];
+          saved["tunnel.a"] = "SL";
+          await drawTunnels({ name: "A", season: 2025 });
+          console.log(JSON.stringify([picked("tunnel.a"), picked("tunnel.b"), shown.body.includes("SL and FF are")]));
+        """
+        names = "ppOption optionField drawTunnels"
+        self.assertEqual(run_functions(names, PANEL_STUBS + script), ["SL", "FF", True])
+
+    def test_the_card_image_keeps_a_splits_heading(self) -> None:
+        script = """
+          const HAND_WORDS = { L: "left-handed" }, spec = () => ({ opponents: "pitchers" });
+          const heading = splitHeading("Juan Soto", 2025, "L");
+          const title = html => ({ textContent: html.replace(/<[^>]*>/g, ""), children: [], dataset: {},
+            classList: { contains: c => c === "pc-title" }, hasAttribute: a => html.split(">")[0].includes(a) });
+          let compare = false, nodes = [
+            title('<div class="pc-title">Juan Soto · 2025 percentile rankings</div>'), title(heading)];
+          const $ = id => id === "pc-player" ? { value: "Juan Soto" }
+            : { classList: { contains: () => compare }, querySelectorAll: () => nodes };
+          const alone = cardShape().map(i => i.text);
+          compare = true;
+          console.log(JSON.stringify([alone, cardShape().map(i => i.text)]));
+        """
+        kept = ["Juan Soto · 2025 vs left-handed pitchers"]
+        self.assertEqual(
+            run_functions("splitHeading cardShape", "const esc = String;" + script), [kept, kept]
+        )
+
+    def test_a_suffix_does_not_stand_for_a_last_name(self) -> None:
+        names = [
+            "Vladimir Guerrero Jr.",
+            "Juan Soto",
+            "Michael Harris II",
+            "Ronald Acuña Jr.",
+            "Ichiro",
+        ]
+        script = f"console.log(JSON.stringify({json.dumps(names)}.map(lastName)));"
+        expected = ["Guerrero Jr.", "Soto", "Harris II", "Acuña Jr.", "Ichiro"]
+        self.assertEqual(run_functions("lastName", script), expected)
+
+    def test_extra_innings_follow_the_scheduled_length(self) -> None:
+        script = """
+          const game = (game_pk, scheduled_innings) => ({ game_pk, season: 2021, home_id: 1, away_id: 2,
+            home_score: 2, away_score: 1, scheduled_innings });
+          const gtData = { games: [game(1, 7), game(2, 9), game(3, 9), game(4, 7), game(5, null)] };
+          const lengths = [[1, 8], [2, 9], [3, 10], [4, 7]].map(([game_pk, innings]) => ({ game_pk, innings }));
+          const cached = async key => key.startsWith("innings") ? lengths : [];
+          const decided = () => true, won = (g, t) => t === g.home_id;
+          const scored = () => 2, allowed = () => 1, teamCode = String;
+          await drawLuck({ season: 2021, team: 1, live: () => true });
+          console.log(JSON.stringify(JSON.parse(shown.body).map(row => row.at(-1)).sort()));
+        """
+        self.assertEqual(run_functions("drawLuck", PANEL_STUBS + script), ["0-2", "2-0"])
 
 
 class TestPageFacts(unittest.TestCase):

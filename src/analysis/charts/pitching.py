@@ -41,9 +41,10 @@ def pitch_movement_chart(
     columns = ["arm_side_break_in", "ivb_in", "pitch_type"]
     require_columns(shaped, columns, "pitch_movement_chart")
     shown, dropped = drop_unplottable(shaped, columns)
-    fig = go.Figure()
+    fig, drawn = go.Figure(), 0
     for name, group in _by_pitch_type(shown):
         sample = group.sample(min(len(group), max_points), random_state=0)
+        drawn += len(sample)
         fig.add_trace(
             go.Scatter(
                 x=sample["arm_side_break_in"],
@@ -77,7 +78,7 @@ def pitch_movement_chart(
     fig.update_xaxes(title="Arm-side break (in)")
     fig.update_yaxes(title="Induced vertical break (in)", scaleanchor="x", scaleratio=1)
     base_layout(fig, title, "Statcast movement; gravity removed for the vertical axis")
-    return note_dropped(fig, len(shown), dropped, "pitches")
+    return note_dropped(fig, drawn, dropped, "pitches")
 
 
 def release_point_chart(
@@ -93,9 +94,10 @@ def release_point_chart(
     columns = ["release_pos_x", "release_pos_z", "pitch_type"]
     require_columns(shaped, columns, "release_point_chart")
     shown, dropped = drop_unplottable(shaped, columns)
-    fig = go.Figure()
+    fig, drawn = go.Figure(), 0
     for name, group in _by_pitch_type(shown):
         sample = group.sample(min(len(group), max_points), random_state=0)
+        drawn += len(sample)
         # release_pos_x is the catcher's view, so the pitcher's view is mirrored
         side = view_x(sample["release_pos_x"], "pitcher" if view == "catcher" else "catcher")
         fig.add_trace(
@@ -111,7 +113,7 @@ def release_point_chart(
     fig.update_xaxes(title=f"Release side (ft, {view}'s view)")
     fig.update_yaxes(title="Release height (ft)", scaleanchor="x", scaleratio=1)
     base_layout(fig, title)
-    return note_dropped(fig, len(shown), dropped, "pitches")
+    return note_dropped(fig, drawn, dropped, "pitches")
 
 
 def pitch_location_chart(

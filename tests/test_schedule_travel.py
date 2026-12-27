@@ -337,6 +337,79 @@ class TestStandings(unittest.TestCase):
         old_table = st.standings(old).set_index(["date", "team_id"])
         self.assertEqual(at(old_table, (pd.Timestamp("2021-04-05"), 147), "playoff_margin"), 0.0)
 
+    def test_2020_had_sixty_games_and_two_places_a_division(self) -> None:
+        # through 24 July: 110 (+2), 111 (+1), 139 (-1) and 147 (-2) in the AL East
+        games = league(
+            [
+                ("2020-07-23", 110, 147, 3, 0),
+                ("2020-07-24", 110, 139, 3, 0),
+                ("2020-07-24", 111, 147, 3, 0),
+                ("2020-07-25", 110, 111, 1, 0),
+            ],
+            season=2020,
+        )
+        table = st.standings(games).set_index(["date", "team_id"])
+        day = pd.Timestamp("2020-07-25")
+        self.assertEqual(at(table, (day, 110), "games_left"), 58.0)
+        # 110 and 111 hold the division's two places; 139 and 147 hold the two wild cards, so
+        # nobody is the first team out
+        self.assertTrue(math.isnan(at(table, (day, 111), "playoff_margin")))
+        self.assertTrue(math.isnan(at(table, (day, 147), "playoff_margin")))
+        self.assertEqual(at(table, (day, 111), "games_back_division"), 0.5)
+
+    def test_2020_playoff_line_by_hand(self) -> None:
+        # one division of five: two qualify outright, two by wild card, the fifth is out
+        games = league(
+            [
+                ("2020-07-23", 110, 147, 3, 0),
+                ("2020-07-24", 110, 147, 3, 0),
+                ("2020-07-24", 111, 141, 3, 0),
+                ("2020-07-24", 139, 147, 3, 0),
+                ("2020-07-25", 110, 111, 1, 0),
+            ],
+            season=2020,
+        )
+        table = st.standings(games).set_index(["date", "team_id"])
+        day = pd.Timestamp("2020-07-25")
+        # 110 +2, 111 +1, 139 +1, 141 -1, 147 -3
+        margin = {110: 2.5, 111: 2.0, 139: 2.0, 141: 1.0, 147: -1.0}
+        for team, expected in margin.items():
+            self.assertEqual(at(table, (day, team), "playoff_margin"), expected, team)
+
+    def test_one_wild_card_until_2011(self) -> None:
+        pairs = [(110, 111), (147, 139), (114, 116)]
+        for season, expected in ((2011, 1.0), (2012, 0.0)):
+            games = league(
+                [(f"{season}-04-04", win, lose, 3, 0) for win, lose in pairs]
+                + [(f"{season}-04-05", 110, 111, 1, 0)],
+                season=season,
+            )
+            table = st.standings(games).set_index(["date", "team_id"])
+            # leaders 110 and 114 (+1); then 147 (+1), 111, 116, 139 (-1): with one wild card the
+            # line for a team out is 147's +1, with two it is -1
+            day = pd.Timestamp(f"{season}-04-05")
+            self.assertEqual(at(table, (day, 116), "playoff_margin"), -expected)
+
+    def test_houston_was_in_the_nl_central_through_2012(self) -> None:
+        teams, seasons = pd.Series([117, 117, 138]), pd.Series([2012, 2013, 2012])
+        self.assertEqual(
+            st.divisions(teams, seasons).tolist(), ["NL Central", "AL West", "NL Central"]
+        )
+        games = pd.DataFrame(
+            {
+                "game_pk": [1, 2],
+                "local_date": ["2005-04-05", "2013-04-05"],
+                "game_start": pd.to_datetime(["2005-04-05 19:00", "2013-04-05 19:00"]),
+                "home_team_id": [117, 117],
+                "away_team_id": [138, 138],
+                "series_game_number": [1, 1],
+                "games_in_series": [3, 3],
+            }
+        )
+        out = st.game_columns(games)
+        self.assertEqual(out["interleague"].tolist(), [0.0, 1.0])
+        self.assertEqual(out["division_game"].tolist(), [1.0, 0.0])
+
     def test_the_deadline_anchor_is_the_standing_when_august_began(self) -> None:
         games = league(
             [

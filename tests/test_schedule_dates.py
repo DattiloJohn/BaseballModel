@@ -6,6 +6,7 @@ the game was played, so the UTC date must never be used.
 
 from __future__ import annotations
 
+import math
 import unittest
 
 import pandas as pd
@@ -83,6 +84,25 @@ class TestStarterRestDays(unittest.TestCase):
         rest_by_game = dict(zip(rested["game_id"], rested["home_sp_rest_days"], strict=True))
         self.assertTrue(pd.isna(rest_by_game[1]))
         self.assertEqual(rest_by_game[2], 5)
+
+
+class TestDaysInARow(unittest.TestCase):
+    def test_a_doubleheader_is_one_day_of_the_run(self) -> None:
+        rest = pd.Series([math.nan, 1, 0, 1, 2, 1, 0, 0, 1, math.nan, 0])
+        streak = dp._consecutive_game_streak(rest)
+        self.assertEqual(streak.tolist(), [1, 2, 2, 3, 1, 2, 2, 2, 3, 1, 1])
+
+    def test_each_team_and_season_starts_again(self) -> None:
+        days = ["2023-04-01", "2023-04-02", "2024-04-01", "2024-04-02"]
+        games = pd.DataFrame(
+            {
+                "game_id": range(8),
+                "team_name": ["NYY"] * 4 + ["BOS"] * 4,
+                "game_date": [f"{day}T17:05:00Z" for day in days] * 2,
+            }
+        )
+        schedule = dp._team_schedule(games, windows=(1,))
+        self.assertEqual(schedule["consecutive_games_streak"].tolist(), [1, 2, 1, 2] * 2)
 
 
 if __name__ == "__main__":

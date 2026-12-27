@@ -35,7 +35,9 @@ command. If it is not installed, tell the user and stop.
 4. **Season constants in code:** add the `Y` rows to
    `player_features.LEAGUE_SEASON_CONSTANTS` and `stat_stability.WOBA_WEIGHTS` (recovered from
    Savant's leaderboard as their docstrings describe). Check them against an independent
-   source rather than a value derived from the same code.
+   source rather than a value derived from the same code. Season `Y` also reads the Savant boards of
+   `Y-1` (`lineup_context`): move `savant_leaderboards.SEASONS` on to `Y-1` and `CARD_SEASONS`
+   to `Y`, and ask the user before downloading.
 5. **Rebuild** runbook steps 3–17 in the same copy, then verify and swap it with the
    `rebuild-warehouse` skill (its sections 3 and 4; do not clone again).
    The graders are frozen, so earlier seasons' rows must not change except for rounding-tie

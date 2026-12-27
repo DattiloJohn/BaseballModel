@@ -271,6 +271,14 @@ class TestLoadInto(unittest.TestCase):
         self.assertEqual(query_int(self.connection, "SELECT count(*) FROM meta.ingest_log"), 3)
 
 
+class TestSeasonWithoutGames(unittest.TestCase):
+    def test_a_season_before_its_first_final_is_empty(self) -> None:
+        empty = fmg.schedule_frame(fmg.ScheduleResponse.model_validate({"dates": []}), 2027)
+        self.assertEqual(list(empty.columns), fmg.SCHEDULE_COLUMNS)
+        with mock.patch.object(fmg, "fetch_schedule", return_value=empty):
+            self.assertTrue(fmg.fetch_seasons([2027]).empty)
+
+
 if __name__ == "__main__":
     unittest.main()
 

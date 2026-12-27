@@ -2195,8 +2195,15 @@ def placebo_entry(baseline: CatalogEntry) -> CatalogEntry:
 
 
 def suite_entries(suite: Suite, only: list[str] | None, placebo: bool) -> list[CatalogEntry]:
-    """The baseline first, then the experiments to score (the placebo last, if asked for)."""
+    """The baseline first, then the experiments to score (the placebo last, if asked for).
+
+    Raises:
+        ValueError: If ``only`` names an experiment the suite does not have.
+    """
     catalog = experiment_catalog(suite)
+    names = [entry.spec.name for entry in catalog]
+    if unknown := sorted(set(only or ()) - set(names)):
+        raise ValueError(f"suite {suite} has no experiment {unknown}; it has {names}")
     chosen = [entry for entry in catalog[1:] if not only or entry.spec.name in only]
     if placebo:
         chosen.append(placebo_entry(catalog[0]))

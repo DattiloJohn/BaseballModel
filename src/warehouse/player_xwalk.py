@@ -53,7 +53,10 @@ from src.warehouse.warehouse_meta import (
 
 logger = get_logger(__name__)
 
-SOURCES: Final[tuple[str, ...]] = ("src/warehouse/player_xwalk.py",)
+SOURCES: Final[tuple[str, ...]] = (
+    "src/warehouse/player_xwalk.py",
+    "src/core/sql_helpers.py",
+)
 BUILDER_COMMAND: Final[str] = "python -m src.warehouse.player_xwalk"
 
 

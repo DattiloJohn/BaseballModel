@@ -110,8 +110,6 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
 
 Timelines = dict[int, tuple[NDArray[np.datetime64], NDArray[np.float64]]]
 
-PRIOR_SEASON: Final[dict[int, int]] = {season: season - 1 for season in range(2016, 2027)}
-"""The leaderboard season each game season reads: the previous one."""
 SIDE_COLUMNS: Final[tuple[str, ...]] = (
     "lineup_sprint_speed", "team_sb_attempts_r30", "catcher_pop_2b", "bench_xwoba",
     "regulars_missing", "lineup_regular_share", "lineup_rookie_share", "lineup_hot_cold",
@@ -252,12 +250,11 @@ def prior_leaderboard(
 ) -> pd.Series[float]:
     """Each lineup row's ``value`` on the previous completed season's leaderboard.
 
-    The season is the one before the game's (see :data:`PRIOR_SEASON`); empty when the player is
-    not on that leaderboard.
+    Empty when the player is not on that leaderboard.
     """
     keys = pd.DataFrame(
         {
-            "season": lineup["season"].map(PRIOR_SEASON),
+            "season": lineup["season"] - 1,
             id_column: lineup["mlbam_id"],
         },
         index=lineup.index,

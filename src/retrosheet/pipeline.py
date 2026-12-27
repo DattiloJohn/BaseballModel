@@ -29,6 +29,7 @@ from src.core.config import get_logger
 from src.retrosheet import download, match, parse, report, validate
 from src.retrosheet.config import PROCESSED_DIR, SEASONS, ensure_dirs
 from src.warehouse.warehouse import connect
+from src.warehouse.warehouse_meta import require_stored_seasons
 
 logger = get_logger("retrosheet.pipeline", timestamped=True)
 
@@ -134,14 +135,14 @@ def run_pipeline(
 
     Raises:
         RuntimeError: If any season fails to download, or the warehouse holds a season that is
-            not in ``seasons`` (:class:`~src.retrosheet.validate.SeasonsLostError`).
+            not in ``seasons`` (:class:`~src.warehouse.warehouse_meta.SeasonsLostError`).
         ValidationFailedError: If validation fails and ``stop_on_validation_fail``.
     """
     ensure_dirs()
     started_at = datetime.now(UTC)
     logger.info("pipeline start | seasons=%s", list(seasons))
     with connect(read_only=True) as connection:
-        validate.require_stored_seasons(connection, "retro_games", seasons)
+        require_stored_seasons(connection, "retro_games", seasons)
     if skip_download:
         logger.info("skipping download (using existing raw files)")
     else:

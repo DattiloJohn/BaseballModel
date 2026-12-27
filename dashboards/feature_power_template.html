@@ -721,7 +721,7 @@ function drawPrediction() {
     options: {
       maintainAspectRatio: false,
       parsing: false,
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => { const p = ctx.raw; return p.team ? `${p.team} ${p.season}: ${pct(p.x)} → ${pct(p.y)} next season` : ""; } } } },
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => { const p = ctx.raw; return p.team ? `${p.team} ${p.season}: ${fmt(p.x)} → ${pct(p.y)} next season` : ""; } } } },
       scales: {
         x: { title: { display: true, text: `${seriesLabel(key)} (team-season mean)` }, grid: { color: css("--grid") } },
         y: { title: { display: true, text: "next-season win rate" }, ticks: { callback: (v) => pct(v, 0) }, grid: { color: css("--grid") } },

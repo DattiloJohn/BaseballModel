@@ -41,13 +41,20 @@ import requests
 from src.core.config import get_logger
 from src.core.http_client import RetryPolicy, with_retries
 from src.retrosheet.config import EVENTS_DIR, EVENTS_URL_TEMPLATE, SEASONS
-from src.retrosheet.validate import SeasonsLostError, require_stored_seasons
 from src.warehouse.warehouse import connect
-from src.warehouse.warehouse_meta import TableBuild, materialize_table
+from src.warehouse.warehouse_meta import (
+    SeasonsLostError,
+    TableBuild,
+    materialize_table,
+    require_stored_seasons,
+)
 
 logger = get_logger("retrosheet.events", timestamped=True)
 
-SOURCES: Final[tuple[str, ...]] = ("src/retrosheet/events.py",)
+SOURCES: Final[tuple[str, ...]] = (
+    "src/retrosheet/events.py",
+    "src/retrosheet/config.py",
+)
 BUILDER_COMMAND: Final[str] = "python -m src.retrosheet.events --seasons all"
 EVENT_FILE_GLOB: Final[str] = "*.EV*"
 DOWNLOAD_RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(

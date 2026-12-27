@@ -378,7 +378,7 @@ TEAM_STRENGTH: Final[dict[str, str]] = {
 
 SCHEDULE: Final[dict[str, str]] = {
     "rest_days": "Days since the team's previous game this season (empty for its first game).",
-    "consecutive_games_streak": "Games in a row the team has played on back-to-back days, this one included.",
+    "consecutive_games_streak": "Days in a row the team has played, this one included (a doubleheader is one day).",
     "day_after_night": "1 when the team plays a day game the day after a night game (start 5 pm Eastern or later), otherwise 0.",
     "sp_rest_days": "Days since today's starter's previous start this season (empty for his first start).",
     "pyth_winpct": f"Pythagenpat expected win rate from the team's runs scored and allowed over its last {DEFAULT_FEATURE_WINDOWS.pythagorean_window} games this season, before this game.",

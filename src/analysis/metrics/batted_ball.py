@@ -184,8 +184,5 @@ def attach_cell_rates(
     renamed = cells[["ev_low", "la_low", "hit_rate", "hr_rate", "barrel_rate"]].rename(
         columns={c: f"cell_{c}" for c in ("hit_rate", "hr_rate", "barrel_rate")}
     )
-    merged = (
-        out.reset_index().merge(renamed, on=["ev_low", "la_low"], how="left").set_index("index")
-    )
-    merged.index.name = classified.index.name
-    return merged.drop(columns=["ev_low", "la_low"])
+    merged = out.merge(renamed, on=["ev_low", "la_low"], how="left", validate="many_to_one")
+    return merged.set_index(classified.index).drop(columns=["ev_low", "la_low"])

@@ -371,5 +371,22 @@ class TestFeatures(unittest.TestCase):
             self.assertEqual(catalog[0].spec.parameters["umpire"], "none")
 
 
+class TestDependencies(unittest.TestCase):
+    def test_both_tables_record_the_finished_later_games_they_read(self) -> None:
+        frame, shrinkage = pd.DataFrame(), mock.Mock(pseudo_count=1.0)
+        with (
+            mock.patch.object(umpire, "umpire_game_frame", return_value=frame),
+            mock.patch.object(umpire, "starter_edge_frame", return_value=(frame, shrinkage, 0.5)),
+            mock.patch.object(umpire, "_materialize_frame") as written,
+        ):
+            umpire.build_tables(mock.Mock())
+        builds = [call.args[1] for call in written.call_args_list]
+        self.assertEqual(
+            [build.table for build in builds], [umpire.UMPIRE_TABLE, umpire.EDGE_TABLE]
+        )
+        for build in builds:
+            self.assertIn("silver.finished_later", build.depends_on)
+
+
 if __name__ == "__main__":
     unittest.main()

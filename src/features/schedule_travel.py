@@ -14,7 +14,8 @@ item 52                         ``trip_game_number``: this game's place in the t
 item 53                         ``win_pct_before``, ``games_back_division``, ``playoff_margin``
                                 (games ahead of the first team out if in the field; games behind
                                 the last team in if out) and ``games_left``, from the standings at
-                                the end of the previous day
+                                the end of the previous day, by the season's own length and
+                                playoff format (:func:`season_format`)
 item 54                         ``deadline_seller`` / ``deadline_buyer``: from 1 August on, a team
                                 that stood :attr:`TravelSettings.seller_games` or more games out
                                 of the field (or within :attr:`TravelSettings.buyer_games` or in
@@ -56,7 +57,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Final
+from typing import Final, NamedTuple
 
 import duckdb
 import numpy as np
@@ -105,8 +106,10 @@ DIVISIONS: Final[dict[int, str]] = {
     112: "NL Central", 113: "NL Central", 158: "NL Central", 134: "NL Central", 138: "NL Central",
     109: "NL West", 115: "NL West", 119: "NL West", 135: "NL West", 137: "NL West",
 }  # fmt: skip
-"""MLB team id -> division, unchanged since 2013 (Houston moved to the AL West before 2016;
-Oakland/Athletics keep id 133)."""
+"""MLB team id -> division since 2013 (Oakland/Athletics keep id 133); :func:`divisions` gives
+earlier seasons' too."""
+HOUSTON: Final[int] = 117
+HOUSTON_LAST_NL_SEASON: Final[int] = 2012
 EARTH_RADIUS_KM: Final[float] = 6371.0088
 
 SIDE_COLUMNS: Final[tuple[str, ...]] = (
@@ -140,6 +143,16 @@ SPEC: Final[FamilySpec] = FamilySpec(
 )
 
 
+class SeasonFormat(NamedTuple):
+    """A season's length and the places in its playoffs."""
+
+    games: int
+    division_places: int
+    """Teams of each division that qualify outright."""
+    wild_cards: int
+    """Further teams per league."""
+
+
 class TravelSettings(BaseModel):
     """Windows, priors and thresholds (fixed in advance, not tuned)."""
 
@@ -150,9 +163,6 @@ class TravelSettings(BaseModel):
     one_run_prior: float = 10.0
     """Games of .500 mixed into the one-run win rate."""
     pythagorean_exponent: float = 1.83
-    games_per_season: int = 162
-    wild_cards_to_2021: int = 2
-    wild_cards_from_2022: int = 3
     deadline_month: int = 8
     deadline_day: int = 1
     seller_games: float = 7.0
@@ -184,6 +194,20 @@ def team_games_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
 # ---------------------------------------------------------------------------
 # Pieces (pandas, each one testable on its own)
 # ---------------------------------------------------------------------------
+def season_format(season: int) -> SeasonFormat:
+    """The format of ``season`` (2000 on): 60 games and eight playoff teams a league in 2020."""
+    if season == 2020:
+        return SeasonFormat(games=60, division_places=2, wild_cards=2)
+    wild_cards = 1 if season <= 2011 else 2 if season <= 2021 else 3
+    return SeasonFormat(games=162, division_places=1, wild_cards=wild_cards)
+
+
+def divisions(team_ids: pd.Series[int], seasons: pd.Series[int]) -> pd.Series[str]:
+    """Each team's division in that season: Houston was in the NL Central through 2012."""
+    moved = (team_ids == HOUSTON) & (seasons <= HOUSTON_LAST_NL_SEASON)
+    return team_ids.map(DIVISIONS).mask(moved, "NL Central")
+
+
 def ordered(rows: pd.DataFrame) -> pd.DataFrame:
     """Team-games sorted by team, season, ``game_start``, ``game_pk`` (a fresh index)."""
     out = rows.copy()
@@ -336,29 +360,31 @@ def standings(rows: pd.DataFrame, settings: TravelSettings = SETTINGS) -> pd.Dat
     for column in ("win", "loss", "played"):
         grid[column] = grid.groupby(keys, sort=False)[column].cumsum()
         grid[column] = grid.groupby(keys, sort=False)[column].shift(1, fill_value=0.0)
-    grid["division"] = grid["team_id"].map(DIVISIONS)
+    formats = {season: season_format(season) for season in grid["season"].unique()}
+    grid = grid.join(
+        pd.DataFrame.from_dict(formats, orient="index", columns=SeasonFormat._fields), on="season"
+    )
+    grid["division"] = divisions(grid["team_id"], grid["season"])
     grid["league"] = grid["division"].str[:2]
     grid["diff"] = grid["win"] - grid["loss"]
     grid["win_pct_before"] = (grid["win"] / (grid["win"] + grid["loss"])).where(
         (grid["win"] + grid["loss"]) > 0
     )
-    grid["games_left"] = settings.games_per_season - grid["played"]
+    grid["games_left"] = grid["games"] - grid["played"]
     order = ["season", "date", "diff", "win", "team_id"]
     grid = grid.sort_values(order, ascending=[True, True, False, False, True], kind="stable")
     in_division = grid.groupby(["season", "date", "division"], sort=False)
-    grid["is_leader"] = in_division.cumcount() == 0
-    leader_diff = grid["diff"].where(grid["is_leader"])
+    place = in_division.cumcount()
+    grid["qualifies"] = place < grid["division_places"]
+    leader_diff = grid["diff"].where(place == 0)
     grid["games_back_division"] = (
         leader_diff.groupby([grid["season"], grid["date"], grid["division"]]).transform("max")
         - grid["diff"]
     ) / 2
-    others = grid[~grid["is_leader"]].copy()
+    others = grid[~grid["qualifies"]].copy()
     others["rank"] = others.groupby(["season", "date", "league"], sort=False).cumcount() + 1
-    slots = np.where(
-        others["season"] <= 2021, settings.wild_cards_to_2021, settings.wild_cards_from_2022
-    )
-    last_in = others["diff"].where(others["rank"] == slots)
-    first_out = others["diff"].where(others["rank"] == slots + 1)
+    last_in = others["diff"].where(others["rank"] == others["wild_cards"])
+    first_out = others["diff"].where(others["rank"] == others["wild_cards"] + 1)
     line = pd.DataFrame(
         {
             "season": others["season"], "date": others["date"], "league": others["league"],
@@ -366,13 +392,10 @@ def standings(rows: pd.DataFrame, settings: TravelSettings = SETTINGS) -> pd.Dat
         }
     ).groupby(["season", "date", "league"], as_index=False).max()  # fmt: skip
     grid = grid.merge(line, on=["season", "date", "league"], how="left")
-    others = others.assign(slots=slots)
     grid = grid.merge(
-        others[["season", "date", "team_id", "rank", "slots"]],
-        on=["season", "date", "team_id"],
-        how="left",
+        others[["season", "date", "team_id", "rank"]], on=["season", "date", "team_id"], how="left"
     )
-    in_field = grid["is_leader"] | (grid["rank"] <= grid["slots"])
+    in_field = grid["qualifies"] | (grid["rank"] <= grid["wild_cards"])
     grid["playoff_margin"] = np.where(
         in_field, (grid["diff"] - grid["first_out"]) / 2, (grid["diff"] - grid["last_in"]) / 2
     )
@@ -414,14 +437,14 @@ def game_columns(games: pd.DataFrame) -> pd.DataFrame:
     ``games`` holds one row per game: ``game_pk``, ``local_date``, ``game_start``,
     ``home_team_id``, ``away_team_id``, ``series_game_number`` and ``games_in_series``.
     """
-    home_division = games["home_team_id"].map(DIVISIONS)
-    away_division = games["away_team_id"].map(DIVISIONS)
+    day = pd.to_datetime(games["local_date"])
+    home_division = divisions(games["home_team_id"], day.dt.year)
+    away_division = divisions(games["away_team_id"], day.dt.year)
     pair = (
         np.minimum(games["home_team_id"], games["away_team_id"]).astype(str)
         + "-"
         + np.maximum(games["home_team_id"], games["away_team_id"]).astype(str)
     )
-    day = pd.to_datetime(games["local_date"])
     ranked = games.assign(_pair=pair, _day=day).sort_values(
         ["_day", "_pair", "game_start", "game_pk"], kind="stable"
     )

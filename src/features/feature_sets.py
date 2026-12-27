@@ -450,7 +450,8 @@ def build_feature_set(
             ``bullpen_features`` in :func:`prepare_model_frame`.
 
     Raises:
-        ValueError: If ``lineup_columns`` or ``player_groups`` is given for ``v1``.
+        ValueError: If ``version`` is a set built elsewhere, or ``lineup_columns`` or
+            ``player_groups`` is given for ``v1``.
     """
     if version == "total":
         raise ValueError(
@@ -459,6 +460,11 @@ def build_feature_set(
     if version == "spread":
         raise ValueError(
             "the spread set is built by src.spreads.spread_features.build_spread_feature_set"
+        )
+    if version == "strikeout":
+        raise ValueError(
+            "the strikeout set is built by "
+            "src.strikeouts.strikeout_features.build_strikeout_feature_set"
         )
     if version == "v1" and lineup_columns:
         raise ValueError("lineup_columns only apply to the v2 feature set")

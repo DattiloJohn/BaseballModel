@@ -101,7 +101,7 @@ async function drawTunnels(ctx) {
   const options = types.map(([t, l]) => [t, `${l[0].pitch_name || t} (${l.length})`]);
   const pick = (name, fallback) => types.some(([t]) => t === ppOption(name, fallback)) ? ppOption(name, fallback) : fallback;
   const a = pick("tunnel.a", types[0][0]), b = pick("tunnel.b", types[1][0] === a ? types[0][0] : types[1][0]);
-  setControls(ctx, optionField("tunnel.a", "Pitch", options, types[0][0]) + optionField("tunnel.b", "Against", options, types[1][0]));
+  setControls(ctx, optionField("tunnel.a", "Pitch", options, types[0][0]) + optionField("tunnel.b", "Against", options, b));
   const shape = type => flightPath(meanShape(types.find(([t]) => t === type)[1]), 80);
   const pa = shape(a), pb = shape(b), gap = pa.map((p, k) => ({ y: p.y, d: Math.hypot(p.x - pb[k].x, p.z - pb[k].z) * 12 }));
   const at = y => gap.reduce((best, g) => Math.abs(g.y - y) < Math.abs(best.y - y) ? g : best, gap[0]);
@@ -173,10 +173,12 @@ async function drawFatigue(ctx) {
   const rows = await needPitches(ctx, "velocity curve");
   if (!rows) return;
   const games = [...groupBy(rows, r => r.game_pk)].filter(([, list]) => list[0].inning === 1);
-  const fastballs = ["FF", "SI", "FC"].map(t => [t, rows.filter(r => r.pitch_type === t).length]).sort((a, b) => b[1] - a[1]);
-  if (!games.length || !fastballs[0][1]) { setBody(ctx, `<div class="status">No starts with a four-seamer, sinker or cutter for ${esc(ctx.name)} in ${ctx.season}.</div>`); return; }
-  const type = ppOption("fatigue.type", fastballs[0][0]);
-  setControls(ctx, optionField("fatigue.type", "Pitch", fastballs.filter(f => f[1]).map(([t, n]) => [t, `${t} (${n})`]), fastballs[0][0]));
+  const starts = games.flatMap(([, list]) => list);
+  const fastballs = ["FF", "SI", "FC"].map(t => [t, starts.filter(r => r.pitch_type === t && isNum(r.velo)).length]).filter(f => f[1]).sort((a, b) => b[1] - a[1]);
+  if (!fastballs.length) { setBody(ctx, `<div class="status">No starts with a four-seamer, sinker or cutter for ${esc(ctx.name)} in ${ctx.season}.</div>`); return; }
+  // the saved choice may be a pitch of an earlier pitcher
+  const saved = ppOption("fatigue.type"), type = fastballs.some(([t]) => t === saved) ? saved : fastballs[0][0];
+  setControls(ctx, optionField("fatigue.type", "Pitch", fastballs.map(([t, n]) => [t, `${t} (${n})`]), fastballs[0][0]));
   const step = 15, buckets = new Map(), innings = new Map();
   for (const [, list] of games) list.forEach((r, k) => {
     if (r.pitch_type !== type || !isNum(r.velo)) return;

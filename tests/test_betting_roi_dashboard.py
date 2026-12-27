@@ -5,8 +5,12 @@ No warehouse: the page data is built by hand, so every bet and its settlement ca
 
 from __future__ import annotations
 
+import json
 import math
+import re
+import subprocess
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -476,6 +480,28 @@ class AdoptedStrikeoutModelTests(unittest.TestCase):
         self.assertIsInstance(compact.kwargs["builder"], strikeout_twopart.TwoPartBuilder)
         self.assertEqual(list(predictions["k_mean"]), [1.0, 1.0])
         self.assertEqual(list(predictions["kc_size"]), [2.0, 2.0])
+
+
+class TestSavedBooks(unittest.TestCase):
+    def test_a_saved_choice_survives_a_new_book(self) -> None:
+        template = Path(rd.__file__).with_name("betting_roi_template.html").read_text()
+        code = re.search(r"  function savedBooks.*?const booksToSave = [^\n]*", template, re.S)
+        assert code is not None
+        script = f"""
+          let BOOKS = [{{ key: "a" }}, {{ key: "c" }}];
+          const state = {{ books: new Set([1]) }};
+          {code[0]}
+          const one = JSON.parse(JSON.stringify(booksToSave()));
+          state.books = new Set([0, 1]);
+          const all = booksToSave();
+          BOOKS = [{{ key: "a" }}, {{ key: "b" }}, {{ key: "c" }}];
+          const read = keys => [...savedBooks(keys)];
+          console.log(JSON.stringify([one, read(one), read(all), read([1]), read([]), read()]));
+        """
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        every = [0, 1, 2]
+        # "c" stays "c"; "all" takes in the new book; positions saved by the old page mean every book
+        self.assertEqual(json.loads(result.stdout), [["c"], [2], every, every, [], every])
 
 
 if __name__ == "__main__":

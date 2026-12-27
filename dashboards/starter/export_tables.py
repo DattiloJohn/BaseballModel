@@ -91,7 +91,11 @@ def file_types(
 ) -> dict[str, str]:
     """The type each column has in its file. Numbers a browser would round, such as long ids, are text."""
     types = {name: export_type(kind) for name, kind in columns.items()}
-    if long := [name for name, kind in columns.items() if kind.split("(")[0] in LONG_NUMBERS]:
+    if long := [
+        name
+        for name, kind in columns.items()
+        if kind.split("(")[0] in LONG_NUMBERS and not is_nested(kind)
+    ]:
         checks = (f"bool_or(abs({quoted(name)}::DOUBLE) > {LARGEST_EXACT})" for name in long)
         found = connection.execute(f"SELECT {', '.join(checks)} FROM {source}").fetchone() or ()
         types |= {name: "VARCHAR" for name, rounded in zip(long, found, strict=True) if rounded}

@@ -35,7 +35,7 @@ import argparse
 import hashlib
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Final, Literal, NamedTuple, TypeAlias
 
@@ -44,7 +44,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from src.core.config import PROJECT_ROOT, get_logger
-from src.core.sql_helpers import QualifiedTableName, SqlText, count_rows, fetch_count
+from src.core.sql_helpers import QualifiedTableName, SqlText, count_rows, fetch_count, table_exists
 
 Layer: TypeAlias = Literal["bronze", "silver", "gold", "platinum"]
 FreshnessStatus: TypeAlias = Literal["ok", "stale", "legacy", "untracked"]
@@ -61,6 +61,10 @@ _last_build_recorded: float = time.monotonic()
 
 class DataQualityError(RuntimeError):
     """Raised when a data-quality gate fails after a table is built."""
+
+
+class SeasonsLostError(RuntimeError):
+    """A load would drop seasons the warehouse already holds."""
 
 
 class TableBuild(BaseModel):
@@ -237,6 +241,25 @@ def record_build(
         ],
     )
     return row_count
+
+
+def require_stored_seasons(
+    connection: duckdb.DuckDBPyConnection, table: str, seasons: Collection[int]
+) -> None:
+    """Refuse to replace ``bronze.<table>`` with ``seasons`` when it holds others too.
+
+    Raises:
+        SeasonsLostError: If a stored season is not among ``seasons``.
+    """
+    if not table_exists(connection, "bronze", table):
+        return
+    stored = connection.execute(f"SELECT DISTINCT season FROM bronze.{table}").fetchall()
+    lost = sorted({int(season) for (season,) in stored} - set(seasons))
+    if lost:
+        raise SeasonsLostError(
+            f"bronze.{table} also holds seasons {lost}, which this run would drop: run it for "
+            "every season (files already on disk are not downloaded again)"
+        )
 
 
 def materialize_table(

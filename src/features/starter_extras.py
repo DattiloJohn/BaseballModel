@@ -54,7 +54,6 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import FamilySpec, pivot_sides
-from src.features.lineup_context import PRIOR_SEASON
 from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
@@ -359,7 +358,7 @@ def spring_features(
     ]
     merged = teams.merge(spring, on=["pitcher_id", "season"], how="left")
     speeds = regular.rename(columns={"season": "prior_season", "regular_speed": "prior_speed"})
-    merged["prior_season"] = merged["season"].map(PRIOR_SEASON)
+    merged["prior_season"] = merged["season"] - 1
     merged = merged.merge(speeds, on=["pitcher_id", "prior_season"], how="left")
     merged = merged.merge(first_day, on="season", how="left")
     days = (pd.to_datetime(merged["local_date"]) - pd.to_datetime(merged["first_day"])).dt.days

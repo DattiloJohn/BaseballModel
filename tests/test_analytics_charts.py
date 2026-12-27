@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import pytest
 from pydantic import ValidationError
 
@@ -301,3 +304,14 @@ def test_bar_distribution_and_regression_charts() -> None:
     assert "r = 1.00" in line.data[1].name
     with pytest.raises(ValueError, match="at least 3"):
         regression_chart(pd.DataFrame({"x": [1.0, 2.0], "y": [1.0, 2.0]}), "x", "y")
+
+
+@pytest.mark.parametrize("chart", [pitch_movement_chart, release_point_chart])
+def test_the_footnote_counts_the_pitches_drawn(chart: Callable[..., go.Figure]) -> None:
+    pitches = _pitches()
+    column = "ivb_in" if chart is pitch_movement_chart else "release_pos_z"
+    pitches.loc[pitches.index[0], column] = np.nan
+    fig = chart(pitches, max_points=2)
+    drawn = sum(len(t.x) for t in fig.data if t.mode == "markers")
+    assert drawn == 4  # two of each of the two pitch types
+    assert any(a.text.startswith("4 pitches shown; 1 left out") for a in fig.layout.annotations)

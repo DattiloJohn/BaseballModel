@@ -17,6 +17,7 @@ from tests.win_simulation import (
     GAMES_PER_SEASON,
     SEASONS,
     STARTER_BATTERS,
+    _play_game,
     bumped,
     number,
     simulate,
@@ -374,6 +375,19 @@ class TestSurprise(SimulatedGames):
         np.testing.assert_allclose(
             table["surprise_share"].to_numpy(), table["variance_share"].to_numpy(), atol=1e-9
         )
+
+
+class TestSimulatedGames(unittest.TestCase):
+    def test_every_game_reaches_the_ninth_and_a_leading_home_team_does_not_bat(self) -> None:
+        skipped = 0
+        for seed in range(30):
+            pitches: list[dict[str, object]] = []
+            score = _play_game(np.random.default_rng(seed), pitches, {}, {"Top": 1, "Bot": 2})
+            halves = {(row["inning"], row["inning_topbot"]) for row in pitches}
+            self.assertIn((9, "Top"), halves)
+            self.assertNotEqual(score["Top"], score["Bot"])
+            skipped += (9, "Bot") not in halves
+        self.assertGreater(skipped, 0)
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ from dashboards.starter.export_tables import (
     column_role,
     export_table,
     export_type,
+    file_types,
     open_warehouse,
     staged_folder,
 )
@@ -601,6 +602,14 @@ class TestServe(unittest.TestCase):
         ):
             self.assertEqual(self.ask(path, headers=elsewhere, **options)[0], 403)
         self.assertEqual(self.ask("/__state__/other", data=body, method="PUT")[0], 404)
+
+
+class TestListsOfNumbers(unittest.TestCase):
+    def test_a_decimal_list_is_exported_as_text(self) -> None:
+        connection = duckdb.connect()
+        connection.execute("CREATE TABLE t AS SELECT [1.25, 2.5]::DECIMAL(10, 2)[] AS prices")
+        types = file_types(connection, "t", {"prices": "DECIMAL(10,2)[]"})
+        self.assertEqual(types, {"prices": "VARCHAR"})
 
 
 if __name__ == "__main__":

@@ -113,6 +113,8 @@ def test_cells_drop_thin_cells_and_attach_by_bin() -> None:
     assert attached["cell_hr_rate"].iloc[:4].tolist() == [1.0] * 4
     assert pd.isna(attached["cell_hr_rate"].iloc[4])  # a ball in a thin cell has no estimate
     assert "ev_low" not in attached.columns
+    named = classified.set_index(pd.Index(range(10, 10 + len(classified)), name="game_pk"))
+    pd.testing.assert_index_equal(attach_cell_rates(named, cells).index, named.index)
     with pytest.raises(ValueError, match="positive"):
         ev_la_cells(classified, ev_step=0)
 

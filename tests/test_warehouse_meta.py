@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import tempfile
 import time
 import unittest
@@ -10,12 +12,13 @@ from unittest import mock
 
 import duckdb
 
-from src.warehouse import warehouse_meta
+from src.warehouse import warehouse, warehouse_meta
 from src.warehouse.warehouse_meta import (
     DataQualityError,
     QualityRule,
     RestampedBuild,
     TableBuild,
+    TableFreshness,
     adopt_existing_table,
     enforce_quality_rules,
     freshness_report,
@@ -326,6 +329,34 @@ class TestQualityRules(unittest.TestCase):
             connection, "gold.example", [range_rule("mean_plus", 100.0, 95.0, 105.0)]
         )
         connection.close()
+
+
+class TestAutoRebuild(unittest.TestCase):
+    @staticmethod
+    def verdict(table: str, builder: str, status: str = "stale") -> TableFreshness:
+        return TableFreshness.model_validate(
+            {"table": table, "layer": "gold", "status": status, "reason": "", "built_at": None,
+             "builder": builder}
+        )  # fmt: skip
+
+    def test_a_stale_table_of_a_rebuilt_layer_is_still_listed(self) -> None:
+        owned = "python -m src.warehouse.warehouse --layers gold"
+        other = self.verdict("gold.b", "python -m src.b")
+        reports = [
+            [self.verdict("gold.a", owned), other],
+            [self.verdict("gold.a", owned, "ok"), other],
+        ]
+        printed = io.StringIO()
+        with (
+            mock.patch.object(warehouse, "connect"),
+            mock.patch.object(warehouse, "freshness_report", side_effect=reports),
+            mock.patch.object(warehouse, "build_layers") as built,
+            contextlib.redirect_stdout(printed),
+        ):
+            warehouse.run_auto_rebuild()
+        built.assert_called_once_with(["gold"])
+        self.assertIn("still stale: gold.b", printed.getvalue())
+        self.assertNotIn("gold.a", printed.getvalue())
 
 
 if __name__ == "__main__":
