@@ -18,9 +18,8 @@ priors fill that gap, both leakage-safe by construction:
    ``pitcher_multiplier`` × (his rolling Game Score − his team's rolling starter Game
    Score), using Tango's Game Score v2 from the box-score starter line.
 
-Results come from ``silver.games`` (2000 onward, with the box-score starters) plus
-Retrosheet for the seasons the warehouse has no MLB games for (none at present), so the
-priors see every season. Values are recorded *before* each game updates them.
+Results come from ``silver.games`` (2000 onward, with the box-score starters). Values are
+recorded *before* each game updates them.
 
 ``gold.team_strength``  one row per MLB game: each side's prior and blended run
 differential per game, Elo before the game, starter adjustment, and the Elo home-win
