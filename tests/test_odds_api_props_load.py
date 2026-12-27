@@ -109,6 +109,17 @@ class LoadCase(unittest.TestCase):
             ORDER BY market_key, outcome_index""").fetchall()
 
 
+class TestStoredRequests(LoadCase):
+    def test_a_file_without_a_stored_request_is_refused(self) -> None:
+        self.load([record("ev1"), record("ev1", offset=30)])
+        with self.assertRaisesRegex(RuntimeError, "lacks 1 requests stored"):
+            self.load([record("ev1"), record("ev2", game_pk=8)])
+        stored = f"SELECT event_id, offset_minutes FROM {pl.BRONZE_TABLE} ORDER BY ALL"
+        self.assertEqual(self.connection.execute(stored).fetchall(), [("ev1", 0), ("ev1", 30)])
+        self.load([record("ev1"), record("ev1", offset=30), record("ev2", game_pk=8)])
+        self.assertEqual(len(self.connection.execute(stored).fetchall()), 3)
+
+
 class TestLoad(LoadCase):
     def test_flattens_each_outcome_with_its_game_and_request(self) -> None:
         bookmakers = [book("draftkings", [("pitcher_strikeouts", STRIKEOUTS)])]

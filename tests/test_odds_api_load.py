@@ -10,11 +10,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import duckdb
 
 from src.core.duckdb_queries import query_row
 from src.odds.odds_api import load as oal
+from src.warehouse.warehouse_meta import TableBuild, materialize_table
 from tests.support import query_int
 
 JsonObject = dict[str, Any]
@@ -193,7 +195,61 @@ class TestLoadFile(unittest.TestCase):
             path.write_text(line + "\n" + line + "\n")
             with self.assertRaises(RuntimeError):
                 oal.load_file(path, connection)
+            path.write_text(line + "\n")
+            oal.load_file(path, connection)  # the next load is not disturbed
         connection.close()
+
+    def test_a_file_without_the_stored_dates_is_refused(self) -> None:
+        first, later = (
+            json.dumps(_record(f"2025-04-0{day}T04:00:00Z", "100", [])) + "\n" for day in (2, 3)
+        )
+        with duckdb.connect(":memory:") as connection, tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pull.jsonl"
+            stored = "SELECT count(*) FROM bronze.odds_api_snapshots"
+            path.write_text(first)
+            oal.load_file(path, connection)
+            path.write_text(later)
+            with self.assertRaisesRegex(RuntimeError, "lacks 1 requests stored"):
+                oal.load_file(path, connection)
+            self.assertEqual(query_int(connection, stored), 1)
+            path.write_text(first + later)
+            oal.load_file(path, connection)
+            self.assertEqual(query_int(connection, stored), 2)
+
+    def test_a_load_that_stops_halfway_changes_no_table(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            warehouse = str(Path(tmp) / "warehouse.duckdb")
+            game = _event(
+                "e1", "San Diego Padres", "Cleveland Guardians", [("draftkings", -150, 130)]
+            )
+            path = Path(tmp) / "pull.jsonl"
+            line = json.dumps(_record("2025-04-02T04:00:00Z", "100", [game]))
+            path.write_text(line + "\n")
+            tables = ("bronze.odds_api_snapshots", "silver.odds_api_h2h_prices",
+                      "silver.odds_api_events")  # fmt: skip
+            with duckdb.connect(warehouse) as connection:
+                oal.load_file(path, connection)
+                before = [connection.table(name).fetchall() for name in tables]
+            later = json.dumps(_record("2025-04-03T04:00:00Z", "99", [game]))
+            path.write_text(line + "\n" + later + "\n")
+
+            def fail_on_events(
+                connection: duckdb.DuckDBPyConnection, build: TableBuild, sql: str
+            ) -> int:
+                if build.table == tables[2]:
+                    raise OSError("disk full")
+                return materialize_table(connection, build, sql)
+
+            with (
+                duckdb.connect(warehouse) as connection,
+                mock.patch.object(oal, "materialize_table", fail_on_events),
+                self.assertRaises(OSError),
+            ):
+                oal.load_file(path, connection)
+            with duckdb.connect(warehouse) as connection:
+                self.assertEqual([connection.table(name).fetchall() for name in tables], before)
+                left = "SELECT count(*) FROM duckdb_tables() WHERE table_name LIKE '%stage%'"
+                self.assertEqual(query_int(connection, left), 0)
 
     def test_a_file_with_no_records_is_an_error(self) -> None:
         connection = duckdb.connect(":memory:")

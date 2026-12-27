@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import duckdb
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -31,6 +32,36 @@ def _scored() -> pd.DataFrame:
             "rank_base": np.array([2, 3, 4, 2, 3, 4], dtype=np.int8),
         }
     )
+
+
+def test_the_score_cache_is_dropped_when_a_newer_run_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = duckdb.connect()
+    connection.execute("CREATE SCHEMA meta")
+    connection.execute(
+        "CREATE TABLE meta.next_pitch_runs AS "
+        "SELECT 'first' AS run_id, 'confirmation' AS name, TIMESTAMP '2026-11-24' AS run_at"
+    )
+    scored: list[str] = []
+
+    def score(season: int, _connection: duckdb.DuckDBPyConnection, run_id: str) -> pd.DataFrame:
+        scored.append(run_id)
+        return _scored().assign(season=season)
+
+    monkeypatch.setattr(data, "score_season", score)
+    cache = tmp_path / "scored.parquet"
+    fresh = data.load_scored_pitches(connection, (2024,), cache)
+    pd.testing.assert_frame_equal(data.load_scored_pitches(connection, (2024,), cache), fresh)
+    assert scored == ["first"]  # the second call read the cache
+    connection.execute(
+        "INSERT INTO meta.next_pitch_runs VALUES ('second', 'confirmation', '2026-12-26')"
+    )
+    data.load_scored_pitches(connection, (2024,), cache)
+    assert scored == ["first", "second"]
+    _scored().to_parquet(cache)  # a cache from before the run was stored
+    data.load_scored_pitches(connection, (2024,), cache)
+    assert scored == ["first", "second", "second"]
 
 
 def test_true_class_rank_counts_classes_above_the_true_one() -> None:

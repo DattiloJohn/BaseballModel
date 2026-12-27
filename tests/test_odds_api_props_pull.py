@@ -206,6 +206,14 @@ class TestRunPull(unittest.TestCase):
         self.assertEqual(len(getter.calls), 1)
         self.assertEqual(len(read_records(self.out)), 1)
 
+    def test_a_cut_record_that_ends_in_a_brace_is_refetched(self) -> None:
+        plan = pp.request_plan(GAMES[:1], (0,))
+        self.out.write_text('{"key": "event_a|0", "game_pk": 1, "snapshot": {}')
+        getter = RecordingGetter([ok()])
+        pp.run_pull(plan=plan, out=self.out, settings=settings(getter), max_requests=0)
+        self.assertEqual(len(getter.calls), 1)
+        self.assertEqual(len(read_records(self.out)), 1)
+
     def test_stops_below_the_reserve(self) -> None:
         plan = pp.request_plan(GAMES, (0, 30))
         getter = RecordingGetter([ok(remaining=900), ok(remaining=840)])

@@ -284,9 +284,9 @@ def consensus_importance(importances: Mapping[str, pd.Series[float]]) -> pd.Data
     table = pd.DataFrame(index=first.index)
     for name, family_importances in importances.items():
         table[name] = family_importances / family_importances.sum()
-    table["mean_importance"] = table.mean(axis=1)
-    table["std_importance"] = table.std(axis=1)
-    return table.sort_values("mean_importance", ascending=False)
+    # both from the families alone: the mean must not count as one of them in the spread
+    summary = table.assign(mean_importance=table.mean(axis=1), std_importance=table.std(axis=1))
+    return summary.sort_values("mean_importance", ascending=False)
 
 
 def report_consensus_importance(table: pd.DataFrame) -> None:
