@@ -266,6 +266,7 @@ class ScheduleInfoReport(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
     rows: int
+    largest_season_games: int
     duplicate_games: int
     games_without_row: int
     games_with_other_date: int
@@ -284,7 +285,8 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> ScheduleInfoReport:
                count(*) FILTER (WHERE venue_time_zone IS NULL),
                avg((game_duration_minutes IS NULL)::INT)
                    FILTER (WHERE status IN ('Final', 'Completed Early')),
-               avg(game_duration_minutes)
+               avg(game_duration_minutes),
+               (SELECT max(games) FROM (SELECT count(*) AS games FROM {TABLE} GROUP BY season))
         FROM {TABLE}
         """
     ).fetchone()
@@ -298,6 +300,7 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> ScheduleInfoReport:
     assert row is not None and game_row is not None
     return ScheduleInfoReport(
         rows=int(row[0]),
+        largest_season_games=int(row[6]),
         duplicate_games=int(row[1]),
         games_without_row=int(game_row[0]),
         games_with_other_date=int(game_row[1]),
@@ -317,7 +320,8 @@ def enforce(
         DataQualityError: If a gate fails.
     """
     rules = [
-        range_rule("rows_at_least_games", report.rows, 62_000, 66_000),
+        # per season, not in total: a new season adds its whole schedule at once
+        range_rule("largest_season_games", report.largest_season_games, 2_400, 2_600),
         range_rule("duplicate_games", report.duplicate_games, 0, 0),
         range_rule("games_without_row", report.games_without_row, 0, 0),
         range_rule("games_with_other_date", report.games_with_other_date, 0, 5),

@@ -6,6 +6,7 @@ import unittest
 
 import pandas as pd
 
+from src.sequencing.sequence_table import SequenceReport, gate_rules
 from tests.sequencing_support import pitch, sequence_frame
 
 PRE_PITCH_FORBIDDEN = ("cur_", "out_")
@@ -133,6 +134,26 @@ class TestNoLeakage(unittest.TestCase):
             )
         self.assertNotEqual(before.loc[4]["prev1_class"], after.loc[4]["prev1_class"])
         self.assertNotEqual(before.loc[3]["cur_class"], after.loc[3]["cur_class"])
+
+
+class TestGates(unittest.TestCase):
+    def report(self, rows: int, source_rows: int) -> SequenceReport:
+        return SequenceReport(
+            rows=rows, source_rows=source_rows, duplicate_grain=0, first_pitch_with_history=0,
+            later_pitch_without_count=0, unmapped_results=0, swing_rate=0.47,
+            whiff_per_swing=0.25, chase_rate=0.29, four_seam_share=0.33,
+        )  # fmt: skip
+
+    def failed(self, rows: int, source_rows: int) -> list[str]:
+        rules = gate_rules(self.report(rows, source_rows))
+        return [rule.check_name for rule in rules if not rule.passed]
+
+    def test_more_seasons_never_fail_the_size_gate_but_lost_or_repeated_rows_do(self) -> None:
+        self.assertEqual(self.failed(7_424_728, 7_448_687), [])  # 2016-2026, measured 2026-12-26
+        self.assertEqual(self.failed(14_849_456, 14_897_374), [])  # twice the seasons
+        self.assertEqual(self.failed(6_700_000, 7_448_687), ["share_of_source"])  # a season lost
+        self.assertEqual(self.failed(7_500_000, 7_448_687), ["share_of_source"])  # repeated rows
+        self.assertEqual(self.failed(0, 0), ["share_of_source"])
 
 
 if __name__ == "__main__":

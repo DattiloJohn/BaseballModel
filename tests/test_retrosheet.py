@@ -5,18 +5,30 @@ Synthetic in-memory fixtures only — no network and no large files.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import io
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import duckdb
 import numpy as np
 import pandas as pd
 
 from src.core.teams import RETRO_TO_FULLNAME, fullname_to_retro, retro_franchise_code
-from src.retrosheet import download, events, match, parse, pipeline, report, validate
+from src.retrosheet import (
+    download,
+    events,
+    match,
+    parse,
+    pipeline,
+    report,
+    validate,
+    verify_crosswalk,
+)
 from src.retrosheet.verify_crosswalk import verify
 from tests.support import create_table
 
@@ -261,6 +273,101 @@ class TestCrosswalkVerification(unittest.TestCase):
         connection.close()
         self.assertTrue(verification.passed)
         self.assertEqual((verification.matched, verification.exact_matches), (1, 1))
+
+    def test_the_athletics_new_code_is_the_same_club(self) -> None:
+        connection = duckdb.connect(":memory:")
+        connection.execute("CREATE SCHEMA silver; CREATE SCHEMA bronze")
+        pair = {"retrosheet_game_id": ["ATH202504010"], "mlb_gamepk": [2001],
+                "matching_method": ["exact"], "confidence_score": [100]}  # fmt: skip
+        create_table(connection, "bronze.retro_games", _games([_gamelog_row()]).assign(
+            retrosheet_game_id="ATH202504010", home_team="ATH", season=2025))  # fmt: skip
+        create_table(connection, "silver.game_crosswalk", pd.DataFrame(pair))
+        create_table(connection, "silver.games", pd.DataFrame({
+            "game_pk": [2001], "game_date": ["2021-04-01T17:05:00Z"], "local_date": ["2021-04-01"],
+            "home_team": ["Athletics"], "away_team": ["Pittsburgh Pirates"],
+            "home_score": [3], "away_score": [5], "season": [2025],
+        }))  # fmt: skip
+        verification = verify(connection)
+        self.assertEqual(verification.teams_disagree, 0)
+        connection.execute("UPDATE bronze.retro_games SET home_team = 'SEA'")
+        rejected = Path(tempfile.mkdtemp()) / "disagreements.csv"
+        with mock.patch.object(verify_crosswalk, "DISAGREEMENTS_CSV", rejected):
+            self.assertEqual(verify(connection).teams_disagree, 1)  # a wrong club still counts
+        connection.close()
+
+
+class TestStoredSeasons(unittest.TestCase):
+    """A run never replaces a table with fewer seasons than it holds."""
+
+    def setUp(self) -> None:
+        self.folder = Path(tempfile.mkdtemp())
+        self.warehouse = self.folder / "warehouse.duckdb"
+        with duckdb.connect(str(self.warehouse)) as connection:
+            connection.execute("CREATE SCHEMA bronze")
+            for table in ("retro_events", "retro_games"):
+                connection.execute(
+                    f"CREATE TABLE bronze.{table} AS SELECT unnest([2020, 2021]) AS season"
+                )
+        self.connect = lambda read_only=False: duckdb.connect(
+            str(self.warehouse), read_only=read_only
+        )
+
+    def stored(self, table: str) -> list[tuple[int]]:
+        with duckdb.connect(str(self.warehouse)) as connection:
+            return connection.execute(
+                f"SELECT DISTINCT season FROM bronze.{table} ORDER BY 1"
+            ).fetchall()
+
+    def run_events(self, *seasons: int) -> int:
+        with (
+            mock.patch.object(events, "EVENTS_DIR", self.folder),
+            mock.patch.object(events, "connect", self.connect),
+            mock.patch.object(events, "download_season_events", return_value=None),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            return events.main(["--seasons", *map(str, seasons)])
+
+    def add_event_file(self, season: int) -> None:
+        (self.folder / str(season)).mkdir()
+        text = TestEventFiles.EVENT_FILE.replace("2021", str(season))
+        (self.folder / str(season) / f"{season}CHN.EVN").write_text(text, encoding="latin-1")
+
+    def test_a_subset_of_the_stored_seasons_is_refused(self) -> None:
+        self.add_event_file(2021)
+        self.assertEqual(self.run_events(2021), 1)
+        self.assertEqual(self.stored("retro_events"), [(2020,), (2021,)])
+
+    def test_a_season_that_failed_to_download_stops_the_load(self) -> None:
+        for season in (2020, 2021):
+            self.add_event_file(season)
+        self.assertEqual(self.run_events(2020, 2021, 2022), 1)  # 2022 has no files
+        self.assertEqual(self.stored("retro_events"), [(2020,), (2021,)])
+        self.add_event_file(2022)
+        self.assertEqual(self.run_events(2020, 2021, 2022), 0)
+        self.assertEqual(self.stored("retro_events"), [(2020,), (2021,), (2022,)])
+
+    def test_the_game_log_pipeline_refuses_a_subset_before_it_downloads(self) -> None:
+        with (
+            mock.patch.object(pipeline, "ensure_dirs"),
+            mock.patch.object(pipeline, "connect", self.connect),
+            mock.patch.object(pipeline, "_download") as download_step,
+        ):
+            self.assertEqual(pipeline.main(["--seasons", "2021"]), pipeline.EXIT_ERROR)
+        download_step.assert_not_called()
+
+    def test_games_that_fail_validation_are_not_written(self) -> None:
+        with (
+            mock.patch.object(pipeline, "ensure_dirs"),
+            mock.patch.object(pipeline, "connect", self.connect),
+            mock.patch.object(parse, "parse_all", return_value={"games": pd.DataFrame()}),
+            mock.patch.object(
+                pipeline, "_validate", side_effect=pipeline.ValidationFailedError("bad")
+            ),
+            mock.patch.object(parse, "write_tables") as write,
+        ):
+            code = pipeline.main(["--seasons", "2020", "2021", "--skip-download"])
+        self.assertEqual(code, pipeline.EXIT_VALIDATION_FAILED)
+        write.assert_not_called()
 
 
 class TestEventFiles(unittest.TestCase):

@@ -10,13 +10,16 @@ incomplete seasons) are warnings. Results are rendered to ``validation_report.md
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Final
 
+import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.core.config import get_logger
+from src.core.sql_helpers import table_exists
 from src.core.teams import RETRO_TO_FULLNAME
 from src.retrosheet.config import EXPECTED_GAMES, INCOMPLETE_SEASON_TOLERANCE, REPORTS_DIR
 
@@ -52,6 +55,29 @@ class GameValidationStats(BaseModel):
     unknown_teams: int
     corrupt_records: int
     incomplete_seasons: dict[int, IncompleteSeason]
+
+
+class SeasonsLostError(RuntimeError):
+    """A load would drop seasons the warehouse already holds."""
+
+
+def require_stored_seasons(
+    connection: duckdb.DuckDBPyConnection, table: str, seasons: Collection[int]
+) -> None:
+    """Refuse to replace ``bronze.<table>`` with ``seasons`` when it holds others too.
+
+    Raises:
+        SeasonsLostError: If a stored season is not among ``seasons``.
+    """
+    if not table_exists(connection, "bronze", table):
+        return
+    stored = connection.execute(f"SELECT DISTINCT season FROM bronze.{table}").fetchall()
+    lost = sorted({int(season) for (season,) in stored} - set(seasons))
+    if lost:
+        raise SeasonsLostError(
+            f"bronze.{table} also holds seasons {lost}, which this run would drop: run it for "
+            "every season (files already on disk are not downloaded again)"
+        )
 
 
 class ValidationResult(BaseModel):
