@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from src.sequencing.estimators import ChainSettings, ShrinkageChain, baseline
+from src.sequencing.estimators import BASELINE_LEVELS, ShrinkageChain
 from src.sequencing.priors import (
     LeagueRates,
     PriorSettings,
@@ -36,7 +36,7 @@ class TestShrinkageChain(unittest.TestCase):
         np.testing.assert_allclose(chain.root, (counts + 1) / (counts.sum() + CLASSES))
 
     def test_one_level_by_hand(self) -> None:
-        chain = ShrinkageChain([["prev1_code"]], ChainSettings(strength=10.0)).fit(_rows())
+        chain = ShrinkageChain([["prev1_code"]], strength=10.0).fit(_rows())
         row = pd.DataFrame({"prev1_code": [0]})
         probabilities = chain.predict_proba(row)[0]
         n_group = 32  # prev1 == 0: 30 of class 0 and 2 of class 3
@@ -51,12 +51,12 @@ class TestShrinkageChain(unittest.TestCase):
     def test_rows_sum_to_one_for_every_baseline(self) -> None:
         rows = _rows()
         for name in ("league", "pitcher", "markov1", "markov2", "pitcher_markov2"):
-            chain = baseline(name).fit(rows)
+            chain = ShrinkageChain(BASELINE_LEVELS[name]).fit(rows)
             sums = chain.predict_proba(rows).sum(axis=1)
             np.testing.assert_allclose(sums, 1.0, err_msg=name)
 
     def test_a_thin_pitcher_leans_on_the_league(self) -> None:
-        chain = baseline("pitcher").fit(_rows())
+        chain = ShrinkageChain(BASELINE_LEVELS["pitcher"]).fit(_rows())
         thin = chain.predict_proba(pd.DataFrame({"pitcher": [2]}))[0]
         heavy = chain.predict_proba(pd.DataFrame({"pitcher": [1]}))[0]
         self.assertLess(thin[3], 0.2)  # only 2 pitches of class 3
@@ -67,7 +67,7 @@ class TestShrinkageChain(unittest.TestCase):
 
         setattr_chunk = module.__dict__
         rows = _rows()
-        chain = baseline("markov1").fit(rows)
+        chain = ShrinkageChain(BASELINE_LEVELS["markov1"]).fit(rows)
         whole = chain.predict_proba(rows)
         original = module.CHUNK_ROWS
         setattr_chunk["CHUNK_ROWS"] = 7

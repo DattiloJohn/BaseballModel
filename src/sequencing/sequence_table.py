@@ -1,6 +1,6 @@
 """``gold.pitch_sequence``: one row per pitch thrown, with the pitches before it laid out.
 
-Grain ``(game_pk, at_bat_number, pitch_number)``, 2016-2026 without 2020 (``silver.pitches``),
+Grain ``(game_pk, at_bat_number, pitch_number)``, 2016-2026 (``silver.pitches``),
 pitch-clock automatic balls and strikes removed (they are not pitches).
 
 **Sequence.** A sequence is the run of pitches one pitcher throws to one batter in one plate

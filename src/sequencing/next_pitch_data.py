@@ -35,7 +35,6 @@ from src.sequencing.features import create_pitch_transition_features
 from src.sequencing.pitch_types import PITCH_CLASSES
 from src.sequencing.priors import (
     LeagueRates,
-    PriorSettings,
     batter_seen_features,
     league_rates_sql,
     pitcher_mix_features,
@@ -167,7 +166,6 @@ def load_season_matrix(
     blocks: Sequence[str] = DEFAULT_BLOCKS,
     sample_rows: int | None = None,
     seed: int = 0,
-    settings: PriorSettings | None = None,
 ) -> pd.DataFrame:
     """One season's feature matrix with keys, ``y``, and the columns of ``blocks``.
 
@@ -178,7 +176,6 @@ def load_season_matrix(
         blocks: Feature blocks to build (``tunnel`` is built only when asked for).
         sample_rows: Keep a random sample of this many rows (``None``: every row).
         seed: Sampling seed.
-        settings: Prior strengths.
     """
     frame = _add_codes(_season_frame(season, connection))
     if "tunnel" in blocks:
@@ -190,10 +187,10 @@ def load_season_matrix(
     parts = [frame]
     if "pitcher_prior" in blocks:
         prior = _prior_frame("gold.pitcher_pitch_mix_prior", season, connection)
-        parts.append(pitcher_mix_features(frame, prior, league, settings))
+        parts.append(pitcher_mix_features(frame, prior, league))
     if "batter_prior" in blocks:
         prior = _prior_frame("gold.batter_pitch_seen_prior", season, connection)
-        parts.append(batter_seen_features(frame, prior, league, settings))
+        parts.append(batter_seen_features(frame, prior, league))
     out = pd.concat(parts, axis=1)
     wanted = [
         *KEY_COLUMNS,
@@ -203,5 +200,4 @@ def load_season_matrix(
         "cur_class",
         *feature_columns(blocks),
     ]
-    present = [column for column in dict.fromkeys(wanted) if column in out.columns]
-    return out[present]
+    return out[list(dict.fromkeys(wanted))]

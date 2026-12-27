@@ -26,7 +26,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
-import duckdb
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.offline import get_plotlyjs
@@ -78,6 +77,12 @@ def _page(title: str, sections: Sequence[tuple[str, str]], note: str = CAVEATS) 
     )
 
 
+SEQUENCE_COLUMNS: Final[list[str]] = [
+    "sequence", "pitches", "csw_rate", "csw_rate_baseline", "csw_rate_shrunk_diff", "csw_rate_q",
+    "low_sample",
+]  # fmt: skip
+
+
 def pitcher_report_html(report: PitcherSequenceReport, pitches: pd.DataFrame) -> str:
     """The pitcher report page. ``pitches`` are his rows (for the transition matrix)."""
     matrix = calculate_markov_transition_matrix(create_pitch_transition_features(pitches), 1)
@@ -127,30 +132,14 @@ def pitcher_report_html(report: PitcherSequenceReport, pitches: pd.DataFrame) ->
             "Most effective sequences",
             _table(
                 report.effective_sequences,
-                [
-                    "sequence",
-                    "pitches",
-                    "csw_rate",
-                    "csw_rate_baseline",
-                    "csw_rate_shrunk_diff",
-                    "csw_rate_q",
-                    "low_sample",
-                ],
+                SEQUENCE_COLUMNS,
             ),
         ),
         (
             "Least effective sequences",
             _table(
                 report.ineffective_sequences,
-                [
-                    "sequence",
-                    "pitches",
-                    "csw_rate",
-                    "csw_rate_baseline",
-                    "csw_rate_shrunk_diff",
-                    "csw_rate_q",
-                    "low_sample",
-                ],
+                SEQUENCE_COLUMNS,
             ),
         ),
     ]
@@ -207,19 +196,13 @@ def write_pitcher_report(
     pitcher: int,
     seasons: Sequence[int],
     path: Path,
-    connection: duckdb.DuckDBPyConnection | None = None,
 ) -> Path:
     """Build and write the pitcher report; returns ``path``."""
-    own = connection is None
-    conn = connection or connect(read_only=True)
-    try:
-        report = generate_pitcher_sequence_report(pitcher, seasons, conn)
+    with connect(read_only=True) as connection:
+        report = generate_pitcher_sequence_report(pitcher, seasons, connection)
         pitches = load_pitch_sequences(
-            AnalysisFilter(pitchers=(pitcher,), seasons=tuple(seasons)), connection=conn
+            AnalysisFilter(pitchers=(pitcher,), seasons=tuple(seasons)), connection=connection
         )
-    finally:
-        if own:
-            conn.close()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(pitcher_report_html(report, pitches), encoding="utf-8")
     return path
@@ -229,16 +212,10 @@ def write_hitter_report(
     batter: int,
     seasons: Sequence[int],
     path: Path,
-    connection: duckdb.DuckDBPyConnection | None = None,
 ) -> Path:
     """Build and write the hitter report; returns ``path``."""
-    own = connection is None
-    conn = connection or connect(read_only=True)
-    try:
-        report = generate_hitter_sequence_report(batter, seasons, conn)
-    finally:
-        if own:
-            conn.close()
+    with connect(read_only=True) as connection:
+        report = generate_hitter_sequence_report(batter, seasons, connection)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(hitter_report_html(report), encoding="utf-8")
     return path

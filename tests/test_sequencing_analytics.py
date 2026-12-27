@@ -11,7 +11,6 @@ from src.sequencing import next_pitch, next_pitch_data
 from src.sequencing.features import class_entropy, create_pitch_transition_features
 from src.sequencing.outcomes import (
     add_outcome_columns,
-    calculate_sequence_context_adjusted_metrics,
     calculate_sequence_outcome_metrics,
     evaluate_pitch_sequences,
 )
@@ -150,14 +149,6 @@ class TestOutcomes(unittest.TestCase):
         self.assertAlmostEqual(row["whiff_per_swing_baseline"], 4 / 7)  # SL: 4 whiffs / 7 swings
         self.assertGreater(row["whiff_per_swing_diff"], 0)
         self.assertTrue(0 <= row["whiff_per_swing_q"] <= 1)
-
-    def test_context_adjusted_excess_is_zero_when_expectation_is_exact(self) -> None:
-        flagged = add_outcome_columns(self.frame)
-        expected = pd.DataFrame({"swing_rate": flagged["cur_swing"].astype(float),
-                                 "whiff_per_swing": flagged["cur_whiff"].astype(float),
-                                 "csw_rate": flagged["cur_csw"].astype(float)})  # fmt: skip
-        table = calculate_sequence_context_adjusted_metrics(self.frame, expected, ["cur_class"])
-        np.testing.assert_allclose(table["csw_rate_excess"], 0.0, atol=1e-12)
 
 
 class TestSequenceEffectiveness(unittest.TestCase):

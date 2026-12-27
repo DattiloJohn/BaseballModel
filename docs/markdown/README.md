@@ -1612,18 +1612,18 @@ existing tunnel geometry to consecutive pitches.
 |---|---|
 | `pitch_types.py` | The vocabulary: `PITCH_CLASSES`, `CLASS_BY_PITCH_TYPE`, families, result classes, and the SQL generators for class, family, result, swing and count group. |
 | `sequence_table.py` | `gold.pitch_sequence`: `pitch_sequence_sql`, the gates (grain, lag logic, vocabulary, league swing, whiff, chase and four-seam rates) and the CLI. |
-| `pitcher_history.py` | `gold.pitcher_pitch_mix_prior` and `gold.batter_pitch_seen_prior`: `history_sql`, `HistorySettings` (40 and 100 games), the gates (grain, no counts without prior games, window length, contexts adding up). |
+| `pitcher_history.py` | `gold.pitcher_pitch_mix_prior` and `gold.batter_pitch_seen_prior`: `history_sql`, `PITCHER_GAMES` and `BATTER_GAMES` (40 and 100 games), the gates (grain, no counts without prior games, window length, contexts adding up). |
 | `pipeline.py` | `build_pitch_sequences`: the three tables in order. |
 | `data.py` | The only reader: `AnalysisFilter` (season, pitcher, hitter, game, pitch class, result, sides, hands, count, sequence position) and `load_pitch_sequences`. |
-| `features.py` | `create_pitch_transition_features` (class codes, count code, transition labels, repeats, changes between the last two pitches), `class_entropy`. |
+| `features.py` | `create_pitch_transition_features` (class codes, count code, repeats, changes between the last two pitches), `class_entropy`. |
 | `estimators.py` | `ShrinkageChain`: league mix, then each level `(n + s·parent)/(N + s)`; `BASELINE_LEVELS` (league, pitcher, count, pitcher by count, Markov 1–3, pitcher Markov 1–2, pitcher by count Markov). |
 | `priors.py` | Empirical-Bayes mixes from the trailing counts: `pitcher_mix_features` (whole mix → batter side → count group → previous pitch), `batter_seen_features`, `previous_season_rates` (a season's prior league is the previous season's), `PriorSettings` (100 / 50 / 150 / 50 pseudo-pitches). |
 | `transitions.py` | `calculate_transition_probabilities`, `calculate_markov_transition_matrix` (orders 1–4, by any column), `analyze_pitch_sequence_frequency` (n-grams discovered from the data, with lift), `usage_after`. |
-| `stats.py` | `wilson_interval`, `fit_beta_prior`/`shrunk_rate`, `shrink_toward_zero`, `proportion_pvalue`, `benjamini_hochberg`, `MIN_PITCHES` (100). |
-| `outcomes.py` | `add_outcome_columns`, `calculate_sequence_outcome_metrics` (13 rates with Wilson and shrunk values), `evaluate_pitch_sequences` (a sequence against the same pitch after anything, with q-values), `calculate_sequence_context_adjusted_metrics`. |
+| `stats.py` | `wilson_interval`, `fit_beta_prior`/`shrunk_rate`, `shrink_toward_zero`, `proportion_pvalue`, `MIN_PITCHES` (100). |
+| `outcomes.py` | `add_outcome_columns`, `calculate_sequence_outcome_metrics` (13 rates with Wilson and shrunk values), `evaluate_pitch_sequences` (a sequence against the same pitch after anything, with q-values). |
 | `profiles.py` | `analyze_pitcher_sequence_tendencies`, `analyze_hitter_sequence_vulnerabilities`, `generate_pitcher_sequence_report`, `generate_hitter_sequence_report` (Pydantic reports whose fields are DataFrames). |
 | `tunneling.py` | `pair_geometry_sql` (release, commit-point and plate separation of consecutive pitches), `calculate_pitch_tunneling_metrics`. |
-| `evaluation.py` | `score_probabilities` (log loss, Brier, accuracy, top-2, top-3), `scores_by_group`, `calibration_table`, `expected_calibration_error`, `confusion_matrix`, `compare_losses` (calendar-day bootstrap). |
+| `evaluation.py` | `score_probabilities` (log loss, Brier, accuracy, top-2, top-3), `scores_by_group`, `calibration_table`, `expected_calibration_error`, `confusion_matrix`. |
 | `next_pitch_data.py` | The feature blocks (`situation`, `sequence`, `game`, `pitcher_prior`, `batter_prior`, `tunnel`), `load_season_matrix`, `require_pre_pitch`. |
 | `next_pitch.py` | Model A: `WalkForward` (LightGBM multiclass, multinomial logistic regression, the arsenal-masked variant, 10 static and 4 rolling baselines), `run_ablation`, `training_seasons`, `detail_tables`. |
 | `pitch_outcome.py` | Model B: five separate models (swing; whiff given swing; called strike given take; contact quality on balls in play; run value) in a `pitch` and a `sequence` feature set; `predict_pitch_outcome`; `walk_forward_outcomes`. |
@@ -1652,8 +1652,8 @@ propensity weights. *low_sample*: under 100 pitches.
 ```bash
 $PY -m src.sequencing.pipeline                                        # the three tables
 $PY -m src.sequencing.sequence_table --report                         # gates only, read-only
-$PY -m src.sequencing.next_pitch --seasons 2017 2018 2019 2021        # Model A, selection folds
-$PY -m src.sequencing.next_pitch --ablate --rows 80000 --seasons 2017 2018 2019 2021
+$PY -m src.sequencing.next_pitch --seasons 2017 2018 2019 2020 2021   # Model A, selection folds
+$PY -m src.sequencing.next_pitch --ablate --rows 80000 --seasons 2017 2018 2019 2020 2021
 $PY -m src.sequencing.pitch_outcome --seasons 2017 2018 2019 2021     # Model B
 $PY -m src.sequencing.reports pitcher 657277 --seasons 2024 --out docs/html/pitch_sequencing_pitcher.html
 $PY -m src.sequencing.reports hitter 665742 --seasons 2024 --out docs/html/pitch_sequencing_hitter.html

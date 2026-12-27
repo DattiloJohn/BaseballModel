@@ -9,8 +9,7 @@ outcome tools of :mod:`src.sequencing.outcomes`, so every figure has a sample si
 or a shrunk value, and a ``low_sample`` flag; nothing is ranked on a raw rate of a few pitches.
 
 Situations: ``leverage`` has no index in Statcast, so ``late_close`` (inning 7+, within two runs)
-stands in for it, and the report says so. Hitter "profiles" for the pitcher's usage split come
-from an optional table of batter tiers.
+stands in for it, and the report says so.
 """
 
 from __future__ import annotations
@@ -27,13 +26,12 @@ from src.analysis.analytics_data import load_player_names
 from src.sequencing.data import AnalysisFilter, load_pitch_sequences
 from src.sequencing.features import class_entropy, create_pitch_transition_features
 from src.sequencing.outcomes import (
-    RATE_DEFINITIONS,
     calculate_sequence_outcome_metrics,
     evaluate_pitch_sequences,
 )
 from src.sequencing.pitch_types import PITCH_CLASSES
 from src.sequencing.stats import MIN_PITCHES
-from src.sequencing.transitions import analyze_pitch_sequence_frequency, usage_after
+from src.sequencing.transitions import analyze_pitch_sequence_frequency, ngram_label, usage_after
 
 PITCHER_RATES: Final[tuple[str, ...]] = (
     "swing_rate", "whiff_per_swing", "chase_rate", "csw_rate", "hard_hit_per_bip",
@@ -42,25 +40,14 @@ HITTER_RATES: Final[tuple[str, ...]] = (
     "swing_rate", "whiff_per_swing", "chase_rate", "csw_rate", "hard_hit_per_bip", "weak_per_bip",
 )  # fmt: skip
 MIN_CONTEXT_PITCHES: Final[int] = 30
+"""A context with fewer pitches is not ranked as predictable or unusual (fixed, not tuned)."""
+TOP_ROWS: Final[int] = 10
 SPEED_EDGES: Final[tuple[float, ...]] = (0.0, 80.0, 85.0, 90.0, 95.0, 120.0)
 SPEED_LABELS: Final[tuple[str, ...]] = ("<80", "80-85", "85-90", "90-95", "95+")
 BREAK_EDGES: Final[tuple[float, ...]] = (-5.0, 0.5, 1.2, 5.0)
 BREAK_LABELS: Final[tuple[str, ...]] = ("drop (<0.5 ft)", "mid (0.5-1.2 ft)", "rise (>1.2 ft)")
-INNING_LABELS: Final[dict[int, str]] = {}
-"""Innings are used as they are (1-9, 10+ merged)."""
 
 
-class ProfileConfig(BaseModel):
-    """Thresholds of the profile tables (fixed in advance, not tuned)."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    min_pitches: int = MIN_CONTEXT_PITCHES
-    """A context with fewer pitches is not ranked as predictable or unusual."""
-    top: int = 10
-
-
-CONFIG: Final[ProfileConfig] = ProfileConfig()
 FRAME_CONFIG: Final[ConfigDict] = ConfigDict(
     strict=True, frozen=True, extra="forbid", arbitrary_types_allowed=True
 )
@@ -79,8 +66,6 @@ class PitcherSequenceReport(BaseModel):
     usage_by_count: pd.DataFrame
     usage_by_batter_side: pd.DataFrame
     usage_by_previous_pitch: pd.DataFrame
-    usage_by_sequence_position: pd.DataFrame
-    usage_by_inning: pd.DataFrame
     usage_by_situation: pd.DataFrame
     common_sequences: pd.DataFrame
     effective_sequences: pd.DataFrame
@@ -110,11 +95,8 @@ class HitterSequenceReport(BaseModel):
     by_movement: pd.DataFrame
     by_previous_pitch: pd.DataFrame
     by_previous_location: pd.DataFrame
-    by_sequence_position: pd.DataFrame
     two_pitch_combinations: pd.DataFrame
     three_pitch_combinations: pd.DataFrame
-    setup_effects: pd.DataFrame
-    """Sequences after which his rates differ from his own rate on the same pitch class."""
 
 
 # ---------------------------------------------------------------------------
@@ -177,9 +159,7 @@ def _context_entropy(pitches: pd.DataFrame, keys: Sequence[str], min_pitches: in
     return table
 
 
-def _unusual(
-    pitcher: pd.DataFrame, league: pd.DataFrame | None, config: ProfileConfig
-) -> pd.DataFrame:
+def _unusual(pitcher: pd.DataFrame, league: pd.DataFrame | None) -> pd.DataFrame:
     """Transitions where his follow-up share differs most from the league's (z-score)."""
     if league is None:
         return pd.DataFrame()
@@ -190,9 +170,9 @@ def _unusual(
     table["n_previous"] = previous
     p0 = table["league_share"].clip(1e-6, 1 - 1e-6)
     table["z"] = (table["share_of_previous"] - p0) / np.sqrt(p0 * (1 - p0) / previous)
-    table = table[table["n_previous"] >= config.min_pitches]
+    table = table[table["n_previous"] >= MIN_CONTEXT_PITCHES]
     order = table["z"].abs().sort_values(ascending=False).index
-    return table.loc[order].head(config.top).reset_index(drop=True)
+    return table.loc[order].head(TOP_ROWS).reset_index(drop=True)
 
 
 # ---------------------------------------------------------------------------
@@ -201,14 +181,12 @@ def _unusual(
 def analyze_pitcher_sequence_tendencies(
     pitches: pd.DataFrame,
     league_pitches: pd.DataFrame | None = None,
-    config: ProfileConfig = CONFIG,
 ) -> dict[str, pd.DataFrame]:
     """Usage tables, sequences and predictability for one pitcher's pitches.
 
     Args:
         pitches: One pitcher's rows of ``gold.pitch_sequence``.
         league_pitches: Everyone's rows for the same seasons, for the "unusual" table.
-        config: Thresholds.
 
     Returns:
         Tables by name; see :class:`PitcherSequenceReport` for what each holds.
@@ -222,26 +200,24 @@ def analyze_pitcher_sequence_tendencies(
     speed = frame.groupby("cur_class", observed=True)["cur_speed"].mean().rename("mean_speed")
     arsenal = arsenal.merge(speed, on="cur_class")
     arsenal.insert(2, "share", arsenal["pitches"] / arsenal["pitches"].sum())
-    effects = evaluate_pitch_sequences(frame, 2, min_pitches=config.min_pitches)
+    effects = evaluate_pitch_sequences(frame, 2, min_pitches=MIN_CONTEXT_PITCHES)
     ranked = effects.sort_values("csw_rate_shrunk_diff", ascending=False)
-    contexts = _context_entropy(frame, ["count_label", "prev1_class"], config.min_pitches)
+    contexts = _context_entropy(frame, ["count_label", "prev1_class"], MIN_CONTEXT_PITCHES)
     return {
         "arsenal": arsenal,
         "usage_by_count": usage_table(frame, ["count_label"]),
         "usage_by_batter_side": usage_table(frame, ["stand"]),
         "usage_by_previous_pitch": usage_table(frame, ["prev1_class"]),
-        "usage_by_sequence_position": usage_table(frame, ["pitch_in_seq"]),
-        "usage_by_inning": usage_table(frame, ["inning_group"]),
         "usage_by_situation": pd.concat(
             [usage_table(frame, ["situation"]), usage_table(two_strike, ["situation"])]
         ).drop_duplicates("situation"),
-        "common_sequences": analyze_pitch_sequence_frequency(frame, 3, config.min_pitches).head(
-            config.top
+        "common_sequences": analyze_pitch_sequence_frequency(frame, 3, MIN_CONTEXT_PITCHES).head(
+            TOP_ROWS
         ),
-        "effective_sequences": ranked.head(config.top),
-        "ineffective_sequences": ranked.tail(config.top).iloc[::-1],
-        "predictable_contexts": contexts.sort_values("entropy_bits").head(config.top),
-        "unusual_transitions": _unusual(frame, league_pitches, config),
+        "effective_sequences": ranked.head(TOP_ROWS),
+        "ineffective_sequences": ranked.tail(TOP_ROWS).iloc[::-1],
+        "predictable_contexts": contexts.sort_values("entropy_bits").head(TOP_ROWS),
+        "unusual_transitions": _unusual(frame, league_pitches),
         "context_entropy": contexts,
     }
 
@@ -261,14 +237,13 @@ def generate_pitcher_sequence_report(
     pitcher: int,
     seasons: Sequence[int],
     connection: duckdb.DuckDBPyConnection | None = None,
-    config: ProfileConfig = CONFIG,
 ) -> PitcherSequenceReport:
     """Load a pitcher's seasons (and the league's) and build his :class:`PitcherSequenceReport`."""
     mine = load_pitch_sequences(
         AnalysisFilter(pitchers=(pitcher,), seasons=tuple(seasons)), connection=connection
     )
     league = load_pitch_sequences(AnalysisFilter(seasons=tuple(seasons)), connection=connection)
-    tables = analyze_pitcher_sequence_tendencies(mine, league, config)
+    tables = analyze_pitcher_sequence_tendencies(mine, league)
     within, marginal = _entropy_summary(tables, mine)
     names = load_player_names([pitcher], connection)
     name = str(names["player_name"].iloc[0]) if len(names) else str(pitcher)
@@ -301,7 +276,6 @@ def _against_league(
 def analyze_hitter_sequence_vulnerabilities(
     pitches: pd.DataFrame,
     league_pitches: pd.DataFrame | None = None,
-    config: ProfileConfig = CONFIG,
 ) -> dict[str, pd.DataFrame]:
     """How one hitter handles pitch class, place, speed, movement and setup, against the league.
 
@@ -327,21 +301,16 @@ def analyze_hitter_sequence_vulnerabilities(
         "by_movement": ["break_band"],
         "by_previous_pitch": ["prev1_class"],
         "by_previous_location": ["prev_zone_label"],
-        "by_sequence_position": ["pitch_in_seq"],
     }
     out = {name: _against_league(mine, league, keys, HITTER_RATES) for name, keys in tables.items()}
     for name, depth in (("two_pitch_combinations", 2), ("three_pitch_combinations", 3)):
         known = mine.dropna(subset=[f"prev{lag}_class" for lag in range(1, depth)])
         known = known[known["cur_class"].notna()].copy()
-        label = known["cur_class"]
-        for lag in range(1, depth):
-            label = known[f"prev{lag}_class"] + ">" + label
-        known["combination"] = label
+        known["combination"] = ngram_label(known, depth)
         table = calculate_sequence_outcome_metrics(known, ["combination"], HITTER_RATES)
-        out[name] = table[table["pitches"] >= config.min_pitches].sort_values(
+        out[name] = table[table["pitches"] >= MIN_CONTEXT_PITCHES].sort_values(
             "whiff_per_swing_shrunk", ascending=False
         )
-    out["setup_effects"] = evaluate_pitch_sequences(mine, 2, min_pitches=config.min_pitches)
     return out
 
 
@@ -349,19 +318,15 @@ def generate_hitter_sequence_report(
     batter: int,
     seasons: Sequence[int],
     connection: duckdb.DuckDBPyConnection | None = None,
-    config: ProfileConfig = CONFIG,
 ) -> HitterSequenceReport:
     """Load a hitter's seasons (and the league's) and build his :class:`HitterSequenceReport`."""
     mine = load_pitch_sequences(
         AnalysisFilter(batters=(batter,), seasons=tuple(seasons)), connection=connection
     )
     league = load_pitch_sequences(AnalysisFilter(seasons=tuple(seasons)), connection=connection)
-    tables = analyze_hitter_sequence_vulnerabilities(mine, league, config)
+    tables = analyze_hitter_sequence_vulnerabilities(mine, league)
     names = load_player_names([batter], connection)
     name = str(names["player_name"].iloc[0]) if len(names) else str(batter)
     return HitterSequenceReport(
         batter=batter, name=name, seasons=tuple(seasons), pitches=len(mine), **tables
     )
-
-
-_ = RATE_DEFINITIONS  # the rate names the reports accept

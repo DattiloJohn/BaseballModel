@@ -5,13 +5,11 @@ In plain words: scores how good the next-pitch guesses were.
 Log loss and the multiclass Brier score are the primary metrics (lower is better); accuracy and
 top-k accuracy are read beside them. All functions take integer class codes ``y`` (0..K-1, see
 :data:`src.sequencing.pitch_types.PITCH_CLASSES`) and a probability matrix ``proba`` of shape
-``rows x K``. Intervals resample whole calendar days (pitches of one day share umpires and
-lineups), as :func:`src.pitch_metrics.tunnel_gate.date_block_interval` does.
+``rows x K``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Final
 
 import numpy as np
@@ -20,7 +18,6 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from src.analysis.analytics_schemas import Column
-from src.pitch_metrics.tunnel_gate import date_block_interval
 from src.sequencing.pitch_types import PITCH_CLASSES
 
 N_CLASSES: Final[int] = len(PITCH_CLASSES)
@@ -129,41 +126,3 @@ def confusion_matrix(y: Codes, proba: Matrix) -> pd.DataFrame:
     table = np.zeros((N_CLASSES, N_CLASSES), dtype=np.int64)
     np.add.at(table, (y, predicted), 1)
     return pd.DataFrame(table, index=list(PITCH_CLASSES), columns=list(PITCH_CLASSES))
-
-
-class LossComparison(BaseModel):
-    """A candidate against a baseline on the same pitches (negative: the candidate is better)."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    metric: str
-    mean_difference: float
-    ci_low: float
-    ci_high: float
-
-    @property
-    def significant(self) -> bool:
-        """The 95% interval excludes zero."""
-        return self.ci_low > 0 or self.ci_high < 0
-
-
-def compare_losses(
-    y: Codes,
-    baseline: Matrix,
-    candidate: Matrix,
-    game_start: Column,
-    metrics: Sequence[str] = ("log_loss", "brier"),
-) -> list[LossComparison]:
-    """Per-metric mean difference ``candidate - baseline`` with a calendar-day bootstrap."""
-    days = pd.to_datetime(game_start).dt.normalize().to_numpy()
-    losses = {"log_loss": row_log_loss, "brier": row_brier}
-    out = []
-    for metric in metrics:
-        difference = losses[metric](y, candidate) - losses[metric](y, baseline)
-        low, high = date_block_interval(difference, days)
-        out.append(
-            LossComparison(
-                metric=metric, mean_difference=float(difference.mean()), ci_low=low, ci_high=high
-            )
-        )
-    return out

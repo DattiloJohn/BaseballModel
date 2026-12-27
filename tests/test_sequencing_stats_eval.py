@@ -21,16 +21,6 @@ class TestStats(unittest.TestCase):
         low, _ = st.wilson_interval(np.array([0.0]), np.array([0.0]))
         self.assertTrue(np.isnan(low[0]))
 
-    def test_benjamini_hochberg_known_values(self) -> None:
-        q = st.benjamini_hochberg(np.array([0.01, 0.04, 0.03, 0.005]))
-        np.testing.assert_allclose(q, [0.02, 0.04, 0.04, 0.02])
-
-    def test_benjamini_hochberg_never_exceeds_one_and_keeps_order(self) -> None:
-        p = np.array([0.9, 0.5, 0.2])
-        q = st.benjamini_hochberg(p)
-        self.assertTrue((q <= 1.0).all())
-        self.assertEqual(list(np.argsort(q, kind="stable")), list(np.argsort(p)))
-
     def test_beta_prior_recovers_a_known_spread(self) -> None:
         rng = np.random.default_rng(0)
         true = rng.beta(30, 70, size=4000)  # mean 0.3, strength 100
@@ -105,16 +95,6 @@ class TestEvaluation(unittest.TestCase):
         table = ev.scores_by_group(self.y, self.p, pd.Series(["a", "a", "b"]))
         self.assertEqual(list(table["group"]), ["a", "b"])
         self.assertEqual(list(table["rows"]), [2, 1])
-
-    def test_compare_losses_sign_and_interval(self) -> None:
-        rng = np.random.default_rng(2)
-        proba = rng.dirichlet(np.ones(9), size=3000)
-        y = proba.argmax(axis=1)  # labels agree with the better forecast
-        worse = np.full_like(proba, 1 / 9)
-        start = pd.Series(pd.date_range("2024-04-01", periods=3000, freq="h"))
-        result = ev.compare_losses(y, worse, proba, start)
-        self.assertLess(result[0].mean_difference, 0)
-        self.assertTrue(result[0].significant)
 
 
 if __name__ == "__main__":

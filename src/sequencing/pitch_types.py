@@ -13,7 +13,7 @@ curve, slow curve and slurve), ``CH`` changeup, ``FS`` splitter (and forkball), 
 
 **Drift.** Statcast split the sweeper out of the slider in 2023 and relabelled earlier seasons
 only in part (``ST`` is 0.2% of 2016 pitches and 8% of 2026's), so a class's meaning moves with
-the season. Models therefore see the season and a pitcher's own recent mix, never a league-wide
+the season. Models therefore see a pitcher's own recent mix, never the season or a league-wide
 class share across seasons.
 
 **Families** (fastball, breaking, offspeed, other) group classes for sequence counts; the
@@ -49,7 +49,6 @@ CLASS_BY_PITCH_TYPE: Final[dict[str, str]] = {
 }  # fmt: skip
 """Statcast ``pitch_type`` to class. Any other non-null code is :data:`OTHER`."""
 
-FAMILIES: Final[tuple[str, ...]] = ("fastball", "breaking", "offspeed", "other")
 FAMILY_BY_CLASS: Final[dict[str, str]] = {
     "FF": "fastball", "SI": "fastball", "FC": "fastball",
     "SL": "breaking", "ST": "breaking", "CU": "breaking",
@@ -57,7 +56,6 @@ FAMILY_BY_CLASS: Final[dict[str, str]] = {
     "OTHER": "other",
 }  # fmt: skip
 
-RESULT_CLASSES: Final[tuple[str, ...]] = ("ball", "called_strike", "whiff", "foul", "in_play")
 NOT_PITCHES: Final[tuple[str, ...]] = ("automatic_ball", "automatic_strike")
 """Pitch-clock violations: a count change with no pitch thrown."""
 BALL_DESCRIPTIONS: Final[tuple[str, ...]] = (

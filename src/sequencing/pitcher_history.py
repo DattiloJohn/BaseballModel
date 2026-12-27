@@ -5,11 +5,11 @@ fixed number of the entity's previous games, a game finished on a later day addi
 (``FILTER (WHERE counted)``, README §4):
 
 * ``gold.pitcher_pitch_mix_prior``, grain ``(pitcher, game_pk)``: the pitcher's previous
-  :attr:`HistorySettings.pitcher_games` games' pitch counts by class (``n_all_<class>``), by
+  :data:`PITCHER_GAMES` games' pitch counts by class (``n_all_<class>``), by
   batter side (``n_<L|R>_<class>``), by count group (``n_<group>_<class>``) and by the previous
   pitch of the plate appearance (``n_from_<prev>_to_<class>``, the first-order transitions).
 * ``gold.batter_pitch_seen_prior``, grain ``(batter, game_pk)``: the batter's previous
-  :attr:`HistorySettings.batter_games` games' pitches seen, swings and whiffs by class
+  :data:`BATTER_GAMES` games' pitches seen, swings and whiffs by class
   (``n_seen_``, ``n_swing_``, ``n_whiff_``) and the pitches seen from each pitcher hand.
 
 Counts, not rates, are stored: shrinking a count toward its parent (a count group toward the
@@ -33,7 +33,6 @@ from typing import Final
 import duckdb
 from pydantic import BaseModel, ConfigDict
 
-from src.core.config import get_logger
 from src.core.sql_helpers import SqlText
 from src.sequencing.pitch_types import COUNT_GROUPS, PITCH_CLASSES
 from src.sequencing.sequence_table import TABLE as SEQUENCE_TABLE
@@ -47,8 +46,6 @@ from src.warehouse.warehouse_meta import (
     materialize_table,
     zero_rules,
 )
-
-logger = get_logger(__name__)
 
 PITCHER_TABLE: Final[str] = "gold.pitcher_pitch_mix_prior"
 BATTER_TABLE: Final[str] = "gold.batter_pitch_seen_prior"
@@ -73,18 +70,10 @@ DEPENDS_ON: Final[tuple[str, ...]] = (SEQUENCE_TABLE, FINISHED_LATER_TABLE)
 SIDES: Final[tuple[str, ...]] = ("L", "R")
 
 
-class HistorySettings(BaseModel):
-    """Window lengths in games (fixed in advance, not tuned)."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    pitcher_games: int = 40
-    """A pitcher's previous games: about 1.3 seasons of starts, 0.7 of relief work."""
-    batter_games: int = 100
-    """A batter's previous games: about two thirds of a season."""
-
-
-SETTINGS: Final[HistorySettings] = HistorySettings()
+PITCHER_GAMES: Final[int] = 40
+"""A pitcher's previous games (fixed, not tuned): about 1.3 seasons of starts, 0.7 of relief work."""
+BATTER_GAMES: Final[int] = 100
+"""A batter's previous games (fixed, not tuned): about two thirds of a season."""
 
 
 def pitcher_count_columns() -> dict[str, SqlText]:
@@ -210,11 +199,11 @@ def gate_rules(report: HistoryReport) -> list[QualityRule]:
     )
 
 
-def build(settings: HistorySettings = SETTINGS) -> None:
+def build() -> None:
     """Materialise both tables, then enforce their gates."""
     specs = (
-        (PITCHER_TABLE, "pitcher", pitcher_count_columns(), settings.pitcher_games),
-        (BATTER_TABLE, "batter", batter_count_columns(), settings.batter_games),
+        (PITCHER_TABLE, "pitcher", pitcher_count_columns(), PITCHER_GAMES),
+        (BATTER_TABLE, "batter", batter_count_columns(), BATTER_GAMES),
     )
     with connect() as connection:
         counted = counted_condition(connection)
@@ -241,8 +230,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     with connect(read_only=True) as connection:
         for table, entity, games in (
-            (PITCHER_TABLE, "pitcher", SETTINGS.pitcher_games),
-            (BATTER_TABLE, "batter", SETTINGS.batter_games),
+            (PITCHER_TABLE, "pitcher", PITCHER_GAMES),
+            (BATTER_TABLE, "batter", BATTER_GAMES),
         ):
             report = quality_report(connection, table, entity, games)
             print(table, report.model_dump())

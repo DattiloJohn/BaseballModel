@@ -21,7 +21,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from src.analysis.analytics_schemas import Column
-from src.sequencing.estimators import ChainSettings, ShrinkageChain
+from src.sequencing.estimators import ShrinkageChain
 from src.sequencing.features import create_pitch_transition_features
 from src.sequencing.pitch_types import PITCH_CLASSES
 from src.sequencing.stats import MIN_PITCHES
@@ -75,11 +75,11 @@ def _transition_frame(
 
 
 def _dense_tables(
-    frame: pd.DataFrame, order: int, by: list[str], settings: ChainSettings
+    frame: pd.DataFrame, order: int, by: list[str]
 ) -> tuple[pd.DataFrame, NDArray[np.float64], NDArray[np.float64]]:
     """Per context: its identifying columns, smoothed probabilities and raw counts (dense)."""
     keys = [*by, *_context_codes(order)]
-    chain = ShrinkageChain(_chain_levels(by, order), settings).fit(frame)
+    chain = ShrinkageChain(_chain_levels(by, order)).fit(frame)
     contexts = frame[keys].drop_duplicates().reset_index(drop=True)
     smoothed = chain.predict_proba(contexts)
     counts = (
@@ -97,7 +97,6 @@ def calculate_transition_probabilities(
     pitches: pd.DataFrame,
     order: int = 1,
     by: Sequence[str] = (),
-    settings: ChainSettings | None = None,
 ) -> pd.DataFrame:
     """Long table of next-pitch probabilities after each context, optionally within groups.
 
@@ -107,14 +106,13 @@ def calculate_transition_probabilities(
         by: Columns to split by (``pitcher``, ``count_label``, ``stand``, ``prev1_result``,
             ``seq_pitches``, ``inning``, ``bases``…): every group has its own table, backing off
             to its own mix and then the league's.
-        settings: Smoothing strength.
 
     Returns:
         One row per observed ``(group, context, next_class)`` with ``n`` (pitches),
         ``n_context``, ``probability`` (raw) and ``smoothed_probability``.
     """
     frame, groups = _transition_frame(pitches, order, by)
-    contexts, smoothed, counts = _dense_tables(frame, order, groups, settings or ChainSettings())
+    contexts, smoothed, counts = _dense_tables(frame, order, groups)
     totals = counts.sum(axis=1)
     out = contexts[groups].copy()
     out["context"] = _context_label(contexts, order)
@@ -136,7 +134,6 @@ def calculate_markov_transition_matrix(
     pitches: pd.DataFrame,
     order: int = 1,
     by: Sequence[str] = (),
-    settings: ChainSettings | None = None,
 ) -> pd.DataFrame:
     """The Markov matrix of smoothed next-pitch probabilities.
 
@@ -147,7 +144,7 @@ def calculate_markov_transition_matrix(
     which only observed contexts appear.
     """
     frame, groups = _transition_frame(pitches, order, by)
-    contexts, smoothed, _ = _dense_tables(frame, order, groups, settings or ChainSettings())
+    contexts, smoothed, _ = _dense_tables(frame, order, groups)
     labels = _context_label(contexts, order)
     index = pd.MultiIndex.from_arrays(
         [*[contexts[column] for column in groups], labels], names=[*groups, "context"]
@@ -156,7 +153,7 @@ def calculate_markov_transition_matrix(
     return matrix.sort_index()
 
 
-def _ngram_label(frame: pd.DataFrame, length: int) -> Column:
+def ngram_label(frame: pd.DataFrame, length: int) -> Column:
     """``"FF>SL>CH"``: the last ``length - 1`` earlier pitches then the pitch itself."""
     label = frame[f"prev{length - 1}_class"]
     for lag in range(length - 2, 0, -1):
@@ -183,7 +180,7 @@ def analyze_pitch_sequence_frequency(
     for lag in range(1, length):
         keep &= pitches[f"prev{lag}_class"].notna()
     frame = pitches[keep]
-    label = _ngram_label(frame, length)
+    label = ngram_label(frame, length)
     mix = pitches["cur_class"].value_counts(
         normalize=True
     )  # every pitch, not just the eligible ones
