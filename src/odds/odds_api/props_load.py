@@ -52,6 +52,8 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/odds/odds_api/props_load.py",
     "src/odds/odds_api/load.py",
     "src/odds/odds_api/props_pull.py",
+    "src/odds/odds_api/pull.py",
+    "src/mlb/mlb_api.py",
     "src/core/sql_helpers.py",
 )
 BRONZE_TABLE: Final[str] = "bronze.odds_api_pitcher_prop_snapshots"

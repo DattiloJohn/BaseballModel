@@ -429,5 +429,12 @@ class TestWindowCandidates(unittest.TestCase):
         np.testing.assert_array_equal(model.predict_proba(features), direct.predict_proba(features))
 
 
+class TestSetsBuiltElsewhere(unittest.TestCase):
+    def test_their_versions_are_refused(self) -> None:
+        for version in ("total", "spread", "strikeout"):
+            with self.subTest(version), self.assertRaisesRegex(ValueError, "is built by"):
+                feature_sets.build_feature_set(version)
+
+
 if __name__ == "__main__":
     unittest.main()

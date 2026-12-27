@@ -240,6 +240,17 @@ class TestSpring(unittest.TestCase):
         out = se.spring_features(starts, spring, regular, first_day, SMALL).iloc[0]
         self.assertAlmostEqual(float(out["spring_velo_delta"]), -1.0)
 
+    def test_a_season_after_2026_reads_the_one_before(self) -> None:
+        spring, regular, first_day = (
+            frame.assign(season=frame["season"] + 5) for frame in self.frames()
+        )
+        starts = self.starts("2022-04-20").assign(
+            season=2027, local_date=pd.Timestamp("2027-04-20")
+        )
+        first_day = first_day.assign(first_day=pd.Timestamp("2027-04-07"))
+        out = se.spring_features(starts, spring, regular, first_day, SMALL).iloc[0]
+        self.assertAlmostEqual(float(out["spring_velo_delta"]), 93.0 - 94.5)
+
     def test_a_pitcher_without_spring_data_is_empty(self) -> None:
         spring, regular, first_day = self.frames()
         starts = self.starts("2022-04-20").assign(pitcher_id=10)

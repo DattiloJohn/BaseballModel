@@ -6,7 +6,10 @@ file and no feature build.
 
 from __future__ import annotations
 
+import re
+import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import duckdb
@@ -232,6 +235,18 @@ class TestModelInUse(unittest.TestCase):
         )
         with mock.patch.object(model_store, "load_artifacts", return_value=artifacts):
             self.assertIsNone(fp.production_model(duckdb.connect(":memory:")))
+
+
+class TestNextSeasonTooltip(unittest.TestCase):
+    def test_an_input_is_shown_in_its_own_unit(self) -> None:
+        template = Path(fp.__file__).with_name("feature_power_template.html").read_text()
+        helpers = re.findall(r"^const (?:fmt|pct) = .*$", template, re.M)
+        label = re.search(r"label: (\(ctx\) => \{ const p = ctx\.raw; .*?\n?; \})", template)
+        assert label is not None
+        point = "{ raw: { x: 100.74, y: 0.55, team: 'SEA', season: 2024 } }"
+        script = "\n".join([*helpers, f"console.log(({label[1]})({point}))"])
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), "SEA 2024: 100.740 → 55.0% next season")
 
 
 if __name__ == "__main__":

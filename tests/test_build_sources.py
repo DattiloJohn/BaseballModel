@@ -23,44 +23,6 @@ INFRASTRUCTURE = frozenset(
         "src/core/duckdb_queries.py",
     }
 )
-BUILDERS = (
-    "src/players/bullpen_availability.py",
-    "src/players/defense.py",
-    "src/players/lineup_pipeline.py",
-    "src/players/platoon_splits.py",
-    "src/players/platoon_corrected.py",
-    "src/odds/odds_api/close.py",
-    "src/odds/odds_api/load.py",
-    "src/odds/odds_api/match.py",
-    "src/pitch_metrics/pitch_plus.py",
-    "src/pitch_metrics/pitch_tunnel.py",
-    "src/players/player_features.py",
-    "src/statcast/statcast_aggregates.py",
-    "src/pitch_metrics/swing_decision.py",
-    "src/pitch_metrics/swing_timing.py",
-    "src/features/team_strength.py",
-    "src/features/umpire.py",
-    "src/features/weather.py",
-    "src/warehouse/finished_later.py",
-    "src/strikeouts/strikeout_pitch_inputs.py",
-    "src/strikeouts/strikeout_matchup_inputs.py",
-    "src/strikeouts/strikeout_umpire_inputs.py",
-    "src/strikeouts/strikeout_context_inputs.py",
-    "src/mlb/fetch_schedule_info.py",
-    "src/mlb/mlb_play_by_play.py",
-    "src/features/schedule_travel.py",
-    "src/features/game_setting.py",
-    "src/features/team_roles.py",
-    "src/features/park_ball.py",
-    "src/statcast/savant_leaderboards.py",
-    "src/features/lineup_context.py",
-    "src/features/starter_extras.py",
-    "src/features/air_weather.py",
-    "src/players/batter_card.py",
-    "src/players/pitcher_card.py",
-    "src/players/pitch_usage.py",
-    "src/weather/iem_asos.py",
-)
 KNOWN_GAPS: dict[str, frozenset[str]] = {
     # listing it would retrain the frozen expected-strike model (README §9 item 23)
     "src/features/umpire.py": frozenset({"src/core/sql_helpers.py"}),
@@ -113,11 +75,25 @@ def declared_sources(path: str) -> dict[str, set[str]]:
     }
 
 
+def builders() -> dict[str, dict[str, set[str]]]:
+    """Every module that declares ``SOURCES`` (infrastructure aside), with its lists."""
+    paths = (path.relative_to(ROOT).as_posix() for path in (ROOT / "src").rglob("*.py"))
+    found = {path: declared_sources(path) for path in paths if path not in INFRASTRUCTURE}
+    return {path: tuples for path, tuples in found.items() if tuples}
+
+
 class TestBuildSources(unittest.TestCase):
+    def test_no_declaration_escapes_the_checker(self) -> None:
+        declaring = {
+            path.relative_to(ROOT).as_posix()
+            for path in (ROOT / "src").rglob("*.py")
+            if re.search(r"^\w*SOURCES: Final\[tuple\[str, \.\.\.\]\]", path.read_text(), re.M)
+        }
+        self.assertGreater(len(declaring), 40)
+        self.assertEqual(declaring - INFRASTRUCTURE, set(builders()))
+
     def test_every_builder_lists_the_modules_it_depends_on(self) -> None:
-        for builder in BUILDERS:
-            tuples = declared_sources(builder)
-            self.assertTrue(tuples, f"{builder} declares no SOURCES")
+        for builder, tuples in builders().items():
             needed = dependencies(builder) | {builder}
             for name, listed in tuples.items():
                 missing = needed - listed - KNOWN_GAPS.get(builder, frozenset())

@@ -71,6 +71,7 @@ from src.core.sql_helpers import fetch_count, fetch_optional_float
 from src.retrosheet.config import FIRST_SEASON as RETROSHEET_FIRST_SEASON
 from src.retrosheet.config import LAST_SEASON as RETROSHEET_LAST_SEASON
 from src.statcast.coverage import PITCHES_FIRST_SEASON
+from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import load_finished_later
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
@@ -571,6 +572,7 @@ def build_tables(
                 "silver.games",
                 "silver.game_crosswalk",
                 "bronze.retro_umpires",
+                FINISHED_LATER_TABLE,
             ),
             builder=BUILDER_COMMAND,
         ),
@@ -589,7 +591,12 @@ def build_tables(
             table=EDGE_TABLE,
             layer="gold",
             sources=SOURCES,
-            depends_on=("silver.pitches", "silver.games", "silver.game_boxscore"),
+            depends_on=(
+                "silver.pitches",
+                "silver.games",
+                "silver.game_boxscore",
+                FINISHED_LATER_TABLE,
+            ),
             builder=BUILDER_COMMAND,
         ),
         starts,

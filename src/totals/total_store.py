@@ -60,11 +60,13 @@ DATA_TABLES: Final[tuple[str, ...]] = (
     "gold.bullpen_availability",
     "gold.bullpen_game_stats",
     "gold.game_weather",
+    "gold.air_weather",
     "silver.games",
     "silver.game_boxscore",
     "silver.game_crosswalk",
     "bronze.retro_games",
     "bronze.mlb_schedule_info",
+    "bronze.mlb_first_pitch",
     "platinum.game_spread_total",
 )
 """The warehouse tables a totals model reads; their builds are recorded with it."""

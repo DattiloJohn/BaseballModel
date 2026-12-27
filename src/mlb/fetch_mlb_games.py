@@ -279,6 +279,11 @@ def schedule_url(season: int) -> str:
     return f"{SCHEDULE_URL}?sportId=1&startDate={season}-01-01&endDate={season}-12-31"
 
 
+SCHEDULE_COLUMNS: Final[list[str]] = [
+    "game_id", "game_date", "away_id", "home_id", "away_name", "home_name", "season",
+]  # fmt: skip
+
+
 def schedule_frame(schedule: ScheduleResponse, season: int) -> pd.DataFrame:
     """One row per Final regular-season game.
 
@@ -299,7 +304,11 @@ def schedule_frame(schedule: ScheduleResponse, season: int) -> pd.DataFrame:
         for game in scheduled_date.games
         if game.is_final_regular_season()
     ]
-    return pd.DataFrame(rows).drop_duplicates(subset="game_id", keep="first").reset_index(drop=True)
+    return (
+        pd.DataFrame(rows, columns=SCHEDULE_COLUMNS)
+        .drop_duplicates(subset="game_id", keep="first")
+        .reset_index(drop=True)
+    )
 
 
 def fetch_schedule(season: int) -> pd.DataFrame:

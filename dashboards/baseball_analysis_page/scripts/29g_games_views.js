@@ -462,6 +462,12 @@ WHERE l.season = ${ctx.season} AND ((l.is_home AND g.home_team_id = ${ctx.team})
 ORDER BY g.game_date, l.game_pk, slot`));
 }
 
+/** The name on a player's back, with a suffix kept: "Guerrero Jr.". */
+function lastName(full) {
+  const words = full.trim().split(/\s+/), suffixed = words.length > 2 && /^(Jr|Sr|II|III|IV)\.?$/i.test(words.at(-1));
+  return words.slice(suffixed ? -2 : -1).join(" ");
+}
+
 async function drawLineupGrid(ctx, kind) {
   const rows = await lineupRows(ctx);
   if (!ctx.live()) return;
@@ -473,7 +479,7 @@ async function drawLineupGrid(ctx, kind) {
   if (show === "games") {
     const table = games.filter(x => byGame.has(x.g.game_pk)).map(x => {
       const list = byGame.get(x.g.game_pk);
-      return [gameButton(x.g, x.g.date), esc(versus(x.g, ctx.team)), ...keys.map(k => { const r = list.find(l => keyOf(l) === k); return r ? esc(name(r).split(" ").slice(-1)[0]) : ""; })];
+      return [gameButton(x.g, x.g.date), esc(versus(x.g, ctx.team)), ...keys.map(k => { const r = list.find(l => keyOf(l) === k); return r ? esc(lastName(name(r))) : ""; })];
     });
     setBody(ctx, dataTable([["Date"], ["Game"], ...keys.map(k => [label(k)])], table) + notes("Starting lineups only (<code>silver.lineup_actual</code>): substitutions are not held. Last names shown; hover nothing, click the date for the game."));
     return;
@@ -559,7 +565,7 @@ async function drawLuck(ctx) {
     if (!teams.has(team)) teams.set(team, { id: team, g: 0, w: 0, l: 0, rs: 0, ra: 0, oneW: 0, oneL: 0, xW: 0, xL: 0, bat: { AB: 0, H: 0, D: 0, T: 0, HR: 0, BB: 0 }, opp: { AB: 0, H: 0, D: 0, T: 0, HR: 0, BB: 0 } });
     const t = teams.get(team), home = g.home_id === team, w = won(g, team);
     t.g++; t.rs += scored(g, team); t.ra += allowed(g, team);
-    if (decided(g)) { t[w ? "w" : "l"]++; if (Math.abs(g.home_score - g.away_score) === 1) t[w ? "oneW" : "oneL"]++; if ((inningsOf.get(g.game_pk) || 9) > 9) t[w ? "xW" : "xL"]++; }
+    if (decided(g)) { t[w ? "w" : "l"]++; if (Math.abs(g.home_score - g.away_score) === 1) t[w ? "oneW" : "oneL"]++; if ((inningsOf.get(g.game_pk) || 9) > (g.scheduled_innings || 9)) t[w ? "xW" : "xL"]++; }
     add(t.bat, boxOf.get(g.game_pk), home ? "home" : "away"); add(t.opp, boxOf.get(g.game_pk), home ? "away" : "home");
   }
   const rows = [...teams.values()].map(t => ({ ...t, pw: pyth(t.rs, t.ra, t.w + t.l), bw: pyth(baseRuns(t.bat), baseRuns(t.opp), t.w + t.l), bsr: baseRuns(t.bat), bsra: baseRuns(t.opp) }))
@@ -569,7 +575,7 @@ async function drawLuck(ctx) {
     rows.map(t => [cell(t, `<button type="button" class="pp-open" data-team="${t.id}">${esc(teamCode(t.id, season))}</button>`), cell(t, `${t.w}-${t.l}`), t.rs, t.ra, fixed(t.pw, 1), cell(t, plusMinus(t.w - t.pw)),
       fixed(t.bsr, 0), fixed(t.bsra, 0), fixed(t.bw, 1), plusMinus(t.w - t.bw), `${t.oneW}-${t.oneL}`, `${t.xW}-${t.xL}`])) +
     notes("Sorted by wins above Pythagenpat (exponent ((RS + RA) / G)^0.287). BaseRuns estimates runs from hits, extra-base hits, home runs, walks and outs in the box score (<code>silver.game_boxscore</code>), without hit batters, which it does not hold; its record uses the same Pythagenpat formula.",
-      "One-run and extra-inning records from the final scores and the last inning in <code>silver.pitches</code>. Every game counts, suspended ones included."));
+      "One-run and extra-inning records from the final scores and the last inning in <code>silver.pitches</code>, against the scheduled length (seven innings in the 2020 and 2021 doubleheaders). Every game counts, suspended ones included."));
 }
 
 // ================================================================ the league

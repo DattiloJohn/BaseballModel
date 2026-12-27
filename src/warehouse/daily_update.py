@@ -28,7 +28,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 from zoneinfo import ZoneInfo
@@ -180,10 +180,17 @@ def clone_warehouse(live: Path, staging: Path) -> None:
 
 
 def staging_problems(
-    live: Path, staging: Path, run_started: int, games: Sequence[daily_fetch.FinishedGame]
+    live: Path,
+    staging: Path,
+    run_started: int,
+    games: Collection[int],
+    with_pitches: Collection[int],
 ) -> list[str]:
-    """Why the built clone must not replace the live warehouse (empty when it may)."""
-    pks = ", ".join(str(game.game_pk) for game in games)
+    """Why the built clone must not replace the live warehouse (empty when it may).
+
+    ``games`` are the new games' ids and ``with_pitches`` those Savant sent pitches for.
+    """
+    pks = ", ".join(map(str, games))
     with duckdb.connect() as connection:
         connection.execute(f"ATTACH '{live}' AS live (READ_ONLY)")
         connection.execute(f"ATTACH '{staging}' AS staged (READ_ONLY)")
@@ -210,13 +217,13 @@ def staging_problems(
             assert before is not None and after is not None
             if after[0] < before[0] and not name.startswith(MAY_SHRINK):
                 problems.append(f"{name} shrank from {before[0]} to {after[0]} rows")
-        for table in ("silver.games", "silver.pitches"):
+        for table, wanted in (("silver.games", games), ("silver.pitches", with_pitches)):
             held = connection.execute(
                 f"SELECT count(DISTINCT game_pk) FROM staged.{table} WHERE game_pk IN ({pks})"
             ).fetchone()
             assert held is not None
-            if held[0] != len(games):
-                problems.append(f"{table} holds {held[0]} of the {len(games)} new games")
+            if held[0] != len(wanted):
+                problems.append(f"{table} holds {held[0]} of the {len(wanted)} new games")
         repeated = connection.execute(
             "SELECT count(*) FROM (SELECT 1 FROM staged.bronze.statcast_pitches "
             f"WHERE game_pk IN ({pks}) "
@@ -248,6 +255,10 @@ def update_warehouse(
     waiting = daily_fetch.incomplete_games(games, pitches, eastern_today())
     if waiting:
         raise UpdateError(f"Savant is not complete for {len(waiting)} games yet: {waiting[:5]}")
+    new_pks = {game.game_pk for game in games}
+    with_pitches = new_pks & set(pitches["game_pk"])
+    if without := sorted(new_pks - with_pitches):
+        logger.warning("Savant has no pitches for %s: loaded without them", without)
     staging = sibling(live, "staging")
     clone_warehouse(live, staging)
     before = stamp(live)
@@ -264,7 +275,7 @@ def update_warehouse(
         }
         for step in build_steps(season):
             runner(step, environment)
-        problems = staging_problems(live, staging, run_started, games)
+        problems = staging_problems(live, staging, run_started, new_pks, with_pitches)
         if problems:
             raise UpdateError("; ".join(problems[:5]))
         if stamp(live) != before:

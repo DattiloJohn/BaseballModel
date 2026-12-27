@@ -390,5 +390,14 @@ class TestCompactData(unittest.TestCase):
         self.assertIn(elo_model.OPEN_LOGIT, data.features.columns)
 
 
+class TestExperimentNames(unittest.TestCase):
+    def test_a_misspelled_name_is_refused(self) -> None:
+        name = me.experiment_catalog("v2")[1].spec.name
+        chosen = me.suite_entries("v2", [name], placebo=False)
+        self.assertEqual([entry.spec.name for entry in chosen][1:], [name])
+        with self.assertRaisesRegex(ValueError, "no experiment .'not one'."):
+            me.suite_entries("v2", [name, "not one"], placebo=False)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@ from src.analysis.analytics_data import PITCHING_COLUMNS, PitchQuery, load_pitch
 from src.analysis.metrics.pitch_flags import add_pitch_flags
 from src.analysis.metrics.hitting import group_counts
 c = con()
-SEASONS = [2016, 2017, 2018, 2019, 2021, 2022, 2023, 2024, 2025, 2026]
+SEASONS = list(range(2016, 2027))
 
 # ---- A. raw -> silver -> loader --------------------------------------------------
 a = c.execute("""select count(*) from (select * from bronze.statcast_pitches b semi join silver.games g using(game_pk)

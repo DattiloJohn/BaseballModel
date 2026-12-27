@@ -140,7 +140,7 @@ def _play_game(
     score = {"Top": 0, "Bot": 0}
     faced = {"Top": 0, "Bot": 0}
     at_bat, inning = 0, 1
-    while inning < 9 or score["Top"] == score["Bot"] or at_bat == 0:
+    while inning <= 9 or score["Top"] == score["Bot"]:
         for half in ("Top", "Bot"):
             if half == "Bot" and inning >= 9 and score["Bot"] > score["Top"]:
                 break  # the home team leads and does not bat
@@ -159,8 +159,6 @@ def _play_game(
                 }
                 score[half] = turn.play(at_bat, score[half])
                 walked_off = half == "Bot" and inning >= 9 and score["Bot"] > score["Top"]
-        if inning >= 9 and score["Top"] != score["Bot"]:
-            break
         inning += 1
     return score
 

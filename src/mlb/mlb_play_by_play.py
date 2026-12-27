@@ -40,6 +40,7 @@ CLI
 ---
     python -m src.mlb.mlb_play_by_play --download --seasons 2024 2025   # cache games not cached
     python -m src.mlb.mlb_play_by_play --build                          # tables + quality gates
+                                                                        # (always every season)
     python -m src.mlb.mlb_play_by_play --report                         # the gates (read-only)
 """
 
@@ -69,6 +70,7 @@ from src.warehouse.warehouse_meta import (
     materialize_table,
     range_rule,
     record_ingest,
+    require_stored_seasons,
 )
 
 logger = get_logger(__name__)
@@ -508,10 +510,12 @@ def build_tables(
 
     Raises:
         FileNotFoundError: If no game of ``seasons`` is cached.
+        SeasonsLostError: If the tables hold a season without cached games in ``seasons``.
     """
     games = cached_games(directory, seasons)
     if not games:
         raise FileNotFoundError(f"no cached games under {directory}: run --download first")
+    require_stored_seasons(connection, "mlb_pbp_plays", {game.season for game in games})
     for position, season in enumerate(sorted({game.season for game in games})):
         season_games = [game for game in games if game.season == season]
         logger.info("  %s: parsing %s cached games", season, len(season_games))

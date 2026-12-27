@@ -217,7 +217,7 @@ function splitParts(season, hand, chosen, compact, previous = null) {
   return { meta, rows: shown, own };
 }
 
-const splitHeading = (name, season, hand) => `<div class="pc-title">${esc(name)} · ${season} vs ${HAND_WORDS[hand]} ${spec().opponents}</div>`;
+const splitHeading = (name, season, hand) => `<div class="pc-title" data-split>${esc(name)} · ${season} vs ${HAND_WORDS[hand]} ${spec().opponents}</div>`;
 const sectionHeading = text => `<div class="pc-section">${text}</div>`;
 
 // A narrow panel beside others (the three-column and two-hand views).

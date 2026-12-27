@@ -113,20 +113,13 @@
    "776272|away|ab",
    "776272|away|catcher_interference",
    "776474|away|ab",
-   "776474|away|catcher_interference"
+   "776474|away|catcher_interference",
+   "823732|home|ab",
+   "823732|home|catcher_interference",
+   "824784|away|ab",
+   "824784|away|catcher_interference"
   ],
-  "only": [
-   "492302|away|left_only",
-   "492302|home|left_only",
-   "492317|away|left_only",
-   "492317|home|left_only",
-   "492332|away|left_only",
-   "492332|home|left_only",
-   "632208|away|left_only",
-   "632208|home|left_only",
-   "662412|away|left_only",
-   "662412|home|left_only"
-  ]
+  "only": []
  },
  "C2_boxscore": {
   "bad": [
@@ -203,6 +196,7 @@
    "565627|away|592229|bb_all",
    "565681|away|456701|outs",
    "566023|home|592789|bb_all",
+   "630217|away|502239|bb_all",
    "632624|away|664141|bb_all",
    "632683|home|608337|bb_all",
    "633750|home|573186|bb_all",

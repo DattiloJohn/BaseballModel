@@ -5,7 +5,7 @@ from src.analysis.metrics.pitch_flags import add_pitch_flags
 from src.analysis.metrics.pitching import add_pitching_context
 from src.analysis.metrics.hitting import group_counts
 c = con()
-SEASONS = [2016, 2017, 2018, 2019, 2021, 2022, 2023, 2024, 2025, 2026]
+SEASONS = list(range(2016, 2027))
 team, starters = [], []
 for y in SEASONS:
     p = load_pitches(PitchQuery(seasons=(y,), columns=PITCHING_COLUMNS))
@@ -22,7 +22,7 @@ for y in SEASONS:
     starters.append(s)
 T = pd.concat(team, ignore_index=True); T["bb_all"] = T.ubb + T.ibb
 SPL = pd.concat(starters, ignore_index=True); SPL["bb_all"] = SPL.ubb + SPL.ibb
-bx = c.execute("select * from bronze.mlb_boxscore").df()
+bx = c.execute("select * from bronze.mlb_boxscore where game_pk in (select game_pk from silver.games where season >= 2016)").df()
 def outs(ip):
     w = np.floor(ip); return (w * 3 + np.round((ip - w) * 10)).astype(float)
 rows = []
@@ -33,7 +33,7 @@ B = pd.concat(rows, ignore_index=True)
 only, bad = compare("D1 team pitching: outs, H, BB, K, HR, runs allowed == MLB box score (every game 2016-2026, both sides)", T, B, ["game_pk", "side"], ["outs", "hit", "bb_all", "strikeout", "home_run", "runs_allowed"], known="D1_team_pitching")
 if len(bad): print(bad.groupby("column").size().to_string()); print(bad.head(12).to_string())
 # runs vs the independent silver.team_game score table too
-tg = c.execute("select game_pk, case when is_home then 'home' else 'away' end side, runs_allowed from silver.team_game").df()
+tg = c.execute("select game_pk, case when is_home then 'home' else 'away' end side, runs_allowed from silver.team_game where game_pk in (select game_pk from silver.games where season >= 2016)").df()
 only, bad = compare("D2 runs allowed == silver.team_game.runs_allowed", T, tg, ["game_pk", "side"], ["runs_allowed"], known="D2_runs")
 # starters
 sp = []

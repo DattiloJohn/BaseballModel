@@ -16,7 +16,7 @@ import pandas as pd
 import requests
 
 from src.mlb import mlb_play_by_play as pbp
-from src.warehouse.warehouse_meta import DataQualityError
+from src.warehouse.warehouse_meta import DataQualityError, SeasonsLostError
 from tests.support import create_table, query_int, query_value
 
 JsonObject = dict[str, object]
@@ -299,6 +299,15 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(report.games_without_plays, 1)  # 2023 was not built
         with self.assertRaises(DataQualityError):
             pbp.enforce(self.connection, report, persist=False)
+
+    def test_a_build_may_not_drop_stored_seasons(self) -> None:
+        pbp.build_tables(self.connection, self.directory, (SEASON,))
+        self.connection.execute("UPDATE bronze.mlb_pbp_plays SET season = 2023")
+        with self.assertRaisesRegex(SeasonsLostError, "2023"):
+            pbp.build_tables(self.connection, self.directory, (SEASON,))
+        self.assertGreater(
+            query_int(self.connection, "SELECT count(*) FROM bronze.mlb_pbp_events"), 0
+        )
 
     def test_no_cached_game_is_an_error(self) -> None:
         with self.assertRaises(FileNotFoundError):

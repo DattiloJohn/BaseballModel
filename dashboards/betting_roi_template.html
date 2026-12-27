@@ -437,13 +437,21 @@ const DATA = __DATA__;
       strikeouts: new Set(MODELS.strikeouts.map(m => m.key)) },
     seasons: new Set(SEASONS), books: new Set(BOOKS.map((b, k) => k)), showAll: false, stake: 100,
   };
+  // books are saved by key, because a rebuild can move their positions; anything but known keys means every book
+  function savedBooks(keys) {
+    const every = BOOKS.map((b, k) => k);
+    if (!Array.isArray(keys)) return new Set(every);
+    const known = every.filter(k => keys.includes(BOOKS[k].key));
+    return new Set(known.length || !keys.length ? known : every);
+  }
+  const booksToSave = () => state.books.size === BOOKS.length ? "all" : Array.from(state.books, k => BOOKS[k].key);
   try {
     const saved = JSON.parse(localStorage.getItem("best-line-returns") || "null");
     if (saved) {
       if (MODELS[saved.market]) state.market = saved.market;
       if (LEADS.includes(saved.lead)) state.lead = saved.lead;
       if (EDGES.includes(saved.minEdge)) state.minEdge = saved.minEdge;
-      if (Array.isArray(saved.books)) state.books = new Set(saved.books.filter(k => k < BOOKS.length));
+      state.books = savedBooks(saved.books);
       if (saved.stake > 0) state.stake = saved.stake;
     }
   } catch (e) { /* storage unavailable */ }
@@ -456,7 +464,7 @@ const DATA = __DATA__;
   function remember() {
     try {
       localStorage.setItem("best-line-returns", JSON.stringify({
-        market: state.market, lead: state.lead, minEdge: state.minEdge, books: Array.from(state.books), stake: state.stake,
+        market: state.market, lead: state.lead, minEdge: state.minEdge, books: booksToSave(), stake: state.stake,
       }));
     } catch (e) { /* storage unavailable */ }
   }

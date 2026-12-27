@@ -903,13 +903,9 @@ def _recent_game_counts(
 
 
 def _consecutive_game_streak(rest_days: pd.Series[float]) -> pd.Series[int]:
-    """Length of the run of games on back-to-back calendar days ending at each game."""
-    streak_lengths: list[int] = []
-    current_streak = 1
-    for days_since_previous in rest_days:
-        current_streak = current_streak + 1 if days_since_previous == 1 else 1
-        streak_lengths.append(current_streak)
-    return pd.Series(streak_lengths, index=rest_days.index)
+    """Calendar days in a row with a game, up to each game (a doubleheader is one day)."""
+    run = (~rest_days.isin([0, 1])).cumsum()
+    return (rest_days == 1).groupby(run).cumsum() + 1
 
 
 def _team_schedule(team_games: pd.DataFrame, windows: Sequence[int]) -> pd.DataFrame:
