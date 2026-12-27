@@ -11,7 +11,6 @@ import json
 import math
 import re
 import shutil
-import subprocess
 import unittest
 from typing import Any, ClassVar
 
@@ -19,6 +18,7 @@ import numpy as np
 from scipy import stats
 
 from dashboards import build_baseball_analysis_dashboard as analysis
+from tests.support import run_page_functions
 
 PAGE = analysis.template()
 NODE = shutil.which("node")
@@ -33,52 +33,10 @@ COLORS, ALIASES = re.findall(r"^  team_(?:colors|aliases): ({.*?}),", PAGE, re.M
 PRELUDE += f"const TEAM_COLORS = {COLORS}, TEAM_ALIASES = {ALIASES};\n"
 
 
-def _balanced(source: str, start: int, open_char: str, close_char: str) -> int:
-    """Index just past the bracket pair that opens at ``start``."""
-    depth = 0
-    for index in range(start, len(source)):
-        if source[index] == open_char:
-            depth += 1
-        elif source[index] == close_char:
-            depth -= 1
-            if depth == 0:
-                return index + 1
-    raise ValueError("unbalanced")
-
-
-def extract(name: str) -> str:
-    """The source of ``function name`` or ``const name = ...;`` from the page template."""
-    source = PAGE
-    match = re.search(rf"^(?:function {name}\(|const {name} = )", source, re.MULTILINE)
-    if match is None:
-        raise KeyError(name)
-    if match.group(0).startswith("function"):
-        body_start = source.index("{", source.index(")", match.start()))
-        return source[match.start() : _balanced(source, body_start, "{", "}")]
-    end = match.end()
-    depth = 0
-    while True:
-        char = source[end]
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth -= 1
-        elif char == ";" and depth == 0:
-            return source[match.start() : end + 1]
-        end += 1
-
-
 def run(names: list[str], body: str) -> Any:
     """Evaluate ``body`` in Node with the named page functions defined; return its JSON result."""
-    script = (
-        PRELUDE
-        + "\n".join(extract(n) for n in names)
-        + f"\nconsole.log(JSON.stringify((() => {{ {body} }})()));"
-    )
-    done = subprocess.run(
-        [NODE or "node", "-e", script], capture_output=True, text=True, check=True
-    )
-    return json.loads(done.stdout)
+    script = f"console.log(JSON.stringify((() => {{ {body} }})()));"
+    return run_page_functions(PAGE, names, script, prelude=PRELUDE)
 
 
 COMMON = ["quantileSorted", "mean", "countFinite"]
