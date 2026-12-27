@@ -64,7 +64,7 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import (
     FamilySpec,
@@ -89,6 +89,7 @@ TABLE: Final[str] = "gold.team_roles"
 BUILDER_COMMAND: Final[str] = "python -m src.features.team_roles"
 SOURCES: Final[tuple[str, ...]] = (
     "src/features/team_roles.py",
+    "src/core/single_thread.py",
     "src/features/datapoint_common.py",
     "src/statcast/statcast_sql.py",
     "src/core/functions.py",

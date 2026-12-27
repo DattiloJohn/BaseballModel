@@ -14,6 +14,7 @@ import pandas as pd
 
 from src.features.feature_sets import FeatureSet
 from src.strikeouts import strikeout_context_inputs as ci
+from src.warehouse.warehouse_meta import DataQualityError
 from tests.support import cell
 
 
@@ -274,3 +275,37 @@ class TestSqlAndFrame(unittest.TestCase):
         self.assertEqual(frame.loc[(2, 102), "park_time_zone"], "America/Los_Angeles")
         self.assertEqual(cell(frame, (2, 102), "era_pitch_clock"), 1)
         self.assertTrue(math.isnan(cell(frame, (1, 100), "team_starter_pitches_r20")))
+
+
+class TestGates(unittest.TestCase):
+    def test_each_bad_value_fails_the_build(self) -> None:
+        good = ci.ContextInputsReport(
+            rows=100,
+            starts=100,
+            duplicate_starts=0,
+            without_zone=0,
+            dh_era_pitcher_bats=0,
+            no_dh_share_before_2022=0.4,
+            night_share=0.7,
+            night_agreement=0.95,
+            twilight_share=0.2,
+            hook_share=1.0,
+            mean_hook_pitches=88.0,
+        )
+        connection = duckdb.connect()
+        self.addCleanup(connection.close)
+        ci.enforce(connection, good, persist=False)
+        for field, bad in (
+            ("starts", 101),
+            ("duplicate_starts", 1),
+            ("without_zone", 1),
+            ("dh_era_pitcher_bats", 1),
+            ("no_dh_share_before_2022", 0.0),
+            ("night_share", 0.0),
+            ("night_agreement", 0.5),
+            ("twilight_share", 0.9),
+            ("hook_share", 0.5),
+            ("mean_hook_pitches", 20.0),
+        ):
+            with self.subTest(field=field), self.assertRaises(DataQualityError):
+                ci.enforce(connection, good.model_copy(update={field: bad}), persist=False)

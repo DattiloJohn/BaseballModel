@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import math
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stdout
+from io import StringIO
+from unittest import mock
 
 import duckdb
 import pandas as pd
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from src.features import datapoint_common as dc
 from src.features import datapoint_registry as reg
+from src.warehouse.warehouse_meta import DataQualityError
 from tests.support import cell
 
 STRIKEOUT_BATCH = {45, 47, 57, 64, 92, 93}
@@ -26,6 +31,68 @@ def spec() -> dc.FamilySpec:
         side_columns=("rest",),
         game_columns=("night",),
     )
+
+
+class TestOrdered(unittest.TestCase):
+    def test_first_pitch_decides_the_order_and_game_pk_only_breaks_ties(self) -> None:
+        rows = pd.DataFrame(
+            [
+                (1, 2021, "2021-05-03 19:05", 5),  # a low game_pk played last
+                (1, 2021, "2021-05-01 19:05", 9),
+                (1, 2021, "2021-05-01 19:05", 8),
+                (1, 2019, "2019-05-01 19:05", 7),
+                (0, 2021, "2021-06-01 19:05", 6),
+            ],
+            columns=["team_id", "season", "game_start", "game_pk"],
+        )
+        self.assertEqual(list(dc.ordered(rows)["game_pk"]), [6, 7, 8, 9, 5])
+
+
+class Gates(BaseModel):
+    """A family's report, for the command-line tests."""
+
+    bad_rows: int = 0
+
+
+class TestRunFamily(unittest.TestCase):
+    def run_family(self, *arguments: str, fail: bool = False) -> list[str]:
+        """The steps taken, in order, by one run of a family's command line."""
+        steps: list[str] = []
+
+        @contextmanager
+        def connect(read_only: bool = False) -> Iterator[duckdb.DuckDBPyConnection]:
+            steps.append("read-only" if read_only else "read-write")
+            with duckdb.connect() as connection:
+                yield connection
+
+        def enforce(_: duckdb.DuckDBPyConnection, report: Gates, persist: bool) -> None:
+            steps.append(f"enforce persist={persist}")
+            if fail:
+                raise DataQualityError(str(report))
+
+        def quality_report(_: duckdb.DuckDBPyConnection) -> Gates:
+            steps.append("report")
+            return Gates()
+
+        with mock.patch.object(dc, "connect", connect), redirect_stdout(StringIO()):
+            dc.run_family(
+                "demo", list(arguments), lambda _: steps.append("build"), quality_report, enforce
+            )
+        return steps
+
+    def test_a_build_enforces_and_records_its_gates(self) -> None:
+        self.assertEqual(
+            self.run_family(), ["read-write", "build", "report", "enforce persist=True"]
+        )
+
+    def test_a_report_reads_only_and_builds_nothing(self) -> None:
+        self.assertEqual(
+            self.run_family("--report"), ["read-only", "report", "enforce persist=False"]
+        )
+
+    def test_a_failed_gate_stops_the_command(self) -> None:
+        with self.assertRaises(DataQualityError):
+            self.run_family(fail=True)
 
 
 class TestRegistry(unittest.TestCase):

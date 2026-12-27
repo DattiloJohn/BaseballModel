@@ -50,7 +50,7 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import FamilySpec, materialize_frame, pivot_sides, run_family
 from src.statcast.coverage import PITCHES_FIRST_SEASON
@@ -67,6 +67,7 @@ TABLE: Final[str] = "gold.starter_extras"
 BUILDER_COMMAND: Final[str] = "python -m src.features.starter_extras"
 SOURCES: Final[tuple[str, ...]] = (
     "src/features/starter_extras.py",
+    "src/core/single_thread.py",
     "src/features/datapoint_common.py",
     "src/core/sql_helpers.py",
     "src/statcast/statcast_sql.py",

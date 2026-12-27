@@ -62,8 +62,8 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
-from src.core.duckdb_queries import single_threaded
 from src.core.functions import HARD_HIT_MPH
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText, sql_in_list
 from src.statcast.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql, plate_at_front_sql
 from src.statcast.statcast_sql import FASTBALL, PA_END, STRIKEOUT_EVENT, SWING, THROWN, WHIFF
@@ -96,6 +96,7 @@ TABLE: Final[str] = "gold.strikeout_pitch_inputs"
 BUILDER_COMMAND: Final[str] = "python -m src.strikeouts.strikeout_pitch_inputs"
 SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_pitch_inputs.py",
+    "src/core/single_thread.py",
     "src/strikeouts/strikeout_arsenal.py",
     "src/strikeouts/strikeout_windows.py",
     "src/statcast/pitch_trajectory.py",

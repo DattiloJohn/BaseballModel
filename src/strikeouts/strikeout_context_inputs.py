@@ -65,7 +65,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.strikeouts.strikeout_windows import STARTERS_SQL, lagged_window_sums
@@ -85,6 +85,7 @@ TABLE: Final[str] = "gold.strikeout_context_inputs"
 BUILDER_COMMAND: Final[str] = "python -m src.strikeouts.strikeout_context_inputs"
 SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_context_inputs.py",
+    "src/core/single_thread.py",
     "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",

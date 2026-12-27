@@ -62,6 +62,7 @@ TABLE: Final[str] = "gold.pitch_sequence"
 BUILDER_COMMAND: Final[str] = "python -m src.sequencing.sequence_table"
 SOURCES: Final[tuple[str, ...]] = (
     "src/sequencing/sequence_table.py",
+    "src/core/single_thread.py",
     "src/sequencing/pitch_types.py",
     "src/statcast/pitch_trajectory.py",
     "src/analysis/stat_stability.py",

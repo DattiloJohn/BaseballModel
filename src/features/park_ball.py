@@ -60,7 +60,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import FamilySpec, materialize_frame, pivot_sides, run_family
 from src.statcast.coverage import PITCHES_FIRST_SEASON
@@ -77,6 +77,7 @@ TABLE: Final[str] = "gold.park_ball"
 BUILDER_COMMAND: Final[str] = "python -m src.features.park_ball"
 SOURCES: Final[tuple[str, ...]] = (
     "src/features/park_ball.py",
+    "src/core/single_thread.py",
     "src/features/datapoint_common.py",
     "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",

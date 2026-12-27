@@ -380,6 +380,9 @@ class TestGatesCatchBadValues(unittest.TestCase):
             "UPDATE platinum.lineup_features SET home_batter_1_chase_pct_eb = 0.9 WHERE game_pk = 1"
         )
         self.assertEqual(lp.slot_pivot_mismatch(self.connection), 1)
+        rules = lp.lineup_features_quality_rules(lp.lineup_features_quality_report(self.connection))
+        failed = [rule.check_name for rule in rules if not rule.passed]
+        self.assertEqual(failed, ["slot_pivot_mismatch"])
 
     def test_values_swapped_between_two_slots_fail_the_pivot_gate(self) -> None:
         # the feature's count and sum over all slots are unchanged: only a cell-by-cell check sees it
@@ -434,6 +437,18 @@ class TestGatesCatchBadValues(unittest.TestCase):
 
 
 class TestRegistryConsistency(unittest.TestCase):
+    def test_each_group_reads_its_own_table(self) -> None:
+        self.assertEqual(
+            {feature.group: feature.source for feature in ps.SLOT_FEATURES},
+            {
+                "batter_expected": "batter",
+                "batter_discipline": "batter",
+                "batter_contact": "batter",
+                "batter_decision": "decision",
+                "batter_matchup": "matchup",
+            },
+        )
+
     def test_a_matchup_feature_names_the_split_against_left_handers(self) -> None:
         with self.assertRaises(ValueError):
             ps.SlotFeature(

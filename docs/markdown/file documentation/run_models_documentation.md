@@ -270,14 +270,6 @@ target this weak the best decision is often not to split. Internal early stoppin
 off for every tree family, because scikit-learn draws its validation slice at random;
 only the MLP uses it (see `sports_core.model_lists` for the trade-off).
 
-### `underlying_estimator`
-
-```python
-def underlying_estimator(model: CalibratedClassifierCV) -> object
-```
-
-The fitted estimator inside a :func:`calibrate_prefit` model.
-
 ### `run_all_models`
 
 ```python
@@ -364,7 +356,7 @@ Out-of-sample metrics for one test season's games.
 ### `walk_forward_predictions`
 
 ```python
-def walk_forward_predictions(features: Features, labels: Labels, seasons: pd.Series[int], estimator_builder: EstimatorBuilder = build_calibrated_ensemble, min_train_seasons: int = 1, calibration_fraction: float = CALIBRATION_FRACTION) -> pd.DataFrame
+def walk_forward_predictions(features: Features, labels: Labels, seasons: pd.Series[int], estimator_builder: EstimatorBuilder = build_calibrated_ensemble, min_train_seasons: int = 1) -> pd.DataFrame
 ```
 
 Per-game out-of-sample probabilities from the same folds as :func:`walk_forward_validation`.
@@ -379,7 +371,7 @@ Raises:
 ### `walk_forward_validation`
 
 ```python
-def walk_forward_validation(features: Features, labels: Labels, seasons: pd.Series[int], estimator_builder: EstimatorBuilder = build_calibrated_ensemble, min_train_seasons: int = 1, calibration_fraction: float = CALIBRATION_FRACTION) -> pd.DataFrame
+def walk_forward_validation(features: Features, labels: Labels, seasons: pd.Series[int], estimator_builder: EstimatorBuilder = build_calibrated_ensemble, min_train_seasons: int = 1) -> pd.DataFrame
 ```
 
 Expanding-window, season-by-season out-of-sample evaluation.
@@ -395,7 +387,6 @@ Args:
     seasons: Each row's season, aligned to ``features`` by position.
     estimator_builder: Builds the fitted model; defaults to the deployed ensemble.
     min_train_seasons: Seasons that must precede the first test season.
-    calibration_fraction: Tail share of the training rows used for calibration.
 
 Returns:
     One row per test season (indexed by season) with

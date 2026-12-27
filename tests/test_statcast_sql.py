@@ -22,6 +22,18 @@ def evaluate(sql: str, **columns: object) -> object:
     return value
 
 
+class TestThrown(unittest.TestCase):
+    def test_automatic_balls_and_strikes_are_not_pitches(self) -> None:
+        for description, is_pitch in (
+            ("called_strike", True),
+            ("ball", True),
+            ("automatic_ball", False),
+            ("automatic_strike", False),
+        ):
+            with self.subTest(description=description):
+                self.assertIs(evaluate(statcast_sql.THROWN, description=description), is_pitch)
+
+
 class TestSprayAngle(unittest.TestCase):
     def test_straight_away_center_is_zero_degrees(self) -> None:
         angle = evaluate(

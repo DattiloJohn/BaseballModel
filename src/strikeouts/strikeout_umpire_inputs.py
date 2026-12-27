@@ -42,7 +42,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.players.batter_rates import COUNTED_PA
 from src.statcast.statcast_sql import STRIKEOUT_EVENT
@@ -68,6 +68,7 @@ TABLE: Final[str] = "gold.strikeout_umpire_inputs"
 BUILDER_COMMAND: Final[str] = "python -m src.strikeouts.strikeout_umpire_inputs"
 SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_umpire_inputs.py",
+    "src/core/single_thread.py",
     "src/strikeouts/strikeout_windows.py",
     "src/players/batter_rates.py",  # which plays count as a plate appearance
     "src/core/functions.py",

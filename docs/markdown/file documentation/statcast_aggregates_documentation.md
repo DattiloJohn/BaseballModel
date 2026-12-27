@@ -185,7 +185,7 @@ Return whether ``connection`` was opened read-only.
 ### `load_or_build_gold_table`
 
 ```python
-def load_or_build_gold_table(connection: duckdb.DuckDBPyConnection, table_name: str, build: Callable[[duckdb.DuckDBPyConnection], pd.DataFrame], depends_on: Sequence[str], use_cache: bool = True) -> pd.DataFrame
+def load_or_build_gold_table(connection: duckdb.DuckDBPyConnection, table_name: str, build: Callable[[duckdb.DuckDBPyConnection], pd.DataFrame], depends_on: Sequence[str]) -> pd.DataFrame
 ```
 
 Read ``gold.<table_name>``, rebuilding (and persisting) it when absent or stale.

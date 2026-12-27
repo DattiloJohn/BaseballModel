@@ -95,8 +95,9 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger, get_settings
-from src.core.duckdb_queries import query_row, single_threaded
+from src.core.duckdb_queries import query_row
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams, frozen_categories
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import (
     ALL_COUNTED,
     RollingWindowSpec,
@@ -126,6 +127,7 @@ logger = get_logger(__name__)
 
 SOURCES: Final[tuple[str, ...]] = (
     "src/pitch_metrics/pitch_plus.py",
+    "src/core/single_thread.py",
     "src/core/lightgbm_params.py",
     "src/statcast/pitch_trajectory.py",
     "src/core/sql_helpers.py",

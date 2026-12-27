@@ -266,13 +266,14 @@ def default_output_name(markets: Sequence[str]) -> str
 
 File name for a pull, such as ``spreads_totals_since_2024.jsonl``.
 
-### `completed_instants`
+### `completed_records`
 
 ```python
-def completed_instants(path: Path) -> set[str]
+def completed_records(path: Path, record_start: re.Pattern[str] = RECORD_START) -> set[str]
 ```
 
-Requested instants already written. A line counts only if it is a complete record.
+What the requests already written are known by: the text ``record_start`` captures. A line
+counts only if it is a complete record, ended by its newline.
 
 ### `drop_partial_last_line`
 

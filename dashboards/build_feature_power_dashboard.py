@@ -50,7 +50,6 @@ from dashboards.page_builder import (
     refresh_time,
     run_builder,
 )
-from src.sequencing.stats import wilson_interval
 from src.analysis.stat_stability import correlation_with_interval
 from src.core.sql_helpers import table_exists
 from src.features import feature_sets
@@ -59,6 +58,7 @@ from src.modeling import model_store
 from src.modeling.model_runs import ADOPTED_V2_RUN_ID
 from src.modeling.run_models import SEED
 from src.players import bullpen_availability
+from src.sequencing.stats import wilson_interval
 from src.warehouse.warehouse import connect
 
 FILES = dashboard_files("feature_power")
