@@ -15,6 +15,7 @@ import pandas as pd
 import requests
 
 from src.mlb import fetch_schedule_info as fs
+from src.warehouse.warehouse_meta import DataQualityError
 
 
 def game(pk: int = 566905, **changes: Any) -> dict[str, Any]:
@@ -226,6 +227,37 @@ class TestFetchAndCache(unittest.TestCase):
                 (Path(folder) / f"{season}.json").write_text(json.dumps(body))
             frame = fs.read_cache(Path(folder))
             self.assertEqual(frame["game_pk"].is_unique, True)
+
+
+class TestGates(unittest.TestCase):
+    def check(self, seasons: range, games_per_season: int, missing: int = 0) -> None:
+        """Run the gates on a table of ``games_per_season`` games in each of ``seasons``."""
+        with duckdb.connect() as connection:
+            connection.execute("CREATE SCHEMA bronze; CREATE SCHEMA silver")
+            connection.execute(
+                f"""CREATE TABLE {fs.TABLE} AS
+                    SELECT season * 10000 + number AS game_pk, season, 1 AS venue_id,
+                           'UTC' AS venue_time_zone, 180 AS game_duration_minutes,
+                           'Final' AS status, DATE '2020-01-01' AS official_date
+                    FROM range({seasons.start}, {seasons.stop}) s(season),
+                         range({games_per_season}) n(number)"""
+            )
+            connection.execute(
+                f"""CREATE TABLE silver.games AS
+                    SELECT game_pk, official_date AS local_date FROM {fs.TABLE}"""
+            )
+            connection.execute(f"DELETE FROM {fs.TABLE} WHERE game_pk % 10000 < {missing}")
+            fs.enforce(connection, fs.quality_report(connection), persist=False)
+
+    def test_new_seasons_never_fail_the_gates(self) -> None:
+        self.check(range(2000, 2028), 2_430)
+        self.check(range(2000, 2041), 2_430)
+
+    def test_extra_games_in_a_season_and_lost_games_do(self) -> None:
+        with self.assertRaisesRegex(DataQualityError, "largest_season_games"):
+            self.check(range(2025, 2027), 2_900)  # e.g. spring training mixed in
+        with self.assertRaisesRegex(DataQualityError, "games_without_row"):
+            self.check(range(2025, 2027), 2_430, missing=1)
 
 
 class TestTypedTable(unittest.TestCase):

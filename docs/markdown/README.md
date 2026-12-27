@@ -4176,8 +4176,8 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
     * **Code changes.** Quality gates that need pitches, Retrosheet or ballpark coordinates are
       scoped to the seasons that have them (`src/statcast/coverage.py`: `PITCHES_FIRST_SEASON`
       2016, `VENUE_COORDINATES_FIRST_SEASON` 2016; umpire, platoon, strikeout, team-roles,
-      starter-extras, park-ball, air-weather, weather and travel gates); the schedule-info row
-      gate is 62,000–66,000; `core/teams.py` maps the 2000–2011 names (Anaheim Angels, Montreal
+      starter-extras, park-ball, air-weather, weather and travel gates); the schedule-info gate
+      is 2,400–2,600 games in the largest season; `core/teams.py` maps the 2000–2011 names (Anaheim Angels, Montreal
       Expos, Tampa Bay Devil Rays, Florida Marlins); `bronze.mlb_first_pitch` drops the one
       exact duplicate (the 2014 Sydney opener) and its grain includes `scheduled_ts`.
     * **Season constants.** `LEAGUE_SEASON_CONSTANTS` gained 2000–2014 FIP constants, derived from
@@ -4203,8 +4203,8 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
       2026-12-09, so its 2024–2026 statuses are newer than live's (298 live rows differ: games
       then scheduled or just finished). (3) `fetch_first_pitch` now requests 26 seasons instead of
       3 on every run, including the daily update (about 25 seconds). (4) The
-      `bronze.mlb_schedule_info` row gate is 62,000–66,000 and has room for one more season (about
-      65,800 in 2027, over in 2028).
+      `bronze.mlb_schedule_info` gate was a fixed total (62,000–66,000), which the 2027 schedule
+      would have passed; since 2026-12-26 it is 2,400–2,600 games in the largest season.
     * **After the install (2026-12-09): blanks and season floors.** An independent audit found the
       2000–2014 weather one-hots and their `*_x_elo` products, and the 2000–2015 umpire columns and
       starter edge shares, coded as 0 (or the 0.4264 prior), not missing. `data_pipeline.add_weather`
