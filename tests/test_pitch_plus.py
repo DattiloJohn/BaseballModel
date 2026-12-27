@@ -21,8 +21,8 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from src.core.duckdb_queries import single_threaded
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
+from src.core.single_thread import single_threaded
 from src.features import data_pipeline as dp
 from src.pitch_metrics import pitch_plus as pp
 from src.statcast.pitch_trajectory import PLATE_AT_MIDDLE_FIRST_SEASON

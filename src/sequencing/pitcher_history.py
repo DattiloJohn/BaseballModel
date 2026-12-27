@@ -52,6 +52,7 @@ BATTER_TABLE: Final[str] = "gold.batter_pitch_seen_prior"
 BUILDER_COMMAND: Final[str] = "python -m src.sequencing.pitcher_history"
 SOURCES: Final[tuple[str, ...]] = (
     "src/sequencing/pitcher_history.py",
+    "src/core/single_thread.py",
     "src/sequencing/sequence_table.py",
     "src/sequencing/pitch_types.py",
     "src/analysis/analytics_schemas.py",

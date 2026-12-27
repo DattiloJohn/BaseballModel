@@ -44,7 +44,7 @@ import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import (
     FamilySpec,
@@ -67,6 +67,7 @@ TABLE: Final[str] = "gold.game_setting"
 BUILDER_COMMAND: Final[str] = "python -m src.features.game_setting"
 SOURCES: Final[tuple[str, ...]] = (
     "src/features/game_setting.py",
+    "src/core/single_thread.py",
     "src/features/datapoint_common.py",
     "src/strikeouts/strikeout_context_inputs.py",
     "src/strikeouts/strikeout_windows.py",

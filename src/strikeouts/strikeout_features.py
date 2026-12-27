@@ -98,7 +98,7 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText, table_exists
 from src.features import feature_sets
 from src.odds.odds_api.close import FIRST_PITCH_TABLE

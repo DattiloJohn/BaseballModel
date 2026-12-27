@@ -53,8 +53,8 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
-from src.core.duckdb_queries import single_threaded
 from src.core.functions import BARREL_CODE, HARD_HIT_MPH
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import SqlText, sql_in_list
 from src.players.batter_card import (
     BATTED_BALL,
@@ -86,6 +86,7 @@ SPLIT_TABLE: Final[str] = "gold.pitcher_card_splits"
 BUILDER_COMMAND: Final[str] = "python -m src.players.pitcher_card"
 SOURCES: Final[tuple[str, ...]] = (
     "src/players/pitcher_card.py",
+    "src/core/single_thread.py",
     "src/players/batter_card.py",
     "src/statcast/statcast_sql.py",
     "src/core/functions.py",

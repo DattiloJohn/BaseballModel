@@ -63,7 +63,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import (
     FamilySpec,
@@ -86,6 +86,7 @@ TABLE: Final[str] = "gold.schedule_travel"
 BUILDER_COMMAND: Final[str] = "python -m src.features.schedule_travel"
 SOURCES: Final[tuple[str, ...]] = (
     "src/features/schedule_travel.py",
+    "src/core/single_thread.py",
     "src/features/datapoint_common.py",
     "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",

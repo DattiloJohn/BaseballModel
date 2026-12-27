@@ -16,6 +16,7 @@ import pandas as pd
 
 from src.players import lineup_pipeline as lp
 from src.players import player_slots as ps
+from src.warehouse.warehouse_meta import zero_rules
 from tests.support import create_table, query_int
 
 AMERICAN_LEAGUE_POSITIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10]
@@ -92,6 +93,24 @@ class TestLineupActual(unittest.TestCase):
         for check in lp.LINEUP_ACTUAL_ZERO_CHECKS:
             self.assertEqual(getattr(report, check), 0, check)
         self.assertEqual(report.games, 2)
+
+    def test_a_batting_slot_filled_twice_is_refused(self) -> None:
+        with self.assertRaises(duckdb.ConstraintException):
+            self.connection.execute(
+                "INSERT INTO silver.lineup_actual SELECT * REPLACE (999 AS mlbam_id) "
+                "FROM silver.lineup_actual WHERE game_pk = 1001 AND is_home AND batting_order = 1"
+            )
+
+    def test_a_batting_slot_outside_one_to_nine_fails_its_gate(self) -> None:
+        self.connection.execute(
+            "UPDATE silver.lineup_actual SET batting_order = 10 "
+            "WHERE game_pk = 1001 AND is_home AND batting_order = 9"
+        )
+        report = lp.lineup_actual_quality_report(self.connection)
+        failed = [
+            r.check_name for r in zero_rules(report, lp.LINEUP_ACTUAL_ZERO_CHECKS) if not r.passed
+        ]
+        self.assertEqual(failed, ["invalid_batting_order"])
 
     def test_is_home_flag_matches_side(self) -> None:
         mismatched = query_int(

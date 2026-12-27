@@ -65,7 +65,7 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.features.datapoint_common import FamilySpec, materialize_frame, pivot_sides, run_family
 from src.retrosheet.config import SIDES_SWAPPED_METHOD
@@ -82,6 +82,7 @@ TABLE: Final[str] = "gold.lineup_context"
 BUILDER_COMMAND: Final[str] = "python -m src.features.lineup_context"
 SOURCES: Final[tuple[str, ...]] = (
     "src/features/lineup_context.py",
+    "src/core/single_thread.py",
     "src/features/datapoint_common.py",
     "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",

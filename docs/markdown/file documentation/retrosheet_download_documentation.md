@@ -47,10 +47,10 @@ STREAM_CHUNK_BYTES: Final[int] = 1 << 16
 DownloadStatus = Literal['downloaded', 'skipped', 'failed']
 ```
 
-### `DEFAULT_POLICY`
+### `RETRY_POLICY`
 
 ```python
-DEFAULT_POLICY: Final[DownloadPolicy] = DownloadPolicy()
+RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(attempts=4, first_wait_seconds=3.0, growth="linear")
 ```
 
 ## Classes
@@ -78,18 +78,6 @@ One row of the download log.
 - `sha256: str`
 - `message: str`
 
-### `DownloadPolicy`
-
-Retry and timeout settings for archive downloads.
-
-*Bases:* `BaseModel`
-
-**Fields:**
-
-- `max_attempts: int = 4`
-- `backoff_seconds: float = 3.0` — Sleep ``backoff_seconds x attempt`` between attempts.
-- `timeout_seconds: int = 60`
-
 ## Functions
 
 ### `is_valid_zip`
@@ -111,7 +99,7 @@ Return ``(zip_path, extracted_text_path)`` for a season.
 ### `download_season`
 
 ```python
-def download_season(season: int, *, force: bool = False, policy: DownloadPolicy = DEFAULT_POLICY, session: requests.Session | None = None) -> DownloadResult
+def download_season(season: int, *, force: bool = False, session: requests.Session | None = None) -> DownloadResult
 ```
 
 Download and extract one season's game-log archive (skipped if already valid).

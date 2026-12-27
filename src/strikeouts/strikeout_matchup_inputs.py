@@ -59,7 +59,7 @@ from pydantic import BaseModel, ConfigDict
 from sklearn.cluster import KMeans
 
 from src.core.config import get_logger
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText, sql_in_list
 from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.statcast.statcast_sql import PA_END, STRIKEOUT_EVENT, THROWN
@@ -91,6 +91,7 @@ TABLE: Final[str] = "gold.strikeout_matchup_inputs"
 BUILDER_COMMAND: Final[str] = "python -m src.strikeouts.strikeout_matchup_inputs"
 SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_matchup_inputs.py",
+    "src/core/single_thread.py",
     "src/strikeouts/strikeout_windows.py",
     "src/statcast/statcast_sql.py",
     "src/core/functions.py",

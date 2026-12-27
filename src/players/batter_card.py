@@ -60,13 +60,13 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
-from src.core.duckdb_queries import single_threaded
 from src.core.functions import (
     BARREL_CODE,
     HARD_HIT_MPH,
     SWING_DESCRIPTIONS,
     WHIFF_DESCRIPTIONS,
 )
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import SqlText, sql_in_list
 from src.statcast.statcast_sql import PULL_SIDE_DEGREES, SPRAY_ANGLE
 from src.warehouse.warehouse import connect
@@ -85,6 +85,7 @@ HANDS: Final[tuple[str, ...]] = ("L", "R")
 BUILDER_COMMAND: Final[str] = "python -m src.players.batter_card"
 SOURCES: Final[tuple[str, ...]] = (
     "src/players/batter_card.py",
+    "src/core/single_thread.py",
     "src/core/functions.py",
     "src/statcast/statcast_sql.py",
     "src/core/sql_helpers.py",

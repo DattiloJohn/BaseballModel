@@ -224,3 +224,22 @@ class TestHittersAndLineups(unittest.TestCase):
         self.assertEqual(cell(matched, 1, "starter_velo_band"), 2.0)
         self.assertFalse(math.isnan(cell(matched, 1, "starter_group")))  # 120 pitches before
         self.assertTrue(math.isnan(cell(matched, 0, "starter_group")))  # his own game not counted
+
+
+class TestLineupSql(unittest.TestCase):
+    def test_a_starter_faces_the_other_sides_lineup(self) -> None:
+        connection = duckdb.connect()
+        connection.execute("CREATE SCHEMA silver")
+        connection.execute(
+            """CREATE TABLE silver.game_boxscore AS
+               SELECT 1 AS game_pk, 10 AS "homeSP_ID", 11 AS "awaySP_ID" """
+        )
+        connection.execute(
+            """CREATE TABLE silver.lineup_actual AS SELECT * FROM (VALUES
+               (1, TRUE, 1, 100), (1, FALSE, 1, 200)) AS t(game_pk, is_home, batting_order, mlbam_id)"""
+        )
+        faced = connection.execute(strikeout_windows.lineup_sql()).df()
+        connection.close()
+        self.assertEqual(
+            dict(zip(faced["pitcher_id"], faced["batter_id"], strict=True)), {10: 200, 11: 100}
+        )

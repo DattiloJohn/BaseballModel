@@ -39,7 +39,7 @@ import duckdb
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
-from src.core.duckdb_queries import single_threaded
+from src.core.single_thread import single_threaded
 from src.core.sql_helpers import SqlText, sql_in_list
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
@@ -55,6 +55,7 @@ TABLE: Final[str] = "gold.pitcher_pitch_usage"
 BUILDER_COMMAND: Final[str] = "python -m src.players.pitch_usage"
 SOURCES: Final[tuple[str, ...]] = (
     "src/players/pitch_usage.py",
+    "src/core/single_thread.py",
     "src/core/sql_helpers.py",
 )
 DEPENDS_ON: Final[tuple[str, ...]] = ("silver.pitches",)
