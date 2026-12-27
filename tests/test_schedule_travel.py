@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from src.features import schedule_travel as st
+from src.features.datapoint_common import ordered
 from tests.support import cell
 
 
@@ -43,7 +44,7 @@ def rows(*games: dict[str, object]) -> pd.DataFrame:
 
 class TestTrip(unittest.TestCase):
     def test_places_in_the_run_of_home_or_road_games(self) -> None:
-        frame = st.ordered(
+        frame = ordered(
             rows(
                 {"is_home": True},
                 {"is_home": True},
@@ -57,7 +58,7 @@ class TestTrip(unittest.TestCase):
         self.assertEqual(st.trip_game_numbers(frame).tolist(), [1, 2, 1, 2, 3, 1, 1])
 
     def test_a_run_never_crosses_teams(self) -> None:
-        frame = st.ordered(rows({"team_id": 110}, {"team_id": 111}, {"team_id": 110}))
+        frame = ordered(rows({"team_id": 110}, {"team_id": 111}, {"team_id": 110}))
         self.assertEqual(st.trip_game_numbers(frame).tolist(), [1, 2, 1])
 
 
@@ -127,7 +128,7 @@ class TestTravel(unittest.TestCase):
             "longitude": -118.24,
             "time_zone": "America/Los_Angeles",
         }
-        return st.ordered(
+        return ordered(
             rows(
                 {},  # game 1: east coast
                 dict(pacific),  # game 2: west coast (3 hours west)
@@ -161,7 +162,7 @@ class TestTravel(unittest.TestCase):
 
 class TestPreviousResult(unittest.TestCase):
     def test_previous_counted_decided_game_of_the_season(self) -> None:
-        frame = st.ordered(
+        frame = ordered(
             rows(
                 {"runs_scored": 5, "runs_allowed": 1},  # game 1: won by 4
                 {"runs_scored": 2, "runs_allowed": 2, "is_tie": True},  # game 2: tied
@@ -182,7 +183,7 @@ class TestRecord(unittest.TestCase):
     settings = st.TravelSettings(record_games=3, min_record_games=2, one_run_prior=2.0)
 
     def test_one_run_rate_and_pythagorean_residual_by_hand(self) -> None:
-        frame = st.ordered(
+        frame = ordered(
             rows(
                 {"runs_scored": 3, "runs_allowed": 2},  # won, one run
                 {"runs_scored": 1, "runs_allowed": 4},  # lost
@@ -202,7 +203,7 @@ class TestRecord(unittest.TestCase):
         self.assertAlmostEqual(cell(out, 4, "pyth_resid_r81"), 2 / 3 - expected)
 
     def test_a_finished_later_game_and_a_tie_add_nothing(self) -> None:
-        frame = st.ordered(
+        frame = ordered(
             rows(
                 {"runs_scored": 3, "runs_allowed": 2},
                 {"runs_scored": 9, "runs_allowed": 0, "counted": False},

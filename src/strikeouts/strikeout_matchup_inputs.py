@@ -59,6 +59,7 @@ from pydantic import BaseModel, ConfigDict
 from sklearn.cluster import KMeans
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText, sql_in_list
 from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.strikeouts.strikeout_arsenal import PA_END, STRIKEOUT_EVENT
@@ -518,10 +519,7 @@ class MatchupInputs(BaseModel):
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> MatchupInputs:
     """Read the raw rows on one DuckDB thread (float sums are then bit-identical every build)."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         counted = counted_condition(connection, "g.game_pk")
         return MatchupInputs(
             pitcher_games=connection.execute(pitcher_games_sql(counted)).df(),
@@ -530,8 +528,6 @@ def load_inputs(connection: duckdb.DuckDBPyConnection) -> MatchupInputs:
             starts=connection.execute(starts_sql()).df(),
             lineups=connection.execute(lineup_sql()).df(),
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 def build_frame(inputs: MatchupInputs, settings: MatchupSettings = SETTINGS) -> pd.DataFrame:

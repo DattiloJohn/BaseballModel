@@ -62,6 +62,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.functions import HARD_HIT_MPH
 from src.core.sql_helpers import ALL_COUNTED, SqlText, sql_in_list
 from src.statcast.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql, plate_at_front_sql
@@ -743,10 +744,7 @@ class PitchInputs(BaseModel):
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> PitchInputs:
     """Read the raw rows on one DuckDB thread (float sums are then bit-identical every build)."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         start_counted = counted_condition(connection, "s.game_pk")
         game_counted = counted_condition(connection, "g.game_pk")
         return PitchInputs(
@@ -755,8 +753,6 @@ def load_inputs(connection: duckdb.DuckDBPyConnection) -> PitchInputs:
             alignment=connection.execute(team_alignment_sql(game_counted)).df(),
             lineups=connection.execute(lineup_sql()).df(),
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 def build_frame(inputs: PitchInputs, settings: PitchInputSettings = SETTINGS) -> pd.DataFrame:

@@ -39,6 +39,7 @@ import duckdb
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import SqlText, sql_in_list
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
@@ -193,10 +194,7 @@ def enforce(
 
 def materialize(connection: duckdb.DuckDBPyConnection) -> int:
     """Write :data:`TABLE` on one DuckDB thread and record its build."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         build = TableBuild(
             table=TABLE,
             layer="gold",
@@ -205,8 +203,6 @@ def materialize(connection: duckdb.DuckDBPyConnection) -> int:
             builder=BUILDER_COMMAND,
         )
         return materialize_table(connection, build, pitch_usage_sql())
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 def build() -> None:

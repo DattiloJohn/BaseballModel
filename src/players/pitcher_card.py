@@ -52,6 +52,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.functions import BARREL_CODE, HARD_HIT_MPH
 from src.core.sql_helpers import SqlText, sql_in_list
 from src.players.batter_card import (
@@ -477,10 +478,7 @@ class CardInputs(NamedTuple):
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> CardInputs:
     """Every frame the two tables are built from, read on one DuckDB thread."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         columns = sorted({s.savant_rank for s in STATISTICS if s.savant_rank is not None})
         return CardInputs(
             totals=connection.execute(pitching_totals_sql()).df(),
@@ -493,8 +491,6 @@ def load_inputs(connection: duckdb.DuckDBPyConnection) -> CardInputs:
             ).df(),
             boards={n: connection.execute(sql).df() for n, sql in leaderboard_sql().items()},
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 _COLUMNS_SQL: Final[SqlText] = (

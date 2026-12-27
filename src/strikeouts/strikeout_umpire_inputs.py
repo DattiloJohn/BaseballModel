@@ -42,6 +42,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.players.batter_rates import COUNTED_PA
 from src.strikeouts.strikeout_windows import lagged_window_sums
@@ -223,16 +224,11 @@ def wall_clock(times: pd.Series[pd.Timestamp]) -> pd.Series[pd.Timestamp]:
 
 def load_lines(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Read the game lines on one DuckDB thread (float sums are then bit-identical every build)."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         lines: pd.DataFrame = connection.execute(
             game_lines_sql(counted_condition(connection, "g.game_pk"))
         ).df()
         return lines
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 def build_frame(lines: pd.DataFrame, settings: UmpireSettings = SETTINGS) -> pd.DataFrame:

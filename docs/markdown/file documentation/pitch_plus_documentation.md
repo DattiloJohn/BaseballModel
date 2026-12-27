@@ -704,18 +704,6 @@ def pitcher_game_plus_sql(pitcher_game_grades_view: str) -> SqlText
 
 SELECT keeping only the games each pitcher started, with date, season and side.
 
-### `single_threaded`
-
-```python
-def single_threaded(connection: duckdb.DuckDBPyConnection) -> Iterator[None]
-```
-
-Run ``connection`` on one DuckDB thread inside the block, then restore its setting.
-
-Parallel ``sum`` / ``avg`` add their inputs in thread-dependent order, so a float
-aggregate can differ in its last bits from run to run. Code whose output must be
-bit-for-bit reproducible (a model trained on such aggregates) reads them here.
-
 ### `grade_pitcher_games`
 
 ```python

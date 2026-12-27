@@ -85,8 +85,7 @@ import argparse
 import math
 import sys
 import time
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Final, Literal
 
 import duckdb
@@ -96,6 +95,7 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger, get_settings
+from src.core.duckdb_queries import single_threaded
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, LightGBMParams, frozen_categories
 from src.core.sql_helpers import (
     ALL_COUNTED,
@@ -1135,23 +1135,6 @@ def _log_run_values(tables: RunValueTables) -> None:
         ", ".join(f"{outcome} {value:+.4f}" for outcome, value in ranked),
     )
     logger.info("  xwOBA->runs slope: %.4f", tables.contact_slope)
-
-
-@contextmanager
-def single_threaded(connection: duckdb.DuckDBPyConnection) -> Iterator[None]:
-    """Run ``connection`` on one DuckDB thread inside the block, then restore its setting.
-
-    Parallel ``sum`` / ``avg`` add their inputs in thread-dependent order, so a float
-    aggregate can differ in its last bits from run to run. Code whose output must be
-    bit-for-bit reproducible (a model trained on such aggregates) reads them here.
-    """
-    previous = connection.execute("SELECT current_setting('threads')").fetchone()
-    assert previous is not None
-    connection.execute("SET threads = 1")
-    try:
-        yield
-    finally:
-        connection.execute(f"SET threads = {int(previous[0])}")
 
 
 def grade_pitcher_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:

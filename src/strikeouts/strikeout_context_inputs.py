@@ -66,6 +66,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.strikeouts.strikeout_windows import lagged_window_sums
@@ -342,18 +343,13 @@ class ContextInputs(BaseModel):
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> ContextInputs:
     """Read the raw rows on one DuckDB thread (sums are then identical every build)."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         counted = counted_condition(connection, "a.game_pk")
         return ContextInputs(
             starts=connection.execute(starts_sql()).df(),
             games=connection.execute(games_sql()).df(),
             team_starts=connection.execute(team_starts_sql(counted)).df(),
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 def build_frame(inputs: ContextInputs, settings: ContextSettings = SETTINGS) -> pd.DataFrame:

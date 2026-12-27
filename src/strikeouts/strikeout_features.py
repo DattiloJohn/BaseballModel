@@ -98,6 +98,7 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText, table_exists
 from src.features import feature_sets
 from src.odds.odds_api.close import FIRST_PITCH_TABLE
@@ -646,13 +647,8 @@ def load_strikeout_inputs(connection: duckdb.DuckDBPyConnection) -> StrikeoutInp
     ]
     if missing:
         raise ValueError(f"tables not built: {missing} (see README §1, the runbook)")
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         return _restrict_to_pitch_era(_read_inputs(connection), connection)
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 def _restrict_to_pitch_era(

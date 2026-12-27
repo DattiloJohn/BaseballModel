@@ -52,7 +52,6 @@ CLI
 
 from __future__ import annotations
 
-import argparse
 import sys
 from typing import Final
 
@@ -61,22 +60,18 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
-from src.features.datapoint_common import FamilySpec, pivot_sides
+from src.features.datapoint_common import FamilySpec, materialize_frame, pivot_sides, run_family
 from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.strikeouts.strikeout_windows import lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
-from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
     enforce_quality_rules,
-    materialize_table,
     range_rule,
 )
-
-logger = get_logger(__name__)
 
 TABLE: Final[str] = "gold.park_ball"
 BUILDER_COMMAND: Final[str] = "python -m src.features.park_ball"
@@ -341,7 +336,7 @@ def expected_distance(
 def game_residuals(
     balls: pd.DataFrame, games: pd.DataFrame, settings: BallSettings = SETTINGS
 ) -> pd.DataFrame:
-    """Per game: ``resid_sum`` and ``resid_n`` (balls with an expected distance), counted games only."""
+    """Per game: ``resid_sum`` and ``resid_n`` (balls with an expected distance), uncounted games too."""
     season = balls["game_pk"].map(games.set_index("game_pk")["season"])
     residual = (balls["distance"] - expected_distance(balls, season, settings)).rename("resid")
     kept = pd.concat([balls["game_pk"], residual], axis=1).dropna()
@@ -529,10 +524,7 @@ def load_inputs(
     connection: duckdb.DuckDBPyConnection,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """``(games, balls, hand_lines, lineup)``, read on one DuckDB thread."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         counted = counted_condition(connection, "g.game_pk")
         return (
             connection.execute(games_sql(counted)).df(),
@@ -540,25 +532,6 @@ def load_inputs(
             connection.execute(hand_lines_sql()).df(),
             connection.execute(lineup_sql()).df(),
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
-
-
-def materialize(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> int:
-    """Write ``frame`` as :data:`TABLE` and record its build."""
-    build = TableBuild(
-        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
-    )
-    connection.register("_park_ball_frame", frame)
-    try:
-        return materialize_table(
-            connection,
-            build,
-            "SELECT f.* FROM _park_ball_frame f JOIN silver.games g USING (game_pk) "
-            "ORDER BY g.game_date, f.game_pk",
-        )
-    finally:
-        connection.unregister("_park_ball_frame")
 
 
 class BallReport(BaseModel):
@@ -626,29 +599,18 @@ def enforce(
     enforce_quality_rules(connection, TABLE, rules, persist=persist)
 
 
-def build() -> None:
-    """Build :data:`TABLE` in the warehouse and enforce its gates."""
-    with connect() as connection:
-        logger.info("Park and ball")
-        materialize(connection, build_frame(*load_inputs(connection)))
-        report = quality_report(connection)
-        logger.info("  dq: %s", report.model_dump())
-        enforce(connection, report)
+def build(connection: duckdb.DuckDBPyConnection) -> None:
+    """Build :data:`TABLE` and record its build."""
+    frame = build_frame(*load_inputs(connection))
+    record = TableBuild(
+        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
+    )
+    materialize_frame(connection, record, frame)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Build the table and enforce its gates (``--report``: read-only gates)."""
-    parser = argparse.ArgumentParser(description="Park and ball")
-    parser.add_argument("--report", action="store_true", help="print the gates (read-only)")
-    arguments = parser.parse_args(argv)
-    if not arguments.report:
-        build()
-        return 0
-    with connect(read_only=True) as connection:
-        report = quality_report(connection)
-        print(report.model_dump())
-        enforce(connection, report, persist=False)
-    return 0
+    return run_family("Park and ball", argv, build, quality_report, enforce)
 
 
 if __name__ == "__main__":

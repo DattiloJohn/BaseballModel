@@ -18,14 +18,20 @@ only moves values between grains and never looks at a game's own outcome.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import argparse
+from collections.abc import Callable, Sequence
 from typing import Final
 
 import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
+from src.core.config import get_logger
 from src.core.sql_helpers import table_exists
+from src.warehouse.warehouse import connect
+from src.warehouse.warehouse_meta import TableBuild, materialize_table
+
+logger = get_logger(__name__)
 
 KEY_COLUMN: Final[str] = "game_pk"
 HOME: Final[str] = "home"
@@ -85,23 +91,27 @@ class FamilySpec(BaseModel):
         return {item: self.item_columns(item) for item in self.items}
 
 
-def pivot_sides(
-    rows: pd.DataFrame,
-    value_columns: Sequence[str],
-    key: str = KEY_COLUMN,
-    side_column: str = "is_home",
-) -> pd.DataFrame:
-    """Team-game rows (one per ``key`` and side) -> one row per ``key`` with sides and differences.
+def ordered(rows: pd.DataFrame) -> pd.DataFrame:
+    """Team-games sorted by team, season, ``game_start``, ``game_pk`` (a fresh index)."""
+    out = rows.copy()
+    out["game_start"] = pd.to_datetime(out["game_start"])
+    return out.sort_values(
+        ["team_id", "season", "game_start", "game_pk"], kind="stable"
+    ).reset_index(drop=True)
 
-    ``rows`` holds ``key``, a boolean ``side_column`` (True = home team) and ``value_columns``. A
-    game with only one side present gets NaN for the other side and for the difference.
+
+def pivot_sides(rows: pd.DataFrame, value_columns: Sequence[str]) -> pd.DataFrame:
+    """Team-game rows (one per game and side) -> one row per game with sides and differences.
+
+    ``rows`` holds ``game_pk``, a boolean ``is_home`` and ``value_columns``. A game with only
+    one side present gets NaN for the other side and for the difference.
     """
-    is_home = rows[side_column].astype(bool)
-    home = rows[is_home].set_index(key)[list(value_columns)].add_prefix(f"{HOME}_")
-    away = rows[~is_home].set_index(key)[list(value_columns)].add_prefix(f"{AWAY}_")
+    is_home = rows["is_home"].astype(bool)
+    home = rows[is_home].set_index(KEY_COLUMN)[list(value_columns)].add_prefix(f"{HOME}_")
+    away = rows[~is_home].set_index(KEY_COLUMN)[list(value_columns)].add_prefix(f"{AWAY}_")
     for label, frame in (("home", home), ("away", away)):
         if frame.index.has_duplicates:
-            raise ValueError(f"more than one {label} row for a {key}")
+            raise ValueError(f"more than one {label} row for a {KEY_COLUMN}")
     out = home.join(away, how="outer")
     for column in value_columns:
         out[f"{column}_diff"] = out[f"{HOME}_{column}"] - out[f"{AWAY}_{column}"]
@@ -112,30 +122,16 @@ def pivot_sides(
 def load_family_columns(
     connection: duckdb.DuckDBPyConnection,
     spec: FamilySpec,
-    columns: Sequence[str] | None = None,
 ) -> pd.DataFrame | None:
-    """``game_pk`` and ``columns`` (default: every model column) of the family table.
+    """``game_pk`` and every model column of the family table, capped (``None`` if not built).
 
-    Returns ``None`` when the table is not built. Asking for a column the family does not offer
-    raises, so a model can never read a table's bookkeeping columns through here.
-
-    Raises:
-        KeyError: If a requested column is not one of :attr:`FamilySpec.model_columns`.
+    A table's bookkeeping columns are never read, so a model cannot see them.
     """
-    wanted = tuple(columns) if columns is not None else spec.model_columns
-    unknown = [column for column in wanted if column not in spec.model_columns]
-    if unknown:
-        raise KeyError(f"{spec.table}: not model columns: {unknown}")
     schema, name = spec.table.split(".")
     if not table_exists(connection, schema, name):
         return None
-    if not spec.caps:
-        select = ", ".join(wanted)
-        return connection.execute(f"SELECT {KEY_COLUMN}, {select} FROM {spec.table}").df()
-    everything = connection.execute(
-        f"SELECT {KEY_COLUMN}, {', '.join(spec.model_columns)} FROM {spec.table}"
-    ).df()
-    return apply_caps(everything, spec)[[KEY_COLUMN, *wanted]]
+    columns = ", ".join([KEY_COLUMN, *spec.model_columns])
+    return apply_caps(connection.execute(f"SELECT {columns} FROM {spec.table}").df(), spec)
 
 
 def apply_caps(frame: pd.DataFrame, spec: FamilySpec) -> pd.DataFrame:
@@ -172,3 +168,43 @@ def orient_for_start(
     for column in spec.game_columns:
         out[column] = frame[column]
     return out
+
+
+def materialize_frame(
+    connection: duckdb.DuckDBPyConnection, build: TableBuild, frame: pd.DataFrame
+) -> None:
+    """Write ``frame`` as ``build.table`` in game order and record its build."""
+    connection.register("_family_frame", frame)
+    try:
+        materialize_table(
+            connection,
+            build,
+            "SELECT f.* FROM _family_frame f JOIN silver.games g USING (game_pk) "
+            "ORDER BY g.game_date, f.game_pk",
+        )
+    finally:
+        connection.unregister("_family_frame")
+
+
+def run_family[Report: BaseModel](
+    label: str,
+    argv: list[str] | None,
+    build: Callable[[duckdb.DuckDBPyConnection], None],
+    quality_report: Callable[[duckdb.DuckDBPyConnection], Report],
+    enforce: Callable[[duckdb.DuckDBPyConnection, Report, bool], None],
+) -> int:
+    """A family's command line: build the table and enforce its gates (``--report``: gates only)."""
+    parser = argparse.ArgumentParser(description=label)
+    parser.add_argument("--report", action="store_true", help="print the gates (read-only)")
+    report_only = parser.parse_args(argv).report
+    with connect(read_only=report_only) as connection:
+        if not report_only:
+            logger.info(label)
+            build(connection)
+        report = quality_report(connection)
+        if report_only:
+            print(report.model_dump())
+        else:
+            logger.info("  dq: %s", report.model_dump())
+        enforce(connection, report, not report_only)
+    return 0

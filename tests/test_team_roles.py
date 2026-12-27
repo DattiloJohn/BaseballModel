@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 
 from src.features import team_roles as tr
+from src.features.datapoint_common import ordered
 from tests.support import cell
 
 
@@ -31,7 +32,7 @@ def games(n: int, team: int = 110, season: int = 2016, **columns: object) -> pd.
 
 class TestRatioWindow(unittest.TestCase):
     def test_sum_over_sum_of_the_previous_games(self) -> None:
-        frame = tr.ordered(games(5, k=[1, 2, 3, 4, 5], pa=[10, 10, 10, 10, 10]))
+        frame = ordered(games(5, k=[1, 2, 3, 4, 5], pa=[10, 10, 10, 10, 10]))
         out = tr.ratio_window(frame, "k", "pa", window=3, minimum=20)
         self.assertTrue(math.isnan(float(out.iloc[0])))
         self.assertTrue(math.isnan(float(out.iloc[1])))  # only 10 plate appearances so far
@@ -40,7 +41,7 @@ class TestRatioWindow(unittest.TestCase):
         self.assertAlmostEqual(float(out.iloc[4]), 9 / 30)  # games 2-4: the oldest left
 
     def test_uncounted_games_and_missing_values_add_nothing(self) -> None:
-        frame = tr.ordered(
+        frame = ordered(
             games(
                 4,
                 k=[1, 100, 3, 4],
@@ -54,10 +55,10 @@ class TestRatioWindow(unittest.TestCase):
     def test_a_new_season_or_team_starts_empty(self) -> None:
         both = pd.concat([games(3, season=2016, k=1.0, pa=10.0), games(3, season=2017, k=2.0, pa=10.0),
                           games(3, team=111, k=3.0, pa=10.0)], ignore_index=True)  # fmt: skip
-        out = tr.ratio_window(tr.ordered(both), "k", "pa", window=5, minimum=10)
-        ordered = tr.ordered(both)
+        in_order = ordered(both)
+        out = tr.ratio_window(in_order, "k", "pa", window=5, minimum=10)
         for team, season, expected in ((110, 2016, 0.1), (110, 2017, 0.2), (111, 2016, 0.3)):
-            rows = ordered[(ordered["team_id"] == team) & (ordered["season"] == season)].index
+            rows = in_order[(in_order["team_id"] == team) & (in_order["season"] == season)].index
             self.assertTrue(math.isnan(float(out.loc[rows[0]])))
             self.assertAlmostEqual(float(out.loc[rows[1]]), expected)
 
@@ -230,7 +231,7 @@ class TestCloser(unittest.TestCase):
         self.assertEqual(pitches, 0.0)
 
     def test_closer_features_follow_the_window(self) -> None:
-        team = tr.ordered(games(5))
+        team = ordered(games(5))
         apps = pd.DataFrame(
             [
                 {"team_id": 110, "game_pk": 110001, "pitcher_id": 9, "game_start": team.loc[0, "game_start"],
