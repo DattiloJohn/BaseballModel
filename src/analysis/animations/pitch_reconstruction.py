@@ -28,6 +28,7 @@ from typing import Any, Final
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from numpy.typing import NDArray
 from plotly.subplots import make_subplots
 
 from src.analysis.analytics_schemas import require_columns
@@ -93,14 +94,45 @@ class MissingTrajectoryError(ValueError):
     """A pitch has no trajectory fit (an untracked pitch): no path is made up for it."""
 
 
-def _time_at_distance(vy0: float, ay: float, y_ft: float) -> float:
-    """Seconds from the reference plane (y = 50 ft) to distance ``y_ft`` from the plate.
+def _time_at_distance(
+    vy0: float, ay: float, y_ft: float | NDArray[np.floating[Any]]
+) -> NDArray[np.floating[Any]]:
+    """Seconds from the reference plane (y = 50 ft) to each distance ``y_ft`` from the plate.
 
     The approaching root of ``y(t) = 50 + vy0 t + ay t^2 / 2``; negative for a release point
     in front of the reference plane (y above 50 ft).
     """
-    root = np.sqrt(max(vy0 * vy0 - 2 * ay * (REFERENCE_PLANE_FT - y_ft), 0.0))
-    return float((-vy0 - root) / ay)
+    squared = vy0 * vy0 - 2 * ay * (REFERENCE_PLANE_FT - np.asarray(y_ft, dtype="float64"))
+    return np.asarray((-vy0 - np.sqrt(np.maximum(squared, 0.0))) / ay)
+
+
+def _position_at_time(
+    pitch: Mapping[str, Any], t: NDArray[np.floating[Any]]
+) -> tuple[NDArray[np.floating[Any]], NDArray[np.floating[Any]]]:
+    """``x`` and ``z`` of the fit at ``t`` seconds from the reference plane."""
+    t_release = _time_at_distance(
+        float(pitch["vy0"]), float(pitch["ay"]), float(pitch["release_pos_y"])
+    )
+
+    def along(axis: str) -> NDArray[np.floating[Any]]:
+        release, velocity, acceleration = (
+            float(pitch[name]) for name in (f"release_pos_{axis}", f"v{axis}0", f"a{axis}")
+        )
+        # the fit's own start, at y = 50 ft
+        start = release - velocity * t_release - acceleration * t_release**2 / 2
+        return np.asarray(start + velocity * t + acceleration * t**2 / 2)
+
+    return along("x"), along("z")
+
+
+def position_at_distance(
+    pitch: Mapping[str, Any], y_ft: float | NDArray[np.floating[Any]]
+) -> tuple[NDArray[np.floating[Any]], NDArray[np.floating[Any]]]:
+    """``x`` and ``z`` in feet of a pitch (or an average pitch) at each distance from the plate."""
+    _check_pitch(pitch)
+    return _position_at_time(
+        pitch, _time_at_distance(float(pitch["vy0"]), float(pitch["ay"]), y_ft)
+    )
 
 
 def _check_pitch(pitch: Mapping[str, Any]) -> None:
@@ -129,22 +161,12 @@ def pitch_path(pitch: Mapping[str, Any], points: int = 40) -> pd.DataFrame:
     if points < 2:
         raise ValueError(f"points must be at least 2, got {points}")
     _check_pitch(pitch)
-    vx, vy, vz = (float(pitch[k]) for k in ("vx0", "vy0", "vz0"))
-    ax, ay, az = (float(pitch[k]) for k in ("ax", "ay", "az"))
-    release = (float(pitch[k]) for k in ("release_pos_x", "release_pos_y", "release_pos_z"))
-    rx, ry, rz = release
-    t_release = _time_at_distance(vy, ay, ry)
-    t_plate = _time_at_distance(vy, ay, PLATE_FRONT_FT)
-    x0 = rx - vx * t_release - ax * t_release**2 / 2  # the fit's own start, at y = 50 ft
-    z0 = rz - vz * t_release - az * t_release**2 / 2
-    t = np.linspace(t_release, t_plate, points)
+    vy, ay = float(pitch["vy0"]), float(pitch["ay"])
+    t_release = float(_time_at_distance(vy, ay, float(pitch["release_pos_y"])))
+    t = np.linspace(t_release, float(_time_at_distance(vy, ay, PLATE_FRONT_FT)), points)
+    x, z = _position_at_time(pitch, t)
     return pd.DataFrame(
-        {
-            "t": t - t_release,
-            "x": x0 + vx * t + ax * t**2 / 2,
-            "y": REFERENCE_PLANE_FT + vy * t + ay * t**2 / 2,
-            "z": z0 + vz * t + az * t**2 / 2,
-        }
+        {"t": t - t_release, "x": x, "y": REFERENCE_PLANE_FT + vy * t + ay * t**2 / 2, "z": z}
     )
 
 
