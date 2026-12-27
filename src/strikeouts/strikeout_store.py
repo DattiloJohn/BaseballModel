@@ -212,7 +212,7 @@ def load_strikeout_model(
         directory=directory,
         artifact_type=StrikeoutModelArtifact,
         fitted_type=FittedStrikeoutModel,
-        kind="strikeout",
+        kind="strikeout model",
         allow_version_mismatch=allow_version_mismatch,
     )
     return SavedStrikeoutModel(artifact, fitted)

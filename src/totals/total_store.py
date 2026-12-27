@@ -219,7 +219,7 @@ def load_total_model(
         directory=directory,
         artifact_type=TotalModelArtifact,
         fitted_type=FittedTotalModel,
-        kind="totals",
+        kind="totals model",
         allow_version_mismatch=allow_version_mismatch,
     )
     return SavedTotalModel(artifact, fitted)

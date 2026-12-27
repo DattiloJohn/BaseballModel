@@ -28,34 +28,24 @@ import argparse
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
-from datetime import datetime
 from pathlib import Path
 from typing import Final
 
 import duckdb
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
-from sports_core import run_records
-from sports_core.database import create_meta_tables, insert_frame
-from sports_core.run_records import CodeState, input_hash, to_json
 
 from src.core.config import PROJECT_ROOT
-from src.core.duckdb_queries import qualified_table_exists
-from src.modeling.run_models import DECISION_THRESHOLD, SEED, season_table
+from src.modeling import store_common
+from src.modeling.run_models import DECISION_THRESHOLD, season_table
 from src.warehouse.warehouse import connect
-from src.warehouse.warehouse_meta import read_build_state
 
 ADOPTED_V2_RUN_ID: Final[str] = "334a0ea18bc2406d8092441fd2b73d07"
 """The recorded walk-forward run of the adopted V2 model (README §2; recorded 2026-12-21 from
 commit ``8201534`` with Retrosheet 2026 loaded and 2020 in the frame, 150 inputs, pooled Brier
 0.24140 on 15,295 games; before it ``2e53e2d1``). Dashboards pin it by id, so a later run saved
 under the same name cannot change which run they describe."""
-ADOPTED_ELO_RUN_ID: Final[str] = "a4fe784b6bf34671b3545a3e66590a85"
-"""The recorded walk-forward run of the Elo-anchored model, the primary home-win model
-(recorded 2026-12-21 from commit ``8201534``, June-September, pooled Brier 0.23976 on 15,140
-games)."""
 RUNS_TABLE: Final[str] = "meta.model_runs"
 RUN_SEASONS_TABLE: Final[str] = "meta.model_run_seasons"
 RUN_PREDICTIONS_TABLE: Final[str] = "meta.model_run_predictions"
@@ -65,18 +55,6 @@ DATA_TABLES: Final[tuple[str, ...]] = (
     "platinum.game_odds",
 )
 """The warehouse tables a walk-forward run reads; their builds are recorded with the run."""
-ENVIRONMENT_PACKAGES: Final[tuple[str, ...]] = (
-    "numpy",
-    "pandas",
-    "scikit-learn",
-    "lightgbm",
-    "xgboost",
-    "catboost",
-    "duckdb",
-)
-SHARED_PACKAGE: Final[str] = "sports-core"
-"""The package of code shared with the NBA and NFL projects (README §2, Foundations)."""
-
 _TABLE_DDL: Final[tuple[str, ...]] = (
     f"""CREATE TABLE IF NOT EXISTS {RUNS_TABLE} (
         run_id VARCHAR PRIMARY KEY, run_at TIMESTAMP, name VARCHAR, code_version VARCHAR,
@@ -95,69 +73,14 @@ _TABLE_DDL: Final[tuple[str, ...]] = (
 )
 
 
-class ModelRun(BaseModel):
+class ModelRun(store_common.RunRow):
     """One recorded walk-forward run, as stored in :data:`RUNS_TABLE`."""
 
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    run_id: str
-    run_at: datetime
-    name: str
-    code_version: str
-    dirty: bool
-    input_hash: str
-    data_versions: str
-    seed: int
-    config: str
-    environment: str
     games: int
     brier: float
     log_loss: float
     roc_auc: float
     accuracy: float
-
-
-def code_state(root: Path = PROJECT_ROOT) -> CodeState:
-    """The version of this project's code, and whether it has uncommitted changes."""
-    return run_records.code_state(root)
-
-
-def environment() -> dict[str, str]:
-    """Python and the numerical packages a run depends on, by version."""
-    return run_records.environment(ENVIRONMENT_PACKAGES)
-
-
-def run_environment() -> dict[str, str]:
-    """:func:`environment` plus the version of the shared code, for the record of a run.
-
-    Saved models are checked against :func:`environment` alone, so an update of the shared code
-    does not stop them from loading.
-    """
-    return {**environment(), **run_records.environment([SHARED_PACKAGE])}
-
-
-def data_versions(
-    connection: duckdb.DuckDBPyConnection, tables: Sequence[str] = DATA_TABLES
-) -> dict[str, dict[str, object] | None]:
-    """The build each of ``tables`` was read from: its rows, build time and code fingerprint.
-
-    Recorded with a run or a saved model so the exact inputs can be identified later. A table
-    with no build record maps to None.
-    """
-    state = read_build_state(connection)
-    versions: dict[str, dict[str, object] | None] = {}
-    for table in tables:
-        build = state.get(table)
-        versions[table] = (
-            None
-            if build is None
-            else {
-                "rows": build.rows,
-                "built_at": build.built_at.isoformat(),
-                "code_fingerprint": build.code_fingerprint,
-            }
-        )
-    return versions
 
 
 def prediction_rows(run_id: str, games: pd.DataFrame, game_pks: pd.Series[int]) -> pd.DataFrame:
@@ -222,22 +145,21 @@ def record_run(
     if not games.index.isin(features.index).all():
         raise ValueError("games must be indexed like features")
     run_id = uuid.uuid4().hex
-    state = code_state(root)
     predictions = prediction_rows(run_id, games, game_pks)
     outcomes = games["label"].to_numpy()
     probabilities = games["probability"].to_numpy(dtype="float64")
     calls = (probabilities >= DECISION_THRESHOLD).astype(int)
     run = ModelRun(
-        run_id=run_id,
-        run_at=datetime.now(),
-        name=name,
-        code_version=state.version,
-        dirty=state.dirty,
-        input_hash=input_hash(features, labels),
-        data_versions=to_json(data_versions(connection, data_tables)),
-        seed=SEED,
-        config=to_json(config),
-        environment=to_json(run_environment()),
+        **store_common.run_stamp(
+            connection,
+            run_id,
+            name=name,
+            features=features,
+            labels=labels,
+            data_tables=data_tables,
+            config=config,
+            root=root,
+        ),
         games=len(games),
         brier=float(brier_score_loss(outcomes, probabilities)),
         log_loss=float(log_loss(outcomes, probabilities)),
@@ -245,29 +167,21 @@ def record_run(
         accuracy=float(accuracy_score(outcomes, calls)),
     )
     seasons_rows = season_table(games, seasons).reset_index().assign(run_id=run_id)
-    ensure_run_tables(connection)
-    connection.execute("BEGIN TRANSACTION")
-    try:
-        insert_frame(connection, RUNS_TABLE, pd.DataFrame([run.model_dump()]))
-        insert_frame(connection, RUN_SEASONS_TABLE, seasons_rows)
-        insert_frame(connection, RUN_PREDICTIONS_TABLE, predictions)
-        connection.execute("COMMIT")
-    except duckdb.Error:
-        connection.execute("ROLLBACK")
-        raise
+    store_common.write_run(
+        connection,
+        _TABLE_DDL,
+        [
+            (RUNS_TABLE, pd.DataFrame([run.model_dump()])),
+            (RUN_SEASONS_TABLE, seasons_rows),
+            (RUN_PREDICTIONS_TABLE, predictions),
+        ],
+    )
     return run
-
-
-def ensure_run_tables(connection: duckdb.DuckDBPyConnection) -> None:
-    """Create the three run tables in the ``meta`` schema if they are absent."""
-    create_meta_tables(connection, _TABLE_DDL)
 
 
 def load_runs(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Every recorded run, newest first (empty if none is recorded yet)."""
-    if not qualified_table_exists(connection, RUNS_TABLE):
-        return pd.DataFrame()
-    return connection.execute(f"SELECT * FROM {RUNS_TABLE} ORDER BY run_at DESC").df()
+    return store_common.newest_first(connection, RUNS_TABLE, "run_at")
 
 
 def main(argv: list[str] | None = None) -> int:

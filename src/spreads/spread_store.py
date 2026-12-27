@@ -229,7 +229,7 @@ def load_spread_model(
         directory=directory,
         artifact_type=SpreadModelArtifact,
         fitted_type=FittedSpreadModel,
-        kind="spread",
+        kind="spread model",
         allow_version_mismatch=allow_version_mismatch,
     )
     return SavedSpreadModel(artifact, fitted)

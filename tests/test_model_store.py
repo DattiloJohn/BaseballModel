@@ -247,18 +247,12 @@ class TestSavedSearch(unittest.TestCase):
         self.assertEqual(path.read_bytes(), earlier)
         self.assertEqual(list(self.directory.glob("*.partial")), [])
 
-    def test_every_kind_of_search_is_written_that_way(self) -> None:
-        path = self.directory / "total_search.joblib"
-        with mock.patch.object(store_common, "write_search_file") as write:
-            store_common.write_search("a search", path)
-        write.assert_called_once_with("a search", path)
-
     def test_a_file_that_may_not_be_read_is_not_called_damaged(self) -> None:
         with (
             mock.patch.object(Path, "read_bytes", side_effect=PermissionError),
             self.assertRaises(PermissionError),
         ):
-            ms.read_search_file(self.directory / "search.joblib", ms.SavedSearch)
+            store_common.read_search_file(self.directory / "search.joblib", ms.SavedSearch)
 
     def test_a_damaged_file_is_refused(self) -> None:
         path = ms.save_search(self.result, self.features, self.labels, self.directory)

@@ -69,7 +69,6 @@ from src.modeling import store_common
 from src.modeling.calibration_metrics import (
     paired_squared_error_difference as paired_squared_error_difference,
 )
-from src.modeling.model_runs import environment
 from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
@@ -518,7 +517,11 @@ def save_spread_search(
 ) -> Path:
     """Write a whole spread search, replacing an earlier one for the same data."""
     saved = SavedSpreadSearch(
-        result, input_hash(features, margins), environment(), datetime.now(), registry_fingerprint()
+        result,
+        input_hash(features, margins),
+        store_common.environment(),
+        datetime.now(),
+        registry_fingerprint(),
     )
     return store_common.write_search(saved, spread_search_path(features, margins, directory))
 
