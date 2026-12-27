@@ -57,24 +57,6 @@ class TestHoldoutMetrics(unittest.TestCase):
         # 0.52 is below the 0.534 threshold (a missed home win); 0.55 is above it (a wrong call)
         self.assertAlmostEqual(metrics.accuracy, 4 / 6)
 
-    def test_an_older_table_gains_the_new_columns(self) -> None:
-        connection = duckdb.connect(":memory:")
-        try:
-            connection.execute("CREATE SCHEMA meta")
-            connection.execute(
-                f"CREATE TABLE {ms.ARTIFACTS_TABLE} (artifact_id VARCHAR, test_brier DOUBLE)"
-            )
-            connection.execute(f"INSERT INTO {ms.ARTIFACTS_TABLE} VALUES ('old', 0.25)")
-            ms.ensure_artifact_table(connection)
-            self.assertEqual(
-                connection.execute(
-                    f"SELECT test_brier, test_games, test_accuracy FROM {ms.ARTIFACTS_TABLE}"
-                ).fetchone(),
-                (0.25, None, None),
-            )
-        finally:
-            connection.close()
-
 
 class TestSaveAndLoad(unittest.TestCase):
     def setUp(self) -> None:

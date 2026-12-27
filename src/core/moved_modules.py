@@ -10,9 +10,7 @@ On 2026-10-17 the flat ``src/`` modules moved into folders by purpose (``src/sta
   file saved before the move names ``src.run_models`` where the class now lives in
   ``src.modeling.run_models``. :func:`load_pickle` reads such files; files saved since name the
   new paths.
-- The warehouse's build records list their source files by path.
-  ``src.warehouse.restamp_moved_sources`` points them at the new paths with
-  :func:`moved_reference`.
+- Old notes and commands name the old modules. :func:`moved_reference` gives the new name.
 """
 
 from __future__ import annotations

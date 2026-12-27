@@ -180,14 +180,6 @@ def load_retrosheet_parquet(connection: duckdb.DuckDBPyConnection, run_id: int) 
 
 Load the parsed Retrosheet game-log tables written by ``src.retrosheet.pipeline``.
 
-### `adopt_bronze_tables_loaded_elsewhere`
-
-```python
-def adopt_bronze_tables_loaded_elsewhere(connection: duckdb.DuckDBPyConnection) -> None
-```
-
-Record provenance for bronze tables without moving their build time forward.
-
 ### `silver_games_select`
 
 ```python

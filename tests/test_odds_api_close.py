@@ -34,6 +34,7 @@ PRICE_DDL = """(
     copies_in_snapshot INTEGER, sport_key VARCHAR, commence_ts TIMESTAMPTZ, home_team VARCHAR,
     away_team VARCHAR, bookmaker_key VARCHAR, bookmaker_last_update TIMESTAMPTZ,
     market_last_update TIMESTAMPTZ, outcome_side VARCHAR, outcome_name VARCHAR, price INTEGER"""
+SBR_BUILDER = "python -m src.odds.odds_join"
 GAME_ODDS_DDL = """CREATE TABLE _sbr_game_odds (
     gamePk INTEGER, game_date TIMESTAMP, local_date DATE, home_name VARCHAR, away_name VARCHAR,
     home_score SMALLINT, away_score SMALLINT, home_code VARCHAR, away_code VARCHAR,
@@ -545,7 +546,7 @@ class TestConsensus(unittest.TestCase):
 
 
 def add_sbr_tables(connection: duckdb.DuckDBPyConnection) -> None:
-    """The eight SBR odds tables with their build records, as the archive step expects them."""
+    """The eight SBR odds tables with their build records, and the archive copy of each."""
     connection.execute(GAME_ODDS_DDL)
     connection.execute(
         """INSERT INTO _sbr_game_odds (gamePk, open_home_prob_novig, close_home_prob_novig,
@@ -565,9 +566,22 @@ def add_sbr_tables(connection: duckdb.DuckDBPyConnection) -> None:
             table=source,
             layer=cast(Layer, layer),
             sources=("src/odds/odds_join.py",),
-            builder=oac.SBR_BUILDER,
+            builder=SBR_BUILDER,
         )
         materialize_table(connection, build, select)
+    add_archive(connection)
+
+
+def add_archive(connection: duckdb.DuckDBPyConnection) -> None:
+    """Archive the eight SBR tables with their manifest rows, as was done once on 2026-10-12."""
+    oac._ensure_manifest(connection)
+    for source, target in oac.ARCHIVE_TABLES.items():
+        connection.execute(f"CREATE TABLE {target} AS SELECT * FROM {source}")
+        connection.execute(
+            "INSERT INTO archive.manifest VALUES (?, ?, ?, ?, ?, ?, '2026-09-13', now(), ?)",
+            [target, source, *oac.table_fingerprint(connection, target), SBR_BUILDER,
+             duckdb.__version__],
+        )  # fmt: skip
 
 
 def columns_of(connection: duckdb.DuckDBPyConnection, table: str) -> list[tuple[str, str]]:
@@ -580,42 +594,30 @@ def columns_of(connection: duckdb.DuckDBPyConnection, table: str) -> list[tuple[
 
 
 class TestBuild(unittest.TestCase):
-    def test_the_sbr_tables_are_archived_unchanged_before_they_are_replaced(self) -> None:
+    def test_a_build_leaves_the_archive_alone(self) -> None:
         connection = priced_warehouse().connection
-        summary = oac.run(connection)
-        self.assertEqual(len(summary.archived_now), 8)
-        self.assertEqual(query_int(connection, "SELECT count(*) FROM archive.manifest"), 8)
-        archived = connection.execute(
-            "SELECT open_home_prob_novig, odds_match_conf FROM archive.platinum_game_odds"
-        ).fetchall()
-        self.assertEqual(archived, [(0.55, "high")])
-
-    def test_a_second_build_leaves_the_archive_alone(self) -> None:
-        connection = priced_warehouse().connection
-        oac.run(connection)
         before = oac.table_fingerprint(connection, "archive.platinum_game_odds")
-        summary = oac.run(connection)
-        self.assertEqual(summary.archived_now, [])
-        self.assertEqual(oac.table_fingerprint(connection, "archive.platinum_game_odds"), before)
-        self.assertEqual(query_int(connection, "SELECT count(*) FROM archive.manifest"), 8)
+        for _ in range(2):
+            oac.run(connection)
+            self.assertEqual(
+                oac.table_fingerprint(connection, "archive.platinum_game_odds"), before
+            )
+            self.assertEqual(query_int(connection, "SELECT count(*) FROM archive.manifest"), 8)
 
-    def test_a_table_that_is_not_sbr_data_is_never_archived(self) -> None:
+    def test_a_source_table_without_an_archive_copy_stops_the_build(self) -> None:
         connection = priced_warehouse().connection
+        connection.execute("DROP TABLE archive.platinum_game_odds")
+        with self.assertRaisesRegex(oac.ArchiveError, "in the manifest but the table is missing"):
+            oac.run(connection)
         connection.execute(
-            "UPDATE meta.build_state SET builder = 'something else' WHERE table_name = 'platinum.game_odds'"
+            "DELETE FROM archive.manifest WHERE archive_table = 'archive.platinum_game_odds'"
         )
-        with self.assertRaises(oac.ArchiveError):
+        with self.assertRaisesRegex(oac.ArchiveError, "platinum.game_odds exists but"):
             oac.run(connection)
         # nothing was replaced: the table is still the SBR one
         self.assertEqual(
             query_int(connection, "SELECT count(open_home_prob_novig) FROM platinum.game_odds"), 1
         )
-
-    def test_a_platinum_table_without_opening_lines_is_not_archived_as_sbr(self) -> None:
-        connection = priced_warehouse().connection
-        connection.execute("UPDATE platinum.game_odds SET open_home_prob_novig = NULL")
-        with self.assertRaises(oac.ArchiveError):
-            oac.archive_sbr_odds(connection)
 
     def test_the_current_table_holds_closes_only_and_one_row_per_game(self) -> None:
         connection = priced_warehouse().connection
@@ -989,7 +991,7 @@ class TestGateEnforcement(unittest.TestCase):
         builder = connection.execute(
             "SELECT builder FROM meta.build_state WHERE table_name = 'platinum.game_odds'"
         ).fetchone()
-        self.assertEqual(builder, (oac.SBR_BUILDER,))
+        self.assertEqual(builder, (SBR_BUILDER,))
         # and a clean rerun completes
         self.assertEqual(oac.run(connection).mlb_games_with_close["moneyline"], 1)
 
@@ -1009,45 +1011,12 @@ class TestArchiveSafety(unittest.TestCase):
         with self.assertRaisesRegex(oac.ArchiveError, "has 0 manifest rows"):
             oac.run(connection)
 
-    def test_a_failed_copy_leaves_no_archive_table_behind(self) -> None:
-        warehouse = Warehouse()
-        add_sbr_tables(warehouse.connection)
-        real = oac.table_fingerprint
-        seen: list[str] = []
-
-        def wrong_for_the_copy(
-            connection: duckdb.DuckDBPyConnection, table: str
-        ) -> tuple[int, str, str]:
-            seen.append(table)
-            rows, row_hash, columns = real(connection, table)
-            return (
-                (rows + 1, row_hash, columns)
-                if table.startswith("archive.")
-                else (rows, row_hash, columns)
-            )
-
-        with (
-            mock.patch.object(oac, "table_fingerprint", side_effect=wrong_for_the_copy),
-            self.assertRaisesRegex(oac.ArchiveError, "differs from it"),
-        ):
-            oac.archive_sbr_odds(warehouse.connection)
-        tables = query_int(
-            warehouse.connection,
-            """SELECT count(*) FROM information_schema.tables
-               WHERE table_schema = 'archive' AND table_name <> 'manifest'""",
-        )
-        self.assertEqual(tables, 0)
-        self.assertEqual(
-            query_int(warehouse.connection, "SELECT count(*) FROM archive.manifest"), 0
-        )
-
     def test_a_warehouse_that_never_had_the_sbr_tables_still_builds(self) -> None:
         warehouse = Warehouse()
         warehouse.moneyline(BEFORE, "draftkings", -150, 130)
         warehouse.spread(BEFORE, "draftkings", -1.5, 140, -165)
         warehouse.total(BEFORE, "draftkings", 8.5, -110, -110)
         summary = oac.run(warehouse.connection)
-        self.assertEqual(summary.archived_now, [])
         self.assertEqual(summary.mlb_games_with_close["moneyline"], 1)
 
     def test_the_archive_is_kept_as_files_and_restored_into_a_rebuilt_warehouse(self) -> None:
@@ -1068,8 +1037,7 @@ class TestArchiveSafety(unittest.TestCase):
             rebuilt.moneyline(BEFORE, "draftkings", -150, 130)
             rebuilt.spread(BEFORE, "draftkings", -1.5, 140, -165)
             rebuilt.total(BEFORE, "draftkings", 8.5, -110, -110)
-            summary = oac.run(rebuilt.connection, archive_dir=directory)
-            self.assertEqual(summary.archived_now, [])
+            oac.run(rebuilt.connection, archive_dir=directory)
             self.assertEqual(
                 oac.table_fingerprint(rebuilt.connection, "archive.platinum_game_odds"), original
             )
@@ -1088,7 +1056,7 @@ class TestArchiveSafety(unittest.TestCase):
             directory = Path(folder)
             first = Warehouse()
             add_sbr_tables(first.connection)
-            oac.archive_sbr_odds(first.connection, directory)
+            oac.check_sbr_archive(first.connection, directory)
             (directory / "platinum_game_odds.parquet").unlink()
             with self.assertRaisesRegex(oac.ArchiveError, "is missing"):
                 oac.restore_archive(Warehouse().connection, directory)
@@ -1098,7 +1066,7 @@ class TestArchiveSafety(unittest.TestCase):
             directory = Path(folder)
             first = Warehouse()
             add_sbr_tables(first.connection)
-            oac.archive_sbr_odds(first.connection, directory)
+            oac.check_sbr_archive(first.connection, directory)
             first.connection.execute(
                 f"""COPY (SELECT * REPLACE (0.99 AS open_home_prob_novig) FROM archive.platinum_game_odds)
                     TO '{directory / "platinum_game_odds.parquet"}' (FORMAT PARQUET)"""

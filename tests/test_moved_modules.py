@@ -55,8 +55,8 @@ class TestMovedReference(unittest.TestCase):
                 self.assertEqual(moved_reference(once), once, text)
         # modules added to a folder since the move are not mistaken for old names
         self.assertEqual(
-            moved_reference("python -m src.warehouse.restamp_moved_sources"),
-            "python -m src.warehouse.restamp_moved_sources",
+            moved_reference("python -m src.warehouse.contracts"),
+            "python -m src.warehouse.contracts",
         )
         # the old warehouse module's function still moves: it is not a module of the folder
         self.assertEqual(

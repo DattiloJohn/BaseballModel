@@ -81,13 +81,6 @@ _TABLE_DDL: Final[str] = f"""
         training_seasons VARCHAR, training_rows INTEGER, base_rate DOUBLE, test_brier DOUBLE,
         test_games INTEGER, test_log_loss DOUBLE, test_roc_auc DOUBLE, test_accuracy DOUBLE
     )"""
-# Added after the first models were saved; an older table gains them on the next save.
-_ADDED_COLUMNS: Final[dict[str, str]] = {
-    "test_games": "INTEGER",
-    "test_log_loss": "DOUBLE",
-    "test_roc_auc": "DOUBLE",
-    "test_accuracy": "DOUBLE",
-}
 
 
 class ModelLoadError(RuntimeError):
@@ -153,10 +146,6 @@ def ensure_artifact_table(connection: duckdb.DuckDBPyConnection) -> None:
     """Create :data:`ARTIFACTS_TABLE` in the ``meta`` schema if it is absent."""
     connection.execute("CREATE SCHEMA IF NOT EXISTS meta")
     connection.execute(_TABLE_DDL)
-    for column, column_type in _ADDED_COLUMNS.items():
-        connection.execute(
-            f"ALTER TABLE {ARTIFACTS_TABLE} ADD COLUMN IF NOT EXISTS {column} {column_type}"
-        )
 
 
 def holdout_metrics(labels: pd.Series[int], probabilities: Probabilities) -> HoldoutMetrics:

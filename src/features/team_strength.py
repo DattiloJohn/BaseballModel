@@ -16,9 +16,8 @@ priors fill that gap, both leakage-safe by construction:
    ``pitcher_multiplier`` × (his rolling Game Score − his team's rolling starter Game
    Score), using Tango's Game Score v2 from the box-score starter line.
 
-Results come from ``silver.games`` (2000 onward, with the box-score starters) plus
-Retrosheet for the seasons the warehouse has no MLB games for (none at present), so the
-priors see every season. Values are recorded *before* each game updates them.
+Results come from ``silver.games`` (2000 onward, with the box-score starters). Values are
+recorded *before* each game updates them.
 
 ``gold.team_strength``  one row per MLB game: each side's prior and blended run
 differential per game, Elo before the game, starter adjustment, and the Elo home-win
@@ -36,7 +35,6 @@ from __future__ import annotations
 import argparse
 import itertools
 import sys
-from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from typing import Final
 
@@ -47,7 +45,6 @@ from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
 from src.core.sql_helpers import fetch_count, fetch_optional_float
-from src.core.teams import fullname_to_retro
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import load_finished_later
 from src.warehouse.warehouse import connect
@@ -63,7 +60,6 @@ logger = get_logger(__name__)
 
 SOURCES: Final[tuple[str, ...]] = (
     "src/features/team_strength.py",
-    "src/core/teams.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
 )
@@ -237,69 +233,12 @@ def venue_home_edges(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     return connection.execute(venue_home_edges_sql()).df()
 
 
-def _retrosheet_games(
-    connection: duckdb.DuckDBPyConnection, seasons: Sequence[int]
-) -> pd.DataFrame:
-    """Retrosheet results for ``seasons``, with team ids mapped through the MLB team names."""
-    if not seasons:
-        return pd.DataFrame(columns=[*GAME_COLUMNS, "home_edge", "innings_scale"])
-    team_ids = {
-        fullname_to_retro(name): int(team_id)
-        for name, team_id in connection.execute(
-            "SELECT DISTINCT home_team, home_team_id FROM silver.games"
-        ).fetchall()
-    }
-    season_list = ", ".join(str(int(season)) for season in seasons)
-    games = connection.execute(f"""
-        SELECT CAST(season AS INTEGER) AS season,
-               game_date + to_hours(13 + 4 * doubleheader) AS start_time,
-               home_team, away_team, home_score, away_score,
-               game_status IS DISTINCT FROM 'suspended' AS counted
-        FROM bronze.retro_games
-        WHERE season IN ({season_list}) AND home_score IS NOT NULL
-    """).df()
-    games["home_team_id"] = games.pop("home_team").map(team_ids)
-    games["away_team_id"] = games.pop("away_team").map(team_ids)
-    unmapped = int(games[["home_team_id", "away_team_id"]].isna().sum().sum())
-    if unmapped:
-        raise ValueError(f"{unmapped} Retrosheet team codes have no MLB team id")
-    games["home_edge"] = 1.0
-    games["innings_scale"] = 1.0
-    for column in (
-        "game_pk",
-        "home_sp_id",
-        "away_sp_id",
-        "home_sp_game_score",
-        "away_sp_game_score",
-    ):
-        games[column] = np.nan
-    return games[[*GAME_COLUMNS, "home_edge", "innings_scale"]]
-
-
 def load_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """Every completed regular-season game, oldest first.
+    """Every completed regular-season game with its starters, oldest first.
 
-    MLB games (with starters) come from the warehouse; seasons the warehouse lacks but
-    Retrosheet has, up to the latest MLB season, are filled from Retrosheet (no starter
-    lines, so no pitcher adjustment in those games). A game finished on a later day has
-    ``counted`` False: :data:`silver.finished_later` for MLB games, Retrosheet's
-    ``suspended`` status for the Retrosheet seasons.
+    A game finished on a later day (:data:`silver.finished_later`) has ``counted`` False.
     """
-    mlb = _mlb_games(connection, load_finished_later(connection))
-    mlb_seasons = set(mlb["season"].unique())
-    retro_seasons = {
-        int(season)
-        for (season,) in connection.execute(
-            "SELECT DISTINCT season FROM bronze.retro_games"
-        ).fetchall()
-    }
-    missing = sorted(season for season in retro_seasons - mlb_seasons if season <= max(mlb_seasons))
-    # concatenating an empty frame would turn every numeric column into ``object``
-    games = (
-        pd.concat([mlb, _retrosheet_games(connection, missing)], ignore_index=True)
-        if missing
-        else mlb
-    )
+    games = _mlb_games(connection, load_finished_later(connection))
     games["start_time"] = pd.to_datetime(games["start_time"])
     return games.sort_values(["start_time", "game_pk"], kind="mergesort").reset_index(drop=True)
 
@@ -555,10 +494,8 @@ def team_strength_frame(
 
 
 def build_team_strength(connection: duckdb.DuckDBPyConnection) -> int:
-    """Materialise ``gold.team_strength`` (MLB games only) and return its row count."""
-    frame = team_strength_frame(load_games(connection))
-    frame = frame[frame["game_pk"].notna()].copy()
-    frame["game_pk"] = frame["game_pk"].astype("int64")
+    """Materialise ``gold.team_strength`` and return its row count."""
+    frame = team_strength_frame(load_games(connection)).astype({"game_pk": "int64"})
     build = TableBuild(
         table=TABLE,
         layer="gold",
@@ -566,7 +503,6 @@ def build_team_strength(connection: duckdb.DuckDBPyConnection) -> int:
         depends_on=(
             "silver.games",
             "silver.game_boxscore",
-            "bronze.retro_games",
             "bronze.mlb_schedule_info",
             FINISHED_LATER_TABLE,
         ),
