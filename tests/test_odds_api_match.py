@@ -148,7 +148,8 @@ class TestMatchCases(unittest.TestCase):
     def test_an_unknown_team_name_does_not_match_a_different_team(self) -> None:
         events = _frame([_event("u", "2025-06-01T23:05:00Z", "Unknown Club", RED_SOX, 9)])
         games = _frame([_game(4, "2025-06-01 19:05", YANKEES, RED_SOX)])
-        self.assertEqual(oam.match_events(events, games).iloc[0]["role"], "unmatched")
+        row = oam.match_events(events, games).iloc[0]
+        self.assertEqual((row["role"], row["reason"]), ("unmatched", oam.REASON_UNMAPPED))
 
     def test_a_time_change_keeps_the_match_and_records_the_gap(self) -> None:
         events = _frame([_event("e1", "2025-07-04T17:00:00Z", YANKEES, RED_SOX, 12)])  # 13:00
@@ -200,11 +201,6 @@ class TestMatchCases(unittest.TestCase):
         events = _frame([_event("asg", "2025-07-15T00:00:00Z", "National League", RED_SOX, 9)])
         games = _frame([_game(4, "2025-07-14 19:08", YANKEES, RED_SOX)])
         self.assertEqual(oam.match_events(events, games).iloc[0]["reason"], oam.REASON_LEAGUE_NAME)
-
-    def test_an_unmapped_team_name_is_labelled(self) -> None:
-        events = _frame([_event("u", "2025-06-01T23:05:00Z", "Unknown Club", RED_SOX, 9)])
-        games = _frame([_game(4, "2025-06-01 19:05", YANKEES, RED_SOX)])
-        self.assertEqual(oam.match_events(events, games).iloc[0]["reason"], oam.REASON_UNMAPPED)
 
     def test_summary_counts_each_role(self) -> None:
         events = _frame(

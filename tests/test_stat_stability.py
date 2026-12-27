@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from src.analysis import stat_stability as ss
+from tests.support import cell
 
 matplotlib.use("Agg")
 
@@ -27,12 +28,6 @@ class ClosesFigures(unittest.TestCase):
 
         plt.close("all")
         super().tearDown()
-
-
-def _cell(frame: pd.DataFrame, key: int, column: str) -> float:
-    """The value at index label ``key`` as a float."""
-    values: dict[int, float] = frame[column].astype(float).to_dict()
-    return values[key]
 
 
 def _simulated_events(
@@ -58,9 +53,9 @@ class TestReliability(unittest.TestCase):
         curve = ss.reliability_curve(events, [10, 20, 40]).set_index("n")
         for n in (10, 20, 40):
             expected = n / (n + 9.0)  # n·σt² / (n·σt² + σe²)
-            self.assertAlmostEqual(_cell(curve, n, "alpha"), expected, delta=0.03)
-            self.assertAlmostEqual(_cell(curve, n, "split_half"), expected, delta=0.04)
-        self.assertEqual(int(_cell(curve, 40, "players")), 3000)
+            self.assertAlmostEqual(cell(curve, n, "alpha"), expected, delta=0.03)
+            self.assertAlmostEqual(cell(curve, n, "split_half"), expected, delta=0.04)
+        self.assertEqual(int(cell(curve, 40, "players")), 3000)
 
     def test_pure_noise_is_unreliable(self) -> None:
         events = _simulated_events(players=2000, events=20, talent_sd=0.0, noise_sd=1.0)
@@ -73,8 +68,8 @@ class TestReliability(unittest.TestCase):
         short = events[events["player_id"] < 40].groupby("player_id").head(10)
         events = pd.concat([events[events["player_id"] >= 40], short])
         curve = ss.reliability_curve(events, [5, 20], min_players=50).set_index("n")
-        self.assertEqual(int(_cell(curve, 5, "players")), 100)
-        self.assertEqual(int(_cell(curve, 20, "players")), 60)
+        self.assertEqual(int(cell(curve, 5, "players")), 100)
+        self.assertEqual(int(cell(curve, 20, "players")), 60)
         thin = ss.reliability_curve(events, [20], min_players=61)
         self.assertTrue(thin.empty)
 
@@ -969,16 +964,10 @@ class TestPredictionGrid(ClosesFigures):
             figure.axes, self.results.groupby("stat", sort=False), strict=True
         ):
             rows = rows.sort_values("window")
-            solid = [
-                line
-                for line in axis.lines
-                if line.get_linestyle() == "-" and line.get_label() != "_child"
-            ]
             data = next(line for line in axis.lines if len(np.asarray(line.get_xdata())) == 3)
             self.assertEqual(list(np.asarray(data.get_xdata(), float)), rows["window"].tolist())
             self.assertEqual(list(np.asarray(data.get_ydata(), float)), rows["r"].tolist())
             self.assertEqual(len(axis.collections), 1)  # the shaded 95% interval
-            self.assertTrue(solid)
             zero = [
                 line
                 for line in axis.lines
@@ -1053,7 +1042,3 @@ class TestMinimalTheme(ClosesFigures):
         for color in ss.SERIES_COLORS:
             red, green, blue = to_rgb(color)
             self.assertFalse(red > 0.7 and green < 0.45 and blue < 0.45, color)
-
-
-if __name__ == "__main__":
-    unittest.main()

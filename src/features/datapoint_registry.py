@@ -51,17 +51,6 @@ FAMILY_ITEMS: Final[dict[FamilyName, tuple[int, ...]]] = {
 """Items per family. 45/93, 57, 64, 92 and 47 exist for the strikeout model only
 (``gold.strikeout_context_inputs``); here they become game-level columns for all four models."""
 
-FAMILY_MODULES: Final[dict[FamilyName, str]] = {
-    "schedule_travel": "src.features.schedule_travel",
-    "game_setting": "src.features.game_setting",
-    "air_weather": "src.features.air_weather",
-    "park_ball": "src.features.park_ball",
-    "lineup_context": "src.features.lineup_context",
-    "team_roles": "src.features.team_roles",
-    "starter_extras": "src.features.starter_extras",
-    "transactions": "src.features.transactions",
-}
-"""Where each family's ``SPEC`` lives."""
 
 DONE_BEFORE: Final[tuple[int, ...]] = (
     *range(1, 24), *range(25, 30), 33, 34, 89,
@@ -151,7 +140,8 @@ PREREGISTERED: Final[PreRegistered] = PreRegistered(
 def load_specs() -> dict[FamilyName, FamilySpec]:
     """The :class:`FamilySpec` of every family whose module exists."""
     specs: dict[FamilyName, FamilySpec] = {}
-    for name, module_name in FAMILY_MODULES.items():
+    for name in FAMILY_ITEMS:
+        module_name = f"src.features.{name}"
         try:
             module = importlib.import_module(module_name)
         except ModuleNotFoundError as error:

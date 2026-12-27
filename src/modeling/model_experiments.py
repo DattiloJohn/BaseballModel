@@ -18,7 +18,7 @@ suite's baseline, so results are comparable and reproducible:
   :data:`src.modeling.run_models.DECISION_THRESHOLD`, the calibration line, and the paired Brier
   difference against the baseline with a date-block bootstrap interval.
 
-Two suites exist:
+The suites:
 
 ``compact``
     The Elo-anchored model (:mod:`src.modeling.elo_model`): regularisation, the Brier training
@@ -111,6 +111,7 @@ from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import PolynomialFeatures, SplineTransformer, StandardScaler
 
 from src.core.config import PROJECT_ROOT
+from src.core.duckdb_queries import qualified_table_exists
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.features import feature_sets
 from src.features.datapoint_common import load_family_columns
@@ -214,7 +215,7 @@ COMPACT_LIGHTGBM_PARAMETERS: Final[dict[str, Any]] = {
     "reg_lambda": 50.0, "subsample": 0.7, "subsample_freq": 1, "colsample_bytree": 0.8,
     "random_state": SEED, "n_jobs": 1, "verbose": -1,
 }  # fmt: skip
-"""Shallow LightGBM for the 13 compact inputs (single-threaded, so fits are deterministic)."""
+"""Shallow LightGBM for the compact inputs (single-threaded, so fits are deterministic)."""
 SPLINE_FEATURES: Final[tuple[str, ...]] = (elo_model.ELO_LOGIT, "strength_rd_pg_diff")
 
 
@@ -314,8 +315,6 @@ SEALED_ELO_ANCHORED_PROTOCOL: Final[ValidationProtocol] = ValidationProtocol(
 )
 """For new ``*_compact`` feature suites. The rule's noise spreads (1.0, 1.03) were measured on
 2022-2026; on 2022-2024 they came out at or below that (power re-measure of 2026-12-12)."""
-OFFSET_PROTOCOL: Final[ValidationProtocol] = SEALED_PROTOCOL
-"""The offset suites (model structure)."""
 SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "in_season": SEALED_PROTOCOL,
     "online": SEALED_PROTOCOL,
@@ -335,8 +334,8 @@ SUITE_PROTOCOLS: Final[dict[Suite, ValidationProtocol]] = {
     "rapm_compact": SEALED_ELO_ANCHORED_PROTOCOL,
     "comps_compact": SEALED_ELO_ANCHORED_PROTOCOL,
     **{suite: SEALED_ELO_ANCHORED_PROTOCOL for suite in BUNDLE_SUITES},
-    "offset": OFFSET_PROTOCOL,
-    "offset_v2": OFFSET_PROTOCOL,
+    "offset": SEALED_PROTOCOL,
+    "offset_v2": SEALED_PROTOCOL,
     "compact": PROTOCOL,
     "v2": PROTOCOL,
     "market": MARKET_PROTOCOL,
@@ -994,7 +993,7 @@ PLATOON_FIX_COMPACT_FAMILY: Final[FeatureFamily] = _platoon_fix_family(compact=T
 PLATOON_FIX_V2_FAMILY: Final[FeatureFamily] = _platoon_fix_family(compact=False)
 DEFENSE_FAMILY: Final[FeatureFamily] = FeatureFamily(
     name="defense",
-    group_columns=dict(feature_sets.DEFENSE_GROUP_COLUMNS.items()),
+    group_columns=dict(defense.GROUP_COLUMNS.items()),
     variants=(
         ("no defence", "the same model without the framing and defence columns (baseline)", ()),
         (
@@ -1129,13 +1128,20 @@ class CatalogEntry(NamedTuple):
     """Replaces the season-by-season walk-forward of ``builder`` when set."""
 
 
-def _compact(
-    name: str, description: str, builder: EstimatorBuilder, **parameters: ParameterValue
+def _experiment(
+    suite: Suite,
+    name: str,
+    description: str,
+    builder: EstimatorBuilder,
+    v2_frame: bool = False,
+    **parameters: ParameterValue,
 ) -> CatalogEntry:
-    return CatalogEntry(
-        ExperimentSpec(name=name, suite="compact", description=description, parameters=parameters),
-        builder,
-    )
+    spec = ExperimentSpec(name=name, suite=suite, description=description, parameters=parameters)
+    return CatalogEntry(spec, builder, v2_frame=v2_frame)
+
+
+_compact = partial(_experiment, "compact")
+_market = partial(_experiment, "market")
 
 
 def _v2(
@@ -1161,13 +1167,6 @@ def _leaf_sizes(base: BoosterCapacity, level: Literal["half", "small"]) -> Boost
     return base.model_copy(
         update={"xgboost_min_child_weight": xgboost, "lightgbm_min_child_samples": lightgbm}
     )
-
-
-def _market(
-    name: str, description: str, builder: EstimatorBuilder, **parameters: ParameterValue
-) -> CatalogEntry:
-    spec = ExperimentSpec(name=name, suite="market", description=description, parameters=parameters)
-    return CatalogEntry(spec, builder)
 
 
 # ---------------------------------------------------------------------------
@@ -1209,21 +1208,9 @@ def compact_ensemble_builder(offset: bool) -> EstimatorBuilder:
     return build
 
 
-def _offset(
-    suite: Suite,
-    name: str,
-    description: str,
-    builder: EstimatorBuilder,
-    v2_frame: bool = False,
-    **parameters: ParameterValue,
-) -> CatalogEntry:
-    spec = ExperimentSpec(name=name, suite=suite, description=description, parameters=parameters)
-    return CatalogEntry(spec, builder, v2_frame=v2_frame)
-
-
 def offset_catalog(suite: Literal["offset", "offset_v2"]) -> list[CatalogEntry]:
     """Pre-registered on 2026-12-12: Elo's log-odds as a fixed offset (N41, N36)."""
-    boosted_v2 = _offset(
+    boosted_v2 = _experiment(
         suite,
         "V2 boosters on elo offset",
         "V2 stumps ensemble boosting from Elo's log-odds, V2 inputs",
@@ -1233,7 +1220,7 @@ def offset_catalog(suite: Literal["offset", "offset_v2"]) -> list[CatalogEntry]:
         offset="elo_prob_home",
     )
     if suite == "offset_v2":
-        baseline = _offset(
+        baseline = _experiment(
             suite,
             "V2 ensemble",
             "V2 stumps ensemble (baseline)",
@@ -1242,14 +1229,14 @@ def offset_catalog(suite: Literal["offset", "offset_v2"]) -> list[CatalogEntry]:
         )
         return [baseline, boosted_v2]
     return [
-        _offset(
+        _experiment(
             suite,
             "production compact model",
             "Elo-anchored model, elo_logit penalised with the rest (baseline)",
             compact_builder(logistic_model(0.01)),
             C=0.01,
         ),
-        _offset(
+        _experiment(
             suite,
             "elo offset",
             "elo_logit as an offset with coefficient 1, other inputs penalised",
@@ -1257,7 +1244,7 @@ def offset_catalog(suite: Literal["offset", "offset_v2"]) -> list[CatalogEntry]:
             C=0.01,
             offset="elo_logit",
         ),
-        _offset(
+        _experiment(
             suite,
             "elo free slope",
             "elo_logit's coefficient fitted without penalty, other inputs penalised",
@@ -1265,7 +1252,7 @@ def offset_catalog(suite: Literal["offset", "offset_v2"]) -> list[CatalogEntry]:
             C=0.01,
             offset="elo_logit, free slope",
         ),
-        _offset(
+        _experiment(
             suite,
             "boosters on compact inputs, elo offset",
             "stumps ensemble on the compact inputs, boosting from Elo's log-odds",
@@ -1273,7 +1260,7 @@ def offset_catalog(suite: Literal["offset", "offset_v2"]) -> list[CatalogEntry]:
             booster_capacity="stumps",
             offset="elo_logit",
         ),
-        _offset(
+        _experiment(
             suite,
             "boosters on compact inputs",
             "stumps ensemble on the compact inputs, no offset (control)",
@@ -1633,12 +1620,9 @@ def player_catalog(suite: PlayerSuite) -> list[CatalogEntry]:
 
 def bundle_catalog(suite: BundleSuite) -> list[CatalogEntry]:
     """Baseline, the whole bundle, and as many noise columns as the bundle has (Phase 5)."""
-    variants = tuple(
-        RatingVariant(name, {column: (column,) for column in columns}, replaces_elo=False)
-        for name, columns in (
-            ("bundle", BUNDLE_COLUMNS[suite]),
-            ("placebo: noise columns", noise_names(suite)),
-        )
+    variants = (
+        _beside("bundle", *BUNDLE_COLUMNS[suite]),
+        _beside("placebo: noise columns", *noise_names(suite)),
     )
     return table_catalog(
         suite,
@@ -2336,11 +2320,7 @@ def record_results(connection: duckdb.DuckDBPyConnection, results: list[Experime
 
 def load_history(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Every recorded experiment row, newest first (empty if nothing is recorded yet)."""
-    exists = connection.execute(
-        "SELECT count(*) FROM information_schema.tables "
-        "WHERE table_schema = 'meta' AND table_name = 'model_experiments'"
-    ).fetchone()
-    if not exists or not exists[0]:
+    if not qualified_table_exists(connection, EXPERIMENTS_TABLE):
         return pd.DataFrame()
     return connection.execute(
         f"SELECT * FROM {EXPERIMENTS_TABLE} ORDER BY run_at DESC, suite, name, period"

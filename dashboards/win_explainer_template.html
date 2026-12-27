@@ -90,7 +90,6 @@ table.data tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transp
 dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 13px; }
 dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
-.empty { color: var(--muted); font-style: italic; }
 [data-defn] { cursor: help; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
 #defn { position: fixed; z-index: 20; max-width: min(360px, calc(100vw - 32px)); background: var(--ink); color: var(--bg); font: 12.5px/1.45 var(--body); padding: 8px 10px; border-radius: 6px; pointer-events: none; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
 @media (max-width: 560px) {
@@ -565,9 +564,8 @@ function overallTables() {
     const piece = PIECE[row.name];
     const component = piece.name.replace(/^(hit|pit)_/, "").replace(/_(starter|bullpen)$/, "");
     const key = { strikeouts: "Strikeouts", walks: "Walks and hit batters", contact: "Contact quality", results: "Results on contact", sequencing: "Sequencing", running: "Baserunning", other: "Other plays", last_at_bat: "Last at-bat rule", untracked: "Untracked runs" }[component];
-    const entry = kinds.get(key) || { kind: key, nature: NATURE_TEXT[piece.nature], share: 0, runs: 0 };
+    const entry = kinds.get(key) || { kind: key, nature: NATURE_TEXT[piece.nature], share: 0 };
     entry.share += row.variance_share;
-    entry.runs += row.mean_absolute_runs;
     kinds.set(key, entry);
   }
   document.getElementById("kind-table").replaceChildren(

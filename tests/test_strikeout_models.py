@@ -17,16 +17,7 @@ import pandas as pd
 from src.modeling.model_store import ModelLoadError
 from src.strikeouts import strikeout_models as sm
 from src.totals import total_models as tm
-
-
-def cell(frame: pd.DataFrame, key: object, column: str) -> float:
-    """One value of ``frame`` as a number."""
-    return float(cast("float", frame.at[key, column]))
-
-
-def number(value: object) -> float:
-    """A scalar pandas gives back, as a number."""
-    return float(cast("float", value))
+from tests.support import cell
 
 
 def simulated(seasons: list[int], per_season: int = 400, seed: int = 3) -> pd.DataFrame:
@@ -123,7 +114,7 @@ class TestWalkForward(unittest.TestCase):
         np.testing.assert_array_equal(
             again.loc[earlier, "mean"].to_numpy(), games.loc[earlier, "mean"].to_numpy()
         )
-        table = sm.strikeout_season_table(games, self.frame["strikeouts"], self.frame["season"])
+        table = tm.total_season_table(games, self.frame["strikeouts"], self.frame["season"])
         self.assertTrue((table["mse"] < table["baseline_mse"]).all())
         first = self.frame[self.frame["season"] == 2016]["strikeouts"].mean()
         fold = games[games["season"] == 2017]
@@ -160,7 +151,3 @@ class TestWalkForward(unittest.TestCase):
         self.assertGreater(cell(table, "without skill", "change_choose"), 0)  # skill helps
         self.assertGreater(cell(table, "without skill", "change_confirm"), 0)
         self.assertEqual(cell(table, "skill + workload", "n_inputs"), 2)
-
-
-if __name__ == "__main__":
-    unittest.main()

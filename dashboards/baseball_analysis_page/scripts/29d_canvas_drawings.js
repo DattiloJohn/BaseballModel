@@ -1,6 +1,6 @@
 /* Drawings made pixel by pixel: the card as an image, the spray field, the pitch flight video and the league pitch map. */
-// ================================================================ canvas features: begin
-// Five uses of the canvas, each opt-in and each in its own part below (cut from "begin" to "end" to remove them all):
+// ================================================================ canvas features
+// Five uses of the canvas, each opt-in and each in its own part below:
 //   1 the card as a share image   2 the spray field   3 pitch flight animation   4 the league pitch map   5 every point of the Explorer scatter
 // The drawing functions that a worker runs (cvsPlot, cvsLayer, cvsScatter) are self-contained: the worker is built from their source text, so the
 // page and the worker run exactly the same code. `window.canvasFx` is the hook that tests and the console use.
@@ -9,11 +9,6 @@ afterRedraw.push(() => canvasTheme?.());
 let canvasWatch = null;   // the ResizeObserver of the canvas view on screen
 
 // ---- shared: files, the clipboard, colours, a canvas that fits its container
-function cvsFile(blob, name) {
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob); link.download = name; link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-}
 const cvsBlob = canvas => new Promise(resolve => canvas.toBlob(resolve, "image/png"));
 /** Copies the canvas as a PNG; a refused permission is the browser asking, not a failure. */
 async function cvsCopy(canvas) {
@@ -125,8 +120,7 @@ function cvsLayer(ctx, width, height, pts, geo, style, palette) {
 }
 function cvsPalette() {
   const ink = cvsRgb(token("--ink-2"));
-  return { bg: token("--surface"), ink: token("--ink"), rgb: ink, dot: `rgba(${ink.join(",")},0.035)`, font: token("--mono") || "monospace",
-    key: `${token("--surface")}|${ink}` };
+  return { rgb: ink, dot: `rgba(${ink.join(",")},0.035)`, key: `${token("--surface")}|${ink}` };
 }
 
 // ---- 1. the card as a share image: drawn from the rows the card shows, so it follows whatever view the card is in
@@ -226,20 +220,16 @@ function cardImage() {
 function startCardShare() {
   const note = $("pc-share-note");
   const run = async make => {
-    try { note.textContent = make(); note.dataset.ok = "1"; }
-    catch (error) { note.textContent = error.message; note.dataset.ok = ""; }
+    note.textContent = "Encoding the image…";
+    try { note.textContent = await make(cardImage()); } catch (error) { note.textContent = error.message; }
   };
-  $("pc-share-png").addEventListener("click", () => run(() => {
-    const { canvas, rows } = cardImage();
-    note.textContent = "Encoding the image…";
-    canvas.toBlob(blob => { cvsFile(blob, `baseball-card-${cvsSlug($("pc-player").value || "player")}-${$("pc-season").value}.png`); note.textContent = `saved a card image of ${rows} rows (${Math.round(blob.size / 1024)} KB)`; }, "image/png");
-    return "Encoding the image…";
+  $("pc-share-png").addEventListener("click", () => run(async ({ canvas, rows }) => {
+    const blob = await cvsBlob(canvas);
+    saveFile(blob, `baseball-card-${cvsSlug($("pc-player").value || "player")}-${$("pc-season").value}.png`);
+    return `saved a card image of ${rows} rows (${Math.round(blob.size / 1024)} KB)`;
   }));
-  $("pc-share-copy").addEventListener("click", async () => {
-    note.textContent = "Encoding the image…";
-    try { const result = await cvsCopy(cardImage().canvas); note.textContent = result.text; note.dataset.ok = result.ok ? "1" : ""; }
-    catch (error) { note.textContent = error.message; note.dataset.ok = ""; }
-  });
+  // the clipboard is written inside the click itself, which its permission needs
+  $("pc-share-copy").addEventListener("click", () => run(async ({ canvas }) => (await cvsCopy(canvas)).text));
 }
 
 // ---- 2. the spray field: the same filtered balls as the chart, on a drawn field, with the ball under the pointer described
@@ -409,12 +399,11 @@ async function drawFlight(ctx) {
       const seen = await cvsVideoCoverage(blob, cvsRgb(token("--surface")));
       note.textContent = `recorded ${Math.round(blob.size / 1024)} KB ${blob.type}, ${seen.duration.toFixed(1)} s; ${(100 * seen.early).toFixed(1)}% of an early frame is ink against ${(100 * seen.late).toFixed(1)}% of a late one` +
         ` (${seen.late > seen.early * 1.15 ? "the flights build up, as they should" : "the frames look alike: check the recording"})`;
-      note.dataset.coverage = JSON.stringify(seen);
       $("cv-flight-save").hidden = false;
     } catch (error) { note.textContent = `could not record: ${error.message}`; }
     recording = false; clock = 0;
   });
-  $("cv-flight-save").addEventListener("click", () => { if (blob) cvsFile(blob, `flight-${cvsSlug(ctx.name)}-${ctx.season}.webm`); });
+  $("cv-flight-save").addEventListener("click", () => { if (blob) saveFile(blob, `flight-${cvsSlug(ctx.name)}-${ctx.season}.webm`); });
   window.canvasFx = { ...window.canvasFx, flight: { types, flightAt, zone, setClock: t => { clock = t; running = false; paint(); }, get canvas() { return fit.canvas; } } };
 }
 
@@ -423,10 +412,10 @@ async function drawFlight(ctx) {
 function cvsLeague(season) {
   return cached(`cvs-league|${season}`, async () => {
     const started = performance.now();
-    const table = await snapshotTable(gtSql(`SELECT CAST(x AS FLOAT) AS x, CAST(z AS FLOAT) AS z FROM (
+    const table = await snapshotTable(`SELECT CAST(x AS FLOAT) AS x, CAST(z AS FLOAT) AS z FROM (
   SELECT ${plateAtFront("p", "x")} AS x, ${plateAtFront("p", "z")} AS z FROM silver.pitches AS p
   WHERE p.game_year = ${season} AND coalesce(p.description, '') NOT IN ('automatic_ball', 'automatic_strike') AND p.plate_x IS NOT NULL AND p.plate_z IS NOT NULL)
-WHERE x IS NOT NULL AND z IS NOT NULL`));
+WHERE x IS NOT NULL AND z IS NOT NULL`);
     return { x: table.getChild("x").toArray(), z: table.getChild("z").toArray(), n: table.numRows, season, loadMs: performance.now() - started };
   });
 }

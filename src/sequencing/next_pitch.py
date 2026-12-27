@@ -24,8 +24,9 @@ group, by previous pitch).
 
 CLI
 ---
-    python -m src.sequencing.next_pitch --seasons 2017 2018 2019 2021   # selection fold scores
-    python -m src.sequencing.next_pitch --seasons 2022 2023 2024 2025 2026 --record
+    python -m src.sequencing.next_pitch --seasons 2017 2018 2019 2020 2021   # selection fold scores
+
+Record a run with :mod:`src.sequencing.next_pitch_store`.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from src.core.config import get_logger, get_settings
 from src.core.lightgbm_params import LightGBMParams
-from src.sequencing.estimators import BASELINE_LEVELS, ChainSettings, ShrinkageChain
+from src.sequencing.estimators import BASELINE_LEVELS, ShrinkageChain
 from src.sequencing.evaluation import (
     ProbabilityMetrics,
     calibration_table,
@@ -253,7 +254,7 @@ def static_baselines(
     """Fit each named baseline on ``train`` and score ``test`` (both compact frames)."""
     out: dict[str, Matrix] = {}
     for name in names:
-        chain = ShrinkageChain(BASELINE_LEVELS[name], ChainSettings()).fit(train)
+        chain = ShrinkageChain(BASELINE_LEVELS[name]).fit(train)
         out[name] = chain.predict_proba(test)
     return out
 

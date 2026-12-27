@@ -18,11 +18,11 @@ import joblib
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
+from sports_core.run_records import to_json
 from xgboost import XGBClassifier
 
 from src.modeling import model_store as ms
 from src.modeling import run_models, store_common
-from src.modeling.model_runs import to_json
 
 
 def _data(seed: int = 0, rows: int = 300) -> tuple[pd.DataFrame, pd.Series[int]]:

@@ -16,7 +16,6 @@ from src.retrosheet.match import (
     CONFIDENCE_EXACT,
     MATCH_THRESHOLD,
     REVIEW_THRESHOLD,
-    find_collisions,
 )
 
 logger = get_logger("retrosheet.report", timestamped=True)
@@ -35,7 +34,6 @@ class MatchingStats(BaseModel):
     unmatched_in_mlb_era: int
     no_mlb_data: int
     duplicate_matches: int
-    potential_collisions: int
     games_by_status: dict[str, int]
     matched_games_by_season: dict[int, int]
 
@@ -62,7 +60,6 @@ def matching_stats(crosswalk: pd.DataFrame) -> MatchingStats:
         unmatched_in_mlb_era=_count(status == "unmatched"),
         no_mlb_data=_count(status == "no_mlb_data"),
         duplicate_matches=_count(matched["mlb_gamepk"].duplicated(keep=False)),
-        potential_collisions=int(find_collisions(crosswalk)["mlb_gamepk"].nunique()),
         games_by_status=dict(
             zip(status_counts.index.astype(str).tolist(), status_counts.tolist(), strict=True)
         ),
@@ -91,7 +88,6 @@ def matching_report_markdown(stats: MatchingStats) -> str:
         f"| Unmatched (in MLB seasons) | {stats.unmatched_in_mlb_era} |",
         f"| No MLB data (season not in DB) | {stats.no_mlb_data} |",
         f"| Duplicate matches | {stats.duplicate_matches} |",
-        f"| Potential collisions | {stats.potential_collisions} |",
         "",
         "## By validation status",
         "",
@@ -112,8 +108,6 @@ def matching_report_markdown(stats: MatchingStats) -> str:
         "validated by final score and winning team.",
         "- MLB games come from silver.games; Retrosheet games in seasons without MLB games are "
         "labelled `no_mlb_data` (no counterpart to match, not a failure).",
-        "- Start time / venue / innings are not present on the MLB side, so they are not "
-        "used as validation fields.",
     ]
     return "\n".join(lines) + "\n"
 

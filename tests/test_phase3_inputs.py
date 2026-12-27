@@ -14,6 +14,7 @@ from src.features.team_strength import ELO
 from src.modeling import club_prior, comps, opener_elo, player_lines, rapm, rating_inputs
 from src.modeling import model_experiments as me
 from src.modeling.rating_systems import GameScoreStarters, elo_with_starters
+from tests.support import create_table
 
 DAY = pd.Timestamp("2019-06-01")
 
@@ -32,9 +33,9 @@ def play(game: int, index: int, **values: Any) -> dict[str, Any]:
 
 
 class Lines(unittest.TestCase):
-    def connection(self) -> duckdb.DuckDBPyConnection:
-        plays = pd.DataFrame(
-            [
+    def connection(self, plays: list[dict[str, object]] | None = None) -> duckdb.DuckDBPyConnection:
+        if plays is None:
+            plays = [
                 play(1, 0, event_type="strikeout", outs=1),
                 play(1, 1, event_type="home_run", away_score=1, outs=1),
                 play(1, 2, event_type="caught_stealing_2b", outs=2, away_score=1),
@@ -42,12 +43,10 @@ class Lines(unittest.TestCase):
                 play(1, 4, event_type="double", outs=2, away_score=3, pitcher_id=2),
                 play(1, 5, is_top_inning=False, half_inning="bottom", pitcher_id=3,
                      event_type="sac_bunt", outs=1, away_score=3),
-            ]
-        )  # fmt: skip
+            ]  # fmt: skip
         connection = duckdb.connect()
         connection.execute("CREATE SCHEMA bronze")
-        connection.register("frame", plays)
-        connection.execute("CREATE TABLE bronze.mlb_pbp_plays AS SELECT * FROM frame")
+        create_table(connection, "bronze.mlb_pbp_plays", pd.DataFrame(plays))
         return connection
 
     def test_counts_outs_and_runs_per_pitcher(self) -> None:
@@ -63,13 +62,9 @@ class Lines(unittest.TestCase):
         self.assertEqual(rows.loc[3].no_woba, 1)
 
     def test_outs_restart_each_half_inning(self) -> None:
-        plays = pd.DataFrame(
+        connection = self.connection(
             [play(1, 0, outs=3), play(1, 1, inning=2, outs=1), play(1, 2, inning=2, outs=2)]
         )
-        connection = duckdb.connect()
-        connection.execute("CREATE SCHEMA bronze")
-        connection.register("frame", plays)
-        connection.execute("CREATE TABLE bronze.mlb_pbp_plays AS SELECT * FROM frame")
         lines = connection.execute(player_lines.player_lines_sql("pitcher")).df()
         self.assertEqual(lines.outs.tolist(), [5])
 
@@ -81,10 +76,7 @@ class Lines(unittest.TestCase):
         # runs keep counting across half innings, not from each half's start
         rows.append(play(1, 52, event_type="home_run", home_score=0, away_score=1))
         rows.append(play(1, 53, inning=2, event_type="single", away_score=1))
-        connection = duckdb.connect()
-        connection.execute("CREATE SCHEMA bronze")
-        connection.register("frame", pd.DataFrame(rows))
-        connection.execute("CREATE TABLE bronze.mlb_pbp_plays AS SELECT * FROM frame")
+        connection = self.connection(rows)
         line = connection.execute(player_lines.player_lines_sql("pitcher")).df().iloc[0]
         self.assertEqual((line.pa, line.k, line.runs, line.singles), (3, 1, 1, 1))
 
@@ -631,12 +623,7 @@ class Comparables(unittest.TestCase):
         self.assertAlmostEqual(values[0], share * (0.5 - 0.88 * 25 / 100))
 
     def test_a_full_history_takes_no_value_and_a_thin_one_is_shrunk(self) -> None:
-        counts = {"k": 0, "bb": 0, "ibb": 0, "hbp": 0, "singles": 25, "doubles": 0, "triples": 0,
-                  "hr": 0, "no_woba": 0}  # fmt: skip
-        lines = pd.DataFrame(
-            [{"player_id": p, "season": s, "day": pd.Timestamp(f"{s}-06-01"), "pa": 100,
-              "counted": True, **counts} for p in (1, 2) for s in (2016, 2017, 2018)]
-        )  # fmt: skip
+        lines = self.lines(2016, 2017, 2018)
         births = pd.Series({1: 1990.0, 2: 1990.0, 3: 1995.0})
         queries = pd.DataFrame(
             {"key": [1, 3], "day": [pd.Timestamp("2019-06-01")] * 2, "season": 2019}

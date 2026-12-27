@@ -40,7 +40,6 @@ from lightgbm import LGBMClassifier
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from sklearn.base import clone
-from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
 from sklearn.model_selection import (
     train_test_split,
@@ -60,9 +59,7 @@ from sports_core.model_search import home_win_probability as home_win_probabilit
 from sports_core.model_search import optimize_ensemble_weights as optimize_ensemble_weights
 from xgboost import XGBClassifier
 
-from src.core.config import get_logger, get_settings
-
-logger = get_logger(__name__)
+from src.core.config import get_settings
 
 SEED: Final[int] = 2025
 CALIBRATION_FRACTION: Final[float] = 0.2
@@ -108,12 +105,6 @@ class ShrinkageWrapper(model_search.ShrinkageWrapper):
 def build_model_registry() -> dict[str, ModelSpec]:
     """The families :func:`run_all_models` searches (:func:`sports_core.model_lists.classifier_models`)."""
     return classifier_models(SEED)
-
-
-def underlying_estimator(model: CalibratedClassifierCV) -> object:
-    """The fitted estimator inside a calibrated model."""
-    estimator: object = model.estimator
-    return estimator
 
 
 def run_all_models(
@@ -321,15 +312,13 @@ def season_folds[Label: (int, float)](
 ) -> Iterator[SeasonFold[Label]]:
     """The expanding-window folds every walk-forward shares, oldest test season first.
 
-    ``labels`` and ``seasons`` are aligned to ``features`` by position. A season with no
-    earlier season to train on, or no games, is skipped.
+    ``labels`` and ``seasons`` are aligned to ``features`` by position. The first
+    ``min_train_seasons`` (1 or more) are only trained on.
     """
     label_values: pd.Series[Label] = pd.Series(np.asarray(labels), index=features.index)
     season_values = pd.Series(np.asarray(seasons), index=features.index)
     for test_season in sorted(season_values.unique())[min_train_seasons:]:
         in_train, in_test = season_values < test_season, season_values == test_season
-        if not in_train.any() or not in_test.any():
-            continue
         yield SeasonFold(
             test_season,
             (
@@ -411,7 +400,6 @@ def walk_forward_predictions(
     seasons: pd.Series[int],
     estimator_builder: EstimatorBuilder = build_calibrated_ensemble,
     min_train_seasons: int = 1,
-    calibration_fraction: float = CALIBRATION_FRACTION,
 ) -> pd.DataFrame:
     """Per-game out-of-sample probabilities from the same folds as :func:`walk_forward_validation`.
 
@@ -428,7 +416,7 @@ def walk_forward_predictions(
                 "season": fold.season,
                 "label": fold.test_labels,
                 "probability": fold_probabilities(
-                    fold.train, fold.x_test, estimator_builder, calibration_fraction
+                    fold.train, fold.x_test, estimator_builder, CALIBRATION_FRACTION
                 ),
             },
             index=fold.test_labels.index,
@@ -444,7 +432,6 @@ def walk_forward_validation(
     seasons: pd.Series[int],
     estimator_builder: EstimatorBuilder = build_calibrated_ensemble,
     min_train_seasons: int = 1,
-    calibration_fraction: float = CALIBRATION_FRACTION,
 ) -> pd.DataFrame:
     """Expanding-window, season-by-season out-of-sample evaluation.
 
@@ -459,7 +446,6 @@ def walk_forward_validation(
         seasons: Each row's season, aligned to ``features`` by position.
         estimator_builder: Builds the fitted model; defaults to the deployed ensemble.
         min_train_seasons: Seasons that must precede the first test season.
-        calibration_fraction: Tail share of the training rows used for calibration.
 
     Returns:
         One row per test season (indexed by season) with
@@ -469,7 +455,7 @@ def walk_forward_validation(
         ValueError: If no season has both earlier training seasons and games to score.
     """
     games = walk_forward_predictions(
-        features, labels, seasons, estimator_builder, min_train_seasons, calibration_fraction
+        features, labels, seasons, estimator_builder, min_train_seasons
     )
     return season_table(games, seasons)
 

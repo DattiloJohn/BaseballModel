@@ -423,16 +423,16 @@ class TestWindowCandidates(unittest.TestCase):
         # the same calibration as the direct (deprecated) prefit call it replaced
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            direct = CalibratedClassifierCV(
-                run_models.underlying_estimator(model), method="sigmoid", cv="prefit"
-            ).fit(features[400:], labels[400:])
+            direct = CalibratedClassifierCV(model.estimator, method="sigmoid", cv="prefit").fit(
+                features[400:], labels[400:]
+            )
         np.testing.assert_array_equal(model.predict_proba(features), direct.predict_proba(features))
 
 
 class TestSetsBuiltElsewhere(unittest.TestCase):
     def test_their_versions_are_refused(self) -> None:
         for version in ("total", "spread", "strikeout"):
-            with self.subTest(version), self.assertRaisesRegex(ValueError, "is built by"):
+            with self.subTest(version), self.assertRaisesRegex(ValueError, "is built elsewhere"):
                 feature_sets.build_feature_set(version)
 
 

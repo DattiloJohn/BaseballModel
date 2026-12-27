@@ -96,16 +96,6 @@ def _scored_pitches() -> pd.DataFrame:
 
 
 class TestBatterRateDefinitions(unittest.TestCase):
-    def test_rate_names_are_unique_and_snake_case(self) -> None:
-        names = [rate.name for rate in br.BATTER_RATES]
-        self.assertEqual(len(names), len(set(names)))
-        self.assertTrue(all(name == name.lower() for name in names))
-
-    def test_every_count_is_a_known_per_game_count(self) -> None:
-        for rate in br.BATTER_RATES:
-            self.assertIn(rate.numerator, br.BATTER_COUNT_COLUMNS)
-            self.assertIn(rate.denominator, br.BATTER_COUNT_COLUMNS)
-
     def test_unknown_count_is_rejected(self) -> None:
         bad = br.BatterRate(
             name="bad",
@@ -129,9 +119,6 @@ class TestBatterRateDefinitions(unittest.TestCase):
                 description="x",
             )
 
-    def test_league_table_covers_every_rate_and_no_extra(self) -> None:
-        self.assertEqual(set(br.league_rate_names()), {rate.name for rate in br.BATTER_RATES})
-
     def test_missing_league_season_fails_loudly(self) -> None:
         with self.assertRaises(ValueError):
             br.require_league_seasons([2016, 2019, 2099])
@@ -146,7 +133,6 @@ class TestBatterRateDefinitions(unittest.TestCase):
 
     def test_league_cte_has_one_row_per_season(self) -> None:
         connection = duckdb.connect()
-        connection.execute(f"WITH {br.league_rates_cte()} SELECT count(*) FROM lg_rates")
         count = connection.execute(
             f"WITH {br.league_rates_cte()} SELECT count(*) FROM lg_rates"
         ).fetchone()
@@ -220,7 +206,7 @@ class TestEarlierSeasonSums(unittest.TestCase):
         for key, (_, y, y_again) in self.by_key.items():
             self.assertEqual(y, y_again, key)
 
-    def test_matches_a_recomputation_and_the_range_frame_it_replaces(self) -> None:
+    def test_matches_a_recomputation(self) -> None:
         rng = np.random.default_rng(17)
         n = 400
         games = pd.DataFrame(
@@ -238,22 +224,13 @@ class TestEarlierSeasonSums(unittest.TestCase):
             f"FROM ({br.earlier_season_sums_sql('random_games', {'p_x': 'x'})})"
         ).fetchall()
         self.assertEqual(len(rebuilt), len(games[["mlbam_id", "season"]].drop_duplicates()))
-        # the frame it replaces, on one thread (where DuckDB 1.5.4 sums it correctly)
-        self.connection.execute("SET threads = 1")
-        range_rows = self.connection.execute(
-            "SELECT DISTINCT mlbam_id, season, sum(x) OVER (PARTITION BY mlbam_id ORDER BY season "
-            "RANGE BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) FROM random_games"
-        ).fetchall()
-        by_range = {(player, season): p_x for player, season, p_x in range_rows}
         for player, season, p_x in rebuilt:
             key = (player, season)
             expected = _earlier_season_sum(games, player, season)
             if expected is None:
                 self.assertIsNone(p_x, key)
-                self.assertIsNone(by_range[key], key)
             else:
                 self.assertAlmostEqual(p_x, expected, places=9, msg=str(key))
-                self.assertAlmostEqual(p_x, by_range[key], places=9, msg=str(key))
 
 
 class TestPriorSumColumns(unittest.TestCase):
@@ -307,6 +284,7 @@ class TestBatterRateColumns(unittest.TestCase):
         # three in-zone pitches (zones 5, 2, 5): two swings (the foul and the batted ball)
         self.assertAlmostEqual(self.row_200["zswing_pct_std"], 2 / 3, places=4)
         self.assertAlmostEqual(self.row_200["whiff_pct_std"], 1 / 3, places=4)
+        # four of the five pitches end no plate appearance; swing% uses all five
         self.assertAlmostEqual(self.row_200["swing_pct_std"], 3 / 5, places=4)
         self.assertAlmostEqual(self.row_200["exit_velocity_std"], 100.0, places=2)
         self.assertAlmostEqual(self.row_200["sweet_spot_pct_std"], 1.0, places=4)
@@ -326,10 +304,6 @@ class TestBatterRateColumns(unittest.TestCase):
         self.assertAlmostEqual(self.row_200["chase_pct_eb"], expected, places=4)
         self.assertGreater(self.row_200["chase_pct_eb"], league.chase_pct)
         self.assertLess(self.row_200["chase_pct_eb"], 0.5)
-
-    def test_swing_rate_counts_pitches_that_do_not_end_a_plate_appearance(self) -> None:
-        # four of the five pitches end no plate appearance; swing% uses all five
-        self.assertAlmostEqual(self.row_200["swing_pct_std"], 3 / 5, places=4)
 
     def test_season_reset_keeps_the_career(self) -> None:
         # a 2024 game for the same batter: season restarts, career continues

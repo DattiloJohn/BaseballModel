@@ -25,6 +25,8 @@ async function token({ claims = {}, header = {}, privateKey = pair.privateKey, d
   return `${head}.${body}.${b64(new Uint8Array(sig))}`;
 }
 
+const issuedTo = team => ({ iss: `https://${team}.cloudflareaccess.com` });
+
 const CONTENT = Uint8Array.from({ length: 1000 }, (_, i) => i % 256);
 function makeBucket() {
   return {
@@ -143,13 +145,7 @@ test("the signing keys are cached, refetched once for an unknown key id, and nev
   const fetchKeys = async () => { calls++; if (answer === "junk") return { nokeys: true }; if (answer === "throw") throw new Error("down"); return answer; };
   const at = now => ({ fetchKeys, now });
   const team = "cache-team", env = { ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: AUD };
-  const mint = async (extra = {}, key = {}, name = team) => {
-    const head = b64(enc.encode(JSON.stringify({ alg: "RS256", kid: "k1", ...extra.header })));
-    const body = b64(enc.encode(JSON.stringify({ aud: [AUD], iss: `https://${name}.cloudflareaccess.com`, exp: NOW / 1000 + 9999 })));
-    const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key.privateKey ?? pair.privateKey, enc.encode(`${head}.${body}`));
-    return `${head}.${body}.${b64(new Uint8Array(sig))}`;
-  };
-  const t1 = await mint(), t2 = await mint({ header: { kid: "k2" } }, otherPair);
+  const claims = issuedTo(team), t1 = await token({ claims }), t2 = await token({ claims, header: { kid: "k2" }, privateKey: otherPair.privateKey });
   answer = "junk";
   assert.equal(await accessAllowed(new Request("https://x/", { headers: headers(t1) }), env, at(NOW)), false);   // not a list: refused, not cached
   answer = [publicJwk];
@@ -167,19 +163,13 @@ test("the signing keys are cached, refetched once for an unknown key id, and nev
   const other = { ACCESS_TEAM_DOMAIN: "another", ACCESS_AUD: AUD };
   answer = [publicJwk];
   const before = calls;
-  const anotherToken = await mint({}, {}, "another");
+  const anotherToken = await token({ claims: issuedTo("another") });
   assert.equal(await accessAllowed(new Request("https://x/", { headers: headers(anotherToken) }), other, at(NOW + 61_000 + 11 * 60_000 + 1)), true);
   assert.equal(calls, before + 1, "another team's keys are fetched, not served from the first team's cache");
 });
 
 test("a team whose certs cannot be fetched never borrows another team's cached keys", async () => {
-  const mint = async name => {
-    const head = b64(enc.encode(JSON.stringify({ alg: "RS256", kid: "k1" })));
-    const body = b64(enc.encode(JSON.stringify({ aud: [AUD], iss: `https://${name}.cloudflareaccess.com`, exp: NOW / 1000 + 9999 })));
-    const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, enc.encode(`${head}.${body}`));
-    return `${head}.${body}.${b64(new Uint8Array(sig))}`;
-  };
-  const ask = async (name, fetchKeys) => accessAllowed(new Request("https://x/", { headers: { "Cf-Access-Jwt-Assertion": await mint(name) } }), { ACCESS_TEAM_DOMAIN: name, ACCESS_AUD: AUD }, { fetchKeys, now: NOW });
+  const ask = async (name, fetchKeys) => accessAllowed(new Request("https://x/", { headers: { "Cf-Access-Jwt-Assertion": await token({ claims: issuedTo(name) }) } }), { ACCESS_TEAM_DOMAIN: name, ACCESS_AUD: AUD }, { fetchKeys, now: NOW });
   assert.equal(await ask("teama", async () => [publicJwk]), true);
   let calls = 0;
   const down = async () => { calls++; throw new Error("down"); };

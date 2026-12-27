@@ -6,19 +6,13 @@ A few hand-made pitches in an in-memory DuckDB and small frames: no warehouse fi
 from __future__ import annotations
 
 import unittest
-from typing import cast
 
 import duckdb
 import numpy as np
 import pandas as pd
 
 from src.strikeouts import strikeout_arsenal as sa
-
-
-def number(value: object) -> float:
-    """A scalar pandas gives back, as a number."""
-    return float(cast("float", value))
-
+from tests.support import number
 
 PITCHES = [
     # pitch_type, description, zone, strikes, events, spin, pfx_x, pfx_z, speed, extension
@@ -212,7 +206,3 @@ class TestHitters(unittest.TestCase):
         settings = sa.ArsenalSettings(first_season_rates={"r": 0.9})
         rates = sa.previous_season_rates(counts, seasons, counted, {"r": ("a", "b")}, settings)
         self.assertEqual(rates["r"].tolist(), [0.9, 0.1, 0.3])  # 2021 takes 2019
-
-
-if __name__ == "__main__":
-    unittest.main()

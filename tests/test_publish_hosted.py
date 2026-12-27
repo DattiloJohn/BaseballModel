@@ -349,9 +349,7 @@ class TestCommands(unittest.TestCase):
             hosted.upload(plan, "bkt", Path("."), ENVIRONMENT)
 
     def test_the_dry_run_sends_nothing_and_upload_sends_then_prunes_by_default(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            _snapshot(Path(folder))
-            plan = hosted.build_plan(Path(folder))
+        plan = _plan_with_version("222222222222")
         with (
             mock.patch.object(hosted, "build_plan", return_value=plan),
             mock.patch.object(hosted, "live_version", return_value="111111111111"),
@@ -373,9 +371,7 @@ class TestCommands(unittest.TestCase):
             self.assertIn("Deleted old versions: vold", printed.getvalue())
 
     def test_keep_old_skips_the_prune_and_needs_upload(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            _snapshot(Path(folder))
-            plan = hosted.build_plan(Path(folder))
+        plan = _plan_with_version("222222222222")
         with (
             mock.patch.object(hosted, "build_plan", return_value=plan),
             mock.patch.object(hosted, "live_version", return_value="111111111111"),
@@ -392,9 +388,7 @@ class TestCommands(unittest.TestCase):
                 hosted.main(["--keep-old"])
 
     def test_a_failed_upload_prunes_nothing(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            _snapshot(Path(folder))
-            plan = hosted.build_plan(Path(folder))
+        plan = _plan_with_version("222222222222")
         with (
             mock.patch.object(hosted, "build_plan", return_value=plan),
             mock.patch.object(hosted, "live_version", return_value="111111111111"),

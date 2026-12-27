@@ -1,6 +1,6 @@
 """Tests for src/strikeouts/strikeout_usage.py on a hand-made pitching history.
 
-No warehouse: two pitchers of one team, 2017-2021 (2020 is not in the main tables), with a
+No warehouse: two pitchers of one team, 2017-2021 (these rows skip 2020), with a
 layoff, a relief outing, a bulk relief day, an opener's start and a game finished on a later day.
 Every expected value below is worked out by hand from the rows.
 """
@@ -218,7 +218,3 @@ class TestRegistration(unittest.TestCase):
         sf.require_pre_game_strikeout_features(
             sf.build_strikeout_feature_set(("tunneling",)), frozenset()
         )
-
-
-if __name__ == "__main__":
-    unittest.main()

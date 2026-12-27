@@ -104,10 +104,6 @@ INFO_COLUMNS: Final[tuple[str, ...]] = (
 METRIC_COLUMNS: Final[tuple[str, ...]] = (
     "lineup_k_vs_velo_band", "lineup_velo_band_k_gap", "lineup_k_vs_similar", "lineup_similar_k_gap",
 )  # fmt: skip
-ITEMS: Final[dict[int, tuple[str, ...]]] = {
-    33: ("lineup_k_vs_velo_band", "lineup_velo_band_k_gap"),
-    34: ("lineup_k_vs_similar", "lineup_similar_k_gap"),
-}
 FIT_LAST_SEASON: Final[int] = 2021
 """The arsenal groups are fitted on seasons up to here (the graders' frozen seasons)."""
 THROWN: Final[SqlText] = "description NOT IN ('automatic_ball', 'automatic_strike')"

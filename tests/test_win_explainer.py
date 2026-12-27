@@ -388,7 +388,3 @@ class TestSimulatedGames(unittest.TestCase):
             self.assertNotEqual(score["Top"], score["Bot"])
             skipped += (9, "Bot") not in halves
         self.assertGreater(skipped, 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

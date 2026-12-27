@@ -34,8 +34,8 @@ A stat has "stabilized" at the *n* where the curve first reaches a chosen level
 Fisher-z 95% interval, between a stat measured over a window and a target stat over a
 horizon. The window is the player's first *K* games of a season and the horizon the next
 *N* games of the same season (windows and horizons never share a game), or the window is a
-whole season and the horizon the next one (``"next_season"``; consecutive seasons only, so
-2020 is a 60-game season). :class:`TopPercent` replaces the mean by the
+whole season and the horizon the next one (``"next_season"``; consecutive seasons
+only). :class:`TopPercent` replaces the mean by the
 mean of a player's top *p*% of events ("best speed"); :func:`threshold_curve` sweeps *p*.
 
 The plotting functions return matplotlib figures in the style of FanGraphs' charts. Nothing
@@ -1237,7 +1237,7 @@ def default_sample_sizes(unit: Unit, points: int = 60, entity: Entity = "pitcher
     """An evenly spaced grid from 2 up to a season's worth of ``unit`` events.
 
     A season's worth of games depends on the player: at most 35 starts for a pitcher (the
-    game-level pitcher grades cover starts only), up to 162 games for a batter. Sizes with
+    game-level pitcher grades cover starts only), up to 160 games for a batter. Sizes with
     fewer than ``min_players`` player-seasons are dropped later, so curves end where data does.
     """
     largest = (

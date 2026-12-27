@@ -169,18 +169,6 @@ def ensure_meta_tables(connection: duckdb.DuckDBPyConnection) -> None:
         )
 
 
-def meta_table_exists(connection: duckdb.DuckDBPyConnection, table: str) -> bool:
-    """Return whether ``meta.<table>`` exists (read-only safe)."""
-    return (
-        fetch_count(
-            connection,
-            "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'meta' AND table_name = ?",
-            [table],
-        )
-        > 0
-    )
-
-
 # ---------------------------------------------------------------------------
 # Provenance
 # ---------------------------------------------------------------------------
@@ -364,7 +352,7 @@ def read_build_state(
     connection: duckdb.DuckDBPyConnection,
 ) -> dict[QualifiedTableName, BuildStateRow]:
     """Return every ``meta.build_state`` row keyed by table name (empty if untracked)."""
-    if not meta_table_exists(connection, "build_state"):
+    if not table_exists(connection, "meta", "build_state"):
         return {}
     columns = {row[0] for row in connection.execute("DESCRIBE meta.build_state").fetchall()}
     has_provenance = {"code_sources", "depends_on", "builder"} <= columns

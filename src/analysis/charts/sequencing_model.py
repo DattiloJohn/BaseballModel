@@ -24,19 +24,15 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from src.analysis.charts.theme import PITCH_COLORS, base_layout
+from src.analysis.charts.sequencing import class_color
+from src.analysis.charts.theme import base_layout
 from src.sequencing.pitch_types import PITCH_CLASSES
 
-CLASS_COLORS: Final[dict[str, str]] = {**PITCH_COLORS, "OTHER": "#999999"}
 MODEL_COLOR: Final[str] = "#0072B2"
 BASELINE_COLOR: Final[str] = "#999999"
 GAIN_COLOR: Final[str] = "#009E73"
 LOSS_COLOR: Final[str] = "#D55E00"
 SIGNIFICANCE: Final[float] = 0.05
-
-
-def _color(name: str) -> str:
-    return CLASS_COLORS.get(name, "#999999")
 
 
 # ---------------------------------------------------------------------------
@@ -159,7 +155,7 @@ def plot_at_bat_predictions(
         fig.add_trace(
             go.Bar(
                 x=numbers, y=table[f"p_{name.lower()}"], name=name,
-                marker={"color": _color(name)},
+                marker={"color": class_color(name)},
                 hovertemplate=f"{name}: " + "%{y:.0%}<extra></extra>",
             )
         )  # fmt: skip
@@ -212,7 +208,7 @@ def plot_season_drift(
             x=season, y=1.0, yref="paper", text=note, showarrow=False, xanchor="left",
             font={"size": 11, "color": "#666666"},
         )  # fmt: skip
-    fig.update_xaxes(title="season (2020 is not in the data)", dtick=1, range=[2016.6, 2026.8])
+    fig.update_xaxes(title="season", dtick=1, range=[2016.6, 2026.8])
     fig.update_yaxes(title="log loss (lower is better)")
     return base_layout(fig, title, "circles: selection seasons; diamonds: confirmation seasons")
 

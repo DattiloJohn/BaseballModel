@@ -75,8 +75,8 @@ class TestSuiteRules(unittest.TestCase):
             # the periods themselves are unchanged (sealed suites stop at 2024 on purpose)
             own_periods: dict[str, me.ValidationProtocol] = {
                 "market": me.MARKET_PROTOCOL,
-                "offset": me.OFFSET_PROTOCOL,
-                "offset_v2": me.OFFSET_PROTOCOL,
+                "offset": me.SEALED_PROTOCOL,
+                "offset_v2": me.SEALED_PROTOCOL,
                 **dict.fromkeys(me.STRUCTURE_SUITES, me.SEALED_PROTOCOL),
                 **dict.fromkeys(me.RATING_SUITES, me.SEALED_PROTOCOL),
                 "openers": me.SEALED_PROTOCOL,

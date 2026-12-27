@@ -89,8 +89,8 @@ def refresh_time() -> str:
 def refreshed_label(built: str) -> str:
     """When the data was refreshed, as the pages show it: ``10/17/2026 8:05 PM EDT``.
 
-    The zone is EDT or EST as daylight saving time has it on that date. Data saved before the
-    builders stored the time of day holds only a date, which is shown as ``10/13/2026``.
+    The zone is EDT or EST as daylight saving time has it on that date. A plain date
+    (the Baseball Analysis page's last game day) is shown as ``10/13/2026``.
     """
     if len(built) == len("YYYY-MM-DD"):
         return datetime.date.fromisoformat(built).strftime("%m/%d/%Y")
@@ -101,8 +101,6 @@ def refreshed_label(built: str) -> str:
 
 def page_data(data: DashboardData) -> DashboardData:
     """``data`` as the page embeds it: with ``refreshed``, the label of its ``built`` time."""
-    if "built" not in data:
-        return data
     return {**data, "refreshed": refreshed_label(str(data["built"]))}
 
 

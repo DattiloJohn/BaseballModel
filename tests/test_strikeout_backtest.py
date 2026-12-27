@@ -8,7 +8,6 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from typing import cast
 
 import duckdb
 import numpy as np
@@ -19,16 +18,8 @@ from src.modeling.model_store import ModelLoadError
 from src.strikeouts import strikeout_backtest as sb
 from src.strikeouts import strikeout_store as ss
 from src.totals import total_models as tm
-
-
-def cell(frame: pd.DataFrame, key: object, column: str) -> float:
-    """One value of ``frame`` as a number."""
-    return float(cast("float", frame.at[key, column]))
-
-
-def number(value: object) -> float:
-    """A scalar pandas gives back, as a number."""
-    return float(cast("float", value))
+from src.totals.total_backtest import TotalBacktestSettings
+from tests.support import cell, number
 
 
 def quote(
@@ -225,9 +216,7 @@ class TestBetting(unittest.TestCase):
         self.assertAlmostEqual(result.profit, 91 + 75)
         banded = sb.strikeout_value_bets(games, 0.0, 100.0, band=(0.5, 0.6))
         self.assertEqual(banded.n_bets, 2)
-        table = sb.strikeout_value_bet_table(
-            games, sb.StrikeoutBacktestSettings(min_edges=(0.0, 0.05))
-        )
+        table = sb.strikeout_value_bet_table(games, TotalBacktestSettings(min_edges=(0.0, 0.05)))
         self.assertEqual(table["n_bets"].tolist(), [3, 1])  # every start is inside 0.35-0.65
 
     def test_betting_one_side_of_every_start(self) -> None:
@@ -249,12 +238,12 @@ class TestBetting(unittest.TestCase):
              "game_pk": np.arange(len(seasons)) // 2, "pitcher_id": np.arange(len(seasons))}
         )  # fmt: skip
         frame["strikeouts"] = rng.poisson(5, size=len(seasons))
-        predictions = sb.out_of_sample_strikeouts(frame, ["x"], 2024).predictions
+        predictions = sb.out_of_sample_strikeouts(frame, ["x"], 2024)
         self.assertEqual(predictions["pitcher_id"].tolist(), list(range(600, 900)))
         changed = frame.assign(
             strikeouts=np.where(frame["season"] == 2024, 15, frame["strikeouts"])
         )
-        again = sb.out_of_sample_strikeouts(changed, ["x"], 2024).predictions
+        again = sb.out_of_sample_strikeouts(changed, ["x"], 2024)
         np.testing.assert_allclose(again["mean"], predictions["mean"])
 
 
@@ -357,7 +346,3 @@ class TestStore(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "labels"):
             ss.record_strikeout_run(self.connection, keys=keys, starts=wrong, **common)  # type: ignore[arg-type]
         self.assertTrue(ss.load_strikeout_runs(self.connection).empty)
-
-
-if __name__ == "__main__":
-    unittest.main()

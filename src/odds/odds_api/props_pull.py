@@ -38,8 +38,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import Iterator, Sequence
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, TextIO
@@ -49,22 +48,20 @@ import requests
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger, get_settings
-from src.core.http_client import StatusGetter, StatusResponse, with_retries
+from src.core.http_client import StatusGetter, StatusResponse
 from src.odds.odds_api.pull import (
     API_ROOT,
-    CREDITS_PER_MARKET_REGION,
     DEFAULT_BOOKS,
-    IN_FLIGHT_PER_WORKER,
-    MAX_ATTEMPTS,
     REGION,
-    REQUEST_TIMEOUT_SECONDS,
-    RETRY_POLICY,
     SPORT,
     OddsApiError,
-    books_regions,
+    completed_records,
+    credits_per_request,
+    drain,
     drop_partial_last_line,
     iso_utc,
     redact,
+    request_odds,
 )
 from src.warehouse.warehouse import connect
 
@@ -128,10 +125,6 @@ class PropResponse:
     last_cost: str | None
 
 
-class _TransientRequestError(Exception):
-    """A failure worth another try: a network error, a 429 (rate limit) or a 5xx."""
-
-
 def close_games(connection: duckdb.DuckDBPyConnection) -> list[tuple[int, str, dt.datetime]]:
     """``(game_pk, event_id, cutoff)`` for every game with a closing line, in cutoff order."""
     rows = connection.execute(f"""
@@ -159,11 +152,6 @@ def request_plan(
     ]
 
 
-def credits_per_request(books: Sequence[str], markets: Sequence[str] = PITCHER_MARKETS) -> int:
-    """The most one event-odds request can cost: 10 x markets x region equivalents."""
-    return CREDITS_PER_MARKET_REGION * len(markets) * books_regions(books)
-
-
 def parse_offsets(text: str) -> tuple[int, ...]:
     """Offsets in minutes from a comma-separated list, kept in the order given, without repeats."""
     try:
@@ -175,23 +163,6 @@ def parse_offsets(text: str) -> tuple[int, ...]:
     return tuple(dict.fromkeys(values))
 
 
-def completed_keys(path: Path) -> set[str]:
-    """Request keys already written. A line counts only if it is a complete record.
-
-    Complete means ended by its newline, the rule :func:`drop_partial_last_line` cuts by: a cut
-    record that happens to end in ``}`` is not done.
-    """
-    if not path.exists():
-        return set()
-    done: set[str] = set()
-    with path.open() as handle:
-        for line in handle:
-            match = RECORD_START.match(line)
-            if match and line.endswith("}\n"):
-                done.add(match.group(1))
-    return done
-
-
 def fetch_event_odds(
     get: StatusGetter,
     api_key: str,
@@ -201,9 +172,8 @@ def fetch_event_odds(
 ) -> PropResponse:
     """One historical event-odds request.
 
-    A 404 (the event is not in the snapshot asked for) is returned as a result. 429, 5xx and
-    network errors are retried with a growing pause. Any other error raises at once, and so
-    does a 200 whose body is not an event snapshot, so no error text is stored as data.
+    A 404 (the event is not in the snapshot asked for) is returned as a result. A 200 whose
+    body is not an event snapshot raises at once, so no error text is stored as data.
     """
     params: dict[str, str] = {
         "apiKey": api_key,
@@ -213,35 +183,15 @@ def fetch_event_odds(
         "oddsFormat": "american",
         "date": iso_utc(request.instant),
     }
-    url = f"{API_ROOT}/historical/sports/{SPORT}/events/{request.event_id}/odds"
-    where = f"{request.event_id} at {iso_utc(request.instant)}"
-
-    def request_once(_attempt: int) -> PropResponse:
-        try:
-            response = get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
-        except requests.RequestException as error:
-            # the error text can carry the request URL, and the URL carries the key
-            raise _TransientRequestError(
-                redact(f"{type(error).__name__}: {error}", api_key)
-            ) from None
-        if response.status_code in (200, NOT_FOUND):
-            return _prop_response(response, where, api_key)
-        if response.status_code != 429 and response.status_code < 500:
-            detail = redact(response.text[:200], api_key)
-            raise OddsApiError(f"HTTP {response.status_code} for {where}: {detail}")
-        raise _TransientRequestError(f"HTTP {response.status_code}")
-
-    def log_retry(_attempt: int, failure: Exception, wait_seconds: float) -> None:
-        logger.warning("%s for %s; retrying in %ds", failure, where, wait_seconds)
-
-    try:
-        return with_retries(
-            request_once, RETRY_POLICY, (_TransientRequestError,), on_retry=log_retry
-        )
-    except _TransientRequestError as failure:
-        raise OddsApiError(
-            f"no success after {MAX_ATTEMPTS} attempts for {where}: {failure}"
-        ) from None
+    where = f"for {request.event_id} at {iso_utc(request.instant)}"
+    return request_odds(
+        get,
+        f"{API_ROOT}/historical/sports/{SPORT}/events/{request.event_id}/odds",
+        params,
+        where,
+        lambda response: _prop_response(response, where, api_key),
+        accepted=(200, NOT_FOUND),
+    )
 
 
 def _prop_response(response: StatusResponse, where: str, api_key: str) -> PropResponse:
@@ -253,12 +203,10 @@ def _prop_response(response: StatusResponse, where: str, api_key: str) -> PropRe
     try:
         body = response.json()
     except ValueError as error:
-        raise OddsApiError(
-            f"unreadable 200 body for {where}: {redact(str(error), api_key)}"
-        ) from None
+        raise OddsApiError(f"unreadable 200 body {where}: {redact(str(error), api_key)}") from None
     if not isinstance(body, dict) or not isinstance(body.get("data"), dict):
         detail = redact(response.text[:200], api_key)
-        raise OddsApiError(f"200 without an event snapshot for {where}: {detail}")
+        raise OddsApiError(f"200 without an event snapshot {where}: {detail}")
     return PropResponse(200, body, remaining, last_cost)
 
 
@@ -319,50 +267,11 @@ class _PullSettings:
     reserve: int
 
 
-def _drain(pending: Sequence[PropRequest], out: Path, settings: _PullSettings) -> _Progress:
-    """Run the pending requests with a bounded window, writing each one as it lands.
-
-    New requests stop once the credits fall below the reserve. An error from a request
-    propagates, and requests still queued at that point are cancelled so they are not billed.
-    """
-    window = max(1, settings.workers) * IN_FLIGHT_PER_WORKER
-    queue: Iterator[PropRequest] = iter(pending)
-    in_flight: dict[Future[PropResponse], PropRequest] = {}
-    progress = _Progress()
-    with out.open("a") as sink, ThreadPoolExecutor(max_workers=settings.workers) as pool:
-        try:
-            while True:
-                while not progress.below(settings.reserve) and len(in_flight) < window:
-                    request = next(queue, None)
-                    if request is None:
-                        break
-                    future = pool.submit(
-                        fetch_event_odds,
-                        settings.get,
-                        settings.api_key,
-                        request,
-                        settings.books,
-                        settings.markets,
-                    )
-                    in_flight[future] = request
-                if not in_flight:
-                    break
-                finished, _ = wait(in_flight, return_when=FIRST_COMPLETED)
-                # submission order, so the file is written in a stable order
-                for future in [f for f in in_flight if f in finished]:
-                    progress.add(sink, in_flight.pop(future), future.result())
-                sink.flush()
-        finally:
-            for future in in_flight:
-                future.cancel()
-    return progress
-
-
 def run_pull(
     *, plan: Sequence[PropRequest], out: Path, settings: _PullSettings, max_requests: int
 ) -> int:
     """Fetch every pending request and append it to ``out``. Returns a process exit code."""
-    done = completed_keys(out)
+    done = completed_records(out, RECORD_START)
     pending = [request for request in plan if request.key not in done]
     already = len(plan) - len(pending)
     if max_requests:
@@ -381,7 +290,17 @@ def run_pull(
     cut = drop_partial_last_line(out)
     if cut:
         logger.warning("removed %d bytes of an unfinished record from %s", cut, out)
-    progress = _drain(pending, out, settings)
+    progress = _Progress()
+    drain(
+        pending,
+        lambda request: fetch_event_odds(
+            settings.get, settings.api_key, request, settings.books, settings.markets
+        ),
+        progress,
+        out=out,
+        workers=settings.workers,
+        reserve=settings.reserve,
+    )
     if progress.below(settings.reserve) and progress.fetched < len(pending):
         logger.error(
             "stopping: %d credits remain, below the reserve of %d. Rerun to resume.",
@@ -443,8 +362,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     plan = request_plan(games, args.offsets)
     out = output_path(args)
     if args.dry_run:
-        cost = credits_per_request(DEFAULT_BOOKS)
-        pending = len(plan) - len(completed_keys(out) & {request.key for request in plan})
+        cost = credits_per_request(DEFAULT_BOOKS, PITCHER_MARKETS)
+        pending = len(plan) - len(
+            completed_records(out, RECORD_START) & {request.key for request in plan}
+        )
         logger.info(
             "dry run: %d games x %d offsets = %d requests", len(games), len(args.offsets), len(plan)
         )

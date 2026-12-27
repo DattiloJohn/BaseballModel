@@ -1,7 +1,6 @@
 """Tests for src/pitch_metrics/swing_decision (Swing Decision+ / decision quality).
 
-Synthetic in-memory DuckDB and small frames with hand-checkable numbers — no warehouse
-and no LightGBM. Covers:
+Synthetic in-memory DuckDB and small frames with hand-checkable numbers; no warehouse. Covers:
 
 * the per-pitch decision SQL: swing/take label, in-zone flag, stance mirror, bunts dropped;
 * the per-game aggregation: split masking, swing/chase rates and the plus scale;
@@ -366,7 +365,3 @@ class TestFrozenScores(unittest.TestCase):
             earlier.sort_values(["batter_id", "game_pk"]).reset_index(drop=True),
             alone.sort_values(["batter_id", "game_pk"]).reset_index(drop=True),
         )
-
-
-if __name__ == "__main__":
-    unittest.main()

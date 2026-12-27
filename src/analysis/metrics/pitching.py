@@ -34,8 +34,7 @@ from src.analysis.analytics_schemas import (
     metric_table,
     require_columns,
 )
-from src.analysis.metrics.hitting import group_counts
-from src.analysis.metrics.pitch_flags import FLAG_COLUMNS, VALUE_COLUMNS
+from src.analysis.metrics.hitting import group_counts, key_columns
 from src.core.functions import safe_ratio
 from src.players.player_features import LEAGUE_SEASON_CONSTANTS
 
@@ -248,12 +247,7 @@ def pitching_rates(
     """
     require_columns(counts, ["outs", "runs_allowed", "pa", "hit", "home_run"], "pitching_rates")
     c = counts
-    keys = [
-        col
-        for col in c.columns
-        if col not in {*FLAG_COLUMNS, *VALUE_COLUMNS, "outs", "runs_allowed"}
-    ]
-    out = c[keys].copy()
+    out = c[key_columns(c)].copy()
     innings = c["outs"] / 3
     walks = c["ubb"] + c["ibb"]
     out["ip"], out["batters_faced"], out["runs_allowed"] = innings, c["pa"], c["runs_allowed"]

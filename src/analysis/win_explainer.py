@@ -718,28 +718,18 @@ def lagged_rate(
         The lagged rate, aligned to ``frame``; missing until ``minimum`` earlier rows exist.
     """
 
-    def previous_sum(column: str) -> pd.Series[float]:
+    def previous(column: str, statistic: str) -> pd.Series[float]:
         shifted = frame.groupby(list(group))[column].shift(1)
-        rolled: pd.Series[float] = (
-            shifted.groupby([frame[key] for key in group])
-            .rolling(window, min_periods=minimum)
-            .sum()
-            .reset_index(level=list(range(len(group))), drop=True)
+        rolling = shifted.groupby([frame[key] for key in group]).rolling(
+            window, min_periods=minimum
         )
-        return rolled.reindex(frame.index)
+        rolled: pd.Series[float] = rolling.agg(statistic)
+        return rolled.reset_index(level=list(range(len(group))), drop=True).reindex(frame.index)
 
     if denominator is None:
-        counted = frame.groupby(list(group))[numerator].shift(1).notna().astype(float)
-        seen = (
-            counted.groupby([frame[key] for key in group])
-            .rolling(window, min_periods=1)
-            .sum()
-            .reset_index(level=list(range(len(group))), drop=True)
-            .reindex(frame.index)
-        )
-        return previous_sum(numerator) / seen
-    total = previous_sum(denominator)
-    return previous_sum(numerator) / total.where(total > 0)
+        return previous(numerator, "mean")
+    total = previous(denominator, "sum")
+    return previous(numerator, "sum") / total.where(total > 0)
 
 
 def history_columns() -> list[str]:

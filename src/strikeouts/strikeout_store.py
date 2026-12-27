@@ -32,7 +32,6 @@ from __future__ import annotations
 import sys
 import uuid
 from collections.abc import Mapping
-from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -40,15 +39,14 @@ import duckdb
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict
+from sports_core.run_records import to_json
 
 from src.core.config import PROJECT_ROOT
 from src.modeling import store_common
-from src.modeling.model_runs import to_json
 from src.modeling.model_store import MODELS_DIR
 from src.strikeouts.strikeout_features import REQUIRED_TABLES
-from src.strikeouts.strikeout_models import StrikeoutModel, strikeout_season_table
-from src.totals.total_models import TotalMetrics, total_metrics
+from src.strikeouts.strikeout_models import StrikeoutModel
+from src.totals.total_models import TotalMetrics, total_metrics, total_season_table
 
 STRIKEOUT_MODELS_DIR: Final[Path] = MODELS_DIR / "strikeouts"
 ARTIFACTS_TABLE: Final[str] = "meta.strikeout_model_artifacts"
@@ -111,25 +109,9 @@ class FittedStrikeoutModel(NamedTuple):
     medians: pd.Series[float]
 
 
-class StrikeoutModelArtifact(BaseModel):
+class StrikeoutModelArtifact(store_common.ArtifactRow):
     """One saved strikeout model, as indexed in :data:`ARTIFACTS_TABLE`."""
 
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    artifact_id: str
-    saved_at: datetime
-    name: str
-    file_name: str
-    sha256: str
-    size_bytes: int
-    code_version: str
-    dirty: bool
-    data_versions: str
-    environment: str
-    feature_columns: str
-    training_seasons: str
-    training_rows: int
-    training_mean: float
     distribution_size: float
     test_games: int | None = None
     test_mse: float | None = None
@@ -147,21 +129,9 @@ class SavedStrikeoutModel(NamedTuple):
     fitted: FittedStrikeoutModel
 
 
-class StrikeoutModelRun(BaseModel):
+class StrikeoutModelRun(store_common.RunRow):
     """One recorded strikeout walk-forward run, as stored in :data:`RUNS_TABLE`."""
 
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    run_id: str
-    run_at: datetime
-    name: str
-    code_version: str
-    dirty: bool
-    input_hash: str
-    data_versions: str
-    seed: int
-    config: str
-    environment: str
     games: int
     """Starts scored (the column keeps the totals tables' name)."""
     mse: float
@@ -354,7 +324,7 @@ def record_strikeout_run(
         **pooled.model_dump(),
     )
     season_rows = (
-        strikeout_season_table(starts, strikeouts, seasons).reset_index().assign(run_id=run_id)
+        total_season_table(starts, strikeouts, seasons).reset_index().assign(run_id=run_id)
     )
     store_common.write_run(
         connection,

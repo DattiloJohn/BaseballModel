@@ -9,7 +9,7 @@ rebuilds the features, prepares the same model frame the notebooks train on (Mar
 excluded) and scores the curated feature set with the leakage-safe, season-by-season
 :func:`~src.modeling.run_models.walk_forward_validation`.
 
-The signal is thin (~0.247 Brier ceiling against a 0.249 base rate), so differences
+The signal is thin (recorded models score about 0.241 Brier against a 0.249 base rate), so differences
 between windows are often within noise: the report prints each dimension's spread so a
 "winner" can be judged. Lower Brier is better.
 

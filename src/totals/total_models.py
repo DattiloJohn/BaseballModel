@@ -62,6 +62,7 @@ from sports_core.model_search import (
     search_means,
 )
 from sports_core.model_search import squared_error as squared_error
+from sports_core.run_records import input_hash
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
@@ -69,7 +70,7 @@ from src.modeling import store_common
 from src.modeling.calibration_metrics import (
     paired_squared_error_difference as paired_squared_error_difference,
 )
-from src.modeling.model_runs import environment, input_hash
+from src.modeling.model_runs import environment
 from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
@@ -273,10 +274,6 @@ class TotalRunsModel:
         """Store the fitted mean model and the distribution's size."""
         self.mean_model = mean_model
         self.size = size
-
-    def fit(self, features: Features, totals: Totals | None = None) -> TotalRunsModel:
-        """Nothing to fit: the mean model and the size already are."""
-        return self
 
     def predict(self, features: Features) -> Means:
         """Expected total runs per game."""
@@ -659,12 +656,7 @@ def total_season_table(
                 season=int(test_season),
                 n_train=int(earlier.sum()),
                 n_test=metrics.games,
-                mse=metrics.mse,
-                rmse=metrics.rmse,
-                mae=metrics.mae,
-                bias=metrics.bias,
-                poisson_deviance=metrics.poisson_deviance,
-                log_score=metrics.log_score,
+                **metrics.model_dump(exclude={"games"}),
                 baseline_mse=squared_error(
                     fold["label"], np.full(len(fold), total_values[earlier].mean())
                 ),

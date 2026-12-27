@@ -87,7 +87,7 @@ class SyntheticWarehouse:
 
     def __init__(self) -> None:
         self.rows: dict[str, list[tuple[object, ...]]] = {table: [] for table in SCHEMAS}
-        self.games: dict[int, dict[str, object]] = {}
+        self.games: dict[int, tuple[dt.datetime, int, int]] = {}
         self._score: dict[int, list[int]] = {}
         self._outs: dict[tuple[int, int, bool], int] = {}
         self._plays: dict[int, int] = {}
@@ -117,12 +117,7 @@ class SyntheticWarehouse:
         start = dt.datetime.fromisoformat(day).replace(hour=hour)
         home_sp, away_sp = starters or (home * 100 + 50, away * 100 + 50)
         venue_id, venue_name = venue or (home, f"Park {home}")
-        self.games[key] = {
-            "season": start.year,
-            "start": start,
-            "teams": (home, away),
-            "starters": (home_sp, away_sp),
-        }
+        self.games[key] = (start, home, away)
         self._score[key] = [0, 0]
         self._plays[key] = 0
         probability = 1 / (1 + 10 ** ((elo[1] - elo[0] - 24) / 400))
@@ -248,10 +243,8 @@ class SyntheticWarehouse:
     def connect(self) -> duckdb.DuckDBPyConnection:
         """A new in-memory database holding the rows."""
         games = [
-            (key, game["season"], start, start.date(), *teams, *self._score[key])
-            for key, game in self.games.items()
-            if isinstance(start := game["start"], dt.datetime)
-            and isinstance(teams := game["teams"], tuple)
+            (key, start.year, start, start.date(), home, away, *self._score[key])
+            for key, (start, home, away) in self.games.items()
         ]
         connection = duckdb.connect()
         for schema in ("bronze", "silver", "gold"):

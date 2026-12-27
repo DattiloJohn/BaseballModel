@@ -34,7 +34,6 @@ class MetricInfo(BaseModel):
     label: str
     definition: str
     kind: MetricKind
-    requires: tuple[str, ...] = ()
 
 
 class MissingColumnsError(ValueError):

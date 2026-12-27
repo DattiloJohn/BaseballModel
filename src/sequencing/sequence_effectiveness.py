@@ -43,7 +43,8 @@ from src.analysis.analytics_schemas import Column
 from src.sequencing.estimators import Probabilities
 from src.sequencing.outcomes import RATE_DEFINITIONS, add_outcome_columns
 from src.sequencing.pitch_types import PITCH_CLASSES
-from src.sequencing.stats import MIN_PITCHES, benjamini_hochberg, shrink_toward_zero
+from src.sequencing.stats import MIN_PITCHES, shrink_toward_zero
+from src.sequencing.transitions import ngram_label
 
 EFFECT_RATES: Final[tuple[str, ...]] = ("swing_rate", "whiff_per_swing", "csw_rate")
 SEQUENCE_KEYS: Final[tuple[str, ...]] = ("game_pk", "at_bat_number", "pitcher", "batter")
@@ -73,13 +74,6 @@ def previous_pitch_propensity(rows: pd.DataFrame, probabilities: Probabilities) 
     out = np.full(len(rows), np.nan)
     out[valid] = previous[np.flatnonzero(valid), code[valid]]
     return out
-
-
-def _setup(frame: pd.DataFrame, length: int) -> Column:
-    label = frame[f"prev{length - 1}_class"]
-    for lag in range(length - 2, 0, -1):
-        label = label + ">" + frame[f"prev{lag}_class"]
-    return label + ">" + frame["cur_class"]
 
 
 def _group_sums(codes: NDArray[np.int64], size: int, *arrays: Floats) -> list[Floats]:
@@ -132,7 +126,7 @@ def evaluate_sequence_effectiveness(
         keep &= pitches[f"prev{lag}_class"].notna()
     frame = add_outcome_columns(pitches[keep])
     exp = expected.loc[frame.index]
-    codes, labels = pd.factorize(_setup(frame, length))
+    codes, labels = pd.factorize(ngram_label(frame, length))
     size = len(labels)
     codes = codes.astype(np.int64)
     weights: Floats = np.ones(len(frame), dtype=np.float64)
@@ -154,8 +148,8 @@ def evaluate_sequence_effectiveness(
         p_exp = exp[rate].to_numpy(dtype=np.float64)
         excess = (actual - p_exp) * den
         variance = p_exp * (1.0 - p_exp) * den
-        n, a, e, x, _v, wx, wd, wv = _group_sums(
-            codes, size, den, actual * den, p_exp * den, excess, variance,
+        n, a, e, x, wx, wd, wv = _group_sums(
+            codes, size, den, actual * den, p_exp * den, excess,
             weights * excess, weights * den, weights**2 * variance,
         )  # fmt: skip
         # The pitch-only model is fitted on earlier seasons, so it can be off by a constant on
@@ -180,7 +174,7 @@ def evaluate_sequence_effectiveness(
         )
     out = out[out["pitches"] >= min_pitches].reset_index(drop=True)
     for rate in rates:
-        out[f"{rate}_q"] = benjamini_hochberg(out[f"{rate}_p"].to_numpy())
+        out[f"{rate}_q"] = scipy_stats.false_discovery_control(out[f"{rate}_p"].to_numpy())
     out["low_sample"] = out["pitches"] < MIN_PITCHES
     return out.sort_values("pitches", ascending=False).reset_index(drop=True)
 

@@ -184,7 +184,7 @@ class TestMetricsAndWrappers(unittest.TestCase):
         self.assertEqual(sm.ShrunkMargin(Constant(), 0.5, 1.0).predict(rows).tolist(), [-1.0, -1.0])
         model = sm.SpreadModel(Constant(), TRUE_DISTRIBUTION)
         np.testing.assert_allclose(
-            model.home_win_probability(rows), TRUE_DISTRIBUTION.home_win(np.full(2, -3.0))
+            model.distribution.home_win(model.predict(rows)), TRUE_DISTRIBUTION.home_win(np.full(2, -3.0))
         )  # fmt: skip
 
 
@@ -316,10 +316,6 @@ class TestWalkForward(unittest.TestCase):
             [family for family in sm.build_spread_registry()],
             ["Ridge", "Elastic Net", "XGBoost", "LightGBM", "CatBoost", "Random Forest", "HistGradientBoosting", "MLP"],
         )  # fmt: skip
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestMarginCalibration(unittest.TestCase):

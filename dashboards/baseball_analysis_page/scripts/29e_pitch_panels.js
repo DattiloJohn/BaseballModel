@@ -1,16 +1,10 @@
 /* The rest of the panels under the card: tunnels, sequencing, fatigue, spin axis, swing timing and the framing map. */
-// ================================================================ canvas features: end
 
 const PANEL_DRAW = {
-  grid: { draw: drawCareerGrid }, similar: { draw: drawSimilar }, form: { draw: drawForm, slow: "Loading…" }, log: { draw: drawLog, slow: "Loading…" },
-  arsenal: { draw: drawArsenal, slow: "Loading…" }, movement: { draw: drawMovement, slow: "Loading…" }, release: { draw: drawRelease, slow: "Loading…" },
-  spray: { draw: drawSpray, slow: "Loading…" }, zones: { draw: drawZones, slow: "Loading…" }, bat: { draw: drawBat, slow: "Loading…" },
-  counts: { draw: drawCounts, slow: "Loading…" }, order: { draw: drawOrder, slow: "Loading…" }, situations: { draw: drawSituations, slow: "Loading…" },
-  stuff: { draw: drawStuff, slow: "Loading…" }, decisions: { draw: drawDecisions, slow: "Loading…" }, defence: { draw: drawDefence, slow: "Loading…" },
-  tunnels: { draw: drawTunnels, slow: "Loading…" }, sequencing: { draw: drawSequencing, slow: "Loading…" }, drift: { draw: drawDrift, slow: "Loading…" },
-  fatigue: { draw: drawFatigue, slow: "Loading…" }, spin: { draw: drawSpinAxis, slow: "Loading…" }, timing: { draw: drawTiming, slow: "Loading…" },
-  framing: { draw: drawFramingMap, slow: "Loading…" },
-  flight: { draw: drawFlight, slow: "Loading…" }, pitchmap: { draw: drawPitchMap, slow: "Loading…" },   // canvas features
+  grid: drawCareerGrid, similar: drawSimilar, form: drawForm, log: drawLog, arsenal: drawArsenal, movement: drawMovement, release: drawRelease,
+  spray: drawSpray, zones: drawZones, bat: drawBat, counts: drawCounts, order: drawOrder, situations: drawSituations, stuff: drawStuff,
+  decisions: drawDecisions, defence: drawDefence, tunnels: drawTunnels, sequencing: drawSequencing, drift: drawDrift, fatigue: drawFatigue,
+  spin: drawSpinAxis, timing: drawTiming, framing: drawFramingMap, flight: drawFlight, pitchmap: drawPitchMap,
 };
 
 // ---- shared by the game views and the newer player panels: the plate plane, pitch flight and heat grids
@@ -146,7 +140,6 @@ async function drawDrift(ctx) {
   if (!rows) return;
   const usable = rows.filter(r => r.pitch_type && !NOT_PITCHES.has(r.description)), months = [...new Set(usable.map(r => r.date.slice(0, 7)))].sort();
   const byMonth = groupBy(usable, r => r.date.slice(0, 7)), types = [...groupBy(usable, r => r.pitch_type)].sort((a, b) => b[1].length - a[1].length);
-  const mean = (list, k) => { const v = list.map(r => r[k]).filter(isNum); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
   const half = Math.ceil(usable.length / 2), early = usable.slice(0, half), late = usable.slice(half);
   const flags = [];
   for (const [t, list] of types) {
@@ -160,7 +153,7 @@ async function drawDrift(ctx) {
   const head = [["Pitch"], ...months.map(m => [m, true])];
   const table = types.map(([t, list]) => [`${pitchChip(t)}${esc(list[0].pitch_name || t)}`, ...months.map(m => {
     const inMonth = byMonth.get(m), mine = inMonth.filter(r => r.pitch_type === t);
-    return mine.length ? `${pct1(mine.length / inMonth.length)}%<small>${fixed(mean(mine, "velo"), 1)} mph · ${fixed(mean(mine, "hb"), 0)}/${fixed(mean(mine, "vb"), 0)} in</small>` : "";
+    return mine.length ? `${pct1(mine.length / inMonth.length)}%<small>${fixed(meanOf(mine, "velo"), 1)} mph · ${fixed(meanOf(mine, "hb"), 0)}/${fixed(meanOf(mine, "vb"), 0)} in</small>` : "";
   })]);
   setBody(ctx, (flags.length ? `<ul class="gt-flags">${flags.map(f => `<li>${esc(f)}</li>`).join("")}</ul>` : `<p>No pitch was added, dropped or moved by 10 points of usage between the season’s halves.</p>`) +
     dataTable(head, table) +
@@ -222,8 +215,7 @@ async function drawSpinAxis(ctx) {
 // ---- swing timing: contact depth by pitch class and location, miss distance on whiffs
 const PITCH_CLASS = { FF: "Fastball", SI: "Fastball", FC: "Cutter", SL: "Breaking", ST: "Breaking", CU: "Breaking", KC: "Breaking", SV: "Breaking", CS: "Breaking", CH: "Offspeed", FS: "Offspeed", FO: "Offspeed", SC: "Offspeed" };
 function leagueTiming(season) {
-  return cached(`league-timing|${season}`, () => gtRows(`SELECT CASE WHEN pitch_type IN ('FF', 'SI') THEN 'Fastball' WHEN pitch_type = 'FC' THEN 'Cutter'
-  WHEN pitch_type IN ('SL', 'ST', 'CU', 'KC', 'SV', 'CS') THEN 'Breaking' WHEN pitch_type IN ('CH', 'FS', 'FO', 'SC') THEN 'Offspeed' END AS class,
+  return cached(`league-timing|${season}`, () => gtRows(`SELECT CASE pitch_type ${Object.entries(PITCH_CLASS).map(([type, name]) => `WHEN '${type}' THEN '${name}'`).join(" ")} END AS class,
   avg(intercept_ball_minus_batter_pos_y_inches) FILTER (WHERE description NOT IN (${sqlSet(WHIFFS)})) AS depth, avg(miss_distance) FILTER (WHERE description IN (${sqlSet(WHIFFS)})) AS miss
 FROM silver.pitches WHERE game_year = ${season} AND bat_speed IS NOT NULL AND description IN (${sqlSet(SWINGS)}) GROUP BY ALL`));
 }
@@ -235,7 +227,6 @@ async function drawTiming(ctx) {
   if (!swings.length) { setBody(ctx, `<div class="status">No tracked swings for ${esc(ctx.name)} in ${ctx.season} (bat tracking covers 2023 on).</div>`); return; }
   const league = new Map((await leagueTiming(ctx.season)).map(r => [r.class, r]));
   if (!ctx.live()) return;
-  const mean = v => v.length ? v.reduce((s, x) => s + x, 0) / v.length : null;
   const across = r => { const away = r.stand === "R" ? r.plate_x : -r.plate_x; return !isNum(away) ? null : away < -17 / 72 ? "Inside" : away > 17 / 72 ? "Away" : "Middle"; };
   const classes = ["Fastball", "Cutter", "Breaking", "Offspeed"];
   const contact = swings.filter(r => !WHIFFS.has(r.description) && isNum(r.contact_depth)), whiffs = swings.filter(r => WHIFFS.has(r.description) && isNum(r.miss_distance));

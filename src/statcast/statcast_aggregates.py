@@ -1,6 +1,6 @@
 """Per-game Statcast aggregates computed in DuckDB — the data-access layer of the features.
 
-Pitch-level Statcast (~5.7 M regular-season pitches in ``silver.pitches``) is reduced to
+Pitch-level Statcast (~7.2 M regular-season pitches in ``silver.pitches``) is reduced to
 per-game sums and counts entirely inside DuckDB, so the pitches never enter pandas:
 
 ``gold.team_game_statcast``     per (game, batting team): batted-ball quality, swings,

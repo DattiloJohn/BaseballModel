@@ -11,11 +11,7 @@ import numpy as np
 import pandas as pd
 
 from src.features import team_roles as tr
-
-
-def at(frame: pd.DataFrame, key: object, column: str) -> float:
-    """The float at ``frame.loc[key, column]``."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(key)])
+from tests.support import cell
 
 
 def games(n: int, team: int = 110, season: int = 2016, **columns: object) -> pd.DataFrame:
@@ -250,20 +246,24 @@ class TestCloser(unittest.TestCase):
         )
         narrow = narrow.set_index("game_pk")
         for pk in (110001, 110002):  # fewer than two entries before them
-            self.assertTrue(math.isnan(at(narrow, pk, "closer_days_rest")))
+            self.assertTrue(math.isnan(cell(narrow, pk, "closer_days_rest")))
         # game 3 (3 April) sees games 1-2: two entries; he last pitched 2 April; 12 + 20 pitches
-        self.assertEqual(at(narrow, 110003, "closer_days_rest"), 1.0)
-        self.assertEqual(at(narrow, 110003, "closer_pitches_2d"), 32.0)
+        self.assertEqual(cell(narrow, 110003, "closer_days_rest"), 1.0)
+        self.assertEqual(cell(narrow, 110003, "closer_pitches_2d"), 32.0)
         # game 4's window is games 2-3: the first entry has left it, one entry is not enough
-        self.assertTrue(math.isnan(at(narrow, 110004, "closer_days_rest")))
+        self.assertTrue(math.isnan(cell(narrow, 110004, "closer_days_rest")))
         wide = tr.closer_features(
             team, apps, tr.RolesSettings(closer_games=5, min_closer_entries=2)
         )
         wide = wide.set_index("game_pk")
-        self.assertEqual(at(wide, 110004, "closer_days_rest"), 2.0)  # 4 April; last pitched 2 April
-        self.assertEqual(at(wide, 110004, "closer_pitches_2d"), 20.0)  # 2 and 3 April: only 2 April
-        self.assertEqual(at(wide, 110005, "closer_days_rest"), 3.0)
-        self.assertEqual(at(wide, 110005, "closer_pitches_2d"), 0.0)  # nothing on 3-4 April
+        self.assertEqual(
+            cell(wide, 110004, "closer_days_rest"), 2.0
+        )  # 4 April; last pitched 2 April
+        self.assertEqual(
+            cell(wide, 110004, "closer_pitches_2d"), 20.0
+        )  # 2 and 3 April: only 2 April
+        self.assertEqual(cell(wide, 110005, "closer_days_rest"), 3.0)
+        self.assertEqual(cell(wide, 110005, "closer_pitches_2d"), 0.0)  # nothing on 3-4 April
 
 
 def pitches_frame(connection: duckdb.DuckDBPyConnection) -> None:
@@ -400,7 +400,3 @@ class TestDependencies(unittest.TestCase):
     def test_the_lineups_that_name_position_players_are_listed(self) -> None:
         self.assertIn("silver.lineup_actual", tr.appearance_lines_sql())
         self.assertIn("silver.lineup_actual", tr.DEPENDS_ON)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -145,13 +145,12 @@ def fetch_team_pitching(seasons: Sequence[int], get: JsonGetter = requests.get) 
 
 
 def team_woba_allowed(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """Each team's regular-season wOBA and full xwOBA allowed, keyed by MLB team id."""
-    return connection.execute(f"""
+    """Each team's regular-season wOBA allowed, keyed by MLB team id."""
+    return connection.execute("""
         WITH teams AS (SELECT DISTINCT game_pk, home_id, away_id FROM bronze.mlb_boxscore)
         SELECT p.game_year AS season,
                CASE WHEN p.inning_topbot = 'Top' THEN t.home_id ELSE t.away_id END AS team_id,
-               SUM(p.woba_value) / SUM(p.woba_denom)   AS woba,
-               SUM({FULL_XWOBA_SQL}) / SUM(p.woba_denom) AS xwoba
+               SUM(p.woba_value) / SUM(p.woba_denom)   AS woba
         FROM silver.pitches p JOIN teams t USING (game_pk)
         WHERE p.game_type = 'R' AND p.woba_denom > 0
         GROUP BY 1, 2

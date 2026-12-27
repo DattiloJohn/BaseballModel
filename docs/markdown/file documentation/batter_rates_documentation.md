@@ -72,7 +72,6 @@ The 2026 chase rate (0.303) is well above earlier seasons; it is the measured va
 - `season_eb_sql(rate) -> SqlText` — the season rate shrunk toward that prior (the `eb` CTE).
 - `league_rates_cte() -> SqlText` — the `lg_rates(season, …)` VALUES CTE from `LEAGUE_BATTER_RATES`.
 - `require_league_seasons(seasons) -> None` — raises `ValueError` for a season with no league row.
-- `league_rate_names() -> tuple[str, ...]` — the league-rate column names.
 - `rate_window_sums_sql()`, `rate_priors_sql()`, `rate_eb_sql()`, `rate_output_sql()` — the four generated select lists `player_features` splices into its SQL.
 
 ## Build source

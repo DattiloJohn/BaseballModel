@@ -107,7 +107,7 @@ WHERE s.season = ${ctx.season} AND s.${idColumn} = ${ctx.id} ORDER BY g.game_dat
     setBody(ctx, `<div class="status">${hitters ? "No games" : "No starts"} held for ${esc(ctx.name)} in ${ctx.season}${hitters ? "" : ": this table covers starting pitchers only"}.</div>`);
     return;
   }
-  const scale = v => isNum(v) ? (percent ? 100 * v : v) : null, colors = windows.length === 1 ? [token("--single")] : [token("--s1"), token("--s2"), token("--s3")];
+  const scale = v => isNum(v) ? (percent ? 100 * v : v) : null, colors = [token("--s1"), token("--s2"), token("--s3")];
   const datasets = windows.map((w, k) => ({ label: WINDOW_NAMES[w], data: games.map(g => scale(g[w])), borderColor: colors[k], backgroundColor: colors[k],
     borderWidth: 2, pointRadius: 0, pointHitRadius: 6, spanGaps: false, tension: 0 }));
   const leagueLine = scale(league[0]?.std);
@@ -162,13 +162,12 @@ async function drawArsenal(ctx) {
   const runValues = new Map(pairs.map(([l, r]) => [usage.columns.pitch_type[l], [usage.columns.run_value_display[l], usage.columns.run_value_display[r]]]));
   const total = rows.filter(r => !NOT_PITCHES.has(r.description) && r.pitch_type).length;
   const types = [...groupBy(rows.filter(r => r.pitch_type && !NOT_PITCHES.has(r.description)), r => r.pitch_type)].sort((a, b) => b[1].length - a[1].length);
-  const mean = (list, key) => { const v = list.map(r => r[key]).filter(isNum); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
   const vs = (value, base, d) => `${fixed(value, d)}${isNum(value) && isNum(base) ? `<small>${plusMinus(value - base, d)}</small>` : ""}`;
   const vsRate = (value, base) => `${pct1(value)}${isNum(value) && isNum(base) ? `<small>${plusMinus(100 * (value - base))}</small>` : ""}`;
   const table = types.map(([type, list]) => {
     const t = tally(list), l = lg.get(type) || {}, rv = runValues.get(type) || ["—", "—"];
-    return [`${pitchChip(type)}${esc(list[0].pitch_name || type)}`, list.length.toLocaleString(), pct1(list.length / total), vs(mean(list, "velo"), l.velo, 1),
-      vs(mean(list, "spin"), l.spin, 0), vs(mean(list, "hb"), l.hb, 1), vs(mean(list, "vb"), l.vb, 1), vs(mean(list, "extension"), l.extension, 1),
+    return [`${pitchChip(type)}${esc(list[0].pitch_name || type)}`, list.length.toLocaleString(), pct1(list.length / total), vs(meanOf(list, "velo"), l.velo, 1),
+      vs(meanOf(list, "spin"), l.spin, 0), vs(meanOf(list, "hb"), l.hb, 1), vs(meanOf(list, "vb"), l.vb, 1), vs(meanOf(list, "extension"), l.extension, 1),
       vsRate(t.zoneRate, l.zone_rate), vsRate(t.whiffRate, l.whiff), vsRate(t.chaseRate, l.chase), rate3(t.xwobaRate), esc(rv[0]), esc(rv[1])];
   });
   setBody(ctx, dataTable([["Pitch"], ["Pitches", true], ["Usage %", true], ["Velo (mph)", true], ["Spin (rpm)", true], ["H-break (in)", true],
@@ -203,13 +202,12 @@ async function drawRelease(ctx) {
   const rows = await needPitches(ctx, "release points");
   if (!rows) return;
   const types = [...groupBy(rows.filter(r => r.pitch_type && isNum(r.rel_x) && isNum(r.rel_z)), r => r.pitch_type)].sort((a, b) => b[1].length - a[1].length);
-  const mean = (list, key) => { const v = list.map(r => r[key]).filter(isNum); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
   const datasets = types.map(([type, list]) => ({ label: list[0].pitch_name || type, data: list.map(r => ({ x: r.rel_x, y: r.rel_z })),
     backgroundColor: alpha(PITCH_COLORS[type] || "#999999", 0.6), borderWidth: 0, pointRadius: 2.4 }));
   const table = dataTable([["Pitch"], ["Release side (ft)", true], ["Release height (ft)", true], ["Extension (ft)", true], ["Arm angle (°)", true]],
-    types.map(([type, list]) => [`${pitchChip(type)}${esc(list[0].pitch_name || type)}`, fixed(mean(list, "rel_x"), 2), fixed(mean(list, "rel_z"), 2), fixed(mean(list, "extension"), 2), fixed(mean(list, "arm_angle"))]));
+    types.map(([type, list]) => [`${pitchChip(type)}${esc(list[0].pitch_name || type)}`, fixed(meanOf(list, "rel_x"), 2), fixed(meanOf(list, "rel_z"), 2), fixed(meanOf(list, "extension"), 2), fixed(meanOf(list, "arm_angle"))]));
   if (!setBody(ctx, `<div class="pp-two"><div>${panelHolder(true, `${ctx.name} release points ${ctx.season}`)}</div><div>${table}</div></div>` +
-    notes("Release point in feet from the catcher’s view (side: positive toward first base, negative toward third). Arm angle is Statcast’s, held from 2021; earlier seasons show —. Table: <code>silver.pitches</code>"))) return;
+    notes("Release point in feet from the catcher’s view (side: positive toward first base, negative toward third). Arm angle is Statcast’s, held from 2020 (about 75% of that season’s pitches); earlier seasons show —. Table: <code>silver.pitches</code>"))) return;
   panelChart({ type: "scatter", data: { datasets }, options: chartOptions(axis("Release side (ft)", { min: -4.5, max: 4.5 }), axis("Release height (ft)", { min: 0, max: 8 })) });
 }
 
@@ -236,7 +234,7 @@ const fenceLabels = park => ({ id: "fenceLabels", afterDatasetsDraw({ ctx: c, sc
 } });
 
 /** The ballpark a hitter batted in most as the home team that season, with its fence distances
- *  (null when none is recorded, as in 2020). */
+ *  (null when none is recorded). */
 async function homePark(ctx) {
   const [row] = await cached(`home-park|${ctx.id}|${ctx.season}`, () => gtRows(`SELECT max(s.venue_name) AS name, max(s.left_line_ft) AS a, max(s.left_center_ft) AS b,
   max(s.center_ft) AS c, max(s.right_center_ft) AS d, max(s.right_line_ft) AS e
@@ -321,8 +319,7 @@ function zoneSvg(cells, rows, metric) {
     const x0 = ZONE_GRID.x0 + ix * ZONE_GRID.step, z0 = ZONE_GRID.z0 + iz * ZONE_GRID.step;
     return `<rect x="${x}" y="${y}" width="${size - 2}" height="${size - 2}" rx="2" fill="${fill}"><title>${x0.toFixed(2)} to ${(x0 + ZONE_GRID.step).toFixed(2)} ft across, ${z0.toFixed(2)} to ${(z0 + ZONE_GRID.step).toFixed(2)} ft up: ${c.n} pitches${isNum(c.value) ? `, ${label(c.value)}` : ", too few to rate"}</title></rect>`;
   }).join("");
-  const mean = key => { const v = rows.map(r => r[key]).filter(isNum); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
-  const top = mean("sz_top") ?? 3.4, bottom = mean("sz_bot") ?? 1.6;
+  const top = meanOf(rows, "sz_top") ?? 3.4, bottom = meanOf(rows, "sz_bot") ?? 1.6;
   const px = x => pad + (x - ZONE_GRID.x0) / ZONE_GRID.step * size - 1, pz = z => (ZONE_GRID.nz - (z - ZONE_GRID.z0) / ZONE_GRID.step) * size + 6 - 1;
   const plate = `<rect class="plate" x="${px(-17 / 24)}" y="${pz(top)}" width="${px(17 / 24) - px(-17 / 24)}" height="${pz(bottom) - pz(top)}"/>`;
   const ticks = [1, 2, 3, 4].map(z => `<text x="${pad - 6}" y="${pz(z) + 4}" text-anchor="end">${z} ft</text>`).join("");
@@ -359,9 +356,8 @@ async function drawBat(ctx) {
   if (!swings.length) { setBody(ctx, `<div class="status">No tracked swings for ${esc(ctx.name)} in ${ctx.season}: bat tracking starts in 2023 (partly) and is complete from 2024.</div>`); return; }
   setBody(ctx, `<div class="status" role="status">Reading the league’s ${ctx.season} swings…</div>`);
   const league = await leagueSwings(ctx.season);
-  const mean = key => { const v = swings.map(r => r[key]).filter(isNum); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
   const table = dataTable([["Measure"], ["Player mean", true], ["League mean", true], ["Difference", true]],
-    SWING_METRICS.map(([key, label, d]) => [label, fixed(mean(key), d), fixed(league.means[key], d), plusMinus(mean(key) - league.means[key], d) || "—"]));
+    SWING_METRICS.map(([key, label, d]) => [label, fixed(meanOf(swings, key), d), fixed(league.means[key], d), plusMinus(meanOf(swings, key) - league.means[key], d) || "—"]));
   const bins = new Map(), lgTotal = league.speeds.reduce((s, r) => s + r.n, 0);
   for (const r of swings) { const b = Math.floor(r.bat_speed); bins.set(b, (bins.get(b) || 0) + 1); }
   const speeds = league.speeds.map(r => r.mph).filter(m => m >= 40 && m <= 95);
@@ -413,11 +409,10 @@ async function drawOrder(ctx) {
   if (!rows) return;
   const main = [...groupBy(rows.filter(r => r.pitch_type && isNum(r.velo)), r => r.pitch_type)].sort((a, b) => b[1].length - a[1].length)[0];
   const groups = groupBy(rows, r => isNum(r.tto) ? Math.min(r.tto, 4) : null);
-  const mean = (list, key) => { const v = list.map(r => r[key]).filter(isNum); return v.length ? v.reduce((s, x) => s + x, 0) / v.length : null; };
   const table = [1, 2, 3, 4].filter(k => groups.has(k)).map(k => {
     const list = groups.get(k), t = tally(list);
     return [k === 4 ? "4th or later" : ordinal(k), t.pa, pct1(t.kRate), pct1(t.bbRate), rate3(t.avg), rate3(t.woba), rate3(t.xwobaRate), pct1(t.whiffRate),
-      fixed(mean(list.filter(r => main && r.pitch_type === main[0]), "velo"))];
+      fixed(meanOf(list.filter(r => main && r.pitch_type === main[0]), "velo"))];
   });
   setBody(ctx, dataTable([["Time through"], ["PA", true], ["K %", true], ["BB %", true], ["AVG", true], ["wOBA", true], ["xwOBA", true], ["Whiff %", true],
     [`${esc(main?.[1][0].pitch_name || "Main pitch")} velo`, true]], table) +

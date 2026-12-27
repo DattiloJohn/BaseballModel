@@ -32,7 +32,7 @@ MODULES = (
     "src.analysis.charts.statistical",
     "src.analysis.animations.pitch_reconstruction",
 )
-NOT_SHOWN = {"Column"}  # a type alias, not something to call
+NOT_SHOWN = {"Column", "key_columns"}  # a type alias, and a helper the rate functions share
 
 
 def public_names(module_name: str) -> list[str]:

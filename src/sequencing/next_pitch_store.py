@@ -37,7 +37,7 @@ import pandas as pd
 
 from src.core.config import get_logger, get_settings
 from src.modeling.model_runs import code_state
-from src.modeling.model_store import FittedModel, ModelArtifact, ensure_artifact_table, save_model
+from src.modeling.model_store import FittedModel, ModelArtifact, save_model
 from src.sequencing.next_pitch import (
     ALL_SEASONS,
     FoldScores,
@@ -129,8 +129,8 @@ def save_final_model(
     """Fit LightGBM on every season up to ``through_season`` and save it.
 
     The fit uses the runner's training samples (a fixed random sample per season) and its
-    blocks and settings, so the saved model is the one the walk-forward scored, trained on more
-    seasons. It has no holdout: the walk-forward folds are its evidence.
+    blocks and settings, so with ``through_season`` one before the last scored season the saved
+    model is that season's walk-forward model, and that fold is its holdout.
     """
     seasons = [season for season in ALL_SEASONS if season <= through_season]
     train = pd.concat([runner.sample(season) for season in seasons], ignore_index=True)
@@ -183,6 +183,5 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-_ = ensure_artifact_table  # the index table save_model writes
 if __name__ == "__main__":
     sys.exit(main())

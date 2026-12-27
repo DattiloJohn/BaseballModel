@@ -50,6 +50,7 @@ from dashboards.page_builder import (
     refresh_time,
     run_builder,
 )
+from src.sequencing.stats import wilson_interval
 from src.analysis.stat_stability import correlation_with_interval
 from src.core.sql_helpers import table_exists
 from src.features import feature_sets
@@ -92,8 +93,6 @@ PERMUTATION_REPEATS = 10
 HOLDOUT_BRIER_TOLERANCE = 1e-9
 """The saved model's holdout Brier must reproduce the recorded one within this, or the build stops
 (the inputs changed since the model was saved)."""
-WILSON_Z = 1.959964
-"""The normal quantile of a two-sided 95% interval."""
 CARRIED_OVER = (
     "prior_rd_pg_diff",
     "strength_rd_pg_diff",
@@ -194,7 +193,7 @@ STEM_DEFINITIONS: Final[dict[str, str]] = {
     "teamSP_sc_hard_hit": f"Hard-hit rate allowed by today's starter {START}.",
     "teamSP_sc_barrel": f"Barrel rate allowed by today's starter {START}.",
     "teamSP_sc_eff_speed_fb": f"Effective fastball velocity of today's starter {START}.",
-    "teamSP_sc_induced_move_fb": f"Induced vertical movement of today's starter's fastball, in inches, {START}.",
+    "teamSP_sc_induced_move_fb": f"Total movement of today's starter's fastball, in inches, {START}.",
     "teamSP_sc_xera": f"Expected ERA of today's starter, from the xwOBA he allowed {START}.",
     "sp_matchup_xwOBA": "Each starter's projected xwOBA allowed against the lineup he faces, weighting his splits by that lineup's share of left-handed hitters.",
     "pyth_winpct": "Pythagenpat expected win rate from the team's runs scored and allowed over its last 45 games.",
@@ -320,21 +319,6 @@ def pair_stats(first: pd.Series[float], second: pd.Series[float]) -> dict[str, A
     }
 
 
-def wilson(successes: int, total: int) -> tuple[float | None, float | None]:
-    """Wilson 95% interval for the proportion ``successes / total`` (``None`` for no trials)."""
-    if total == 0:
-        return None, None
-    z_squared = WILSON_Z * WILSON_Z
-    proportion = successes / total
-    centre = (proportion + z_squared / (2 * total)) / (1 + z_squared / total)
-    half_width = (
-        WILSON_Z
-        * math.sqrt(proportion * (1 - proportion) / total + z_squared / (4 * total * total))
-        / (1 + z_squared / total)
-    )
-    return rounded(centre - half_width), rounded(centre + half_width)
-
-
 # ---------------------------------------------------------------------------
 # Data
 # ---------------------------------------------------------------------------
@@ -377,11 +361,6 @@ def model_frame(
         raise ValueError("model games without team ids in silver.games")
     if frame[feature_sets.SEASON_COLUMN].isna().any():
         raise ValueError("model games without a season")
-    if "season" in frame:  # the legacy box-score copy, dropped from game_features on 2026-10-18
-        present = frame["season"].notna()
-        same = frame.loc[present, "season"] == frame.loc[present, feature_sets.SEASON_COLUMN]
-        if not same.all():
-            raise ValueError("the frame's two season columns disagree")
     frame["season"] = frame[feature_sets.SEASON_COLUMN].astype(int)
     for column in columns:
         frame[column] = pd.to_numeric(frame[column], errors="coerce").astype("float64")
@@ -649,11 +628,15 @@ def calibration(connection: duckdb.DuckDBPyConnection) -> dict[str, Any] | None:
     bin_of_game = np.clip(
         np.digitize(predictions["probability"], edges) - 1, 0, CALIBRATION_BINS - 1
     )
+    games_per_bin = np.bincount(bin_of_game, minlength=CALIBRATION_BINS).astype(np.float64)
+    wins_per_bin = np.bincount(
+        bin_of_game, weights=predictions["label"], minlength=CALIBRATION_BINS
+    ).astype(np.float64)
+    interval_low, interval_high = wilson_interval(wins_per_bin, games_per_bin)
     bins = []
     for bin_number in range(CALIBRATION_BINS):
         in_bin = predictions[bin_of_game == bin_number]
         games_in_bin = len(in_bin)
-        interval_low, interval_high = wilson(int(in_bin["label"].sum()), games_in_bin)
         bins.append(
             {
                 "from": rounded(edges[bin_number]),
@@ -661,8 +644,8 @@ def calibration(connection: duckdb.DuckDBPyConnection) -> dict[str, Any] | None:
                 "n": games_in_bin,
                 "predicted": rounded(in_bin["probability"].mean()) if games_in_bin else None,
                 "observed": rounded(in_bin["label"].mean()) if games_in_bin else None,
-                "ci_low": interval_low,
-                "ci_high": interval_high,
+                "ci_low": rounded(interval_low[bin_number]),
+                "ci_high": rounded(interval_high[bin_number]),
             }
         )
     seasons = connection.execute(
@@ -734,7 +717,6 @@ def permutation(
         )
     importances.sort(key=lambda importance: -float(importance["delta_brier"]))
     return {
-        "artifact": str(in_use["name"]),
         "holdout_games": len(holdout_labels),
         "base_brier": rounded(base_brier),
         "repeats": PERMUTATION_REPEATS,
@@ -769,7 +751,6 @@ def model_card(connection: duckdb.DuckDBPyConnection) -> dict[str, Any] | None:
         "features": len(json.loads(str(artifact["feature_columns"]))),
         "code_version": str(artifact["code_version"]),
         "dirty": bool(artifact["dirty"]),
-        "data_versions": json.loads(str(artifact["data_versions"])),
         "environment": json.loads(str(artifact["environment"])),
         "sha256": str(artifact["sha256"])[:12],
     }
@@ -898,11 +879,7 @@ def compute() -> DashboardData:
                 "games": len(frame),
                 "team_seasons": len(team_seasons),
                 "inputs": len(columns),
-                "team_series": len(series),
                 "base_rate": rounded(frame["label"].mean()),
-                "min_team_games": MIN_TEAM_GAMES,
-                "first_game": str(frame["game_date"].min().date()),
-                "last_game": str(frame["game_date"].max().date()),
             },
             "inputs": [
                 {
@@ -933,7 +910,6 @@ def compute() -> DashboardData:
             "next_games": next_games(team_rows, series),
             "next_games_settings": {
                 "windows": list(NEXT_GAME_WINDOWS),
-                "horizon": NEXT_GAME_HORIZON,
             },
             "team_seasons": {"columns": series, "rows": team_season_rows},
             "win_baseline": pair_stats(team_seasons["win"], team_seasons["next_win"]),

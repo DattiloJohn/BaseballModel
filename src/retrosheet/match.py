@@ -65,7 +65,7 @@ def _read_silver_games(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     return connection.execute("""
         SELECT game_pk AS gamePk, game_date, local_date,
                home_team AS home_name, away_team AS away_name,
-               home_score, away_score, season AS season_x
+               home_score, away_score, season
         FROM silver.games
     """).df()
 
@@ -82,12 +82,11 @@ def load_mlb_games(connection: duckdb.DuckDBPyConnection | None = None) -> pd.Da
     else:
         games = _read_silver_games(connection)
     games["local_date"] = pd.to_datetime(games["local_date"]).dt.date
-    games["utc_start"] = pd.to_datetime(games["game_date"], utc=True, errors="coerce")
     games["home_code"] = games["home_name"].map(fullname_to_retro)
     games["away_code"] = games["away_name"].map(fullname_to_retro)
     games["home_score"] = pd.to_numeric(games["home_score"], errors="coerce").astype("Int64")
     games["away_score"] = pd.to_numeric(games["away_score"], errors="coerce").astype("Int64")
-    games["season"] = games["season_x"].astype("Int64")
+    games["season"] = games["season"].astype("Int64")
     no_winner = np.array(None, dtype=object)
     games["winning_code"] = np.where(
         (games["home_score"] > games["away_score"]).to_numpy(),
@@ -388,9 +387,3 @@ def build_crosswalk(
         int(((confidence >= REVIEW_THRESHOLD) & (confidence < MATCH_THRESHOLD)).sum()),
     )
     return crosswalk
-
-
-def find_collisions(crosswalk: pd.DataFrame) -> pd.DataFrame:
-    """Rows where one MLB ``gamePk`` is claimed by more than one Retrosheet game."""
-    matched = crosswalk[crosswalk["mlb_gamepk"].notna()]
-    return matched[matched["mlb_gamepk"].duplicated(keep=False)].sort_values("mlb_gamepk")

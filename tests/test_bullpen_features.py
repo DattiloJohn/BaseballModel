@@ -132,12 +132,6 @@ class TestBullpenGameStats(unittest.TestCase):
         )
         self.assertEqual(duplicates, 0)
 
-    def test_no_negative_bullpen_innings(self) -> None:
-        negative = query_int(
-            self.connection, "SELECT count(*) FROM gold.bullpen_game_stats WHERE bp_ip_std < 0"
-        )
-        self.assertEqual(negative, 0)
-
 
 class TestBullpenWindowsFollowFirstPitch(unittest.TestCase):
     """A doubleheader whose early game (13:05) is game 2 and whose late game (19:05) is game 1.

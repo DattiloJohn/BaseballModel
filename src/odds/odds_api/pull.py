@@ -37,11 +37,12 @@ import math
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
-from typing import Final, TextIO
+from typing import Final, Protocol, TextIO
 from zoneinfo import ZoneInfo
 
 import requests
@@ -189,18 +190,18 @@ def default_output_name(markets: Sequence[str]) -> str:
     return f"{label}_since_2024.jsonl"
 
 
-def completed_instants(path: Path) -> set[str]:
-    """Requested instants already written. A line counts only if it is a complete record.
+def completed_records(path: Path, record_start: re.Pattern[str] = RECORD_START) -> set[str]:
+    """What the requests already written are known by: the text ``record_start`` captures.
 
-    Complete means ended by its newline, the rule :func:`drop_partial_last_line` cuts by: a cut
-    record that happens to end in ``}`` is not done.
+    A line counts only if it is a complete record, ended by its newline, the rule
+    :func:`drop_partial_last_line` cuts by: a cut record that happens to end in ``}`` is not done.
     """
     if not path.exists():
         return set()
     done: set[str] = set()
     with path.open() as handle:
         for line in handle:
-            match = RECORD_START.match(line)
+            match = record_start.match(line)
             if match and line.endswith("}\n"):
                 done.add(match.group(1))
     return done
@@ -240,6 +241,51 @@ def redact(text: str, api_key: str) -> str:
     return text.replace(api_key, "***") if api_key else text
 
 
+class _TransientRequestError(Exception):
+    """A failure worth another try: a network error, a 429 (rate limit) or a 5xx."""
+
+
+def request_odds[Result](
+    get: StatusGetter,
+    url: str,
+    params: dict[str, str],
+    where: str,
+    read: Callable[[StatusResponse], Result],
+    accepted: tuple[int, ...] = (200,),
+) -> Result:
+    """One request, read by ``read`` when its status is in ``accepted``.
+
+    Retries 429, 5xx and network errors with a growing pause. Any other error raises at once.
+    ``where`` names the request in messages, such as ``at 2024-06-01T04:00:00Z``.
+    """
+    api_key = params["apiKey"]
+
+    def request_once(_attempt: int) -> Result:
+        try:
+            response = get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
+        except requests.RequestException as error:
+            # the error text can carry the request URL, and the URL carries the key
+            raise _TransientRequestError(
+                redact(f"{type(error).__name__}: {error}", api_key)
+            ) from None
+        if response.status_code in accepted:
+            return read(response)
+        if response.status_code != 429 and response.status_code < 500:
+            detail = redact(response.text[:200], api_key)
+            raise OddsApiError(f"HTTP {response.status_code} {where}: {detail}")
+        raise _TransientRequestError(f"HTTP {response.status_code}")
+
+    def log_retry(_attempt: int, failure: Exception, wait_seconds: float) -> None:
+        logger.warning("%s %s; retrying in %ds", failure, where, wait_seconds)
+
+    try:
+        return with_retries(
+            request_once, RETRY_POLICY, (_TransientRequestError,), on_retry=log_retry
+        )
+    except _TransientRequestError as failure:
+        raise OddsApiError(f"no success after {MAX_ATTEMPTS} attempts {where}: {failure}") from None
+
+
 def fetch_snapshot(
     get: StatusGetter,
     api_key: str,
@@ -249,8 +295,7 @@ def fetch_snapshot(
 ) -> Snapshot:
     """One historical request. Returns the body and the remaining-credits header.
 
-    Retries 429, 5xx and network errors with a growing pause. Any other error raises at once,
-    and so does a 200 whose body is not a snapshot, so no error text is stored as data.
+    A 200 whose body is not a snapshot raises at once, so no error text is stored as data.
     """
     params: dict[str, str] = {
         "apiKey": api_key,
@@ -260,38 +305,13 @@ def fetch_snapshot(
         "oddsFormat": "american",
         "date": iso_utc(instant),
     }
-    url = f"{API_ROOT}/historical/sports/{SPORT}/odds"
-
-    def request_snapshot(_attempt: int) -> Snapshot:
-        try:
-            response = get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
-        except requests.RequestException as error:
-            # the error text can carry the request URL, and the URL carries the key
-            raise _TransientRequestError(
-                redact(f"{type(error).__name__}: {error}", api_key)
-            ) from None
-        if response.status_code == 200:
-            return _snapshot(response, instant, api_key)
-        if response.status_code != 429 and response.status_code < 500:
-            detail = redact(response.text[:200], api_key)
-            raise OddsApiError(f"HTTP {response.status_code} at {iso_utc(instant)}: {detail}")
-        raise _TransientRequestError(f"HTTP {response.status_code}")
-
-    def log_retry(_attempt: int, failure: Exception, wait_seconds: float) -> None:
-        logger.warning("%s at %s; retrying in %ds", failure, iso_utc(instant), wait_seconds)
-
-    try:
-        return with_retries(
-            request_snapshot, RETRY_POLICY, (_TransientRequestError,), on_retry=log_retry
-        )
-    except _TransientRequestError as failure:
-        raise OddsApiError(
-            f"no success after {MAX_ATTEMPTS} attempts at {iso_utc(instant)}: {failure}"
-        ) from None
-
-
-class _TransientRequestError(Exception):
-    """A failure worth another try: a network error, a 429 (rate limit) or a 5xx."""
+    return request_odds(
+        get,
+        f"{API_ROOT}/historical/sports/{SPORT}/odds",
+        params,
+        f"at {iso_utc(instant)}",
+        lambda response: _snapshot(response, instant, api_key),
+    )
 
 
 def _snapshot(response: StatusResponse, instant: dt.datetime, api_key: str) -> Snapshot:
@@ -331,33 +351,27 @@ class _Progress:
             logger.info("%d fetched, %s credits remaining", self.fetched, self.remaining)
 
 
-def _fill_window(
-    submit: Callable[..., Future[Snapshot]],
-    queue: Iterator[dt.datetime],
-    in_flight: dict[Future[Snapshot], dt.datetime],
-    window: int,
-    books: Sequence[str],
-    markets: Sequence[str],
-) -> None:
-    """Queue requests until ``window`` are in flight or the instants run out."""
-    while len(in_flight) < window:
-        instant = next(queue, None)
-        if instant is None:
-            return
-        in_flight[submit(instant, books, markets)] = instant
+class PullProgress[Item, Result](Protocol):
+    """What :func:`drain` needs from a pull's running totals."""
+
+    def below(self, reserve: int) -> bool:
+        """True once the credits left are under the reserve, so no new request should start."""
+        ...
+
+    def add(self, sink: TextIO, item: Item, result: Result, /) -> None:
+        """Write one finished request and update the totals."""
+        ...
 
 
-def _drain(
+def drain[Item, Result](
+    pending: Sequence[Item],
+    fetch: Callable[[Item], Result],
+    progress: PullProgress[Item, Result],
     *,
-    pending: Sequence[dt.datetime],
     out: Path,
-    get: StatusGetter,
-    api_key: str,
-    books: Sequence[str],
-    markets: Sequence[str],
     workers: int,
     reserve: int,
-) -> _Progress:
+) -> None:
     """Run the pending requests with a bounded window, writing each one as it lands.
 
     New requests stop once the credits fall below the reserve. An error from a request
@@ -365,19 +379,13 @@ def _drain(
     """
     window = max(1, workers) * IN_FLIGHT_PER_WORKER
     queue = iter(pending)
-    in_flight: dict[Future[Snapshot], dt.datetime] = {}
-    progress = _Progress()
+    in_flight: dict[Future[Result], Item] = {}
     with out.open("a") as sink, ThreadPoolExecutor(max_workers=workers) as pool:
-
-        def submit(
-            instant: dt.datetime, books: Sequence[str], markets: Sequence[str]
-        ) -> Future[Snapshot]:
-            return pool.submit(fetch_snapshot, get, api_key, instant, books, markets)
-
         try:
             while True:
                 if not progress.below(reserve):
-                    _fill_window(submit, queue, in_flight, window, books, markets)
+                    for item in islice(queue, window - len(in_flight)):
+                        in_flight[pool.submit(fetch, item)] = item
                 if not in_flight:
                     break
                 finished, _ = wait(in_flight, return_when=FIRST_COMPLETED)
@@ -388,7 +396,6 @@ def _drain(
         finally:
             for future in in_flight:
                 future.cancel()
-    return progress
 
 
 def run_pull(
@@ -405,7 +412,7 @@ def run_pull(
 ) -> int:
     """Fetch every pending instant and append it to ``out``. Returns a process exit code."""
     plan = request_plan(dates)
-    done = completed_instants(out)
+    done = completed_records(out)
     already = sum(1 for instant in plan if iso_utc(instant) in done)
     pending = [instant for instant in plan if iso_utc(instant) not in done]
     if max_requests:
@@ -428,13 +435,12 @@ def run_pull(
     cut = drop_partial_last_line(out)
     if cut:
         logger.warning("removed %d bytes of an unfinished record from %s", cut, out)
-    progress = _drain(
-        pending=pending,
+    progress = _Progress()
+    drain(
+        pending,
+        lambda instant: fetch_snapshot(get, api_key, instant, books, markets),
+        progress,
         out=out,
-        get=get,
-        api_key=api_key,
-        books=books,
-        markets=markets,
         workers=workers,
         reserve=reserve,
     )

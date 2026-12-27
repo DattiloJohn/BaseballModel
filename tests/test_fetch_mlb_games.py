@@ -279,10 +279,6 @@ class TestSeasonWithoutGames(unittest.TestCase):
             self.assertTrue(fmg.fetch_seasons([2027]).empty)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestKnownGamesAreSkipped(unittest.TestCase):
     def test_stored_games_are_not_downloaded(self) -> None:
         schedule = pd.DataFrame({"game_id": [1, 2, 3], "season": 2024})

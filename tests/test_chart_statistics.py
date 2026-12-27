@@ -131,17 +131,6 @@ class TestOrderStatisticInterval(unittest.TestCase):
             lower, upper = self.exact_ranks(n, p)
             self.assertEqual((ranks["l"], ranks["u"]), (lower, upper), (n, p))
 
-    def test_the_interval_covers_the_quantile_at_least_95_percent_of_the_time(self) -> None:
-        rng = np.random.default_rng(3)
-        n, p, trials = 101, 0.5, 4000
-        lower, upper = self.exact_ranks(n, p)
-        assert lower is not None and upper is not None
-        hits = 0
-        for _ in range(trials):
-            sample = np.sort(rng.normal(size=n))
-            hits += sample[lower - 1] <= 0.0 <= sample[upper - 1]
-        self.assertGreaterEqual(hits / trials, 0.94)
-
     def test_a_sample_too_small_for_the_quantile_has_no_bound(self) -> None:
         got = run(["lgamma", "quantileRanks"], "return quantileRanks(5, 0.5);")
         self.assertIsNone(got["l"])

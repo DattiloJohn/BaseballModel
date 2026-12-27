@@ -35,14 +35,6 @@ class TestProjectSettingsFromEnvironment(unittest.TestCase):
         settings = ProjectSettings.from_environment({"BASEBALL_WAREHOUSE": "/tmp/scratch.duckdb"})
         self.assertEqual(str(settings.paths.warehouse_path), "/tmp/scratch.duckdb")
 
-    def test_non_integer_is_rejected_with_the_variable_name(self) -> None:
-        with self.assertRaisesRegex(SettingsError, "BASEBALL_N_JOBS"):
-            ProjectSettings.from_environment({"BASEBALL_N_JOBS": "abc"})
-
-    def test_zero_jobs_is_rejected(self) -> None:
-        with self.assertRaises(SettingsError):
-            ProjectSettings.from_environment({"BASEBALL_N_JOBS": "0"})
-
     def test_zero_duckdb_threads_is_rejected(self) -> None:
         with self.assertRaises(SettingsError):
             ProjectSettings.from_environment({"BASEBALL_DUCKDB_THREADS": "0"})

@@ -208,7 +208,6 @@ def finder_set(
         {
             "share": share_of_margin(actual_pieces),
             "anticipated": share_of_margin(pieces_from_inputs),
-            "anticipated_both": share_of_margin(pieces_from_both),
         }
     )
     extra = win_explainer.margin_share_gain(
@@ -306,10 +305,8 @@ def finder(
     return {
         "sets": input_set_results,
         "games": len(data.features),
-        "first_season": seasons[0],
         "scored_seasons": seasons[1:],
         "histories": len(aligned_histories.columns),
-        "windows": win_explainer.WINDOWS.model_dump(),
     }
 
 
@@ -404,10 +401,6 @@ def compute() -> DashboardData:
                 "games": len(pieces),
                 "seasons": sorted(int(season) for season in pieces["season"].unique()),
                 "largest_gap": rounded(largest_gap),
-                "untracked_games": int((pieces["untracked"].abs() > 1e-9).sum()),
-                "home_win_share": rounded((pieces[win_explainer.MARGIN] > 0).mean()),
-                "mean_margin": rounded(pieces[win_explainer.MARGIN].mean()),
-                "margin_sd": rounded(pieces[win_explainer.MARGIN].std()),
             },
             "games": encode_games(pieces, probability),
             "importance": importance_rows(pieces),

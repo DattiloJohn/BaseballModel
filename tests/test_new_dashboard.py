@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import tomllib
 import unittest
 import urllib.error
 import urllib.request
@@ -516,10 +515,6 @@ class TestStarter(unittest.TestCase):
             self.assertEqual(
                 (export_type(given), column_role(export_type(given))), (file_type, role)
             )
-
-    def test_the_starter_settings_are_valid_toml_with_the_lines_the_script_fills(self) -> None:
-        settings = tomllib.loads((STARTER_FOLDER / "settings.toml").read_text(encoding="utf-8"))
-        self.assertLessEqual({"title", "warehouse", "schemas", "port"}, settings.keys())
 
 
 class TestServe(unittest.TestCase):

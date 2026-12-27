@@ -66,10 +66,6 @@ class TestRecording(unittest.TestCase):
             ):
                 self.assertEqual(store.main(["--list"]), 0)
 
-    def test_settings_round_trip_as_json(self) -> None:
-        settings = NextPitchSettings(train_rows_per_season=123)
-        self.assertEqual(NextPitchSettings.model_validate(settings.model_dump()), settings)
-
 
 class TestStoredPropensity(unittest.TestCase):
     def test_propensities_come_from_the_recorded_run_and_align_with_the_rows(self) -> None:

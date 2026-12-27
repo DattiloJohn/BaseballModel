@@ -27,7 +27,7 @@ function buildHealth(host) {
     <div class="card"><h3>Every table</h3>
       <div class="st-controls"><input type="search" id="health-search" placeholder="Filter by table or status" aria-label="Filter the tables"></div>
       ${dataTable([["Table"], ["Status"], ["Latest in warehouse"], ["Read from"], ["Rows in snapshot", true], ["Rows now", true], ["Note"]], tableRows, null, "health-table")}
-      <p class="table-meta">Status is the warehouse's freshness check: stale means a source or the code changed since the table was built; untracked means it has no build record (views and the 2020 tables); frozen means it can no longer be rebuilt and still matches its archive copy.</p></div>`;
+      <p class="table-meta">Status is the warehouse's freshness check: stale means a source or the code changed since the table was built; untracked means it has no build record; frozen means it can no longer be rebuilt and still matches its archive copy.</p></div>`;
   markSortable(host);
   const body = host.querySelector("table.health-table tbody");
   host.addEventListener("click", e => { const th = e.target.closest("th.sort"); if (th) sortTable(th); });

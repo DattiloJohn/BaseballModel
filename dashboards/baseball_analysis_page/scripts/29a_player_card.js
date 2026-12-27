@@ -1,9 +1,5 @@
 /* The percentile card: a hitter's or pitcher's season as percentile bars, splits, seasons or players side by side, and
    statistics the viewer adds. It reads the card tables (one row per season, player and statistic). */
-// ---------------------------------------------------------------- player percentile card
-// Reads the hitter and pitcher card tables (one row per season, player and statistic) from the
-// snapshot. On the hitter card the viewer can add its other statistics, and statistics of their own
-// from a DuckDB query on the snapshot.
 const CARD_COLUMNS = ["season", "player_id", "player_name", "pa", "stat_order", "section", "stat", "shown_by_default", "direction", "value", "display", "percentile", "qualified", "percentile_source"];
 const ROLES = {
   hitters: {
@@ -40,12 +36,6 @@ const ROLES = {
     usageTable: "gold.pitcher_pitch_usage",
   },
 };
-// 2020 is held apart in schema isolated: the card reads each gold table together with its 2020
-// rows (the union isolated.<table>_all) when the snapshot has it.
-for (const kind of Object.values(ROLES)) for (const key of ["table", "splitTable", "usageTable"]) {
-  const union = kind[key] && `isolated.${kind[key].split(".")[1]}_all`;
-  if (union && TABLES.has(union)) kind[key] = union;
-}
 const HAND_WORDS = { L: "left-handed", R: "right-handed" };
 const AGGREGATES = { avg: "Mean", sum: "Sum", max: "Maximum", min: "Minimum", median: "Median", count: "Count of values", last: "Latest (by game_start)" };
 let cards = null;          // season -> Map(player id -> row indices in card order)
@@ -503,7 +493,6 @@ function renderCard() {
   if (poolNeedsFacts() && !ppFacts) {
     $("pc-body").innerHTML = ppFactsError ? `<div class="status error">Teams, hands and positions did not load: ${esc(ppFactsError)}</div>`
       : `<div class="status" role="status">Loading each player’s team, hand and position for the ranking pool…</div>`;
-    if (!ppFactsError) loadFacts().then(renderCard);
     return;
   }
   const view = TABLES.has(kind.splitTable) ? $("pc-hand").value : "all";
@@ -773,7 +762,7 @@ function fillForm() {
   fillTemplateColumns();
   $("pc-extras-title").textContent = `Ready-made ${kind} statistics`;
   $("pc-hint").textContent = `A DuckDB query on the snapshot that returns season, player_id (MLB id) and value, one row per ${noun} and season. ` +
-    `It is ranked against the season’s qualified ${noun}s. Pitch-level tables are not in the snapshot. Start from a column, or write the query yourself.${hint}`;
+    `It is ranked against the season’s qualified ${noun}s. Pitch-level tables such as silver.pitches can be queried too. Start from a column, or write the query yourself.${hint}`;
   setSqlHint("pc-sql", `SELECT season, … AS player_id, … AS value FROM ${defaultTable} GROUP BY ALL`);
   $("pc-label").value = ""; setSql("pc-sql", ""); $("pc-form-status").textContent = "";
 }

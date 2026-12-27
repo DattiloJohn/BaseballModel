@@ -122,8 +122,7 @@ def fetch_pitches(games: Sequence[FinishedGame]) -> pd.DataFrame:
     wanted = {game.game_pk for game in games}
     frames: list[pd.DataFrame] = []
     for day in days:
-        request = statcast_download.StatcastDownloadRequest(start_year=day.year, end_year=day.year)
-        pitches = statcast_download.fetch_statcast_window(day, day, request)
+        pitches = statcast_download.fetch_statcast_window(day, day)
         if not pitches.empty:
             frames.append(pitches[pitches["game_pk"].isin(wanted)])
         time.sleep(statcast_download.SECONDS_BETWEEN_REQUESTS)

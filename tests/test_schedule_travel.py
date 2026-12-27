@@ -10,16 +10,7 @@ import numpy as np
 import pandas as pd
 
 from src.features import schedule_travel as st
-
-
-def num(frame: pd.DataFrame, index: object, column: str) -> float:
-    """``frame.loc[index, column]`` as a float."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(index)])
-
-
-def at(frame: pd.DataFrame, key: object, column: str) -> float:
-    """The float at ``frame.loc[key, column]`` (``key`` may be a tuple on a MultiIndex)."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(key)])
+from tests.support import cell
 
 
 def rows(*games: dict[str, object]) -> pd.DataFrame:
@@ -149,23 +140,23 @@ class TestTravel(unittest.TestCase):
     def test_shift_distance_and_getaway(self) -> None:
         frame = self.frame()
         out = st.travel_features(frame).set_index(frame["game_pk"])
-        self.assertTrue(math.isnan(num(out, 1, "tz_shift_hours")))  # first game of the season
-        self.assertTrue(math.isnan(num(out, 1, "travel_km")))
-        self.assertEqual(num(out, 2, "tz_shift_hours"), -3.0)  # westward is negative
-        self.assertEqual(num(out, 2, "tz_shift_abs"), 3.0)
-        self.assertGreater(num(out, 2, "travel_km"), 3500)
-        self.assertEqual(num(out, 3, "tz_shift_hours"), 0.0)
-        self.assertEqual(num(out, 3, "travel_km"), 0.0)  # same venue
-        self.assertTrue(math.isnan(num(out, 4, "tz_shift_hours")))  # first game of 2017
-        self.assertTrue(math.isnan(num(out, 5, "tz_shift_hours")))  # another team, first game
+        self.assertTrue(math.isnan(cell(out, 1, "tz_shift_hours")))  # first game of the season
+        self.assertTrue(math.isnan(cell(out, 1, "travel_km")))
+        self.assertEqual(cell(out, 2, "tz_shift_hours"), -3.0)  # westward is negative
+        self.assertEqual(cell(out, 2, "tz_shift_abs"), 3.0)
+        self.assertGreater(cell(out, 2, "travel_km"), 3500)
+        self.assertEqual(cell(out, 3, "tz_shift_hours"), 0.0)
+        self.assertEqual(cell(out, 3, "travel_km"), 0.0)  # same venue
+        self.assertTrue(math.isnan(cell(out, 4, "tz_shift_hours")))  # first game of 2017
+        self.assertTrue(math.isnan(cell(out, 5, "tz_shift_hours")))  # another team, first game
 
     def test_getaway_day_is_the_last_game_before_leaving(self) -> None:
         frame = self.frame()
         out = st.travel_features(frame).set_index(frame["game_pk"])
-        self.assertEqual(num(out, 1, "getaway_day"), 1.0)  # next game is elsewhere
-        self.assertEqual(num(out, 2, "getaway_day"), 0.0)  # next game is the same venue
-        self.assertEqual(num(out, 3, "getaway_day"), 0.0)  # last game of its season: no next game
-        self.assertEqual(num(out, 5, "getaway_day"), 0.0)
+        self.assertEqual(cell(out, 1, "getaway_day"), 1.0)  # next game is elsewhere
+        self.assertEqual(cell(out, 2, "getaway_day"), 0.0)  # next game is the same venue
+        self.assertEqual(cell(out, 3, "getaway_day"), 0.0)  # last game of its season: no next game
+        self.assertEqual(cell(out, 5, "getaway_day"), 0.0)
 
 
 class TestPreviousResult(unittest.TestCase):
@@ -180,11 +171,11 @@ class TestPreviousResult(unittest.TestCase):
             )
         )
         out = st.previous_result(frame).set_index(frame["game_pk"])
-        self.assertTrue(math.isnan(num(out, 1, "prev_win")))
-        self.assertEqual((num(out, 2, "prev_win"), num(out, 2, "prev_margin")), (1.0, 4.0))
-        self.assertEqual(num(out, 3, "prev_margin"), 4.0)  # the tie adds no result
-        self.assertEqual(num(out, 4, "prev_margin"), 4.0)  # the finished-later game adds none
-        self.assertEqual((num(out, 5, "prev_win"), num(out, 5, "prev_margin")), (0.0, -2.0))
+        self.assertTrue(math.isnan(cell(out, 1, "prev_win")))
+        self.assertEqual((cell(out, 2, "prev_win"), cell(out, 2, "prev_margin")), (1.0, 4.0))
+        self.assertEqual(cell(out, 3, "prev_margin"), 4.0)  # the tie adds no result
+        self.assertEqual(cell(out, 4, "prev_margin"), 4.0)  # the finished-later game adds none
+        self.assertEqual((cell(out, 5, "prev_win"), cell(out, 5, "prev_margin")), (0.0, -2.0))
 
 
 class TestRecord(unittest.TestCase):
@@ -200,15 +191,15 @@ class TestRecord(unittest.TestCase):
             )
         )
         out = st.record_features(frame, self.settings).set_index(frame["game_pk"])
-        self.assertTrue(math.isnan(num(out, 1, "one_run_pct_r81")))
-        self.assertTrue(math.isnan(num(out, 2, "one_run_pct_r81")))  # one game: under the minimum
+        self.assertTrue(math.isnan(cell(out, 1, "one_run_pct_r81")))
+        self.assertTrue(math.isnan(cell(out, 2, "one_run_pct_r81")))  # one game: under the minimum
         # game 3 sees games 1-2: one one-run game, won: (1 + 1) / (1 + 2)
-        self.assertAlmostEqual(num(out, 3, "one_run_pct_r81"), 2 / 3)
+        self.assertAlmostEqual(cell(out, 3, "one_run_pct_r81"), 2 / 3)
         # game 4 sees games 1-3: two one-run games, both won: (2 + 1) / (2 + 2)
-        self.assertAlmostEqual(num(out, 4, "one_run_pct_r81"), 0.75)
+        self.assertAlmostEqual(cell(out, 4, "one_run_pct_r81"), 0.75)
         exponent = 1.83
         expected = 9**exponent / (9**exponent + 10**exponent)
-        self.assertAlmostEqual(num(out, 4, "pyth_resid_r81"), 2 / 3 - expected)
+        self.assertAlmostEqual(cell(out, 4, "pyth_resid_r81"), 2 / 3 - expected)
 
     def test_a_finished_later_game_and_a_tie_add_nothing(self) -> None:
         frame = st.ordered(
@@ -226,8 +217,8 @@ class TestRecord(unittest.TestCase):
         out = out.set_index(frame["game_pk"])
         # game 5 sees games 1-4, but only 1 (3-2) and 4 (5-4) count: both one-run wins, scored 8,
         # allowed 6
-        self.assertAlmostEqual(num(out, 5, "one_run_pct_r81"), (2 + 1) / (2 + 2))
-        self.assertAlmostEqual(num(out, 5, "pyth_resid_r81"), 1.0 - 8**1.83 / (8**1.83 + 6**1.83))
+        self.assertAlmostEqual(cell(out, 5, "one_run_pct_r81"), (2 + 1) / (2 + 2))
+        self.assertAlmostEqual(cell(out, 5, "pyth_resid_r81"), 1.0 - 8**1.83 / (8**1.83 + 6**1.83))
 
 
 def league(results: list[tuple[str, int, int, int, int]], season: int = 2016) -> pd.DataFrame:
@@ -284,7 +275,7 @@ class TestStandings(unittest.TestCase):
         return st.standings(games).set_index(["date", "team_id"])
 
     def value(self, table: pd.DataFrame, date: str, team: int, column: str) -> float:
-        return at(table, (pd.Timestamp(date), team), column)
+        return cell(table, (pd.Timestamp(date), team), column)
 
     def test_a_game_sees_the_standings_at_the_end_of_the_previous_day(self) -> None:
         table = self.table()
@@ -324,10 +315,10 @@ class TestStandings(unittest.TestCase):
         # 110, 114, 117. Non-leaders by diff then id: 118, 133, 147 (+1), then 108, 111, 116, 136,
         # 139, 142 (-1). With three wild cards, 147 is the last team in and 108 the first out.
         day = pd.Timestamp("2022-04-05")
-        self.assertEqual(at(table, (day, 110), "playoff_margin"), 1.0)  # (1 - (-1)) / 2
-        self.assertEqual(at(table, (day, 147), "playoff_margin"), 1.0)  # last wild card in
-        self.assertEqual(at(table, (day, 108), "playoff_margin"), -1.0)  # first out: (-1-1)/2
-        self.assertEqual(at(table, (day, 111), "playoff_margin"), -1.0)
+        self.assertEqual(cell(table, (day, 110), "playoff_margin"), 1.0)  # (1 - (-1)) / 2
+        self.assertEqual(cell(table, (day, 147), "playoff_margin"), 1.0)  # last wild card in
+        self.assertEqual(cell(table, (day, 108), "playoff_margin"), -1.0)  # first out: (-1-1)/2
+        self.assertEqual(cell(table, (day, 111), "playoff_margin"), -1.0)
         # with two wild cards (2021 rules) 147 is the first team out instead
         old = league(
             [("2021-04-04", win, lose, 3, 0) for win, lose in pairs]
@@ -335,7 +326,7 @@ class TestStandings(unittest.TestCase):
             season=2021,
         )
         old_table = st.standings(old).set_index(["date", "team_id"])
-        self.assertEqual(at(old_table, (pd.Timestamp("2021-04-05"), 147), "playoff_margin"), 0.0)
+        self.assertEqual(cell(old_table, (pd.Timestamp("2021-04-05"), 147), "playoff_margin"), 0.0)
 
     def test_2020_had_sixty_games_and_two_places_a_division(self) -> None:
         # through 24 July: 110 (+2), 111 (+1), 139 (-1) and 147 (-2) in the AL East
@@ -350,12 +341,12 @@ class TestStandings(unittest.TestCase):
         )
         table = st.standings(games).set_index(["date", "team_id"])
         day = pd.Timestamp("2020-07-25")
-        self.assertEqual(at(table, (day, 110), "games_left"), 58.0)
+        self.assertEqual(cell(table, (day, 110), "games_left"), 58.0)
         # 110 and 111 hold the division's two places; 139 and 147 hold the two wild cards, so
         # nobody is the first team out
-        self.assertTrue(math.isnan(at(table, (day, 111), "playoff_margin")))
-        self.assertTrue(math.isnan(at(table, (day, 147), "playoff_margin")))
-        self.assertEqual(at(table, (day, 111), "games_back_division"), 0.5)
+        self.assertTrue(math.isnan(cell(table, (day, 111), "playoff_margin")))
+        self.assertTrue(math.isnan(cell(table, (day, 147), "playoff_margin")))
+        self.assertEqual(cell(table, (day, 111), "games_back_division"), 0.5)
 
     def test_2020_playoff_line_by_hand(self) -> None:
         # one division of five: two qualify outright, two by wild card, the fifth is out
@@ -374,7 +365,7 @@ class TestStandings(unittest.TestCase):
         # 110 +2, 111 +1, 139 +1, 141 -1, 147 -3
         margin = {110: 2.5, 111: 2.0, 139: 2.0, 141: 1.0, 147: -1.0}
         for team, expected in margin.items():
-            self.assertEqual(at(table, (day, team), "playoff_margin"), expected, team)
+            self.assertEqual(cell(table, (day, team), "playoff_margin"), expected, team)
 
     def test_one_wild_card_until_2011(self) -> None:
         pairs = [(110, 111), (147, 139), (114, 116)]
@@ -388,7 +379,7 @@ class TestStandings(unittest.TestCase):
             # leaders 110 and 114 (+1); then 147 (+1), 111, 116, 139 (-1): with one wild card the
             # line for a team out is 147's +1, with two it is -1
             day = pd.Timestamp(f"{season}-04-05")
-            self.assertEqual(at(table, (day, 116), "playoff_margin"), -expected)
+            self.assertEqual(cell(table, (day, 116), "playoff_margin"), -expected)
 
     def test_houston_was_in_the_nl_central_through_2012(self) -> None:
         teams, seasons = pd.Series([117, 117, 138]), pd.Series([2012, 2013, 2012])
@@ -421,16 +412,16 @@ class TestStandings(unittest.TestCase):
             ]
         )
         table = st.standings(games).set_index(["date", "team_id"])
-        self.assertEqual(at(table, (pd.Timestamp("2016-07-31"), 111), "after_deadline"), 0.0)
-        self.assertEqual(at(table, (pd.Timestamp("2016-08-03"), 111), "after_deadline"), 1.0)
+        self.assertEqual(cell(table, (pd.Timestamp("2016-07-31"), 111), "after_deadline"), 0.0)
+        self.assertEqual(cell(table, (pd.Timestamp("2016-08-03"), 111), "after_deadline"), 1.0)
         # the anchor is the 2 August standing (through 31 July), not the 3 August one
         self.assertEqual(
-            at(table, (pd.Timestamp("2016-08-03"), 111), "margin_at_deadline"),
-            at(table, (pd.Timestamp("2016-08-02"), 111), "playoff_margin"),
+            cell(table, (pd.Timestamp("2016-08-03"), 111), "margin_at_deadline"),
+            cell(table, (pd.Timestamp("2016-08-02"), 111), "playoff_margin"),
         )
         self.assertEqual(
-            at(table, (pd.Timestamp("2016-07-31"), 111), "margin_at_deadline"),
-            at(table, (pd.Timestamp("2016-08-03"), 111), "margin_at_deadline"),
+            cell(table, (pd.Timestamp("2016-07-31"), 111), "margin_at_deadline"),
+            cell(table, (pd.Timestamp("2016-08-03"), 111), "margin_at_deadline"),
         )
 
     def test_buyer_and_seller_flags(self) -> None:
@@ -525,14 +516,14 @@ class TestBuildAndSql(unittest.TestCase):
         self.assertEqual(sorted(frame.index.tolist()), [1, 2])
         self.assertEqual(list(frame.columns), list(st.SPEC.model_columns))
         # Boston-Baltimore ... team 111 played at Baltimore then at New York: 1 game of travel
-        self.assertEqual(num(frame, 2, "away_trip_game_number"), 2.0)  # 111 was away both times
-        self.assertEqual(num(frame, 1, "home_trip_game_number"), 1.0)
+        self.assertEqual(cell(frame, 2, "away_trip_game_number"), 2.0)  # 111 was away both times
+        self.assertEqual(cell(frame, 1, "home_trip_game_number"), 1.0)
         self.assertAlmostEqual(
-            num(frame, 2, "away_travel_km"), 276.0, delta=15
+            cell(frame, 2, "away_travel_km"), 276.0, delta=15
         )  # Baltimore - Bronx
-        self.assertEqual(num(frame, 2, "away_prev_margin"), -1.0)  # 111 lost game 1 by one
-        self.assertEqual(num(frame, 2, "division_game"), 1.0)
-        self.assertEqual(num(frame, 1, "away_getaway_day"), 1.0)
+        self.assertEqual(cell(frame, 2, "away_prev_margin"), -1.0)  # 111 lost game 1 by one
+        self.assertEqual(cell(frame, 2, "division_game"), 1.0)
+        self.assertEqual(cell(frame, 1, "away_getaway_day"), 1.0)
 
 
 if __name__ == "__main__":

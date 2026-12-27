@@ -228,7 +228,7 @@ def previous_season_rates(
     """Each rate of ``pairs`` (``name: (numerator, denominator)``) over the previous season.
 
     One value per row of ``counts``: the league rate over the counted rows of the previous season
-    present (2019 for 2021), or :attr:`ArsenalSettings.first_season_rates` for the first season.
+    present, or :attr:`ArsenalSettings.first_season_rates` for the first season.
     """
     kept = counts[counted.to_numpy()]
     by_season = kept.groupby(seasons[counted.to_numpy()].to_numpy()).sum(numeric_only=True)

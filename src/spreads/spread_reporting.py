@@ -19,10 +19,10 @@ import pandas as pd
 from numpy.typing import ArrayLike, NDArray
 from pydantic import BaseModel, ConfigDict
 
+from src.modeling.backtest import BacktestSettings
 from src.modeling.calibration_metrics import calibration_summary, calibration_table
 from src.modeling.run_models import Features
 from src.spreads.spread_backtest import (
-    SpreadBacktestSettings,
     bet_every_side_roi_pct,
     in_home_band,
     spread_value_bet_table,
@@ -114,8 +114,6 @@ class MarginCalibration(BaseModel):
     decile_chi2: float
     """Sum over the bins of the squared gap in standard errors. A perfectly calibrated model
     scores about the number of bins (95% of the time below about 18 for ten bins)."""
-    max_abs_z: float
-    """The largest single bin's gap, in standard errors."""
 
 
 def margin_bins(predicted: ArrayLike, actual: ArrayLike, bins: int = 10) -> pd.DataFrame:
@@ -157,7 +155,6 @@ def margin_calibration(
         bias=float(np.mean(pred - real)),
         slope=slope,
         decile_chi2=float((table["z"] ** 2).sum()),
-        max_abs_z=float(table["z"].abs().max()),
     )
 
 
@@ -199,18 +196,6 @@ def plot_margin_calibration(
     axis.set_title(title)
     axis.legend(fontsize=8)
     plt.show()
-
-
-def plot_predicted_against_actual(
-    models: Mapping[str, SpreadModel], x_test: Features, y_test: Margins, bins: int = 10
-) -> None:
-    """:func:`plot_margin_calibration` of each model's holdout predictions."""
-    plot_margin_calibration(
-        {name: model.predict(x_test) for name, model in models.items()},
-        y_test,
-        "Holdout: predicted vs actual run margin",
-        bins,
-    )
 
 
 def print_spread_search_report(
@@ -269,8 +254,10 @@ def print_spread_search_report(
     )
     if plot:
         top = table["model"].head(4).tolist()
-        plot_predicted_against_actual(
-            {name: result.deployed_models[name] for name in top}, x_test, y_test
+        plot_margin_calibration(
+            {name: result.deployed_models[name].predict(x_test) for name in top},
+            y_test,
+            "Holdout: predicted vs actual run margin",
         )
     return table
 
@@ -411,7 +398,7 @@ def print_spread_walk_forward(table: pd.DataFrame, incomplete: Sequence[int] = (
         )
 
 
-def print_spread_backtest_report(games: pd.DataFrame, settings: SpreadBacktestSettings) -> None:
+def print_spread_backtest_report(games: pd.DataFrame, settings: BacktestSettings) -> None:
     """Print band coverage, the cover Brier (model vs market), value bets and baselines."""
     band = in_home_band(games, settings)
     decided = games["result"] != "push"
@@ -450,40 +437,3 @@ def print_spread_backtest_report(games: pd.DataFrame, settings: SpreadBacktestSe
         "(the -1.5 favourite usually pays better than even money), so the break-even rate "
         "differs by game."
     )
-
-
-# ---------------------------------------------------------------------------
-# Feature importance
-# ---------------------------------------------------------------------------
-def spread_permutation_importance(
-    model: SpreadModel,
-    features: Features,
-    margins: Margins,
-    n_repeats: int = 5,
-    seed: int = 0,
-) -> pd.DataFrame:
-    """How much the squared error rises when each input is shuffled (holdout rows).
-
-    Positive: the model leans on the input. Near zero or negative: it does not, or the input
-    hurts. Each column is shuffled ``n_repeats`` times with its own draws.
-
-    Returns:
-        ``feature, mse_increase, std`` sorted by ``mse_increase``, largest first.
-    """
-    rng = np.random.default_rng(seed)
-    base = squared_error(margins, model.predict(features))
-    rows = []
-    for column in features.columns:
-        increases = []
-        for _ in range(n_repeats):
-            shuffled = features.copy()
-            shuffled[column] = rng.permutation(shuffled[column].to_numpy())
-            increases.append(squared_error(margins, model.predict(shuffled)) - base)
-        rows.append(
-            {
-                "feature": column,
-                "mse_increase": float(np.mean(increases)),
-                "std": float(np.std(increases)),
-            }
-        )
-    return pd.DataFrame(rows).sort_values("mse_increase", ascending=False).reset_index(drop=True)

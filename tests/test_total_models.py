@@ -304,10 +304,6 @@ class TestWalkForward(unittest.TestCase):
         self.assertFalse(hasattr(estimators["LightGBM"], "booster_"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestReviewFixes(unittest.TestCase):
     def test_empty_or_missing_inputs_are_refused(self) -> None:
         with self.assertRaisesRegex(ValueError, "no games"):

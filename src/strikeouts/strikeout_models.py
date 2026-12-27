@@ -33,15 +33,15 @@ from sklearn.linear_model import PoissonRegressor
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sports_core.model_lists import ModelSpec, count_models, specs_fingerprint
+from sports_core.run_records import input_hash
 from xgboost import XGBRegressor
 
 from src.modeling import store_common
-from src.modeling.model_runs import environment, input_hash
+from src.modeling.model_runs import environment
 from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import N_JOBS, SEED, Features
 from src.totals import total_models
 from src.totals.total_models import (
-    FoldPrediction,
     TotalBuilder,
     TotalRunsModel,
     Totals,
@@ -267,7 +267,6 @@ def walk_forward_strikeouts(
     strikeouts: Strikeouts,
     seasons: pd.Series[int],
     builder: TotalBuilder = build_strikeout_ensemble,
-    min_train_seasons: int = 1,
 ) -> pd.DataFrame:
     """Per-start out-of-sample means, season by season with an expanding window.
 
@@ -278,28 +277,7 @@ def walk_forward_strikeouts(
         One row per test start, indexed like ``features``: ``season``, ``label`` (the actual
         strikeouts), ``mean`` and ``size``.
     """
-    return total_models.walk_forward_totals(
-        features, strikeouts, seasons, builder=builder, min_train_seasons=min_train_seasons
-    )
-
-
-def strikeout_season_table(
-    starts: pd.DataFrame, strikeouts: Strikeouts, seasons: pd.Series[int]
-) -> pd.DataFrame:
-    """Season-by-season scores of :func:`walk_forward_strikeouts` output, with the baseline.
-
-    ``baseline_mse`` predicts every start at the earlier seasons' mean strikeouts.
-    """
-    return total_models.total_season_table(starts, strikeouts, seasons)
-
-
-def fold_strikeouts(
-    train: tuple[Features, Strikeouts],
-    x_test: Features,
-    builder: TotalBuilder = build_strikeout_ensemble,
-) -> FoldPrediction:
-    """Fit on ``train`` (time-ordered fit/calibration split) and predict ``x_test``."""
-    return total_models.fold_totals(train, x_test, builder)
+    return total_models.walk_forward_totals(features, strikeouts, seasons, builder=builder)
 
 
 SELECTION_LAST_SEASON: Final[int] = 2021
@@ -310,7 +288,7 @@ def _mean_season_mse(
     frame: pd.DataFrame, columns: list[str], target: str, season_column: str, builder: TotalBuilder
 ) -> pd.Series[float]:
     games = walk_forward_strikeouts(frame[columns], frame[target], frame[season_column], builder)
-    table = strikeout_season_table(games, frame[target], frame[season_column])
+    table = total_models.total_season_table(games, frame[target], frame[season_column])
     mse: pd.Series[float] = table["mse"]
     return mse
 

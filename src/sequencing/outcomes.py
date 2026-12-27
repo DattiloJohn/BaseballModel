@@ -10,7 +10,7 @@ rates: the share of these pitches that ended the plate appearance that way.
 Nothing here is causal. Pitchers choose their sequences, so a sequence's outcomes mix the
 effect of the setup with who threw it, to whom, in which count. :func:`evaluate_pitch_sequences`
 compares a pitch after a setup with the same pitch class overall; the context adjustment in
-:func:`calculate_sequence_context_adjusted_metrics` compares it with what the pitch itself would
+:mod:`src.sequencing.sequence_effectiveness` compares it with what the pitch itself would
 earn (an expected value from a model that knows the pitch but not the setup). Even then the
 residual is an association (README §5).
 
@@ -25,11 +25,11 @@ from typing import Any, Final
 
 import numpy as np
 import pandas as pd
+from scipy.stats import false_discovery_control
 
 from src.analysis.analytics_schemas import Column
 from src.sequencing.stats import (
     MIN_PITCHES,
-    benjamini_hochberg,
     fit_beta_prior,
     proportion_pvalue,
     shrunk_rate,
@@ -205,55 +205,6 @@ def evaluate_pitch_sequences(
         table[f"{name}_diff"] = table[name] - base
         table[f"{name}_shrunk_diff"] = (s + base * strength) / (n + strength) - base
         table[f"{name}_p"] = proportion_pvalue(s.to_numpy(), n.to_numpy(), base)
-        table[f"{name}_q"] = benjamini_hochberg(table[f"{name}_p"].to_numpy())
+        table[f"{name}_q"] = false_discovery_control(table[f"{name}_p"].to_numpy())
         table[f"{name}_fdr"] = table[f"{name}_q"] <= fdr
     return table.sort_values("pitches", ascending=False).reset_index(drop=True)
-
-
-def calculate_sequence_context_adjusted_metrics(
-    pitches: pd.DataFrame,
-    expected: pd.DataFrame,
-    by: Sequence[str],
-    rates: Sequence[str] = ("swing_rate", "whiff_per_swing", "csw_rate"),
-) -> pd.DataFrame:
-    """Actual minus expected rates by group, where *expected* ignores the sequence.
-
-    Args:
-        pitches: The pitches (aligned with ``expected``).
-        expected: One column per rate in ``rates`` holding each pitch's expected probability of
-            the numerator event given the pitch and its context but **not** the earlier
-            pitches (from :func:`src.sequencing.pitch_outcome.fit_pitch_outcome_models`). For a
-            conditional rate (whiff per swing) the expected value is only read on the swings.
-        by: Grouping columns.
-        rates: Which rates to adjust.
-
-    Returns:
-        Per group: ``pitches`` and, per rate, ``_actual``, ``_expected``, ``_excess`` (the
-        difference), its standard error under independent Bernoulli pitches (``_se``) and
-        ``_z``. A positive ``_excess`` means the outcome happened more than the pitch alone
-        predicts; it is an association, not an effect.
-    """
-    frame = add_outcome_columns(pitches)
-    groups = list(by)
-    out = frame.groupby(groups, sort=True, observed=True).size().rename("pitches").reset_index()
-    for name in rates:
-        numerator, denominator = RATE_DEFINITIONS[name]
-        weight = frame[denominator].to_numpy(dtype=np.float64)
-        p = expected[name].to_numpy(dtype=np.float64)
-        work = frame[groups].copy()
-        work["n"] = weight
-        work["actual"] = frame[numerator].to_numpy(dtype=np.float64) * weight
-        work["expected"] = p * weight
-        work["variance"] = p * (1.0 - p) * weight
-        sums = work.groupby(groups, sort=True, observed=True)[
-            ["n", "actual", "expected", "variance"]
-        ].sum()
-        n = sums["n"].to_numpy()
-        with np.errstate(divide="ignore", invalid="ignore"):
-            out[f"{name}_actual"] = sums["actual"].to_numpy() / n
-            out[f"{name}_expected"] = sums["expected"].to_numpy() / n
-            out[f"{name}_excess"] = out[f"{name}_actual"] - out[f"{name}_expected"]
-            out[f"{name}_se"] = np.sqrt(sums["variance"].to_numpy()) / n
-            out[f"{name}_z"] = out[f"{name}_excess"] / out[f"{name}_se"]
-    out["low_sample"] = out["pitches"] < MIN_PITCHES
-    return out

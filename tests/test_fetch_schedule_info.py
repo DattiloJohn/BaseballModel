@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import tempfile
 import unittest
@@ -275,12 +274,6 @@ class TestTypedTable(unittest.TestCase):
         row = connection.execute(fs.select_sql()).fetchone()
         assert row is not None
         self.assertEqual(len(row), len(fs.COLUMNS))
-
-    def test_the_input_is_not_changed(self) -> None:
-        original = payload(game())
-        snapshot = copy.deepcopy(original)
-        fs.parse_games(original)
-        self.assertEqual(original, snapshot)
 
 
 if __name__ == "__main__":

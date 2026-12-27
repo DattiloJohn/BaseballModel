@@ -12,7 +12,6 @@ for y in SEASONS:
     frames.append(group_counts(add_pitch_flags(p), ["game_pk", "side"]).assign(season=y))
 lib = pd.concat(frames, ignore_index=True)
 lib["bb_all"] = lib["ubb"] + lib["ibb"]
-lib.to_pickle("/tmp/analytics_validation/team_counts.pkl")
 
 # ---------- Retrosheet (independent of Statcast): team batting per game ----------
 # Retrosheet calls the park's club home; MLB keeps the scheduled home team when a game moves to the other
@@ -30,7 +29,6 @@ print("retrosheet team-game rows", len(rs), "games", rs.game_pk.nunique())
 cols = ["ab", "hit", "double", "triple", "home_run", "sh", "sf", "hbp", "bb_all", "ibb", "strikeout", "catcher_interference"]
 mine = lib.copy()
 only, bad = compare("C1 library team-game batting == Retrosheet team batting (12 stats, every game 2016-2026)", mine, rs, ["game_pk", "side"], cols, known="C1_retrosheet")
-n_games = rs.merge(mine[["game_pk", "side"]], on=["game_pk", "side"]).shape[0]
 if len(bad):
     print(bad.groupby("column").size().to_string())
     print(bad.head(15).to_string())

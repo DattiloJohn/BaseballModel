@@ -13,11 +13,7 @@ import duckdb
 import pandas as pd
 
 from src.strikeouts import strikeout_umpire_inputs as ui
-
-
-def num(frame: pd.DataFrame, index: object, column: str) -> float:
-    """``frame.loc[index, column]`` as a float."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(index)])
+from tests.support import cell
 
 
 class TestSql(unittest.TestCase):
@@ -89,27 +85,27 @@ class TestRates(unittest.TestCase):
 
     def test_league_rates_come_from_the_season_before(self) -> None:
         league = ui.league_rates(self.history(), self.settings)
-        self.assertEqual(num(league, 0, "k"), 0.2)  # first season: assumed
-        self.assertAlmostEqual(num(league, 1, "k"), 20 / 80)  # 2021 uses 2019 (no 2020)
-        self.assertAlmostEqual(num(league, 1, "bb"), 8 / 80)
+        self.assertEqual(cell(league, 0, "k"), 0.2)  # first season: assumed
+        self.assertAlmostEqual(cell(league, 1, "k"), 20 / 80)  # 2021 uses 2019 (no 2020)
+        self.assertAlmostEqual(cell(league, 1, "bb"), 8 / 80)
 
     def test_expected_counts_fill_unrated_plate_appearances_with_the_league(self) -> None:
         expected = ui.expected_counts(self.history(), self.settings)
-        self.assertAlmostEqual(num(expected, 0, "game_expected_k"), 14.0 + 10 * 0.2)
-        self.assertAlmostEqual(num(expected, 0, "game_expected_bb"), 7.0 + 10 * 0.1)
-        self.assertAlmostEqual(num(expected, 1, "game_expected_k"), 14.0)
+        self.assertAlmostEqual(cell(expected, 0, "game_expected_k"), 14.0 + 10 * 0.2)
+        self.assertAlmostEqual(cell(expected, 0, "game_expected_bb"), 7.0 + 10 * 0.1)
+        self.assertAlmostEqual(cell(expected, 1, "game_expected_k"), 14.0)
 
     def test_the_window_shrinkage_and_what_counts(self) -> None:
         out = ui.umpire_rates(self.history(), self.settings).set_index("game_pk")
-        self.assertEqual(num(out, 1, "umpire_k_above_exp"), 0.0)  # his first game: no history
+        self.assertEqual(cell(out, 1, "umpire_k_above_exp"), 0.0)  # his first game: no history
         # game 5: his previous 2 plate games are 2 and 3; game 3 was finished later (nothing)
-        self.assertAlmostEqual(num(out, 5, "umpire_k_above_exp"), (21 - 14.0) / (70 + 10))
-        self.assertAlmostEqual(num(out, 5, "umpire_bb_above_exp"), (5 - 7.0) / (70 + 10))
-        self.assertEqual(num(out, 5, "umpire_prior_games"), 1.0)
+        self.assertAlmostEqual(cell(out, 5, "umpire_k_above_exp"), (21 - 14.0) / (70 + 10))
+        self.assertAlmostEqual(cell(out, 5, "umpire_bb_above_exp"), (5 - 7.0) / (70 + 10))
+        self.assertEqual(cell(out, 5, "umpire_prior_games"), 1.0)
         # game 6: games 3 and 5 (game 1 and 2 have left the 2-game window)
-        self.assertAlmostEqual(num(out, 6, "umpire_k_above_exp"), (18 - 16.0) / (72 + 10))
-        self.assertTrue(math.isnan(num(out, 4, "umpire_k_above_exp")))  # no umpire
-        self.assertEqual(num(out, 7, "umpire_k_above_exp"), 0.0)  # another umpire
+        self.assertAlmostEqual(cell(out, 6, "umpire_k_above_exp"), (18 - 16.0) / (72 + 10))
+        self.assertTrue(math.isnan(cell(out, 4, "umpire_k_above_exp")))  # no umpire
+        self.assertEqual(cell(out, 7, "umpire_k_above_exp"), 0.0)  # another umpire
 
     def test_a_game_s_own_counts_never_move_its_value(self) -> None:
         base = ui.umpire_rates(self.history(), self.settings).set_index("game_pk")
@@ -118,7 +114,7 @@ class TestRates(unittest.TestCase):
         changed.loc[changed["game_pk"] > 5, ["game_k", "game_bb"]] = [0, 0]
         again = ui.umpire_rates(changed, self.settings).set_index("game_pk")
         for column in ui.METRIC_COLUMNS:
-            self.assertEqual(num(again, 5, column), num(base, 5, column))
+            self.assertEqual(cell(again, 5, column), cell(base, 5, column))
 
     def test_a_doubleheader_is_ordered_by_first_pitch_not_game_pk(self) -> None:
         history = lines(
@@ -128,8 +124,8 @@ class TestRates(unittest.TestCase):
             ]
         )
         out = ui.umpire_rates(history, self.settings).set_index("game_pk")
-        self.assertEqual(num(out, 10, "umpire_k_above_exp"), 0.0)  # played first
-        self.assertAlmostEqual(num(out, 9, "umpire_k_above_exp"), (10 - 14.0) / (70 + 10))
+        self.assertEqual(cell(out, 10, "umpire_k_above_exp"), 0.0)  # played first
+        self.assertAlmostEqual(cell(out, 9, "umpire_k_above_exp"), (10 - 14.0) / (70 + 10))
 
     def test_the_stored_time_is_the_games_table_clock_time(self) -> None:
         history = self.history()
@@ -144,7 +140,3 @@ class TestRates(unittest.TestCase):
             list(frame.columns), [*ui.KEY_COLUMNS, *ui.GAME_COLUMNS, *ui.METRIC_COLUMNS]
         )
         self.assertEqual(len(frame), 7)
-
-
-if __name__ == "__main__":
-    unittest.main()

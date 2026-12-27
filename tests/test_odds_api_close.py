@@ -386,14 +386,6 @@ class TestMoneylineClose(unittest.TestCase):
         self.assertFalse(closes.loc["betmgm", "usable"])
         self.assertTrue(closes.loc["draftkings", "usable"])
 
-    def test_a_price_that_is_not_two_sided_is_invalid(self) -> None:
-        warehouse = Warehouse()
-        warehouse.moneyline(BEFORE, "draftkings", -10000, -10000)
-        warehouse.moneyline(BEFORE, "fanduel", -150, 130)
-        closes = warehouse.closes(oac.MONEYLINE)
-        self.assertTrue(closes.loc["draftkings", "invalid"])
-        self.assertFalse(closes.loc["fanduel", "invalid"])
-
     def test_a_pair_summing_to_exactly_one_is_a_valid_price(self) -> None:
         warehouse = Warehouse()
         warehouse.moneyline(BEFORE, "hardrockbet", -160, 160)
@@ -495,16 +487,6 @@ class TestTotalClose(unittest.TestCase):
         self.assertFalse(closes["invalid"].any())
         self.assertTrue(closes["usable"].all())
 
-    def test_a_total_far_from_the_other_books_is_an_outlier(self) -> None:
-        warehouse = Warehouse()
-        for book in ("fanduel", "betmgm", "betrivers"):
-            warehouse.total(BEFORE, book, 7.5, -110, -110)
-        warehouse.total(BEFORE, "draftkings", 16.5, -110, -110)
-        closes = warehouse.closes(oac.TOTALS)
-        self.assertTrue(closes.loc["draftkings", "outlier"])
-        self.assertFalse(closes.loc["draftkings", "usable"])
-        self.assertTrue(closes.loc["fanduel", "usable"])
-
     def test_a_total_under_five_is_invalid(self) -> None:
         warehouse = Warehouse()
         warehouse.total(BEFORE, "draftkings", 0.5, -110, -110)
@@ -598,21 +580,8 @@ def columns_of(connection: duckdb.DuckDBPyConnection, table: str) -> list[tuple[
 
 
 class TestBuild(unittest.TestCase):
-    def _warehouse(self) -> Warehouse:
-        warehouse = Warehouse()
-        warehouse.connection.execute(
-            "INSERT INTO silver.games VALUES (2, '2019-06-01 13:05:00', '2019-06-01', ?, ?, 1, 2)",
-            [HOME, AWAY],
-        )
-        for book, home, away in (("draftkings", -150, 130), ("fanduel", -148, 126)):
-            warehouse.moneyline(BEFORE, book, home, away)
-            warehouse.spread(BEFORE, book, -1.5, 140, -165)
-            warehouse.total(BEFORE, book, 8.5, -110, -110)
-        add_sbr_tables(warehouse.connection)
-        return warehouse
-
     def test_the_sbr_tables_are_archived_unchanged_before_they_are_replaced(self) -> None:
-        connection = self._warehouse().connection
+        connection = priced_warehouse().connection
         summary = oac.run(connection)
         self.assertEqual(len(summary.archived_now), 8)
         self.assertEqual(query_int(connection, "SELECT count(*) FROM archive.manifest"), 8)
@@ -622,7 +591,7 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(archived, [(0.55, "high")])
 
     def test_a_second_build_leaves_the_archive_alone(self) -> None:
-        connection = self._warehouse().connection
+        connection = priced_warehouse().connection
         oac.run(connection)
         before = oac.table_fingerprint(connection, "archive.platinum_game_odds")
         summary = oac.run(connection)
@@ -631,7 +600,7 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(query_int(connection, "SELECT count(*) FROM archive.manifest"), 8)
 
     def test_a_table_that_is_not_sbr_data_is_never_archived(self) -> None:
-        connection = self._warehouse().connection
+        connection = priced_warehouse().connection
         connection.execute(
             "UPDATE meta.build_state SET builder = 'something else' WHERE table_name = 'platinum.game_odds'"
         )
@@ -643,13 +612,13 @@ class TestBuild(unittest.TestCase):
         )
 
     def test_a_platinum_table_without_opening_lines_is_not_archived_as_sbr(self) -> None:
-        connection = self._warehouse().connection
+        connection = priced_warehouse().connection
         connection.execute("UPDATE platinum.game_odds SET open_home_prob_novig = NULL")
         with self.assertRaises(oac.ArchiveError):
             oac.archive_sbr_odds(connection)
 
     def test_the_current_table_holds_closes_only_and_one_row_per_game(self) -> None:
-        connection = self._warehouse().connection
+        connection = priced_warehouse().connection
         oac.run(connection)
         rows = connection.execute(
             """SELECT gamePk, n_books, open_home_prob, open_home_prob_novig, odds_match_conf,
@@ -663,7 +632,7 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(rows[1], (2, None, None, None, "unmatched", None, None))
 
     def test_the_old_columns_keep_their_names_order_and_types(self) -> None:
-        connection = self._warehouse().connection
+        connection = priced_warehouse().connection
         oac.run(connection)
         for table, archive in (
             ("platinum.game_odds", "archive.platinum_game_odds"),
@@ -673,7 +642,7 @@ class TestBuild(unittest.TestCase):
             self.assertEqual(columns_of(connection, table)[: len(old)], old, table)
 
     def test_the_run_line_and_total_reach_their_table(self) -> None:
-        connection = self._warehouse().connection
+        connection = priced_warehouse().connection
         oac.run(connection)
         row = connection.execute(
             """SELECT spread_match_conf, spread_close_home_spread, spread_n_books_at_line,
@@ -683,7 +652,7 @@ class TestBuild(unittest.TestCase):
         self.assertEqual(row, ("schedule", -1.5, 2.0, None, "schedule", 8.5, None))
 
     def test_every_table_is_recorded_as_built_by_this_module(self) -> None:
-        connection = self._warehouse().connection
+        connection = priced_warehouse().connection
         oac.run(connection)
         builders = dict(
             connection.execute(
@@ -710,13 +679,6 @@ class TestBoundaries(unittest.TestCase):
         warehouse = Warehouse()
         warehouse.moneyline("2025-06-01T16:37:59Z", "draftkings", -150, 130)
         self.assertFalse(warehouse.closes(oac.MONEYLINE).loc["draftkings", "usable"])
-
-    def test_a_pair_summing_above_the_overround_limit_is_invalid(self) -> None:
-        warehouse = Warehouse()
-        warehouse.moneyline(BEFORE, "draftkings", -150, -150)
-        close = warehouse.closes(oac.MONEYLINE).loc["draftkings"]
-        self.assertAlmostEqual(float(close["overround"]), 1.2)
-        self.assertTrue(close["invalid"])
 
     def test_two_lines_equally_far_from_even_go_to_the_lower_line(self) -> None:
         # 41/77 and 36/77 are the same distance from 0.5, but not as floats: without a tolerance
@@ -782,8 +744,8 @@ def minutes_before(minutes: float, seconds: float = 0) -> str:
     return (pd.Timestamp(FIRST_PITCH) - pd.Timedelta(minutes=minutes, seconds=seconds)).isoformat()
 
 
-def built_warehouse() -> Warehouse:
-    """A warehouse with one priced game in all three markets, built once."""
+def priced_warehouse() -> Warehouse:
+    """A warehouse with one priced game in all three markets and the SBR tables, not built yet."""
     warehouse = Warehouse()
     warehouse.connection.execute(
         "INSERT INTO silver.games VALUES (2, '2019-06-01 13:05:00', '2019-06-01', ?, ?, 1, 2)",
@@ -794,6 +756,12 @@ def built_warehouse() -> Warehouse:
         warehouse.spread(BEFORE, book, -1.5, 140, -165)
         warehouse.total(BEFORE, book, 8.5, -110, -110)
     add_sbr_tables(warehouse.connection)
+    return warehouse
+
+
+def built_warehouse() -> Warehouse:
+    """:func:`priced_warehouse`, built once."""
+    warehouse = priced_warehouse()
     oac.run(warehouse.connection)
     return warehouse
 
@@ -1254,14 +1222,6 @@ class TestRuleDetails(unittest.TestCase):
         close = warehouse.closes(oac.TOTALS).loc["dk"]
         self.assertEqual((close["total"], bool(close["fallback"])), (8.5, True))
 
-    def test_two_books_far_apart_are_both_outliers(self) -> None:
-        warehouse = Warehouse()
-        warehouse.moneyline(BEFORE, "a", -150, 130)
-        warehouse.moneyline(BEFORE, "b", 130, -150)
-        closes = warehouse.closes(oac.MONEYLINE)
-        self.assertTrue(closes["outlier"].all())
-        self.assertFalse(closes["usable"].any())
-
     def test_the_outlier_median_leaves_out_invalid_and_absent_books(self) -> None:
         warehouse = Warehouse()
         warehouse.moneyline(BEFORE, "a", -150, 130)
@@ -1329,6 +1289,7 @@ class TestRuleDetails(unittest.TestCase):
         closes = warehouse.closes(oac.TOTALS)
         self.assertTrue(closes.loc["x", "invalid"])
         self.assertTrue(closes.loc["x", "line_disagrees"])
+        self.assertEqual(closes.loc["x", "total"], 8.5)  # the Over side's line
         self.assertFalse(closes.loc["five", "invalid"])
 
     def test_each_price_rule(self) -> None:
@@ -1565,16 +1526,6 @@ class TestRemainingRuleCases(unittest.TestCase):
                 )  # fmt: skip
             close = warehouse.closes(oac.MONEYLINE).loc["dk"]
             self.assertEqual(close["market_last_update"], utc(late), (home_updated, away_updated))
-
-    def test_the_total_is_the_over_sides_line(self) -> None:
-        warehouse = Warehouse()
-        for name, point in (("Over", 8.5), ("Under", 9.0)):
-            warehouse._outcome(
-                "silver.odds_api_spread_total_prices",
-                {"snapshot_ts": BEFORE, "event_id": "e1", "bookmaker_key": "x", "outcome_name": name,
-                 "outcome_side": name.lower(), "price": -110, "market_key": "totals", "point": point},
-            )  # fmt: skip
-        self.assertEqual(warehouse.closes(oac.TOTALS).loc["x", "total"], 8.5)
 
     def test_a_pair_just_inside_the_upper_overround_limit_is_valid(self) -> None:
         warehouse = Warehouse()

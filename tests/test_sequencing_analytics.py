@@ -11,7 +11,6 @@ from src.sequencing import next_pitch, next_pitch_data
 from src.sequencing.features import class_entropy, create_pitch_transition_features
 from src.sequencing.outcomes import (
     add_outcome_columns,
-    calculate_sequence_context_adjusted_metrics,
     calculate_sequence_outcome_metrics,
     evaluate_pitch_sequences,
 )
@@ -71,10 +70,8 @@ class TestTransitions(unittest.TestCase):
             ignore_index=True,
         )  # fmt: skip
 
-    def test_matrix_rows_sum_to_one_for_every_order(self) -> None:
-        for order in (1, 2, 3):
-            if order == 3:
-                continue
+    def test_matrix_rows_sum_to_one_for_orders_one_and_two(self) -> None:
+        for order in (1, 2):
             matrix = calculate_markov_transition_matrix(self.frame, order)
             np.testing.assert_allclose(matrix.sum(axis=1), 1.0)
 
@@ -151,16 +148,17 @@ class TestOutcomes(unittest.TestCase):
         self.assertGreater(row["whiff_per_swing_diff"], 0)
         self.assertTrue(0 <= row["whiff_per_swing_q"] <= 1)
 
-    def test_context_adjusted_excess_is_zero_when_expectation_is_exact(self) -> None:
-        flagged = add_outcome_columns(self.frame)
-        expected = pd.DataFrame({"swing_rate": flagged["cur_swing"].astype(float),
-                                 "whiff_per_swing": flagged["cur_whiff"].astype(float),
-                                 "csw_rate": flagged["cur_csw"].astype(float)})  # fmt: skip
-        table = calculate_sequence_context_adjusted_metrics(self.frame, expected, ["cur_class"])
-        np.testing.assert_allclose(table["csw_rate_excess"], 0.0, atol=1e-12)
-
 
 class TestSequenceEffectiveness(unittest.TestCase):
+    def setUp(self) -> None:
+        self.frame = pd.concat([_frame([("FF", "ball"), ("SL", "swinging_strike")], 150),
+                           _frame([("SL", "ball"), ("SL", "called_strike")], 150)
+                           .assign(at_bat_number=lambda f: f["at_bat_number"] + 500)], ignore_index=True)  # fmt: skip
+        flagged = add_outcome_columns(self.frame)
+        self.exact = pd.DataFrame({"swing_rate": flagged["cur_swing"].astype(float),
+                                 "whiff_per_swing": flagged["cur_whiff"].astype(float),
+                                 "csw_rate": flagged["cur_csw"].astype(float)}, index=self.frame.index)  # fmt: skip
+
     def test_propensity_is_the_probability_of_the_setup_at_its_own_row(self) -> None:
         rows = _frame([("FF", "ball"), ("SL", "ball"), ("CH", "ball")])
         probabilities = np.full((len(rows), 9), 0.01)
@@ -172,41 +170,19 @@ class TestSequenceEffectiveness(unittest.TestCase):
         self.assertAlmostEqual(out[2], 0.3)
 
     def test_excess_is_zero_for_an_exact_expectation_and_weights_do_not_move_it(self) -> None:
-        frame = pd.concat([_frame([("FF", "ball"), ("SL", "swinging_strike")], 150),
-                           _frame([("SL", "ball"), ("SL", "called_strike")], 150)
-                           .assign(at_bat_number=lambda f: f["at_bat_number"] + 500)], ignore_index=True)  # fmt: skip
-        flagged = add_outcome_columns(frame)
-        expected = pd.DataFrame({"swing_rate": flagged["cur_swing"].astype(float),
-                                 "whiff_per_swing": flagged["cur_whiff"].astype(float),
-                                 "csw_rate": flagged["cur_csw"].astype(float)}, index=frame.index)  # fmt: skip
-        weights = np.linspace(0.1, 1.0, len(frame)).astype(np.float64)
+        weights = np.linspace(0.1, 1.0, len(self.frame)).astype(np.float64)
         for propensity in (None, weights):
-            table = evaluate_sequence_effectiveness(frame, expected, propensity, min_pitches=50)
+            table = evaluate_sequence_effectiveness(
+                self.frame, self.exact, propensity, min_pitches=50
+            )
             np.testing.assert_allclose(table["csw_rate_excess"], 0.0, atol=1e-12)
             np.testing.assert_allclose(table["csw_rate_excess_ipw"], 0.0, atol=1e-12)
         self.assertEqual(set(table["sequence"]), {"FF>SL", "SL>SL"})
 
-
-class TestCentering(unittest.TestCase):
     def test_a_constant_bias_in_the_expectation_is_removed(self) -> None:
-        frame = pd.concat(
-            [
-                _frame([("FF", "ball"), ("SL", "swinging_strike")], 150),
-                _frame([("SL", "ball"), ("SL", "called_strike")], 150).assign(
-                    at_bat_number=lambda f: f["at_bat_number"] + 500
-                ),
-            ],
-            ignore_index=True,
-        )
-        flagged = add_outcome_columns(frame)
-        exact = pd.DataFrame({
-            "swing_rate": flagged["cur_swing"].astype(float),
-            "whiff_per_swing": flagged["cur_whiff"].astype(float),
-            "csw_rate": flagged["cur_csw"].astype(float),
-        }, index=frame.index)  # fmt: skip
-        biased = exact.assign(csw_rate=(exact["csw_rate"] - 0.2).clip(0.01, 0.99))
-        raw = evaluate_sequence_effectiveness(frame, biased, min_pitches=50, center=False)
-        centred = evaluate_sequence_effectiveness(frame, biased, min_pitches=50)
+        biased = self.exact.assign(csw_rate=(self.exact["csw_rate"] - 0.2).clip(0.01, 0.99))
+        raw = evaluate_sequence_effectiveness(self.frame, biased, min_pitches=50, center=False)
+        centred = evaluate_sequence_effectiveness(self.frame, biased, min_pitches=50)
         self.assertGreater(raw["csw_rate_excess"].abs().min(), 0.01)  # the bias shows when raw
         self.assertAlmostEqual(
             float(centred["csw_rate_season_bias"].iloc[0]),

@@ -115,7 +115,7 @@ def test_context_names_missing_columns() -> None:
 
 
 def _line() -> pd.DataFrame:
-    """Nine batters faced, seven outs: 2 K, 1 BB, 1 IBB, 1 HR, 2 singles, a double, 2 flyouts."""
+    """Ten batters faced, four outs: 2 K, 1 BB, 1 IBB, 1 HR, 2 singles, a double, 2 flyouts."""
     rows: list[dict[str, object]] = []
     events = [
         ("strikeout", "swinging_strike"), ("strikeout", "swinging_strike"), ("walk", "ball"),

@@ -113,15 +113,12 @@ def latest_queries(
     later = [query for query in other if WEAK_DATE_COLUMN.search(query[0])]
     key = next((column for column in names if column.replace("_", "").lower() == "gamepk"), None)
     if key is not None:
-        games = "silver.games"
-        if name.startswith("isolated."):  # a union view spans every season, 2020 included
-            games = "isolated.games_all" if "union_of" in entry else "isolated.games"
         sql = (
             f"SELECT CAST(max(g.game_date) AS DATE) FROM {table} AS t "
-            f'JOIN {games} AS g ON g.game_pk = t."{key}"'
+            f'JOIN silver.games AS g ON g.game_pk = t."{key}"'
         )
         events.append((f"game_date of {key}", sql))
-        if postseason and not name.startswith("isolated."):
+        if postseason:
             sql = (
                 f"SELECT CAST(max(f.local_date) AS DATE) FROM {table} AS t "
                 f'JOIN bronze.mlb_first_pitch AS f ON f.game_pk = t."{key}"'
@@ -237,7 +234,7 @@ def warehouse_health(
             except duckdb.Error as error:  # a snapshot column the warehouse no longer has
                 unreadable = f"latest date unreadable: {str(error).splitlines()[0]}"
         missing = ("missing", "not in the warehouse now")
-        untracked = ("untracked", "a view" if "union_of" in entry else "no build record")
+        untracked = ("untracked", "no build record")
         status, reason = (
             missing
             if table not in present

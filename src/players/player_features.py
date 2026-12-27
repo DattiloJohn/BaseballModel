@@ -191,13 +191,12 @@ def league_constants_cte() -> SqlText:
     return f"lg(season, lg_woba, cfip) AS (VALUES {rows})"
 
 
-def _expected_woba_numerator(pa_filter: str = "") -> SqlText:
+def _expected_woba_numerator(pa_filter: str) -> SqlText:
     """Numerator of xwOBA: expected wOBA on balls in play, actual wOBA value on other PAs."""
-    expression = (
+    return (
         "sum(CASE WHEN type='X' AND estimated_woba_using_speedangle IS NOT NULL "
-        "THEN estimated_woba_using_speedangle ELSE woba_value END)"
+        f"THEN estimated_woba_using_speedangle ELSE woba_value END) FILTER (WHERE {pa_filter})"
     )
-    return f"{expression} FILTER (WHERE {pa_filter})" if pa_filter else expression
 
 
 # ---------------------------------------------------------------------------
@@ -208,8 +207,8 @@ def batter_game_stats_sql(
 ) -> SqlText:
     """SELECT for ``gold.batter_game_stats`` (one row per hitter per game with a PA).
 
-    Season-to-date and last-N windows reset each season (so the missing 2020 season and
-    prior-year form never leak in); the career window and the earlier-season sums of the
+    Season-to-date and last-N windows reset each season (so prior-year form
+    never leaks in); the career window and the earlier-season sums of the
     shrinkage prior span seasons.
     """
     non_at_bat_events = sql_in_list(

@@ -4,6 +4,13 @@ os.makedirs('/tmp/analytics_validation', exist_ok=True)
 RESULTS = []
 def con():
     return duckdb.connect('/Users/john/BaseballModel/data/warehouse.duckdb', read_only=True)
+# SQL fragments that val_a_b.py and val_h.py share
+SW = "('bunt_foul_tip','foul','foul_bunt','foul_pitchout','foul_tip','hit_into_play','hit_into_play_no_out','hit_into_play_score','missed_bunt','swinging_pitchout','swinging_strike','swinging_strike_blocked')"
+WH = "('bunt_foul_tip','foul_tip','missed_bunt','swinging_pitchout','swinging_strike','swinging_strike_blocked')"
+P = "description NOT IN ('automatic_ball','automatic_strike')"
+PA = "(events IS NOT NULL AND events NOT IN ('truncated_pa','game_advisory'))"
+NOTAB = "('walk','intent_walk','hit_by_pitch','sac_fly','sac_bunt','sac_fly_double_play','sac_bunt_double_play','catcher_interf')"
+BIP = "(description = 'hit_into_play' AND type = 'X')"
 def record(name, ok, detail=""):
     RESULTS.append((name, bool(ok), detail))
     print(("PASS " if ok else "FAIL ") + name + (f"  [{detail}]" if detail else ""), flush=True)
@@ -15,9 +22,9 @@ def _save_known(label, only_keys, bad_cells):
     known = _known(); known[label] = {"only": only_keys, "bad": bad_cells}
     json.dump(known, open(KNOWN_FILE, "w"), indent=1, sort_keys=True)
 def compare(name, mine, ref, keys, cols, tol=0.0, known=None):
-    """known: label of a frozen set of traced residuals (known_residuals.json). The check passes when the
+    """Outer-join two frames on keys and compare every column; returns the mismatch frame.
+    known: label of a frozen set of traced residuals (known_residuals.json). The check passes when the
     mismatches are exactly that set: any new mismatch, or a traced one disappearing, fails it. WRITE_KNOWN=1 rewrites the set."""
-    """Outer-join two frames on keys and compare every column; returns the mismatch frame."""
     j = mine[keys + cols].merge(ref[keys + cols], on=keys, how="outer", suffixes=("_lib", "_raw"), indicator=True)
     only = j[j["_merge"] != "both"]
     both = j[j["_merge"] == "both"]

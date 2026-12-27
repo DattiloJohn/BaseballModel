@@ -6,11 +6,8 @@ from src.modeling import datapoint_ablation as da
 
 
 class TestModelStyles(unittest.TestCase):
-    def test_every_model_has_the_style_of_its_context(self) -> None:
+    def test_every_model_has_a_style(self) -> None:
         self.assertEqual(set(da.MODEL_STYLES), set(get_args(ModelName)))
-        self.assertEqual(da.MODEL_STYLES["totals"], da.TotalsContext.style)
-        self.assertEqual(da.MODEL_STYLES["spread"], da.SpreadContext.style)
-        self.assertEqual(da.MODEL_STYLES["strikeouts"], da.StrikeoutContext.style)
 
 
 class TestPlannedTests(unittest.TestCase):

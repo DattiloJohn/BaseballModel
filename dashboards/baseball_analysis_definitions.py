@@ -363,7 +363,7 @@ STARTER_STATCAST: Final[dict[str, str]] = {
     "hard_hit": "Share of batted balls off today's starter hit 95 mph or harder",
     "barrel": "Barrels per batted ball allowed by today's starter",
     "eff_speed_fb": "Average effective speed (mph) of today's starter's fastballs",
-    "induced_move_fb": "Induced vertical movement (inches) of today's starter's fastballs",
+    "induced_move_fb": "Total movement (inches, horizontal and vertical) of today's starter's fastballs",
     "xera": "Expected ERA of today's starter: his full xwOBA allowed mapped to the ERA scale (4.30 + 30 x (xwOBA - 0.320))",
 }
 """``teamSP_sc_<stem>``: today's starter's Statcast stuff and contact."""
@@ -471,7 +471,6 @@ BULLPEN: Final[dict[str, str]] = {
 TABLE_COLUMNS: Final[dict[str, dict[str, str]]] = {
     "platinum.game_features": {
         "elo_prob_home": "Elo's probability that the home team wins: both ratings, home advantage and both starters' adjustments, before this game.",
-        "net_matchup_woba": "The home lineup's wOBA against the away starter's hand, minus the away lineup's against the home starter's.",
         "homeSP_proj_xwOBA_vs_lineup": f"The home starter's projected xwOBA allowed against the away lineup: his xwOBA allowed to left- and right-handed hitters over his last {GAME_FEATURES_STARTER_WINDOW} starts (not reset by season), weighted by the lineup's share of left-handed plate appearances.",
         "awaySP_proj_xwOBA_vs_lineup": f"The away starter's projected xwOBA allowed against the home lineup: his xwOBA allowed to left- and right-handed hitters over his last {GAME_FEATURES_STARTER_WINDOW} starts (not reset by season), weighted by the lineup's share of left-handed plate appearances.",
         "sp_matchup_xwOBA_diff": "Away starter's projected xwOBA against the home lineup minus the home starter's against the away lineup (positive favours the home team).",
@@ -484,14 +483,8 @@ TABLE_COLUMNS: Final[dict[str, dict[str, str]]] = {
     "platinum.lineup_features": {
         "net_matchup_woba": "The home lineup's wOBA against the away starter's hand, minus the away lineup's against the home starter's.",
     },
-    "gold.batter_game_stats": {
-        "pa_career": "Plate appearances over his whole career before this game (spans seasons).",
-    },
     "gold.pitcher_game_stats": {
         "days_rest": "Days since his previous game (any appearance), known before the start.",
-        "starts_std": "Starts this season before this one.",
-        "ip_career": "Innings pitched over his career before this start.",
-        "xwoba_allowed_eb": "Expected wOBA allowed: this season's before the start, shrunk toward his xwOBA allowed in earlier seasons (itself shrunk toward the league); always filled.",
     },
     "gold.bullpen_availability": {
         "relievers": "Relievers on hand: pitched in relief for the team in the previous 14 days, not today's starter, and not with another team since.",
@@ -663,7 +656,6 @@ TABLE_COLUMNS: Final[dict[str, dict[str, str]]] = {
         "first_pitch_ts": "Actual first pitch (MLB gameInfo.firstPitch).",
         "delay_minutes": "Minutes between the scheduled start and the first pitch.",
     },
-    "bronze.mlb_schedule_games": {},
     "bronze.retro_parks": {
         "park_id": "Retrosheet park id.",
         "games": "Games played at the park in the data.",
@@ -2222,7 +2214,7 @@ PITCHER_TABLES: Final[frozenset[str]] = frozenset(
     {"gold.pitcher_game_stats", "gold.pitch_tunnel_rolling", "gold.pitcher_rolling_plus_metrics"}
 )
 STATCAST_SUM: Final[dict[str, str]] = {
-    "pitch_count": "Pitches the team's hitters saw in this game",
+    "pitch_count": "Pitches the team's hitters saw",
     "swing_count": "Swings by the team's hitters",
     "whiff_count": "Swings and misses by the team's hitters",
     "csw_count": "Called strikes plus whiffs against the team's hitters",
@@ -2286,7 +2278,7 @@ SP_STATCAST_SUM: Final[dict[str, str]] = {
     "sp_velo": "release speed (mph)",
     "sp_eff": "effective speed (mph)",
     "sp_eff_fb": "effective speed (mph) of fastballs",
-    "sp_ivm_fb": "induced vertical movement (ft) of fastballs",
+    "sp_ivm_fb": "total movement (ft, horizontal and vertical) of fastballs",
     "sp_spin": "spin rate (rpm)",
     "sp_ext": "release extension (ft)",
     "sp_pfxz": "vertical movement pfx_z (ft)",

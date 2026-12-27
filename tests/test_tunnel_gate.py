@@ -120,7 +120,3 @@ class TestGateVerdict(unittest.TestCase):
     def test_passes_only_when_the_whole_interval_is_below_zero(self) -> None:
         self.assertTrue(tg.TunnelGateReport(outcomes=[self._gate(-0.00001)]).passes)
         self.assertFalse(tg.TunnelGateReport(outcomes=[self._gate(0.00001)]).passes)
-
-
-if __name__ == "__main__":
-    unittest.main()

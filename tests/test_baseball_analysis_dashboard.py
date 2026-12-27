@@ -53,6 +53,16 @@ def theme_colors(template: str) -> list[tuple[str, ...]]:
     return themes + list(zip(*plain, strict=True))
 
 
+def run_script(script: str) -> Any:
+    """What ``script`` prints under Node, read as JSON; Node's own message if it fails."""
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=False
+    )
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
 def run_functions(names: str, script: str) -> Any:
     """What a script prints, run in Node with the named functions of the page."""
     template = analysis.template()
@@ -66,13 +76,7 @@ def run_functions(names: str, script: str) -> Any:
         if found is None:
             raise AssertionError(f"the page has no {name}")
         code.append(found[0])
-    result = subprocess.run(
-        ["node", "--input-type=module", "-e", "\n".join([*code, script])],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return json.loads(result.stdout)
+    return run_script("\n".join([*code, script]))
 
 
 PANEL_STUBS = """
@@ -350,15 +354,6 @@ class TestStabilityTab(unittest.TestCase):
             ':root[data-theme^="parchment"] .masthead {', template
         )  # the layout is shared
 
-        def luminance(color: str) -> float:
-            channels = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
-            linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
-            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-
-        def contrast(first: str, second: str) -> float:
-            high, low = sorted((luminance(first), luminance(second)), reverse=True)
-            return (high + 0.05) / (low + 0.05)
-
         for ground in (surface, wash):
             for text_color, floor in ((ink, 7), (ink_2, 7), (muted, 4.5), (accent, 4.5)):
                 self.assertGreaterEqual(contrast(text_color, ground), floor, (text_color, ground))
@@ -423,14 +418,8 @@ class TestStabilityTab(unittest.TestCase):
         script = (
             f"{code}\nconsole.log(JSON.stringify({json.dumps(list(cases))}.map(splitStatements)))"
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), list(cases.values()))
+        result = run_script(script)
+        self.assertEqual(result, list(cases.values()))
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_two_columns_of_one_name_keep_their_own_values(self) -> None:
@@ -453,14 +442,8 @@ const described = {{ toArray: () => {described} }};
 const conn = {{ query: async () => described, send: async sql => {{ sent.push(sql); return reader; }} }};
 const {{ chartSql }} = await runStatement(conn, {{ check() {{}} }}, {json.dumps(sql)});
 console.log(JSON.stringify([sent[0], chartSql]));"""
-            result = subprocess.run(
-                ["node", "--input-type=module", "-e", script],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            shown, charted = json.loads(result.stdout)
+            result = run_script(script)
+            shown, charted = result
             table = connection.execute(shown)
             self.assertEqual([c[0] for c in table.description], names)
             self.assertEqual((table.fetchone() or ())[:4], (1.5, 2, 3, 4))
@@ -542,14 +525,8 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
             f"{code}\nconsole.log(JSON.stringify([2015, 2016].map("
             'season => playerButton(7, season, "hitters", "Ray"))))'
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        before, since = json.loads(result.stdout)
+        result = run_script(script)
+        before, since = result
         self.assertEqual(before, "Ray")
         self.assertIn('data-player="hitters|2016|7"', since)
 
@@ -571,14 +548,8 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
             " words: placeWords(Array.from({length: 12}, (_, i) => ({w: 60 - 3 * i, h: 18})), 400, 200),"
             " limits: controlLimits([10, 12, 11, 13, 12, 10, 11, 12]), sankey}))"
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        out = json.loads(result.stdout)
+        result = run_script(script)
+        out = result
         values = [6, 6, 4, 3, 2, 2, 1]
         for rect, value in zip(out["tree"], values, strict=True):
             self.assertAlmostEqual(rect["w"] * rect["h"], value, places=6)
@@ -650,14 +621,8 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
             " modelProblem({...spec, joins: [{...spec.joins[0], on: [['undefined', 'gamePk']]}]},"
             " columnsOf)]}))"
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        out = json.loads(result.stdout)
+        result = run_script(script)
+        out = result
         self.assertEqual(out["keys"], [["game_pk", "gamePk"]])
         self.assertEqual(
             [o["name"] for o in out["built"]["origin"]], ["game_pk", "score", "game_odds_Score"]
@@ -703,14 +668,8 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
             " fields: {x: 'season', y, group: [], agg: 'mean'}});\n"
             "console.log(JSON.stringify([missingColumns(spec('m')), missingColumns(spec('m2'))]))"
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), [["m"], []])
+        result = run_script(script)
+        self.assertEqual(result, [["m"], []])
 
     def test_every_chart_type_in_the_picker_has_a_drawing_function(self) -> None:
         template = analysis.template()
@@ -793,77 +752,6 @@ class TestExport(unittest.TestCase):
     def test_the_meta_and_archive_schemas_are_never_exported(self) -> None:
         for schema in ("meta", "archive"):
             self.assertNotIn(schema, analysis.SCHEMAS)
-        self.assertEqual(analysis.SCHEMAS[-1], "isolated")
-
-
-class TestIsolatedSeason(unittest.TestCase):
-    """2020 is exported apart, typed like the main tables, and the union views list both files."""
-
-    def setUp(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.directory = Path(temporary.name)
-        self.connection = duckdb.connect()
-        for statement in (
-            "CREATE SCHEMA silver",
-            "CREATE SCHEMA isolated",
-            "CREATE TABLE silver.pitches (game_pk BIGINT, game_year BIGINT, miss_distance DOUBLE)",
-            "INSERT INTO silver.pitches VALUES (1, 2019, 1.5), (2, 2021, NULL)",
-            "CREATE TABLE isolated.pitches (game_pk BIGINT, game_year BIGINT, miss_distance VARCHAR)",
-            "INSERT INTO isolated.pitches VALUES (3, 2020, NULL)",
-            "CREATE VIEW isolated.pitches_all AS (SELECT * FROM silver.pitches) "
-            "UNION ALL BY NAME (SELECT * FROM isolated.pitches)",
-        ):
-            self.connection.execute(statement)
-
-    def export(self) -> dict[str, dict[str, object]]:
-        return {
-            table: analysis.table_entry(self.connection, table, rows, self.directory)
-            for table, rows in (("silver.pitches", 2), ("isolated.pitches", 1))
-        }
-
-    def test_an_isolated_table_takes_the_main_tables_types(self) -> None:
-        entry = self.export()["isolated.pitches"]
-        types = {column["name"]: column["type"] for column in entry["columns"]}  # type: ignore[attr-defined]
-        self.assertEqual(types["miss_distance"], "DOUBLE")
-
-    def test_a_union_view_lists_both_files_and_their_sizes(self) -> None:
-        exported = self.export()
-        [entry] = analysis.union_entries(self.connection, exported)
-        self.assertEqual(entry["table"], "isolated.pitches_all")
-        self.assertEqual(entry["rows"], 3)
-        self.assertEqual(entry["files"], ["silver.pitches.parquet", "isolated.pitches.parquet"])
-        self.assertEqual(
-            [part["bytes"] for part in entry["parts"]],
-            [exported[t]["bytes"] for t in ("silver.pitches", "isolated.pitches")],
-        )
-        files = ", ".join(f"'{self.directory / name}'" for name in entry["files"])
-        read = self.connection.execute(
-            f"SELECT typeof(miss_distance), count(*) FROM read_parquet([{files}], union_by_name = true) "
-            "GROUP BY ALL"
-        ).fetchall()
-        self.assertEqual(read, [("DOUBLE", 3)])
-
-    def test_no_main_file_holds_the_isolated_season(self) -> None:
-        self.export()
-        seasons = self.connection.execute(
-            f"SELECT list(DISTINCT game_year ORDER BY game_year) FROM '{self.directory / 'silver.pitches.parquet'}'"
-        ).fetchone()
-        self.assertEqual(seasons, ([2019, 2021],))
-
-    def test_a_view_is_left_out_until_both_parts_are_exported(self) -> None:
-        exported = self.export()
-        del exported["isolated.pitches"]
-        self.assertEqual(analysis.union_entries(self.connection, exported), [])
-
-    def test_a_union_whose_rows_or_columns_disagree_stops_the_build(self) -> None:
-        exported = self.export()
-        parts = [exported["silver.pitches"], exported["isolated.pitches"]]
-        with self.assertRaises(RuntimeError):
-            analysis.union_entry("isolated.pitches_all", parts, 4)
-        renamed = {**parts[1], "columns": parts[1]["columns"][:2]}  # type: ignore[index]
-        with self.assertRaises(RuntimeError):
-            analysis.union_entry("isolated.pitches_all", [parts[0], renamed], 3)
 
 
 class TestSnapshotReplacement(unittest.TestCase):
@@ -952,14 +840,9 @@ class TestDefinitions(unittest.TestCase):
     def test_every_column_in_the_saved_manifest_has_a_definition(self) -> None:
         manifest = json.loads(analysis.FILES.data.read_text(encoding="utf-8"))
         for table in manifest["tables"]:
-            # An isolated table or union view is described by the main table it mirrors.
             name = table["table"]
-            source = (
-                analysis.ISOLATED_COUNTERPARTS.get(name)
-                or analysis.UNION_VIEWS.get(name, (name,))[0]
-            )
             for column in table["columns"]:
-                text = definitions.column_definition(source, column["name"])
+                text = definitions.column_definition(name, column["name"])
                 self.assertTrue(text, f"{name}.{column['name']}")
 
     def test_sides_and_differences_compose_with_the_stem(self) -> None:

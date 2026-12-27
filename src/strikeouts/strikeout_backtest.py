@@ -35,12 +35,11 @@ backtest prices, never model inputs (README §4).
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Final, Literal, NamedTuple, TypeAlias
+from typing import Final, Literal, TypeAlias
 
 import duckdb
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict
 
 from src.core.functions import american_to_decimal, american_to_probability
 from src.core.sql_helpers import SqlText
@@ -65,8 +64,9 @@ from src.strikeouts.strikeout_features import (
     SEASON_COLUMN,
     STRIKEOUT_COLUMN,
 )
-from src.strikeouts.strikeout_models import build_strikeout_ensemble, fold_strikeouts
-from src.totals.total_models import TotalBuilder, line_probabilities
+from src.strikeouts.strikeout_models import build_strikeout_ensemble
+from src.totals.total_backtest import TotalBacktestSettings
+from src.totals.total_models import TotalBuilder, fold_totals, line_probabilities
 
 MARKET_KEY: Final[str] = "pitcher_strikeouts"
 PRICES_TABLE: Final[str] = "silver.odds_api_pitcher_prop_prices"
@@ -87,7 +87,7 @@ Side: TypeAlias = Literal["over", "under"]
 # ---------------------------------------------------------------------------
 # Closing lines
 # ---------------------------------------------------------------------------
-def book_quotes_sql(market_key: str = MARKET_KEY, lead_minutes: int = 0) -> SqlText:
+def book_quotes_sql(lead_minutes: int = 0) -> SqlText:
     """Every book's Over/Under pair per pitcher, line and snapshot, before the cutoff.
 
     One row per (game, pitcher name, book, offset, line) with both prices; rows updated at or
@@ -106,7 +106,7 @@ def book_quotes_sql(market_key: str = MARKET_KEY, lead_minutes: int = 0) -> SqlT
                count(*) FILTER (WHERE outcome_name = 'Under') AS under_rows,
                max(date_diff('second', snapshot_ts, cutoff_ts)) / 60.0 AS lead_minutes
         FROM {PRICES_TABLE}
-        WHERE market_key = '{market_key}'
+        WHERE market_key = '{MARKET_KEY}'
           AND outcome_name IN ('Over', 'Under')
           AND paired AND line_copy = 0
           AND point IS NOT NULL AND price IS NOT NULL
@@ -252,64 +252,42 @@ def load_book_lines(
 # ---------------------------------------------------------------------------
 # Out-of-sample predictions and the bettable starts
 # ---------------------------------------------------------------------------
-class StrikeoutBacktestSettings(BaseModel):
-    """Stake, the over-probability band where the model is trusted, and the edge thresholds."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    test_season: int = 2024
-    stake: float = 100.0
-    band_low: float = 0.35
-    band_high: float = 0.65
-    """Band of the model's over chance (push set aside) inside which bets are reported."""
-    min_edges: tuple[float, ...] = (0.0, 0.02, 0.04, 0.06, 0.08, 0.1)
-
-
-class SeasonStrikeouts(NamedTuple):
-    """One season's out-of-sample expected strikeouts and the distribution size behind them."""
-
-    predictions: pd.DataFrame
-    """``game_pk, pitcher_id, mean, size``."""
-
-
 def out_of_sample_strikeouts(
     model_frame: pd.DataFrame,
     feature_columns: Sequence[str],
     test_season: int,
     builder: TotalBuilder = build_strikeout_ensemble,
-) -> SeasonStrikeouts:
-    """Expected strikeouts for every ``test_season`` start, from a model fit on earlier seasons."""
+) -> pd.DataFrame:
+    """``game_pk, pitcher_id, mean, size`` of every ``test_season`` start, fit on earlier seasons."""
     features = model_frame[list(feature_columns)].reset_index(drop=True)
     strikeouts = model_frame[STRIKEOUT_COLUMN].reset_index(drop=True)
     seasons = model_frame[SEASON_COLUMN].reset_index(drop=True)
     earlier, current = seasons < test_season, seasons == test_season
-    prediction = fold_strikeouts(
+    prediction = fold_totals(
         (features[earlier].reset_index(drop=True), strikeouts[earlier].reset_index(drop=True)),
         features[current].reset_index(drop=True),
         builder,
     )
     keys = model_frame.loc[current.to_numpy(), [GAME_ID_COLUMN, PITCHER_COLUMN]]
-    return SeasonStrikeouts(
-        pd.DataFrame(
-            {
-                GAME_ID_COLUMN: keys[GAME_ID_COLUMN].to_numpy(),
-                PITCHER_COLUMN: keys[PITCHER_COLUMN].to_numpy(),
-                "mean": prediction.means,
-                "size": prediction.size,
-            }
-        )
+    return pd.DataFrame(
+        {
+            GAME_ID_COLUMN: keys[GAME_ID_COLUMN].to_numpy(),
+            PITCHER_COLUMN: keys[PITCHER_COLUMN].to_numpy(),
+            "mean": prediction.means,
+            "size": prediction.size,
+        }
     )
 
 
 def strikeout_bettable_starts(
-    predictions: SeasonStrikeouts | pd.DataFrame,
+    predictions: pd.DataFrame,
     closes: pd.DataFrame,
     actual: pd.DataFrame,
 ) -> pd.DataFrame:
     """Predictions joined to closing lines, with the outcome and the model's chances.
 
     Args:
-        predictions: :func:`out_of_sample_strikeouts` (or its ``predictions`` frame).
+        predictions: :func:`out_of_sample_strikeouts`.
         closes: :func:`load_strikeout_closes`.
         actual: ``game_pk``, ``pitcher_id`` and :data:`STRIKEOUT_COLUMN` of the modeled starts.
 
@@ -317,15 +295,14 @@ def strikeout_bettable_starts(
         ValueError: If there are predictions but none of their starts has a closing line
             (a season before 2024: the prop pull starts in 2024).
     """
-    frame = predictions.predictions if isinstance(predictions, SeasonStrikeouts) else predictions
     keys = [GAME_ID_COLUMN, PITCHER_COLUMN]
-    starts = frame.merge(closes, on=keys, how="inner", validate="one_to_one")
+    starts = predictions.merge(closes, on=keys, how="inner", validate="one_to_one")
     starts = starts.merge(
         actual[[*keys, STRIKEOUT_COLUMN]], on=keys, how="inner", validate="one_to_one"
     )
-    if starts.empty and not frame.empty:
+    if starts.empty and not predictions.empty:
         raise ValueError(
-            f"none of the {len(frame)} predicted starts has a closing strikeout line; "
+            f"none of the {len(predictions)} predicted starts has a closing strikeout line; "
             f"{PRICES_TABLE} holds the Odds API pitcher props from 2024 on"
         )
     chances = line_probabilities(
@@ -351,7 +328,7 @@ MARKET: Final[TwoSidedMarket] = TwoSidedMarket(
 """The market this backtest bets: its chance column, side labels and closing-odds columns."""
 
 
-def in_over_band(starts: pd.DataFrame, settings: StrikeoutBacktestSettings) -> pd.Series[bool]:
+def in_over_band(starts: pd.DataFrame, settings: TotalBacktestSettings) -> pd.Series[bool]:
     """Starts whose over chance (push set aside) lies in the band."""
     return in_market_band(starts, MARKET, settings.band_low, settings.band_high)
 
@@ -372,7 +349,7 @@ def strikeout_value_bets(
 
 
 def strikeout_value_bet_table(
-    starts: pd.DataFrame, settings: StrikeoutBacktestSettings, use_band: bool = True
+    starts: pd.DataFrame, settings: TotalBacktestSettings, use_band: bool = True
 ) -> pd.DataFrame:
     """:func:`strikeout_value_bets` at every threshold in ``settings.min_edges``."""
     return threshold_table(starts, settings, strikeout_value_bets, use_band)

@@ -61,13 +61,9 @@ def _weights_for_events(
     season: Column, events: Column, weights: Mapping[int, WobaWeights]
 ) -> Column:
     """Each event's wOBA weight in its season (0 for an out), NaN for a season without weights."""
-    columns = {
-        "walk": "walk", "hit_by_pitch": "hit_by_pitch", "single": "single",
-        "double": "double", "triple": "triple", "home_run": "home_run",
-    }  # fmt: skip
     values = pd.Series(0.0, index=season.index)
-    for event, field in columns.items():
-        by_season = {year: getattr(weight, field) for year, weight in weights.items()}
+    for event in WobaWeights.model_fields:
+        by_season = {year: getattr(weight, event) for year, weight in weights.items()}
         values = values.where(events != event, season.map(by_season).astype("float64"))
     return values.where(season.isin(list(weights)), np.nan)
 

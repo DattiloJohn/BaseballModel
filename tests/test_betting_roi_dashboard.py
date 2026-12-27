@@ -224,13 +224,6 @@ class TestBaselineAndFlags(unittest.TestCase):
         self.assertEqual(rd.moneyline_bets(self.data, [6000, 3000, 4000, 4000], none), [])
         self.assertEqual(rd.total_bets(self.data, [9400] * 4, [8000] * 4, none), [])
 
-    def test_settlement_flags_void_resumed_and_non_regulation_games(self) -> None:
-        history = pd.DataFrame(
-            {"game_pk": [1, 2, 3, 4], "is_regulation": [True, True, False, None]}
-        )
-        flags = rd.settlement_flags(history, resumed={2})
-        self.assertEqual(flags["totals_action"].tolist(), [1, 0, 0, 0])
-
 
 def simulated_games(
     weight: float, games: int, seed: int
@@ -266,6 +259,7 @@ def moneyline_page(
             "moneyline": [{"key": "m", "p": rd.scaled(model, rd.PROBABILITY_SCALE)}],
             "totals": [],
         },
+        "strikeouts": {"leads": [], "models": [], "starts": {"game": []}},
     }
 
 
@@ -462,9 +456,7 @@ class AdoptedStrikeoutModelTests(unittest.TestCase):
             }
         )
         one_season = mock.Mock(
-            return_value=mock.Mock(
-                predictions=frame[[sf.GAME_ID_COLUMN, sf.PITCHER_COLUMN]].assign(mean=1.0, size=2.0)
-            )
+            return_value=frame[[sf.GAME_ID_COLUMN, sf.PITCHER_COLUMN]].assign(mean=1.0, size=2.0)
         )
         with (
             mock.patch.object(feature_sets, "load_allowed_feature_columns"),

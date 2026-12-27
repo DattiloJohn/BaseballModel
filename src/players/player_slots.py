@@ -17,9 +17,9 @@ variants all read this module, so no list is maintained by hand in another file.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Final, Literal, get_args
+from typing import Annotated, Final, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, model_validator
 
 from src.core.sql_helpers import SqlText
 
@@ -42,12 +42,21 @@ RIGHT_SPLIT_MARKER: Final[str] = "_vs_R_"
 """A hitter's platoon splits are a pair of batter columns that differ only in this marker."""
 
 
+def _lower_snake_case(name: str) -> str:
+    if not name or name != name.lower() or not name.replace("_", "").isalnum():
+        raise ValueError(f"feature name must be lower snake_case: {name!r}")
+    return name
+
+
+FeatureName = Annotated[str, AfterValidator(_lower_snake_case)]
+
+
 class SlotFeature(BaseModel):
     """One hitter-level value carried into a batting slot."""
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
-    name: str
+    name: FeatureName
     """Output stem, e.g. ``xwoba_eb`` gives ``home_batter_3_xwoba_eb``."""
     group: SlotGroup
     source: SlotSource
@@ -58,13 +67,6 @@ class SlotFeature(BaseModel):
     split against right-handers is the same name with ``_vs_R_`` (:func:`matchup_split_columns`)."""
     window: Window
     description: str
-
-    @field_validator("name")
-    @classmethod
-    def _name_is_lower_snake_case(cls, name: str) -> str:
-        if not name or name != name.lower() or not name.replace("_", "").isalnum():
-            raise ValueError(f"slot feature name must be lower snake_case: {name!r}")
-        return name
 
     @model_validator(mode="after")
     def _group_source_and_window_agree(self) -> SlotFeature:
@@ -94,18 +96,11 @@ class StarterFeature(BaseModel):
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
-    name: str
+    name: FeatureName
     group: StarterGroup
     expression: str
     """SQL over ``gold.pitcher_game_stats`` (alias ``p``), lag-1 by construction."""
     description: str
-
-    @field_validator("name")
-    @classmethod
-    def _name_is_lower_snake_case(cls, name: str) -> str:
-        if not name or name != name.lower() or not name.replace("_", "").isalnum():
-            raise ValueError(f"starter feature name must be lower snake_case: {name!r}")
-        return name
 
 
 SLOT_FEATURES: Final[tuple[SlotFeature, ...]] = (

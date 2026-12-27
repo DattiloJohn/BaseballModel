@@ -45,6 +45,7 @@ from src.core.config import get_logger, get_settings
 from src.core.lightgbm_params import LightGBMParams
 from src.sequencing.features import create_pitch_transition_features
 from src.sequencing.next_pitch import SELECTION_SEASONS, training_seasons
+from src.sequencing.next_pitch_data import RESULT_CODES
 from src.warehouse.warehouse import connect
 
 logger = get_logger(__name__)
@@ -67,12 +68,6 @@ FEATURE_SETS: Final[dict[str, tuple[str, ...]]] = {
 CATEGORICAL: Final[tuple[str, ...]] = (
     "cur_code", "prev1_code", "prev2_code", "prev3_code", "prev1_result_code", "prev2_result_code",
 )  # fmt: skip
-TARGETS: Final[tuple[str, ...]] = (
-    "swing", "whiff", "called_strike", "contact_quality", "run_value",
-)  # fmt: skip
-RESULT_CODES: Final[dict[str, int]] = {
-    "ball": 0, "called_strike": 1, "whiff": 2, "foul": 3, "in_play": 4,
-}  # fmt: skip
 COLUMNS_SQL: Final[str] = """
     game_pk, at_bat_number, pitch_number, pitcher, batter, season, game_start, stand, p_throws,
     balls, strikes, outs, inning, bases, score_diff, pitch_in_seq, count_group,

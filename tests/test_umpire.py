@@ -17,16 +17,7 @@ from pydantic import ValidationError
 from src.features import data_pipeline, feature_sets, umpire
 from src.modeling import model_experiments as me
 from src.statcast.coverage import PITCHES_FIRST_SEASON
-
-
-def _at(frame: pd.DataFrame, row: int, column: str) -> float:
-    return float(frame[column].to_numpy(dtype=float)[row])
-
-
-def _cell(frame: pd.DataFrame, key: int, column: str) -> float:
-    """The value at index label ``key`` as a float."""
-    values: dict[int, float] = frame[column].astype(float).to_dict()
-    return values[key]
+from tests.support import cell, value_at
 
 
 class TestCategories(unittest.TestCase):
@@ -158,8 +149,8 @@ class TestUmpireFrame(unittest.TestCase):
         games = umpire.umpire_game_frame(self.connection).set_index("game_pk")
         self.assertEqual(games.loc[[1, 2], "umpire_score"].tolist(), [0.0, 0.0])  # debuts
         self.assertEqual(games.loc[[1, 2], "umpire_category"].tolist(), ["neutral", "neutral"])
-        self.assertGreater(_cell(games, 5, "umpire_score"), 0)  # A calls more strikes than B
-        self.assertLess(_cell(games, 6, "umpire_score"), 0)
+        self.assertGreater(cell(games, 5, "umpire_score"), 0)  # A calls more strikes than B
+        self.assertLess(cell(games, 6, "umpire_score"), 0)
         self.assertEqual(games.loc[5, "prior_games"], 2)
 
     def test_an_out_of_sample_games_own_calls_never_change_its_score(self) -> None:
@@ -181,8 +172,8 @@ class TestUmpireFrame(unittest.TestCase):
     def test_a_game_without_tracking_is_still_rated(self) -> None:
         self.connection.execute("UPDATE silver.pitches SET plate_x = NULL WHERE game_pk = 5")
         games = umpire.umpire_game_frame(self.connection).set_index("game_pk")
-        self.assertTrue(np.isnan(_cell(games, 5, "taken_pitches")))
-        self.assertFalse(np.isnan(_cell(games, 5, "umpire_score")))
+        self.assertTrue(np.isnan(cell(games, 5, "taken_pitches")))
+        self.assertFalse(np.isnan(cell(games, 5, "umpire_score")))
         self.assertEqual(games.loc[5, "prior_games"], 2)
         # game 5 counts as a plate game but adds no pitches to umpire A's history
         self.assertEqual(games.loc[7, "prior_games"], 3)
@@ -269,9 +260,9 @@ class TestBorderPitches(unittest.TestCase):
         )
         starts = connection.execute(umpire.starter_pitches_sql()).df().set_index("pitcher_id")
         connection.close()
-        self.assertEqual(_cell(starts, 10, "pitches"), 6)
-        self.assertEqual(_cell(starts, 10, "edge_pitches"), 3)
-        self.assertEqual(_cell(starts, 20, "pitches"), 0)  # away starter has no pitches
+        self.assertEqual(cell(starts, 10, "pitches"), 6)
+        self.assertEqual(cell(starts, 10, "edge_pitches"), 3)
+        self.assertEqual(cell(starts, 20, "pitches"), 0)  # away starter has no pitches
 
 
 class TestFeatures(unittest.TestCase):
@@ -286,12 +277,12 @@ class TestFeatures(unittest.TestCase):
             rows, pd.Series([0.45, 0.40, 0.43]), pd.Series([0.40, 0.42, 0.43])
         )
         self.assertEqual(features[list(umpire.CATEGORY_COLUMNS)].sum(axis=1).tolist(), [1, 1, 0])
-        self.assertEqual(_at(features, 0, "umpire_most_pitcher_friendly"), 1.0)
+        self.assertEqual(value_at(features, 0, "umpire_most_pitcher_friendly"), 1.0)
         self.assertEqual(features[umpire.FLAG_COLUMN].tolist(), [1.0, 0.0, 0.0])
-        self.assertAlmostEqual(_at(features, 0, umpire.EDGE_GAP_COLUMN), 0.05)
-        self.assertAlmostEqual(_at(features, 0, umpire.INTERACTION_COLUMN), 0.10)
-        self.assertAlmostEqual(_at(features, 1, umpire.INTERACTION_COLUMN), 0.02)
-        self.assertTrue(np.isnan(_at(features, 2, umpire.INTERACTION_COLUMN)))
+        self.assertAlmostEqual(value_at(features, 0, umpire.EDGE_GAP_COLUMN), 0.05)
+        self.assertAlmostEqual(value_at(features, 0, umpire.INTERACTION_COLUMN), 0.10)
+        self.assertAlmostEqual(value_at(features, 1, umpire.INTERACTION_COLUMN), 0.02)
+        self.assertTrue(np.isnan(value_at(features, 2, umpire.INTERACTION_COLUMN)))
 
     def test_add_umpire_joins_without_fan_out(self) -> None:
         connection = duckdb.connect()
@@ -313,9 +304,9 @@ class TestFeatures(unittest.TestCase):
         connection.close()
         self.assertEqual(len(added), 3)
         self.assertNotIn("umpire_category", added.columns)
-        self.assertAlmostEqual(_at(added, 0, umpire.INTERACTION_COLUMN), 1.0 * 0.05)
-        self.assertAlmostEqual(_at(added, 1, umpire.EDGE_GAP_COLUMN), -0.03)
-        self.assertEqual(_at(added, 1, "umpire_most_hitter_friendly"), 1.0)
+        self.assertAlmostEqual(value_at(added, 0, umpire.INTERACTION_COLUMN), 1.0 * 0.05)
+        self.assertAlmostEqual(value_at(added, 1, umpire.EDGE_GAP_COLUMN), -0.03)
+        self.assertEqual(value_at(added, 1, "umpire_most_hitter_friendly"), 1.0)
         self.assertEqual(added[umpire.FLAG_COLUMN].tolist(), [1.0, 0.0, 0.0])
         self.assertEqual(float(added[list(umpire.CATEGORY_COLUMNS)].iloc[2].sum()), 0.0)
 
@@ -352,14 +343,13 @@ class TestFeatures(unittest.TestCase):
         ]
         self.assertTrue(added[columns].iloc[0].isna().all())  # a no-pitch season is blank, not 0
         self.assertFalse(added[columns].iloc[1].isna().any())
-        self.assertEqual(_at(added, 1, "umpire_pitcher_friendly"), 1.0)
+        self.assertEqual(value_at(added, 1, "umpire_pitcher_friendly"), 1.0)
 
     def test_groups_are_opt_in_and_suites_share_variants(self) -> None:
         default = feature_sets.build_feature_set("v2").columns
         self.assertFalse(any(column.startswith("umpire_") for column in default))
-        with_border = feature_sets.build_feature_set("v2", umpire_groups=("border",)).columns
         self.assertEqual(
-            with_border[len(default) :],
+            feature_sets.UMPIRE_GROUP_COLUMNS["border"],
             (umpire.SCORE_COLUMN, umpire.EDGE_GAP_COLUMN, umpire.INTERACTION_COLUMN),
         )
         for suite in ("umpire_compact", "umpire_v2"):
@@ -386,7 +376,3 @@ class TestDependencies(unittest.TestCase):
         )
         for build in builds:
             self.assertIn("silver.finished_later", build.depends_on)
-
-
-if __name__ == "__main__":
-    unittest.main()

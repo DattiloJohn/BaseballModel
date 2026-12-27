@@ -66,9 +66,12 @@ class TestPageWrite(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             files = files_in(Path(directory))
             files.template.write_text("<script>const DATA = __DATA__;</script>", encoding="utf-8")
-            page_builder.write_page(files, {"games": [1, 2], "name": "é"})
+            page_builder.write_page(files, {"built": "2026-10-13", "name": "é"})
             page = files.page.read_text(encoding="utf-8")
-        self.assertEqual(page, '<script>const DATA = {"games":[1,2],"name":"\\u00e9"};</script>')
+        self.assertEqual(
+            page,
+            '<script>const DATA = {"built":"2026-10-13","name":"\\u00e9","refreshed":"10/13/2026"};</script>',
+        )
 
     def test_reuse_reads_the_saved_data_without_computing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

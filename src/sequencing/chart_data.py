@@ -48,14 +48,14 @@ Matrix = NDArray[np.float64]
 # ---------------------------------------------------------------------------
 # Per-pitch scores: the model against the pitcher's trailing mix
 # ---------------------------------------------------------------------------
-def latest_run_id(connection: duckdb.DuckDBPyConnection, name_prefix: str = "confirmation") -> str:
-    """The newest recorded run whose name starts with ``name_prefix``."""
+def latest_run_id(connection: duckdb.DuckDBPyConnection) -> str:
+    """The newest recorded run whose name starts with ``confirmation``."""
     row = connection.execute(
-        "SELECT run_id FROM meta.next_pitch_runs WHERE name LIKE ? ORDER BY run_at DESC LIMIT 1",
-        [f"{name_prefix}%"],
+        "SELECT run_id FROM meta.next_pitch_runs WHERE name LIKE 'confirmation%' "
+        "ORDER BY run_at DESC LIMIT 1"
     ).fetchone()
     if row is None:
-        raise ValueError(f"no recorded next-pitch run named '{name_prefix}*'")
+        raise ValueError("no recorded next-pitch run named 'confirmation*'")
     return str(row[0])
 
 

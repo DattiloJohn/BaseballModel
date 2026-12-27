@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import unittest
 import unittest.mock
-from typing import ClassVar, TypeAlias, cast
+from typing import ClassVar, TypeAlias
 
 import duckdb
 import numpy as np
@@ -17,7 +17,7 @@ from src.core import parks
 from src.features import feature_sets
 from src.players import bullpen_availability
 from src.totals import total_features as tf
-from tests.support import create_table
+from tests.support import cell, create_table
 
 SETTINGS = tf.EnvironmentSettings(
     park_seasons=1, park_prior_games=2.0, league_prior_games=4.0, team_prior_games=2.0,
@@ -47,11 +47,6 @@ def history(rows: list[Row]) -> pd.DataFrame:
     frame["is_tie"] = False
     frame["venue_id"] = 1
     return frame
-
-
-def cell(frame: pd.DataFrame, key: int, column: str) -> float:
-    """One value of ``frame`` as a number."""
-    return float(cast("float", frame.at[key, column]))
 
 
 def ordered(rows: list[Row]) -> pd.DataFrame:
@@ -455,7 +450,3 @@ class TestResumedGames(unittest.TestCase):
                 tf.load_total_inputs(connection)
         finally:
             connection.close()
-
-
-if __name__ == "__main__":
-    unittest.main()

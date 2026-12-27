@@ -88,7 +88,7 @@ async function drawGamePage(ctx) {
     ["Ballpark", `${esc(g.venue || "—")}${g.day_night ? ` · ${esc(g.day_night)}` : ""}${g.roof_type ? ` · roof: ${esc(g.roof_type)}` : ""}`],
     ["Starters", `${esc(away)}: ${starter("away")}<br>${esc(home)}: ${starter("home")}`],
     ["Closing line", close],
-    ["Weather (Retrosheet, game time)", season < FIRST_RETRO_SEASON ? `Not held (the Retrosheet weather here starts in ${FIRST_RETRO_SEASON})` : weather && isNum(weather.temperature_f) ? `${fixed(weather.temperature_f, 0)} °F, wind ${fixed(weather.wind_speed_mph, 0)} mph${WIND[weather.wind_direction] ? ` ${WIND[weather.wind_direction]}` : ""}${weather.sky && weather.sky !== "unknown" ? `, ${esc(weather.sky)}` : ""}${weather.is_dome && weather.sky !== "dome" ? ", dome" : ""}` : gtData.isolated.has(season) ? `Not held for ${season}` : "Not held (Retrosheet has not published this game)"],
+    ["Weather (Retrosheet, game time)", season < FIRST_RETRO_SEASON ? `Not held (the Retrosheet weather here starts in ${FIRST_RETRO_SEASON})` : weather && isNum(weather.temperature_f) ? `${fixed(weather.temperature_f, 0)} °F, wind ${fixed(weather.wind_speed_mph, 0)} mph${WIND[weather.wind_direction] ? ` ${WIND[weather.wind_direction]}` : ""}${weather.sky && weather.sky !== "unknown" ? `, ${esc(weather.sky)}` : ""}${weather.is_dome && weather.sky !== "dome" ? ", dome" : ""}` : "Not held (Retrosheet has not published this game)"],
     ["Air before first pitch", air && isNum(air.air_temp_f_pre) ? `${fixed(air.air_temp_f_pre, 0)} °F, humidity ${fixed(air.humidity_pct, 0)}%, air density ${fixed(air.air_density_kgm3, 3)} kg/m³ (${esc(air.station || "")}, ${fixed(air.obs_age_min, 0)} min before)` : "—"],
     ["Plate umpire", season < FIRST_RETRO_SEASON ? `Not held (the Retrosheet umpires here start in ${FIRST_RETRO_SEASON})` : ump && !isNum(ump.called_strikes) ? esc(ump.umpire_name || "—") : ump ? `${esc(ump.umpire_name || "Not named (Retrosheet has not published this game)")} · this game: ${fixed(ump.called_strikes, 0)} called strikes on ${fixed(ump.taken_pitches, 0)} takes, ${plusMinus(ump.called_strikes - ump.expected_strikes)} against the expected ${fixed(ump.expected_strikes, 1)} · ${isNum(ump.umpire_score) ? `score entering the game ${fixed(ump.umpire_score, 2)} over ${fixed(ump.prior_games, 0)} earlier games` : "no score entering the game"}` : "—"],
     ["Elo entering the game", elo ? `${esc(away)} ${fixed(elo.away_elo_pre, 0)}, ${esc(home)} ${fixed(elo.home_elo_pre, 0)} · ${esc(home)} win chance ${pctText(elo.elo_prob_home)}` : "—"],
@@ -505,7 +505,7 @@ function drawHeadToHead(ctx) {
   const recent = meetings.slice(-15).reverse().map(g => [gameButton(g, g.date), esc(versus(g, ctx.team)), esc(gameLabel(g)), won(g, ctx.team) ? "W" : decided(g) ? "L" : "T", pctText(g.close_home)]);
   setBody(ctx, `<div class="pp-two"><div><h4>${esc(teamName(ctx.team, ctx.season))} against ${esc(teamName(opponent, ctx.season))}</h4>${dataTable([["Season"], ["W-L", true], ["Runs for", true], ["Runs against", true]], bySeason, total)}</div>` +
     `<div><h4>Last ${recent.length} meetings</h4>${dataTable([["Date"], ["Game"], ["Score"], ["Result"], ["Home close (no-vig)", true]], recent)}</div></div>` +
-    notes(`Every regular-season meeting in the snapshot (${gtData.games.reduce((a, g) => Math.min(a, g.season), Infinity)}–${gtData.games.reduce((a, g) => Math.max(a, g.season), 0)}; 2020 is kept apart), suspended games included.`));
+    notes(`Every regular-season meeting in the snapshot (${gtData.games.reduce((a, g) => Math.min(a, g.season), Infinity)}–${gtData.games.reduce((a, g) => Math.max(a, g.season), 0)}), suspended games included.`));
 }
 
 async function drawPlatoonResults(ctx) {
@@ -522,7 +522,7 @@ async function drawPlatoonResults(ctx) {
   const handOf = new Map(hands.map(h => [`${h.game_pk}|${h.is_home}`, h.hand]));
   const hand = g => handOf.get(`${g.game_pk}|${g.home_id === ctx.team}`);
   const line = list => { const w = list.filter(g => won(g, ctx.team)).length, l = list.filter(g => decided(g) && !won(g, ctx.team)).length;
-    if (!list.length) return [0, "—", "—", "—", "—"];   // no starter hand held (the isolated 2020 season has no gold.platoon_game)
+    if (!list.length) return [0, "—", "—", "—", "—"];   // no starter hand held
     return [list.length, `${w}-${l}`, winPct(w, l), fixed(list.reduce((s, g) => s + scored(g, ctx.team), 0) / list.length, 2), fixed(list.reduce((s, g) => s + allowed(g, ctx.team), 0) / list.length, 2)]; };
   const rows = [...groupBy(all, g => g.season)].flatMap(([season, list]) => ["L", "R"].map(h => [season === ctx.season ? `<b>${season}</b>` : season, h === "L" ? "Left-handed" : "Right-handed", ...line(list.filter(g => hand(g) === h))]));
   setBody(ctx, dataTable([["Season"], ["Opposing starter"], ["Games", true], ["W-L", true], ["Pct", true], ["Runs scored / game", true], ["Runs allowed / game", true]], rows,

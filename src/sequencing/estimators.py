@@ -15,7 +15,7 @@ league), and it keeps every probability positive and every row summing to 1. Bec
 parent's estimate is itself shrunk, no level needs a minimum sample size.
 
 Fit on training rows only (a test season never informs a count). The estimator is a plain class,
-not a Pydantic model: it holds fitted frames. Its settings are :class:`ChainSettings`.
+not a Pydantic model: it holds fitted frames.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from typing import Final, Self
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict
 
 from src.sequencing.pitch_types import PITCH_CLASSES
 
@@ -38,24 +37,17 @@ CHUNK_ROWS: Final[int] = 500_000
 Probabilities = NDArray[np.float64]
 
 
-class ChainSettings(BaseModel):
-    """Pseudo-pitches each level lends to its group (fixed in advance, not tuned)."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    strength: float = 20.0
-    """A group with 20 pitches weighs its own mix and its parent's equally."""
-
-
 class ShrinkageChain:
     """Fit counts by level on training rows, then score any rows: see the module docstring."""
 
-    def __init__(
-        self, levels: Sequence[Sequence[str]], settings: ChainSettings | None = None
-    ) -> None:
-        """Declare the chain's levels (lists of key columns, general to specific)."""
+    def __init__(self, levels: Sequence[Sequence[str]], strength: float = 20.0) -> None:
+        """Declare the chain's levels (lists of key columns, general to specific).
+
+        ``strength`` is the pseudo-pitches each level lends to its group (fixed in advance, not
+        tuned): at 20, a group with 20 pitches weighs its own mix and its parent's equally.
+        """
         self.levels: list[list[str]] = [list(level) for level in levels]
-        self.strength = (settings or ChainSettings()).strength
+        self.strength = strength
         self.root: Probabilities = np.full(N_CLASSES, 1.0 / N_CLASSES)
         self.counts: list[pd.DataFrame] = []
 
@@ -122,8 +114,3 @@ BASELINE_LEVELS: Final[dict[str, list[list[str]]]] = {
 """The count-based baselines, name to chain levels. The pitcher chains are fitted once on the
 training seasons, so they are static; the rolling pitcher baselines (trailing games, updated
 every game) live in :mod:`src.sequencing.priors`."""
-
-
-def baseline(name: str, settings: ChainSettings | None = None) -> ShrinkageChain:
-    """An unfitted chain for the named baseline in :data:`BASELINE_LEVELS`."""
-    return ShrinkageChain(BASELINE_LEVELS[name], settings)

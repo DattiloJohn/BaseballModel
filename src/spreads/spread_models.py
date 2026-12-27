@@ -61,6 +61,7 @@ from sports_core.model_search import (
 )
 from sports_core.model_search import MeanModel as MeanModel
 from sports_core.model_search import squared_error as squared_error
+from sports_core.run_records import input_hash
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
@@ -68,7 +69,7 @@ from src.modeling import store_common
 from src.modeling.calibration_metrics import (
     paired_squared_error_difference as paired_squared_error_difference,
 )
-from src.modeling.model_runs import environment, input_hash
+from src.modeling.model_runs import environment
 from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
@@ -337,17 +338,9 @@ class SpreadModel:
         self.mean_model = mean_model
         self.distribution = distribution
 
-    def fit(self, features: Features, margins: Margins | None = None) -> SpreadModel:
-        """Nothing to fit: the mean model and the distribution already are."""
-        return self
-
     def predict(self, features: Features) -> Means:
         """Expected home margin per game."""
         return np.asarray(self.mean_model.predict(features), dtype=np.float64)
-
-    def home_win_probability(self, features: Features) -> NDArray[np.float64]:
-        """The home team's chance of winning each game."""
-        return self.distribution.home_win(self.predict(features))
 
     def line_probabilities(self, features: Features, home_lines: ArrayLike) -> LineProbabilities:
         """Home, away and push chances against each game's home run line."""
@@ -752,12 +745,7 @@ def spread_season_table(
                 season=int(test_season),
                 n_train=int(earlier.sum()),
                 n_test=metrics.games,
-                mse=metrics.mse,
-                rmse=metrics.rmse,
-                mae=metrics.mae,
-                bias=metrics.bias,
-                log_score=metrics.log_score,
-                win_brier=metrics.win_brier,
+                **metrics.model_dump(exclude={"games"}),
                 baseline_mse=squared_error(
                     fold["label"], np.full(len(fold), margin_values[earlier].mean())
                 ),

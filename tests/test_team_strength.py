@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from src.features import team_strength as ts
+from tests.support import value_at
 
 HOME_EDGE = 1 / (1 + 10 ** (-ts.ELO.home_advantage / 400))
 PLAIN = ts.EloSettings(margin_of_victory=False)
@@ -38,10 +39,6 @@ def _season_of(
     season: int, n_games: int, home_runs: int, away_runs: int
 ) -> list[tuple[int, int, int, int, int]]:
     return [(season, 1, 2, home_runs, away_runs)] * n_games
-
-
-def _at(frame: pd.DataFrame, row: int, column: str) -> float:
-    return float(frame[column].to_numpy(dtype=float)[row])
 
 
 class TestGameScore(unittest.TestCase):
@@ -105,13 +102,13 @@ class TestBlendedStrength(unittest.TestCase):
 
     def test_first_game_carries_the_prior(self) -> None:
         self.assertAlmostEqual(
-            _at(self.team1, 0, "strength_rd_pg"), _at(self.team1, 0, "prior_rd_pg")
+            value_at(self.team1, 0, "strength_rd_pg"), value_at(self.team1, 0, "prior_rd_pg")
         )
 
     def test_blend_uses_only_earlier_games(self) -> None:
         prior = float(self.team1["prior_rd_pg"].to_numpy(dtype=float)[0])
         # before game 3 the team is +5 then -2 = +3 over 2 games
-        self.assertAlmostEqual(_at(self.team1, 2, "strength_rd_pg"), (prior * 10 + 3) / 12)
+        self.assertAlmostEqual(value_at(self.team1, 2, "strength_rd_pg"), (prior * 10 + 3) / 12)
 
     def test_own_result_does_not_move_own_value(self) -> None:
         changed = self.games.copy()
@@ -177,7 +174,7 @@ class TestElo(unittest.TestCase):
             ts.ELO.mean_rating + gain * (1 - ts.ELO.season_reversion),
         )
 
-    def test_a_starter_better_than_his_staff_raises_his_team(self) -> None:
+    def test_a_new_starter_below_the_staff_average_lowers_his_team(self) -> None:
         games = _games([(2016, 1, 2, 3, 1), (2016, 1, 2, 3, 1)], starters=True)
         games.loc[0, "home_sp_game_score"] = 80.0
         elo = ts.elo_ratings(games)
@@ -212,7 +209,7 @@ class TestVenueAndInnings(unittest.TestCase):
         games = _games([(2016, 1, 2, 3, 1)])
         games["home_edge"] = home_edge
         games["innings_scale"] = innings_scale
-        return _at(ts.elo_ratings(games), 0, "elo_prob_home")
+        return value_at(ts.elo_ratings(games), 0, "elo_prob_home")
 
     def test_missing_columns_keep_the_full_home_edge(self) -> None:
         self.assertAlmostEqual(self._first_probability(1.0), HOME_EDGE)
@@ -249,7 +246,3 @@ class TestVenueAndInnings(unittest.TestCase):
         self.assertEqual(edges.loc[21, "scheduled_innings"], 7)
         self.assertEqual(edges.loc[22, "home_edge"], -1.0)
         self.assertEqual(edges.loc[23, "home_edge"], 0.0)
-
-
-if __name__ == "__main__":
-    unittest.main()

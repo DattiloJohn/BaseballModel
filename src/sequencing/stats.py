@@ -3,12 +3,14 @@
 In plain words: tells real patterns from luck when there are only a few pitches.
 
 Sequences are discovered by searching many candidates, so a raw rate on a few dozen pitches is
-unreliable and the best of thousands will look good by chance. Three tools handle that:
+unreliable and the best of thousands will look good by chance. Two tools here handle that:
 
 * :func:`wilson_interval` for an honest interval on a rate;
 * :func:`fit_beta_prior` and :func:`shrunk_rate`, an empirical-Bayes (beta-binomial) estimate
-  that pulls small groups toward the mean of all groups;
-* :func:`benjamini_hochberg`, the false-discovery-rate correction across every sequence tested.
+  that pulls small groups toward the mean of all groups.
+
+The false-discovery-rate correction across every sequence tested is
+:func:`scipy.stats.false_discovery_control` (Benjamini-Hochberg).
 
 :data:`MIN_PITCHES` is the sample below which a group is flagged ``low_sample``.
 """
@@ -76,20 +78,6 @@ def proportion_pvalue(successes: Floats, trials: Floats, baseline: Floats) -> Fl
         z = (np.asarray(successes) / n - p0) / np.sqrt(p0 * (1.0 - p0) / n)
     values: Floats = 2.0 * stats.norm.sf(np.abs(z))
     return np.where(np.isfinite(values), values, 1.0)
-
-
-def benjamini_hochberg(p_values: Floats) -> Floats:
-    """Benjamini-Hochberg adjusted p-values (q-values): reject where ``q <= alpha``."""
-    p = np.asarray(p_values, dtype=np.float64)
-    count = len(p)
-    if count == 0:
-        return p
-    order = np.argsort(p)
-    scaled = p[order] * count / np.arange(1, count + 1)
-    adjusted = np.minimum.accumulate(scaled[::-1])[::-1]
-    q = np.empty(count)
-    q[order] = np.minimum(adjusted, 1.0)
-    return q
 
 
 def shrink_toward_zero(effects: Floats, standard_errors: Floats) -> Floats:

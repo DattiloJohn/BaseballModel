@@ -15,11 +15,7 @@ import pandas as pd
 
 from src.features.feature_sets import FeatureSet
 from src.strikeouts import strikeout_context_inputs as ci
-
-
-def num(frame: pd.DataFrame, index: object, column: str) -> float:
-    """``frame.loc[index, column]`` as a float."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(index)])
+from tests.support import cell
 
 
 def times(*stamps: str) -> pd.Series[pd.Timestamp]:
@@ -175,26 +171,26 @@ class TestHook(unittest.TestCase):
                 (1, 90, 25, True),  # game 5: window = games 1, 3, 4
             ]
         )
-        self.assertTrue(math.isnan(num(out, 1, "team_starter_pitches_r20")))  # no earlier game
-        self.assertTrue(math.isnan(num(out, 3, "team_starter_pitches_r20")))  # one game: under min
-        self.assertAlmostEqual(num(out, 4, "team_starter_pitches_r20"), 90.0)  # (80 + 100) / 2
-        self.assertAlmostEqual(num(out, 4, "team_starter_bf_r20"), 19.0)  # (20 + 18) / 2
-        self.assertAlmostEqual(num(out, 4, "team_tto3_share_r20"), 0.5)  # 20 yes, 18 no
-        self.assertAlmostEqual(num(out, 5, "team_starter_pitches_r20"), 80.0)  # (80+100+60)/3
-        self.assertAlmostEqual(num(out, 5, "team_tto3_share_r20"), 2 / 3)  # 20 and 19 yes
+        self.assertTrue(math.isnan(cell(out, 1, "team_starter_pitches_r20")))  # no earlier game
+        self.assertTrue(math.isnan(cell(out, 3, "team_starter_pitches_r20")))  # one game: under min
+        self.assertAlmostEqual(cell(out, 4, "team_starter_pitches_r20"), 90.0)  # (80 + 100) / 2
+        self.assertAlmostEqual(cell(out, 4, "team_starter_bf_r20"), 19.0)  # (20 + 18) / 2
+        self.assertAlmostEqual(cell(out, 4, "team_tto3_share_r20"), 0.5)  # 20 yes, 18 no
+        self.assertAlmostEqual(cell(out, 5, "team_starter_pitches_r20"), 80.0)  # (80+100+60)/3
+        self.assertAlmostEqual(cell(out, 5, "team_tto3_share_r20"), 2 / 3)  # 20 and 19 yes
 
     def test_window_drops_the_oldest_game(self) -> None:
         out = self.hook([(1, 50, 10, True)] * 4 + [(1, 110, 25, True), (1, 0, 0, True)])
         # game 6 sees games 3, 4 and 5
-        self.assertAlmostEqual(num(out, 6, "team_starter_pitches_r20"), (50 + 50 + 110) / 3)
+        self.assertAlmostEqual(cell(out, 6, "team_starter_pitches_r20"), (50 + 50 + 110) / 3)
 
     def test_changing_the_game_or_later_ones_never_moves_an_earlier_value(self) -> None:
         rows = [(1, 80, 20, True), (1, 90, 21, True), (1, 70, 17, True), (1, 85, 22, True)]
         base = self.hook(rows)
         changed = self.hook([*rows[:3], (1, 10, 3, True)])
         for game in (1, 2, 3, 4):
-            a = num(base, game, "team_starter_pitches_r20")
-            b = num(changed, game, "team_starter_pitches_r20")
+            a = cell(base, game, "team_starter_pitches_r20")
+            b = cell(changed, game, "team_starter_pitches_r20")
             self.assertTrue((math.isnan(a) and math.isnan(b)) or a == b)
 
     def test_a_game_finished_later_keeps_its_slot_and_adds_nothing(self) -> None:
@@ -202,10 +198,10 @@ class TestHook(unittest.TestCase):
             [(1, 80, 20, True), (1, 120, 30, False), (1, 100, 18, True), (1, 60, 19, True)]
         )
         # game 4's window is games 1, 2, 3 (three slots); game 2 adds nothing, so two starts count
-        self.assertAlmostEqual(num(out, 4, "team_starter_pitches_r20"), 90.0)
-        self.assertAlmostEqual(num(out, 4, "team_tto3_share_r20"), 0.5)
+        self.assertAlmostEqual(cell(out, 4, "team_starter_pitches_r20"), 90.0)
+        self.assertAlmostEqual(cell(out, 4, "team_tto3_share_r20"), 0.5)
         # the finished-later game still gets its own pre-game values
-        self.assertTrue(math.isnan(num(out, 2, "team_starter_pitches_r20")))
+        self.assertTrue(math.isnan(cell(out, 2, "team_starter_pitches_r20")))
 
     def test_a_missing_pitch_count_adds_nothing(self) -> None:
         rows = self.starts(
@@ -214,11 +210,11 @@ class TestHook(unittest.TestCase):
         rows["pitches"] = rows["pitches"].astype(float)
         rows.loc[1, "pitches"] = float("nan")
         out = ci.team_hook(rows, self.settings).set_index("game_pk")
-        self.assertAlmostEqual(num(out, 4, "team_starter_pitches_r20"), 90.0)
+        self.assertAlmostEqual(cell(out, 4, "team_starter_pitches_r20"), 90.0)
 
     def test_third_time_through_the_order_starts_at_nineteen_batters(self) -> None:
         out = self.hook([(1, 80, 18, True), (1, 80, 19, True), (1, 80, 19, True)])
-        self.assertAlmostEqual(num(out, 3, "team_tto3_share_r20"), 0.5)
+        self.assertAlmostEqual(cell(out, 3, "team_tto3_share_r20"), 0.5)
 
 
 class TestRegistration(unittest.TestCase):
@@ -307,17 +303,13 @@ class TestSqlAndFrame(unittest.TestCase):
         )
         frame = ci.build_frame(inputs).set_index(["game_pk", "pitcher_id"])
         self.assertEqual(len(frame), 3)
-        self.assertEqual(num(frame, (1, 100), "no_dh_game"), 1)
-        self.assertEqual(num(frame, (1, 101), "no_dh_game"), 1)  # both starters share the game
-        self.assertEqual(num(frame, (2, 102), "no_dh_game"), 0)
+        self.assertEqual(cell(frame, (1, 100), "no_dh_game"), 1)
+        self.assertEqual(cell(frame, (1, 101), "no_dh_game"), 1)  # both starters share the game
+        self.assertEqual(cell(frame, (2, 102), "no_dh_game"), 0)
         # game 1 at Wrigley: 20:10 Eastern is 19:10 Central; game 2 in Seattle: 22:10 is 19:10
-        self.assertAlmostEqual(num(frame, (1, 100), "local_start_hour"), 19 + 10 / 60)
-        self.assertAlmostEqual(num(frame, (2, 102), "local_start_hour"), 19 + 10 / 60)
+        self.assertAlmostEqual(cell(frame, (1, 100), "local_start_hour"), 19 + 10 / 60)
+        self.assertAlmostEqual(cell(frame, (2, 102), "local_start_hour"), 19 + 10 / 60)
         self.assertEqual(frame.loc[(1, 100), "park_time_zone"], "America/Chicago")
         self.assertEqual(frame.loc[(2, 102), "park_time_zone"], "America/Los_Angeles")
-        self.assertEqual(num(frame, (2, 102), "era_pitch_clock"), 1)
-        self.assertTrue(math.isnan(num(frame, (1, 100), "team_starter_pitches_r20")))
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertEqual(cell(frame, (2, 102), "era_pitch_clock"), 1)
+        self.assertTrue(math.isnan(cell(frame, (1, 100), "team_starter_pitches_r20")))

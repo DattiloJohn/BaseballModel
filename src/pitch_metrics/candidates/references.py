@@ -57,6 +57,11 @@ def group_codes(keys: Sequence[pd.Series[str]]) -> NDArray[np.int64]:
     return codes.fillna(-1).to_numpy(dtype="int64")
 
 
+def type_codes(context: FeatureContext) -> NDArray[np.int64]:
+    """One integer per pitch type; ``-1`` where it is missing."""
+    return group_codes([context.pitch_type])
+
+
 def _finite_rows(matrix: FloatArray) -> BoolArray:
     finite: BoolArray = np.asarray(np.isfinite(matrix).all(axis=1), dtype=bool)
     return finite
@@ -125,9 +130,13 @@ def group_mean(context: FeatureContext, codes: NDArray[np.int64], values: FloatA
 
 
 def ols_residual(
-    context: FeatureContext, codes: NDArray[np.int64], target: FloatArray, predictors: FloatArray
+    context: FeatureContext,
+    codes: NDArray[np.int64],
+    target: FloatArray,
+    predictors: FloatArray,
+    width: int = 1,
 ) -> FloatArray:
-    """``target`` minus its per-group least-squares prediction from ``predictors``."""
+    """``target`` (``width`` columns) minus its per-group least-squares fit on ``predictors``."""
     inputs = np.column_stack([predictors, target])
 
     def model(fit_at: NDArray[np.int64], apply_at: NDArray[np.int64]) -> FloatArray:
@@ -137,7 +146,7 @@ def ols_residual(
         residual: FloatArray = target[apply_at] - applied @ coefficients
         return residual
 
-    return by_group(context, codes, inputs, model)
+    return by_group(context, codes, inputs, model, width)
 
 
 def mahalanobis(

@@ -7,7 +7,7 @@ One row per starting pitcher per game (two per game). The target is the starter'
 that game (``silver.game_boxscore``; Statcast's count agrees on every start of 2016-2026). A
 starter's strikeouts are, roughly, *how often he strikes batters out* times *how many batters he
 faces*, against *this* lineup, in *this* park, with *this* plate umpire, so the inputs come in
-five groups (:func:`build_strikeout_feature_set`):
+twelve groups (:func:`build_strikeout_feature_set`):
 
 ``pitcher_skill``
     What is already in the warehouse about the starter, lag-1: his season and empirical-Bayes K%,
@@ -90,7 +90,7 @@ attribute). Temperature and roof are recorded at first pitch, as for the totals.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Final, Literal, NamedTuple, TypeAlias
+from typing import Final, Literal, NamedTuple, TypeAlias, get_args
 
 import duckdb
 import numpy as np
@@ -136,20 +136,7 @@ StrikeoutGroup: TypeAlias = Literal[
     "matchup",
     "umpire",
 ]
-STRIKEOUT_GROUPS: Final[tuple[StrikeoutGroup, ...]] = (
-    "pitcher_skill",
-    "pitcher_form",
-    "workload",
-    "opponent",
-    "environment",
-    "arsenal",
-    "lineup_discipline",
-    "pitch_detail",
-    "usage",
-    "tunneling",
-    "matchup",
-    "umpire",
-)
+STRIKEOUT_GROUPS: Final[tuple[StrikeoutGroup, ...]] = get_args(StrikeoutGroup)
 """Every group, with the date each was added (all at the user's request).
 
 ``game_context`` and ``hook`` (``gold.strikeout_context_inputs``, research items 45/93, 47, 57, 64
@@ -181,11 +168,11 @@ PA_END: Final[SqlText] = "events IS NOT NULL AND events NOT IN ('truncated_pa', 
 """A pitch that ended a plate appearance (``truncated_pa``: the inning ended mid-appearance)."""
 STRIKEOUT_EVENT: Final[SqlText] = "events IN ('strikeout', 'strikeout_double_play')"
 WALK_EVENT: Final[SqlText] = "events = 'walk'"
+"""An unintentional walk (an intentional walk says little about the pitcher's control)."""
 THROWN: Final[SqlText] = "description NOT IN ('automatic_ball', 'automatic_strike')"
 """A real pitch, as Baseball Savant counts pitches: an automatic ball or strike (a no-pitch
 intentional walk's balls, or a pitch-clock violation, 0.3-0.5% of rows) has no pitch type or zone
 and is left out of the pitch counts behind CSW%, swinging-strike% and first-pitch strike%."""
-"""An unintentional walk (an intentional walk says little about the pitcher's control)."""
 FASTBALL: Final[SqlText] = "pitch_type IN ('FF', 'SI')"
 """A four-seam fastball or a sinker: the pitches whose speed tracks a pitcher's velocity."""
 
@@ -762,7 +749,7 @@ def league_k_rates(
 ) -> pd.Series[float]:
     """The previous season's league strikeouts per batter faced by starters, per row.
 
-    The previous season present in the data (2019 for 2021: 2020 is not here); the first season
+    The previous season present in the data; the first season
     takes :attr:`StrikeoutSettings.first_season_k_rate`. Only completed seasons are used.
     """
     counted = lines[lines["counted"]]
@@ -876,11 +863,7 @@ def pitcher_history_features(
     built["starts_season"] = sums["season"]["starts"]
     built["career_starts_log"] = np.log1p(career["starts"])
     built["team_starter_pitches"] = team_starter_pitches(lines, values, settings)
-    columns = [
-        column
-        for column in (*FORM_COLUMNS, *WORKLOAD_COLUMNS)
-        if column in built.columns and column not in ("starts",)
-    ]
+    columns = [c for c in (*FORM_COLUMNS, *WORKLOAD_COLUMNS) if c in built.columns]
     return pd.concat(
         [lines[[GAME_ID_COLUMN, PITCHER_COLUMN]], built[list(dict.fromkeys(columns))]], axis=1
     )
@@ -963,7 +946,7 @@ def team_k_rates_by_hand(
         )
     }
     seasons = sorted(int(season) for season in lines[SEASON_COLUMN].unique())
-    previous = dict(zip(seasons[1:], seasons[:-1], strict=True))  # 2019 precedes 2021
+    previous = dict(zip(seasons[1:], seasons[:-1], strict=True))
     # a season with no earlier one (or no game against that hand in it) takes the first-season rate
     prior = np.array(
         [
@@ -1185,38 +1168,32 @@ def side_context(starts: pd.DataFrame, game_context: pd.DataFrame) -> pd.DataFra
 # ---------------------------------------------------------------------------
 def prepare_strikeout_frame(
     inputs: StrikeoutInputs,
-    exclude_months: Sequence[int] = (),
     settings: StrikeoutSettings = STRIKEOUT_SETTINGS,
 ) -> pd.DataFrame:
     """The modeled starts: every input, the target and the keys, in first-pitch order.
 
-    Rows are the starts of regulation games (see the module docstring), months in
-    ``exclude_months`` dropped; the index is a fresh range in time order.
+    Rows are the starts of regulation games (see the module docstring); the index is a
+    fresh range in time order.
     """
     starts = order_starts(inputs.start_lines)
     starts = starts.merge(
         inputs.pitcher_hands, on=PITCHER_COLUMN, how="left", validate="many_to_one"
     )
     keys = [GAME_ID_COLUMN, PITCHER_COLUMN]
-    history_features = pitcher_history_features(inputs.start_lines, settings)
-    starts = starts.merge(history_features, on=keys, how="left", validate="one_to_one")
-    starts = starts.merge(
-        inputs.pitcher_tables.drop(columns="is_home"), on=keys, how="left", validate="one_to_one"
-    )
-    starts = starts.merge(
-        inputs.lineups.drop(columns="is_home"), on=keys, how="left", validate="one_to_one"
-    )
-    starts = starts.merge(
-        relief_shares(inputs.appearances), on=keys, how="left", validate="one_to_one"
-    )
-    starts = starts.merge(inputs.pitch_inputs, on=keys, how="left", validate="one_to_one")
-    starts = starts.merge(inputs.matchup_inputs, on=keys, how="left", validate="one_to_one")
-    starts = starts.merge(inputs.context_inputs, on=keys, how="left", validate="one_to_one")
+    for table in (
+        pitcher_history_features(inputs.start_lines, settings),
+        inputs.pitcher_tables.drop(columns="is_home"),
+        inputs.lineups.drop(columns="is_home"),
+        relief_shares(inputs.appearances),
+        inputs.pitch_inputs,
+        inputs.matchup_inputs,
+        inputs.context_inputs,
+        strikeout_usage.usage_features(inputs.usage_appearances, inputs.births),
+    ):
+        starts = starts.merge(table, on=keys, how="left", validate="one_to_one")
     starts = starts.merge(
         inputs.umpire_rates, on=GAME_ID_COLUMN, how="left", validate="many_to_one"
     )
-    usage = strikeout_usage.usage_features(inputs.usage_appearances, inputs.births)
-    starts = starts.merge(usage, on=keys, how="left", validate="one_to_one")
     rest = starts["days_rest"].astype(float)
     starts["short_rest"] = (rest <= SHORT_REST_DAYS).astype(float).where(rest.notna(), 0.0)
     starts = pd.concat(
@@ -1249,7 +1226,6 @@ def prepare_strikeout_frame(
     starts["is_home_start"] = starts["is_home"].astype(float)
     starts["game_date"] = pd.to_datetime(starts["local_date"])
     keep = starts[REGULATION_COLUMN].fillna(False).astype(bool) & starts[STRIKEOUT_COLUMN].notna()
-    keep &= ~starts["game_date"].dt.month.isin(list(exclude_months))
     frame = starts[keep].copy()
     frame[STRIKEOUT_COLUMN] = frame[STRIKEOUT_COLUMN].astype(int)
     return frame.reset_index(drop=True)

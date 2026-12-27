@@ -160,9 +160,7 @@ class TestOutputRow(unittest.TestCase):
         self.assertEqual((row["mlbam_id"], row["team_id"], row["started_game"]), (10, None, None))
 
 
-def warehouse(
-    all_star_teams: tuple[str, str] = ("American League All-Stars", "National League All-Stars"),
-) -> duckdb.DuckDBPyConnection:
+def warehouse() -> duckdb.DuckDBPyConnection:
     connection = duckdb.connect()
     for schema in ("bronze", "silver", "gold"):
         connection.execute(f"CREATE SCHEMA {schema}")
@@ -174,8 +172,8 @@ def warehouse(
                 "game_pk": [GAME, 600],
                 "cutoff_ts": [cutoff, cutoff],
                 "game_type": ["R", "A"],
-                "home_team": ["Home Club", all_star_teams[0]],
-                "away_team": ["Away Club", all_star_teams[1]],
+                "home_team": ["Home Club", "American League All-Stars"],
+                "away_team": ["Away Club", "National League All-Stars"],
             }
         ),
     )

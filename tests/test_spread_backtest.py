@@ -15,6 +15,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from src.features.feature_sets import GAME_ID_COLUMN, SEASON_COLUMN
+from src.modeling import backtest
 from src.modeling.model_store import ModelLoadError
 from src.spreads import spread_backtest as sb
 from src.spreads import spread_models as sm
@@ -98,7 +99,7 @@ class TestValueBets(unittest.TestCase):
         self.assertEqual(row.profit, -100.0)
 
     def test_the_band_and_the_table(self) -> None:
-        settings = sb.SpreadBacktestSettings(band_low=0.4, band_high=0.6, min_edges=(0.0, 0.05))
+        settings = backtest.BacktestSettings(band_low=0.4, band_high=0.6, min_edges=(0.0, 0.05))
         self.assertEqual(
             sb.in_home_band(self.games, settings).tolist(), [False, False, False, True, True]
         )
@@ -262,10 +263,6 @@ class TestStore(unittest.TestCase):
         self.assertTrue(ss.load_spread_runs(self.connection).empty)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def priced_games(home_chances: list[float], results: list[str], price: float = 2.0) -> pd.DataFrame:
     """Bettable games with the given home-cover chances and results, every price ``price``."""
     return pd.DataFrame(
@@ -292,7 +289,9 @@ class TestChooseThenBet(unittest.TestCase):
         self.grid = sb.setting_grid(bands=((0.0, 1.0),), edges=(0.0, 0.1))
 
     def test_the_setting_comes_from_the_season_before_only(self) -> None:
-        chosen = sb.choose_setting(self.bettable[2024], self.grid, min_bets=1)
+        chosen = backtest.choose_setting(
+            self.bettable[2024], self.grid, sb.spread_value_bets, min_bets=1
+        )
         self.assertEqual(chosen, sb.BetSetting(band_low=0.0, band_high=1.0, min_edge=0.1))
         table = sb.choose_then_bet(self.bettable, (2025,), self.grid, min_bets=1)
         row = table.iloc[0]
@@ -306,12 +305,20 @@ class TestChooseThenBet(unittest.TestCase):
 
     def test_no_bets_when_nothing_made_money_on_the_choosing_season(self) -> None:
         # in 2025 edge 0.1 loses everything and edge 0 breaks even: neither is above zero
-        self.assertIsNone(sb.choose_setting(self.bettable[2025], self.grid, min_bets=1))
+        self.assertIsNone(
+            backtest.choose_setting(
+                self.bettable[2025], self.grid, sb.spread_value_bets, min_bets=1
+            )
+        )
         row = sb.choose_then_bet(self.bettable, (2026,), self.grid, min_bets=1).iloc[0]
         self.assertEqual((row["setting"], row["bet_bets"], row["bet_profit"]), ("no bets", 0, 0.0))
 
     def test_too_few_bets_cannot_be_chosen(self) -> None:
-        self.assertIsNone(sb.choose_setting(self.bettable[2024], self.grid, min_bets=50))
+        self.assertIsNone(
+            backtest.choose_setting(
+                self.bettable[2024], self.grid, sb.spread_value_bets, min_bets=50
+            )
+        )
 
     def test_a_missing_season_is_an_error(self) -> None:
         with self.assertRaisesRegex(ValueError, "2023"):

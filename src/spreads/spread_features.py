@@ -238,8 +238,3 @@ def require_pre_game_spread_features(
     if forbidden:
         raise feature_sets.FeatureLeakageError(f"result or market columns as inputs: {forbidden}")
     feature_sets.require_pre_game_features(feature_set, allowed_columns, exempt)
-
-
-def seasons_without_weather(frame: pd.DataFrame) -> list[int]:
-    """Seasons of the frame in which no game has a temperature (no Retrosheet file yet)."""
-    return total_features.seasons_without_weather(frame)

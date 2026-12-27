@@ -227,8 +227,13 @@ def late_record(
     return result
 
 
-def expected_outs(context: base.Context, history: pd.DataFrame) -> NDArray[np.float64]:
-    """Mean outs of the starter's last 10 starts shrunk to the league, minus the league (N188)."""
+def expected_outs(
+    context: base.Context, history: pd.DataFrame
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Mean outs of the starter's last 10 starts shrunk to the league, minus the league (N188).
+
+    Second, the league: the previous season's mean starter outs (15 before any season).
+    """
     starts = history[history["started"] & history["counted"]]
     starts = starts.sort_values(["player_id", "start_time", "game_pk"], kind="mergesort")
     rolled = starts.groupby("player_id", sort=False)["outs"].rolling(STARTS_AVERAGED, min_periods=1)
@@ -243,17 +248,7 @@ def expected_outs(context: base.Context, history: pd.DataFrame) -> NDArray[np.fl
     expected = base.shrunk(
         own["total"].to_numpy(), own["count"].to_numpy(), base_outs, OUTS_PRIOR_STARTS
     )
-    result: NDArray[np.float64] = np.nan_to_num(expected - base_outs)
-    return result
-
-
-def league_outs(context: base.Context, history: pd.DataFrame) -> NDArray[np.float64]:
-    """The previous season's mean starter outs for each side (15 before any season)."""
-    starts = history[history["started"] & history["counted"]]
-    league = starts.groupby("season")["outs"].mean().sort_index().shift(1)
-    values = league.reindex(context.sides["season"].to_numpy()).to_numpy()
-    result: NDArray[np.float64] = np.nan_to_num(values, nan=15.0)
-    return result
+    return np.nan_to_num(expected - base_outs), np.nan_to_num(base_outs, nan=15.0)
 
 
 def table(connection: duckdb.DuckDBPyConnection, last_season: int) -> pd.DataFrame:
@@ -269,8 +264,8 @@ def table(connection: duckdb.DuckDBPyConnection, last_season: int) -> pd.DataFra
     pen = weighted_quality(pool, "used", count)
     starters = sides.assign(player_id=sides["sp_id"])
     starter_quality = quality_gap(history, starters)
-    extra_outs = expected_outs(context, history)
-    share = (extra_outs + league_outs(context, history)) / 27
+    extra_outs, league_outs = expected_outs(context, history)
+    share = (extra_outs + league_outs) / 27
     entries = connection.execute(plays.substitute_entries_sql()).df()
     new, staff = call_ups(context, history, batters, entries)
     totals = connection.execute(plays.team_game_sql()).df()
