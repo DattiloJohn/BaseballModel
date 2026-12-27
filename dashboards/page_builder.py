@@ -3,7 +3,8 @@
 In plain words: the shared steps for turning numbers into a web page.
 
 Every dashboard is three files next to its builder: ``<name>_template.html`` (the page, with
-the placeholder ``__DATA__`` where the data goes), ``<name>_data.json`` (the last computed
+the placeholder ``__DATA__`` where the data goes and, on two pages, ``__SHARED_SCRIPT__`` where
+the functions of ``shared_page.js`` go), ``<name>_data.json`` (the last computed
 data) and ``<name>_dashboard.html`` (the template with the data embedded). A builder computes
 the data from the warehouse, or reuses the saved data with ``--reuse``, and writes the page.
 """
@@ -25,6 +26,10 @@ import pandas as pd
 DASHBOARD_DIRECTORY = Path(__file__).parent
 DATA_PLACEHOLDER = "__DATA__"
 """The text in each template that the page write replaces with the data as JSON."""
+SHARED_SCRIPT = DASHBOARD_DIRECTORY / "shared_page.js"
+"""The definition bubble, sortable table and chart setup that two pages share."""
+SHARED_SCRIPT_PLACEHOLDER = "__SHARED_SCRIPT__"
+"""The text in a template that the page write replaces with :data:`SHARED_SCRIPT`."""
 
 DISPLAY_TIME_ZONE: Final[ZoneInfo] = ZoneInfo("America/New_York")
 """The pages show when their data was refreshed in US Eastern time, as the project's dates are."""
@@ -120,10 +125,16 @@ def save_data(files: DashboardFiles, data: DashboardData) -> None:
     files.data.write_text(to_json(data), encoding="utf-8")
 
 
+def read_template(files: DashboardFiles) -> str:
+    """The dashboard's template with :data:`SHARED_SCRIPT` in place, where it asks for it."""
+    shared = SHARED_SCRIPT.read_text(encoding="utf-8")
+    template = files.template.read_text(encoding="utf-8")
+    return template.replace(SHARED_SCRIPT_PLACEHOLDER, shared)
+
+
 def write_page(files: DashboardFiles, data: DashboardData) -> None:
     """Write the page: the template with ``data`` (see :func:`page_data`) in place of ``__DATA__``."""
-    template = files.template.read_text(encoding="utf-8")
-    page = template.replace(DATA_PLACEHOLDER, to_json(page_data(data)))
+    page = read_template(files).replace(DATA_PLACEHOLDER, to_json(page_data(data)))
     files.page.write_text(page, encoding="utf-8")
     print(f"wrote {files.page} ({len(page) // 1024} KB)")
 

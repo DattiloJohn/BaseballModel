@@ -240,5 +240,22 @@ class TestNextSeasonTooltip(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "SEA 2024: 100.740 → 55.0% next season")
 
 
+class TestDrift(unittest.TestCase):
+    def test_each_seasons_mean_and_missing_share_are_read_against_all_games(self) -> None:
+        frame = pd.DataFrame(
+            {
+                "season": [2022, 2021, 2022, 2021],
+                "x": [3.0, 1.0, np.nan, 2.0],
+                "constant": 5.0,
+                "empty": np.nan,
+            }
+        )
+        result = fp.drift(frame, ["x", "constant", "empty"])
+        self.assertEqual(result["seasons"], [2021, 2022])
+        # x: mean 2 and standard deviation 1 over its three games; 1.5 in 2021 and 3 in 2022
+        self.assertEqual(result["z"], [[-0.5, 1.0], [None, None], [None, None]])
+        self.assertEqual(result["missing"], [[0.0, 0.5], [0.0, 0.0], [1.0, 1.0]])
+
+
 if __name__ == "__main__":
     unittest.main()

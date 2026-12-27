@@ -142,7 +142,7 @@ function poolRank(i) {
     return { pct: null, qualified: false, source: "", note: { text: "pool too small", detail: `Only ${values.length} ${poolLabel()}${where} to rank against.` } };
   }
   return {
-    pct: percentileAgainst(value, values, c.direction[i] === "lower"),
+    pct: percentileAmong(values, value, c.direction[i] === "lower"),
     qualified: pool === "everyone" || c.qualified[i] === "true",
     source: `ranked by this page against ${values.length} ${pool === "everyone" ? "players with a value" : `qualified players: ${poolLabel()}${where}`}`,
   };
