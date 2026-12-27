@@ -65,7 +65,7 @@ def games(rows: list[tuple[object, ...]]) -> pd.DataFrame:
     columns = ["game_pk", "pitcher_id", "season", "day", *mi.COUNT_COLUMNS, "counted"]
     frame = pd.DataFrame(rows, columns=columns)
     frame["game_start"] = pd.to_datetime(frame.pop("day"), utc=True)
-    return mi._ordered(frame, ["pitcher_id"])
+    return strikeout_windows.in_time_order(frame, ["pitcher_id"])
 
 
 class TestProfilesAndBands(unittest.TestCase):
@@ -114,7 +114,7 @@ def synthetic_seasons(seed: int, last_season: int) -> tuple[pd.DataFrame, pd.Dat
             speed = shape[6] + rng.normal(0, 0.3)
             rows.append((game, pitcher, season, f"{season}-06-01", *counts, fastballs,
                          fastballs * speed, True))  # fmt: skip
-    return games(rows), pd.DataFrame(hands, columns=["pitcher_id", "hand"])
+    return games(rows), pd.DataFrame(hands, columns=["pitcher_id", "pitcher_hand"])
 
 
 class TestGroups(unittest.TestCase):
@@ -216,7 +216,7 @@ class TestHittersAndLineups(unittest.TestCase):
         groups = mi.fit_groups(seasons, hands, mi.MatchupSettings(groups_per_hand=3))
         starts = pd.DataFrame({"game_pk": [1, 2], "pitcher_id": [7, 7]})
         matched = mi.starter_matching(
-            rows, starts, pd.DataFrame({"pitcher_id": [7], "hand": ["R"]}), groups,
+            rows, starts, pd.DataFrame({"pitcher_id": [7], "pitcher_hand": ["R"]}), groups,
             mi.MatchupSettings(groups_per_hand=3),
         )  # fmt: skip
         self.assertTrue(math.isnan(cell(matched, 0, "starter_fastball_speed")))  # debut

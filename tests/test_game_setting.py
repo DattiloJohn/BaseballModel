@@ -150,9 +150,7 @@ class TestFrameAndSql(unittest.TestCase):
                 "game_pk": [1, 2],
                 "season": [2021, 2023],
                 "game_start": pd.to_datetime(["2021-07-01 20:00", "2023-07-01 22:10"]),
-                "home_team": ["Chicago Cubs", "Seattle Mariners"],
-                "park_id": [None, None],
-                "venue_time_zone": [None, None],
+                "venue_time_zone": ["America/Chicago", "America/Los_Angeles"],
                 "retro_night": [1.0, 1.0],
                 "pitcher_bats": [True, False],
             }

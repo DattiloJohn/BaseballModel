@@ -103,7 +103,16 @@ from src.core.sql_helpers import ALL_COUNTED, SqlText, table_exists
 from src.features import feature_sets
 from src.odds.odds_api.close import FIRST_PITCH_TABLE
 from src.statcast.coverage import PITCHES_FIRST_SEASON
-from src.statcast.statcast_sql import IN_ZONE, OUT_OF_ZONE, SWING, WHIFF
+from src.statcast.statcast_sql import (
+    FASTBALL,
+    IN_ZONE,
+    OUT_OF_ZONE,
+    PA_END,
+    STRIKEOUT_EVENT,
+    SWING,
+    THROWN,
+    WHIFF,
+)
 from src.strikeouts import strikeout_arsenal, strikeout_usage
 from src.strikeouts.strikeout_arsenal import ARSENAL_COLUMNS, DISCIPLINE_COLUMNS
 from src.strikeouts.strikeout_context_inputs import CONTEXT_COLUMNS as GAME_CONTEXT_COLUMNS
@@ -118,7 +127,12 @@ from src.strikeouts.strikeout_umpire_inputs import METRIC_COLUMNS as UMPIRE_RATE
 from src.strikeouts.strikeout_umpire_inputs import TABLE as UMPIRE_RATES_TABLE
 from src.strikeouts.strikeout_usage import REGISTER_TABLE, USAGE_COLUMNS, USAGE_MODEL_COLUMNS
 from src.strikeouts.strikeout_windows import SLOT_WEIGHTS as SLOT_WEIGHTS
-from src.strikeouts.strikeout_windows import lagged_window_sums
+from src.strikeouts.strikeout_windows import (
+    STARTERS_SQL,
+    lagged_window_sums,
+    pitcher_hands_sql,
+    ratio,
+)
 from src.totals import total_features
 from src.totals.total_features import EnvironmentSettings
 from src.warehouse import finished_later
@@ -165,17 +179,8 @@ PITCHER_COLUMN: Final[str] = "pitcher_id"
 SEASON_COLUMN: Final[str] = "season"
 REGULATION_COLUMN: Final[str] = total_features.REGULATION_COLUMN
 
-PA_END: Final[SqlText] = "events IS NOT NULL AND events NOT IN ('truncated_pa', 'game_advisory')"
-"""A pitch that ended a plate appearance (``truncated_pa``: the inning ended mid-appearance)."""
-STRIKEOUT_EVENT: Final[SqlText] = "events IN ('strikeout', 'strikeout_double_play')"
 WALK_EVENT: Final[SqlText] = "events = 'walk'"
 """An unintentional walk (an intentional walk says little about the pitcher's control)."""
-THROWN: Final[SqlText] = "description NOT IN ('automatic_ball', 'automatic_strike')"
-"""A real pitch, as Baseball Savant counts pitches: an automatic ball or strike (a no-pitch
-intentional walk's balls, or a pitch-clock violation, 0.3-0.5% of rows) has no pitch type or zone
-and is left out of the pitch counts behind CSW%, swinging-strike% and first-pitch strike%."""
-FASTBALL: Final[SqlText] = "pitch_type IN ('FF', 'SI')"
-"""A four-seam fastball or a sinker: the pitches whose speed tracks a pitcher's velocity."""
 
 
 # The start's own counts. They describe the game being predicted, so they are only ever used
@@ -403,17 +408,6 @@ def start_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """
 
 
-def pitcher_hands_sql() -> SqlText:
-    """Each pitcher's throwing hand: the one he threw with most (a tie goes to ``L``)."""
-    return """
-        SELECT pitcher AS pitcher_id, first(p_throws ORDER BY pitches DESC, p_throws)
-                   AS pitcher_hand
-        FROM (SELECT pitcher, p_throws, count(*) AS pitches FROM silver.pitches
-              WHERE p_throws IS NOT NULL GROUP BY pitcher, p_throws)
-        GROUP BY pitcher
-    """
-
-
 def team_hand_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """Each team's batters and strikeouts per game against left- and right-handed pitchers.
 
@@ -467,14 +461,8 @@ def pitcher_side_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
 
 def lineup_batters_sql() -> SqlText:
     """The nine hitters each starter faces: slot, pre-game K% and batting side (from earlier games)."""
-    return """
-        WITH starters AS (
-            SELECT game_pk, TRUE AS is_home, "homeSP_ID" AS pitcher_id
-            FROM silver.game_boxscore WHERE "homeSP_ID" IS NOT NULL
-            UNION ALL
-            SELECT game_pk, FALSE, "awaySP_ID" FROM silver.game_boxscore
-            WHERE "awaySP_ID" IS NOT NULL
-        )
+    return f"""
+        WITH starters AS ({STARTERS_SQL})
         SELECT s.game_pk, s.pitcher_id, l.batting_order, l.mlbam_id AS batter_id,
                b.k_pct_eb AS batter_k_rate, h.hand AS batter_hand
         FROM starters s
@@ -510,13 +498,7 @@ def lineup_sql() -> SqlText:
     )
     platoon = "(h.hand = 'S' OR h.hand <> ph.pitcher_hand)"  # the hitter bats from the other side
     return f"""
-        WITH starters AS (
-            SELECT game_pk, TRUE AS is_home, "homeSP_ID" AS pitcher_id
-            FROM silver.game_boxscore WHERE "homeSP_ID" IS NOT NULL
-            UNION ALL
-            SELECT game_pk, FALSE, "awaySP_ID" FROM silver.game_boxscore
-            WHERE "awaySP_ID" IS NOT NULL
-        ),
+        WITH starters AS ({STARTERS_SQL}),
         hands AS ({pitcher_hands_sql()})
         SELECT s.game_pk, s.pitcher_id, s.is_home,
                {averages},
@@ -734,12 +716,6 @@ def _counted_values(lines: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame
     return values
 
 
-def _ratio(numerator: pd.Series[float], denominator: pd.Series[float]) -> pd.Series[float]:
-    """``numerator / denominator``, NaN where the denominator is 0 or missing."""
-    result: pd.Series[float] = numerator / denominator.where(denominator > 0)
-    return result
-
-
 def league_k_rates(
     lines: pd.DataFrame, settings: StrikeoutSettings = STRIKEOUT_SETTINGS
 ) -> pd.Series[float]:
@@ -769,30 +745,30 @@ def _rate_features(
     """Strikeout and plate-discipline rates over each window's summed counts."""
     built: dict[str, pd.Series[float]] = {}
     for name, window_sums in sums.items():
-        built[f"k_rate_{name}"] = _ratio(window_sums["statcast_strikeouts"], window_sums["batters"])
+        built[f"k_rate_{name}"] = ratio(window_sums["statcast_strikeouts"], window_sums["batters"])
         prior = settings.rate_prior_batters
         built[f"k_rate_shrunk_{name}"] = (
             window_sums["statcast_strikeouts"].fillna(0) + prior * prior_rate
         ) / (window_sums["batters"].fillna(0) + prior)
-        built[f"strikeouts_mean_{name}"] = _ratio(window_sums["strikeouts"], window_sums["starts"])
-        built[f"whiff_rate_{name}"] = _ratio(window_sums["whiffs"], window_sums["swings"])
-        built[f"swstr_rate_{name}"] = _ratio(window_sums["whiffs"], window_sums["statcast_pitches"])
-        built[f"csw_rate_{name}"] = _ratio(
+        built[f"strikeouts_mean_{name}"] = ratio(window_sums["strikeouts"], window_sums["starts"])
+        built[f"whiff_rate_{name}"] = ratio(window_sums["whiffs"], window_sums["swings"])
+        built[f"swstr_rate_{name}"] = ratio(window_sums["whiffs"], window_sums["statcast_pitches"])
+        built[f"csw_rate_{name}"] = ratio(
             window_sums["whiffs"] + window_sums["called_strikes"], window_sums["statcast_pitches"]
         )
-        built[f"chase_rate_{name}"] = _ratio(window_sums["chases"], window_sums["outside_pitches"])
-        built[f"zone_rate_{name}"] = _ratio(
+        built[f"chase_rate_{name}"] = ratio(window_sums["chases"], window_sums["outside_pitches"])
+        built[f"zone_rate_{name}"] = ratio(
             window_sums["zone_pitches"],
             window_sums["zone_pitches"] + window_sums["outside_pitches"],
         )
-        built[f"first_strike_rate_{name}"] = _ratio(
+        built[f"first_strike_rate_{name}"] = ratio(
             window_sums["first_pitch_strikes"], window_sums["first_pitches"]
         )
-        built[f"putaway_rate_{name}"] = _ratio(
+        built[f"putaway_rate_{name}"] = ratio(
             window_sums["statcast_strikeouts"], window_sums["two_strike_batters"]
         )
-        built[f"walk_rate_{name}"] = _ratio(window_sums["walks"], window_sums["batters"])
-        built[f"fastball_speed_{name}"] = _ratio(
+        built[f"walk_rate_{name}"] = ratio(window_sums["walks"], window_sums["batters"])
+        built[f"fastball_speed_{name}"] = ratio(
             window_sums["fastball_speed_sum"], window_sums["fastballs"]
         )
     return pd.DataFrame(built)
@@ -802,11 +778,11 @@ def _workload_features(sums: Mapping[str, pd.DataFrame]) -> pd.DataFrame:
     """Pitches, batters and outs per start, and pitches per batter, over each window."""
     built: dict[str, pd.Series[float]] = {}
     for name, window_sums in sums.items():
-        built[f"pitches_mean_{name}"] = _ratio(window_sums["pitches"], window_sums["starts"])
-        built[f"batters_mean_{name}"] = _ratio(window_sums["batters"], window_sums["starts"])
-        built[f"outs_mean_{name}"] = _ratio(window_sums["outs"], window_sums["starts"])
-        built[f"pitches_per_batter_{name}"] = _ratio(window_sums["pitches"], window_sums["batters"])
-        built[f"short_start_share_{name}"] = _ratio(window_sums["short"], window_sums["starts"])
+        built[f"pitches_mean_{name}"] = ratio(window_sums["pitches"], window_sums["starts"])
+        built[f"batters_mean_{name}"] = ratio(window_sums["batters"], window_sums["starts"])
+        built[f"outs_mean_{name}"] = ratio(window_sums["outs"], window_sums["starts"])
+        built[f"pitches_per_batter_{name}"] = ratio(window_sums["pitches"], window_sums["batters"])
+        built[f"short_start_share_{name}"] = ratio(window_sums["short"], window_sums["starts"])
     return pd.DataFrame(built)
 
 
@@ -844,7 +820,7 @@ def pitcher_history_features(
     pitches = lines["pitches"].astype(float).where(lines["counted"])
     shifted_pitches = pitches.groupby(pitcher, sort=False).shift(1)
     built = pd.concat([rates, workload], axis=1)
-    built["fastball_speed_change"] = built["fastball_speed_r3"] - _ratio(
+    built["fastball_speed_change"] = built["fastball_speed_r3"] - ratio(
         career["fastball_speed_sum"], career["fastballs"]
     )
     built["pitches_last"] = shifted_pitches
@@ -898,7 +874,7 @@ def relief_shares(appearances: pd.DataFrame, window: int = 10) -> pd.DataFrame:
     values.loc[~rows["counted"].to_numpy()] = 0.0
     sums = lagged_window_sums(values, rows[PITCHER_COLUMN], window)
     return rows[[GAME_ID_COLUMN, PITCHER_COLUMN]].assign(
-        relief_share_r10=_ratio(sums["relief"], sums["appearances"])
+        relief_share_r10=ratio(sums["relief"], sums["appearances"])
     )
 
 
@@ -909,7 +885,7 @@ def team_starter_pitches(
     window = lagged_window_sums(
         values[["pitches", "starts"]], lines["team_id"], settings.team_leash_starts
     )
-    return _ratio(window["pitches"], window["starts"])
+    return ratio(window["pitches"], window["starts"])
 
 
 # ---------------------------------------------------------------------------
@@ -1090,7 +1066,7 @@ def lineup_log5(
         .groupby("row")[["weighted", "weight"]]
         .sum()
     )
-    by_row = _ratio(summed["weighted"], summed["weight"]).reindex(range(len(starts)))
+    by_row = ratio(summed["weighted"], summed["weight"]).reindex(range(len(starts)))
     return pd.Series(by_row.to_numpy(), index=starts.index)
 
 

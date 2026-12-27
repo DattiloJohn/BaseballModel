@@ -62,8 +62,19 @@ from src.core.config import get_logger
 from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText, sql_in_list
 from src.statcast.coverage import PITCHES_FIRST_SEASON
-from src.strikeouts.strikeout_arsenal import PA_END, STRIKEOUT_EVENT
-from src.strikeouts.strikeout_windows import SLOT_WEIGHTS, lagged_window_sums
+from src.statcast.statcast_sql import PA_END, STRIKEOUT_EVENT, THROWN
+from src.strikeouts.strikeout_windows import (
+    SLOT_WEIGHTS,
+    STARTERS_SQL,
+    in_time_order,
+    lagged_window_sums,
+    league_rates,
+    lineup_sql,
+    pitcher_hands_sql,
+    ratio,
+    slot_weighted,
+    wall_clock,
+)
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
@@ -80,7 +91,6 @@ TABLE: Final[str] = "gold.strikeout_matchup_inputs"
 BUILDER_COMMAND: Final[str] = "python -m src.strikeouts.strikeout_matchup_inputs"
 SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_matchup_inputs.py",
-    "src/strikeouts/strikeout_arsenal.py",
     "src/strikeouts/strikeout_windows.py",
     "src/statcast/statcast_sql.py",
     "src/core/functions.py",
@@ -107,7 +117,6 @@ METRIC_COLUMNS: Final[tuple[str, ...]] = (
 )  # fmt: skip
 FIT_LAST_SEASON: Final[int] = 2021
 """The arsenal groups are fitted on seasons up to here (the graders' frozen seasons)."""
-THROWN: Final[SqlText] = "description NOT IN ('automatic_ball', 'automatic_strike')"
 PITCH_CLASSES: Final[dict[str, tuple[str, ...]]] = {
     "four_seam": ("FF",),
     "sinker": ("SI",),
@@ -186,26 +195,10 @@ def plate_appearances_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """
 
 
-def pitcher_hands_sql() -> SqlText:
-    """Each pitcher's throwing hand: the one he threw with most (a tie goes to ``L``)."""
-    return """
-        SELECT pitcher AS pitcher_id, first(p_throws ORDER BY pitches DESC, p_throws) AS hand
-        FROM (SELECT pitcher, p_throws, count(*) AS pitches FROM silver.pitches
-              WHERE p_throws IS NOT NULL GROUP BY pitcher, p_throws)
-        GROUP BY pitcher
-    """
-
-
 def starts_sql() -> SqlText:
     """Every start (box-score starters): the table's rows."""
-    return """
-        WITH starters AS (
-            SELECT game_pk, TRUE AS is_home, "homeSP_ID" AS pitcher_id
-            FROM silver.game_boxscore WHERE "homeSP_ID" IS NOT NULL
-            UNION ALL
-            SELECT game_pk, FALSE, "awaySP_ID" FROM silver.game_boxscore
-            WHERE "awaySP_ID" IS NOT NULL
-        )
+    return f"""
+        WITH starters AS ({STARTERS_SQL})
         SELECT s.game_pk, s.pitcher_id, s.is_home, CAST(g.season AS INTEGER) AS season,
                g.game_date AS game_start
         FROM starters s JOIN silver.games g USING (game_pk)
@@ -213,38 +206,9 @@ def starts_sql() -> SqlText:
     """
 
 
-def lineup_sql() -> SqlText:
-    """The hitters each starter faces (the other side's starting lineup)."""
-    return """
-        WITH starters AS (
-            SELECT game_pk, TRUE AS is_home, "homeSP_ID" AS pitcher_id
-            FROM silver.game_boxscore WHERE "homeSP_ID" IS NOT NULL
-            UNION ALL
-            SELECT game_pk, FALSE, "awaySP_ID" FROM silver.game_boxscore
-            WHERE "awaySP_ID" IS NOT NULL
-        )
-        SELECT s.game_pk, s.pitcher_id, l.batting_order, l.mlbam_id AS batter_id
-        FROM starters s
-        JOIN silver.lineup_actual l ON l.game_pk = s.game_pk AND l.is_home = NOT s.is_home
-        ORDER BY s.game_pk, s.pitcher_id, l.batting_order
-    """
-
-
 # ---------------------------------------------------------------------------
 # Pitcher profiles, bands and groups
 # ---------------------------------------------------------------------------
-def _ordered(rows: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
-    ordered = rows.copy()
-    ordered["game_start"] = pd.to_datetime(ordered["game_start"], utc=True)
-    ordered["counted"] = ordered["counted"].fillna(True).astype(bool)
-    return ordered.sort_values(["game_start", "game_pk", *keys]).reset_index(drop=True)
-
-
-def _ratio(numerator: pd.Series[float], denominator: pd.Series[float]) -> pd.Series[float]:
-    result: pd.Series[float] = numerator / denominator.where(denominator > 0)
-    return result
-
-
 COUNT_COLUMNS: Final[list[str]] = [
     *(f"n_{name}" for name in PITCH_CLASSES),
     "fastballs",
@@ -276,8 +240,8 @@ def profiles(counts: pd.DataFrame, settings: MatchupSettings = SETTINGS) -> pd.D
     classed = counts[[f"n_{name}" for name in PITCH_CLASSES]].sum(axis=1)
     out = pd.DataFrame(index=counts.index)
     for name in PITCH_CLASSES:
-        out[f"share_{name}"] = _ratio(counts[f"n_{name}"], classed)
-    out["speed"] = _ratio(counts["fastball_speed_sum"], counts["fastballs"])
+        out[f"share_{name}"] = ratio(counts[f"n_{name}"], classed)
+    out["speed"] = ratio(counts["fastball_speed_sum"], counts["fastballs"])
     enough = classed >= settings.min_profile_pitches
     return out.where(enough & out["speed"].notna())
 
@@ -302,7 +266,7 @@ def fit_groups(
     shaped = profiles(
         seasons, settings.model_copy(update={"min_profile_pitches": settings.min_fit_pitches})
     )
-    shaped["hand"] = seasons["hand"]
+    shaped["hand"] = seasons["pitcher_hand"]
     means, scales, centres = {}, {}, {}
     for hand in HANDS:
         rows = shaped[(shaped["hand"] == hand)].dropna(subset=list(PROFILE_COLUMNS))
@@ -349,8 +313,8 @@ def label_games(
     games: pd.DataFrame, hands: pd.DataFrame, groups: ArsenalGroups, settings: MatchupSettings
 ) -> pd.DataFrame:
     """Each pitcher-game's band (that game's fastball speed) and group (profile through it)."""
-    hand = games[["pitcher_id"]].merge(hands, on="pitcher_id", how="left")["hand"]
-    speed = _ratio(games["fastball_speed_sum"].astype(float), games["fastballs"].astype(float))
+    hand = games[["pitcher_id"]].merge(hands, on="pitcher_id", how="left")["pitcher_hand"]
+    speed = ratio(games["fastball_speed_sum"].astype(float), games["fastballs"].astype(float))
     shaped = profiles(profile_counts(games, include_game=True), settings)
     return games[["game_pk", "pitcher_id"]].assign(
         band=velo_band(speed, settings).to_numpy(),
@@ -369,8 +333,8 @@ def starter_matching(
     counts = games[["fastballs", "fastball_speed_sum"]].astype(float)
     counts.loc[~games["counted"].to_numpy()] = 0.0
     recent = lagged_window_sums(counts, games["pitcher_id"], settings.velo_games)
-    speed = _ratio(recent["fastball_speed_sum"], recent["fastballs"])
-    hand = games[["pitcher_id"]].merge(hands, on="pitcher_id", how="left")["hand"]
+    speed = ratio(recent["fastball_speed_sum"], recent["fastballs"])
+    hand = games[["pitcher_id"]].merge(hands, on="pitcher_id", how="left")["pitcher_hand"]
     shaped = profiles(profile_counts(games, include_game=False), settings)
     before = games[["game_pk", "pitcher_id"]].assign(
         starter_fastball_speed=speed.to_numpy(),
@@ -407,11 +371,13 @@ def batter_rates(
         ["game_pk", "batter_id"], as_index=False
     ).agg({**{c: "first" for c in ("season", "game_start", "counted")},
            **{c: "sum" for c in per_pa.columns}})  # fmt: skip
-    per_game = _ordered(per_game, ["batter_id"])
+    per_game = in_time_order(per_game, ["batter_id"])
     counts = per_game[list(per_pa.columns)].astype(float)
     counts.loc[~per_game["counted"].to_numpy()] = 0.0
     window = lagged_window_sums(counts, per_game["batter_id"], settings.batter_games)
-    league = league_k_rate(per_game, counts, settings)
+    league = league_rates(
+        counts, per_game["season"], {"k": ("k", "pa")}, {"k": settings.first_season_k_rate}
+    )["k"]
     prior = settings.rate_prior
     overall = (window["k"].fillna(0) + prior * league) / (window["pa"].fillna(0) + prior)
     rates = per_game[["game_pk", "batter_id"]].assign(overall=overall.to_numpy())
@@ -426,34 +392,6 @@ def batter_rates(
             / (window[f"pa_g{group}"].fillna(0) + prior)
         ).to_numpy()
     return rates
-
-
-def league_k_rate(
-    per_game: pd.DataFrame, counts: pd.DataFrame, settings: MatchupSettings
-) -> pd.Series[float]:
-    """The previous season's league strikeouts per plate appearance, per row."""
-    totals = counts.groupby(per_game["season"])[["k", "pa"]].sum()
-    seasons = sorted(totals.index)
-    rate = {
-        season: (
-            float(totals.loc[seasons[i - 1], "k"] / totals.loc[seasons[i - 1], "pa"])
-            if i
-            else settings.first_season_k_rate
-        )
-        for i, season in enumerate(seasons)
-    }
-    return per_game["season"].map(rate).astype(float)
-
-
-def _weighted(hitters: pd.DataFrame, values: pd.Series[float], rows: int) -> pd.Series[float]:
-    """Slot-weighted mean of ``values`` over each start's hitters with a value (NaN if none)."""
-    known = values.notna()
-    frame = pd.DataFrame(
-        {"row": hitters["row"][known], "value": (values * hitters["weight"])[known],
-         "weight": hitters["weight"][known]}
-    )  # fmt: skip
-    summed = frame.groupby("row")[["value", "weight"]].sum()
-    return _ratio(summed["value"], summed["weight"]).reindex(range(rows))
 
 
 def lineup_matchups(
@@ -477,10 +415,10 @@ def lineup_matchups(
         return picked
 
     count = len(starters)
-    overall = _weighted(hitters, hitters["overall"], count)
+    overall = slot_weighted(hitters, hitters["overall"], count)
     out = pd.DataFrame(index=range(count))
-    band = _weighted(hitters, pick("band", "starter_velo_band"), count)
-    similar = _weighted(hitters, pick("group", "starter_group"), count)
+    band = slot_weighted(hitters, pick("band", "starter_velo_band"), count)
+    similar = slot_weighted(hitters, pick("group", "starter_group"), count)
     out["lineup_k_vs_velo_band"] = band
     out["lineup_velo_band_k_gap"] = band - overall
     out["lineup_k_vs_similar"] = similar
@@ -492,19 +430,6 @@ def lineup_matchups(
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
-def wall_clock(times: pd.Series[pd.Timestamp]) -> pd.Series[pd.Timestamp]:
-    """First-pitch times as ``silver.games`` stores them: Eastern wall-clock time, no time zone.
-
-    The windows sort on these times as if they were UTC (only the order matters); the stored
-    column drops that label so it reads as the same clock time as ``silver.games.game_date``.
-    """
-    stamped = pd.to_datetime(times)
-    naive: pd.Series[pd.Timestamp] = (
-        stamped.dt.tz_localize(None) if stamped.dt.tz is not None else stamped
-    )
-    return naive
-
-
 class MatchupInputs(BaseModel):
     """The raw rows the table is built from, read once."""
 
@@ -532,7 +457,7 @@ def load_inputs(connection: duckdb.DuckDBPyConnection) -> MatchupInputs:
 
 def build_frame(inputs: MatchupInputs, settings: MatchupSettings = SETTINGS) -> pd.DataFrame:
     """The table: one row per start, :data:`KEY_COLUMNS`, :data:`INFO_COLUMNS`, :data:`METRIC_COLUMNS`."""
-    games = _ordered(inputs.pitcher_games, ["pitcher_id"])
+    games = in_time_order(inputs.pitcher_games, ["pitcher_id"])
     groups = fit_groups(games, inputs.hands, settings)
     labels = label_games(games, inputs.hands, groups, settings)
     rates = batter_rates(inputs.plate_appearances, labels, settings)

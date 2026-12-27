@@ -45,7 +45,13 @@ from src.core.config import get_logger
 from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.players.batter_rates import COUNTED_PA
-from src.strikeouts.strikeout_windows import lagged_window_sums
+from src.statcast.statcast_sql import STRIKEOUT_EVENT
+from src.strikeouts.strikeout_windows import (
+    in_time_order,
+    lagged_window_sums,
+    league_rates,
+    wall_clock,
+)
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
@@ -65,7 +71,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_windows.py",
     "src/players/batter_rates.py",  # which plays count as a plate appearance
     "src/core/functions.py",
-    "src/statcast/statcast_sql.py",  # both imported by batter_rates
+    "src/statcast/statcast_sql.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
 )
@@ -82,7 +88,6 @@ GAME_COLUMNS: Final[tuple[str, ...]] = (
 )  # fmt: skip
 """The game's own counts and the umpire's earlier games: shown, never model inputs."""
 METRIC_COLUMNS: Final[tuple[str, ...]] = ("umpire_k_above_exp", "umpire_bb_above_exp")
-STRIKEOUT_EVENTS: Final[SqlText] = "events IN ('strikeout', 'strikeout_double_play')"
 WALK_EVENT: Final[SqlText] = "events = 'walk'"
 
 
@@ -115,7 +120,7 @@ def game_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     return f"""
         WITH plate AS (
             SELECT p.game_pk, p.batter,
-                   CAST({STRIKEOUT_EVENTS} AS INTEGER) AS k,
+                   CAST({STRIKEOUT_EVENT} AS INTEGER) AS k,
                    CAST({WALK_EVENT} AS INTEGER) AS bb
             FROM silver.pitches p
             WHERE p.events IS NOT NULL AND {COUNTED_PA}
@@ -139,30 +144,16 @@ def game_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
 # ---------------------------------------------------------------------------
 # Rates above expected
 # ---------------------------------------------------------------------------
-def league_rates(lines: pd.DataFrame, settings: UmpireSettings = SETTINGS) -> pd.DataFrame:
-    """``k``, ``bb``: the previous season's league rates per plate appearance, per row."""
-    counted = lines[lines["counted"].fillna(True).astype(bool)]
-    totals = counted.groupby("season")[["game_k", "game_bb", "game_pa"]].sum()
-    seasons = sorted(int(season) for season in totals.index)
-    k_rate, bb_rate = {}, {}
-    for position, season in enumerate(seasons):
-        if position == 0:
-            k_rate[season], bb_rate[season] = (
-                settings.first_season_k_rate,
-                settings.first_season_bb_rate,
-            )
-            continue
-        previous = totals.loc[seasons[position - 1]]
-        k_rate[season] = float(previous["game_k"] / previous["game_pa"])
-        bb_rate[season] = float(previous["game_bb"] / previous["game_pa"])
-    return pd.DataFrame(
-        {"k": lines["season"].map(k_rate), "bb": lines["season"].map(bb_rate)}, index=lines.index
-    )
-
-
 def expected_counts(lines: pd.DataFrame, settings: UmpireSettings = SETTINGS) -> pd.DataFrame:
     """Each game's expected strikeouts and walks: the batters' rates, the league's for the rest."""
-    league = league_rates(lines, settings)
+    counts = lines[["game_k", "game_bb", "game_pa"]].astype(float)
+    counts.loc[~lines["counted"].fillna(True).astype(bool).to_numpy()] = 0.0
+    league = league_rates(
+        counts,
+        lines["season"],
+        {"k": ("game_k", "game_pa"), "bb": ("game_bb", "game_pa")},
+        {"k": settings.first_season_k_rate, "bb": settings.first_season_bb_rate},
+    )
     unrated = lines["game_pa"] - lines["rated_pa"]
     return pd.DataFrame(
         {
@@ -175,10 +166,7 @@ def expected_counts(lines: pd.DataFrame, settings: UmpireSettings = SETTINGS) ->
 
 def umpire_rates(lines: pd.DataFrame, settings: UmpireSettings = SETTINGS) -> pd.DataFrame:
     """Each game's umpire values from his earlier plate games (missing without an umpire)."""
-    rows = lines.copy()
-    rows["game_start"] = pd.to_datetime(rows["game_start"], utc=True)
-    rows["counted"] = rows["counted"].fillna(True).astype(bool)
-    rows = rows.sort_values(["game_start", "game_pk"]).reset_index(drop=True)
+    rows = in_time_order(lines, [])
     rows = pd.concat([rows, expected_counts(rows, settings)], axis=1)
     out = rows[[*KEY_COLUMNS, "game_pa", "game_k", "game_bb", "game_expected_k",
                 "game_expected_bb"]].copy()  # fmt: skip
@@ -207,19 +195,6 @@ def umpire_rates(lines: pd.DataFrame, settings: UmpireSettings = SETTINGS) -> pd
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
-
-
-def wall_clock(times: pd.Series[pd.Timestamp]) -> pd.Series[pd.Timestamp]:
-    """First-pitch times as ``silver.games`` stores them: Eastern wall-clock time, no time zone.
-
-    The windows sort on these times as if they were UTC (only the order matters); the stored
-    column drops that label so it reads as the same clock time as ``silver.games.game_date``.
-    """
-    stamped = pd.to_datetime(times)
-    naive: pd.Series[pd.Timestamp] = (
-        stamped.dt.tz_localize(None) if stamped.dt.tz is not None else stamped
-    )
-    return naive
 
 
 def load_lines(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:

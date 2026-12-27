@@ -47,7 +47,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.sql_helpers import ALL_COUNTED, SqlText
-from src.strikeouts.strikeout_windows import lagged_window_sums
+from src.strikeouts.strikeout_windows import lagged_window_sums, ratio
 
 GAME_ID_COLUMN: Final[str] = "game_pk"
 PITCHER_COLUMN: Final[str] = "pitcher_id"
@@ -167,12 +167,6 @@ def order_appearances(appearances: pd.DataFrame) -> pd.DataFrame:
     return rows.sort_values(["game_start", GAME_ID_COLUMN, PITCHER_COLUMN]).reset_index(drop=True)
 
 
-def _ratio(numerator: pd.Series[float], denominator: pd.Series[float]) -> pd.Series[float]:
-    """``numerator / denominator``, missing where the denominator is not positive."""
-    ratio: pd.Series[float] = numerator / denominator.where(denominator > 0)
-    return ratio
-
-
 def _day_numbers(dates: pd.Series[pd.Timestamp]) -> pd.Series[int]:
     """Whole days since 1970-01-01."""
     days: pd.Series[int] = (dates - pd.Timestamp("1970-01-01")).dt.days
@@ -251,7 +245,7 @@ def season_workload(rows: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(
         {
             "season_batters": season_so_far.to_numpy(),
-            "season_batters_vs_high": _ratio(season_so_far, merged["high"]).to_numpy(),
+            "season_batters_vs_high": ratio(season_so_far, merged["high"]).to_numpy(),
             "prior_season_batters": merged["prior_season_batters"].to_numpy(),
             "prior_season_jump": merged["prior_season_jump"].to_numpy(),
         },
@@ -291,9 +285,9 @@ def start_leash(starts: pd.DataFrame, settings: UsageSettings) -> pd.DataFrame:
     return pd.DataFrame(
         {
             "pitches_max_season": season_max,
-            "hundred_pitch_share_r10": _ratio(own["hundred"], own["starts"]),
+            "hundred_pitch_share_r10": ratio(own["hundred"], own["starts"]),
             "rest_vs_usual": gap - usual,
-            "team_short_start_share_r20": _ratio(team["short"], team["starts"]),
+            "team_short_start_share_r20": ratio(team["short"], team["starts"]),
         },
         index=starts.index,
     )
@@ -312,7 +306,7 @@ def bulk_relief_shares(rows: pd.DataFrame, settings: UsageSettings) -> pd.Series
         }
     )
     sums = lagged_window_sums(values, rows[PITCHER_COLUMN], settings.start_window)
-    return _ratio(sums["bulk"], sums["appearances"])
+    return ratio(sums["bulk"], sums["appearances"])
 
 
 def usage_features(

@@ -84,10 +84,16 @@ class TestRates(unittest.TestCase):
         )
 
     def test_league_rates_come_from_the_season_before(self) -> None:
-        league = ui.league_rates(self.history(), self.settings)
-        self.assertEqual(cell(league, 0, "k"), 0.2)  # first season: assumed
-        self.assertAlmostEqual(cell(league, 1, "k"), 20 / 80)  # 2021 uses 2019 (no 2020)
-        self.assertAlmostEqual(cell(league, 1, "bb"), 8 / 80)
+        unrated = self.history().assign(rated_pa=0, rated_k=0.0, rated_bb=0.0)
+        expected = ui.expected_counts(unrated, self.settings)
+        self.assertAlmostEqual(cell(expected, 0, "game_expected_k"), 80 * 0.2)  # first: assumed
+        self.assertAlmostEqual(cell(expected, 1, "game_expected_k"), 70 * 20 / 80)  # 2019 (no 2020)
+        self.assertAlmostEqual(cell(expected, 1, "game_expected_bb"), 70 * 8 / 80)
+        later = pd.concat([unrated, unrated.tail(1).assign(season=2022)], ignore_index=True)
+        rate = cell(ui.expected_counts(later, self.settings), 7, "game_expected_k") / 74
+        self.assertAlmostEqual(
+            rate, (21 + 10 + 18 + 15 + 15) / (70 + 76 + 72 + 74 + 74)
+        )  # not game 3
 
     def test_expected_counts_fill_unrated_plate_appearances_with_the_league(self) -> None:
         expected = ui.expected_counts(self.history(), self.settings)

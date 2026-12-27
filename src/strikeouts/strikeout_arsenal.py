@@ -35,8 +35,14 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.sql_helpers import ALL_COUNTED, SqlText, sql_in_list
-from src.statcast.statcast_sql import IN_ZONE, OUT_OF_ZONE, SWING, WHIFF
-from src.strikeouts.strikeout_windows import lagged_window_sums
+from src.statcast.statcast_sql import IN_ZONE, OUT_OF_ZONE, PA_END, STRIKEOUT_EVENT, SWING, WHIFF
+from src.strikeouts.strikeout_windows import (
+    in_time_order,
+    lagged_window_sums,
+    league_rates,
+    ratio,
+    shrunk,
+)
 
 
 class Family(NamedTuple):
@@ -60,8 +66,6 @@ MIX_SHARES: Final[dict[str, tuple[str, ...]]] = {
 }
 """``gold.starter_pitch_mix`` shares making up each family (the same codes as :data:`FAMILIES`)."""
 
-PA_END: Final[SqlText] = "events IS NOT NULL AND events NOT IN ('truncated_pa', 'game_advisory')"
-STRIKEOUT_EVENT: Final[SqlText] = "events IN ('strikeout', 'strikeout_double_play')"
 CONTACT: Final[SqlText] = f"({SWING}) AND NOT ({WHIFF})"
 
 
@@ -201,52 +205,6 @@ def batter_discipline_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
 # ---------------------------------------------------------------------------
 # Built inputs
 # ---------------------------------------------------------------------------
-def _ratio(numerator: pd.Series[float], denominator: pd.Series[float]) -> pd.Series[float]:
-    result: pd.Series[float] = numerator / denominator.where(denominator > 0)
-    return result
-
-
-def _shrunk(
-    numerator: pd.Series[float],
-    denominator: pd.Series[float],
-    prior: pd.Series[float],
-    weight: float,
-) -> pd.Series[float]:
-    result: pd.Series[float] = (numerator.fillna(0) + weight * prior) / (
-        denominator.fillna(0) + weight
-    )
-    return result
-
-
-def previous_season_rates(
-    counts: pd.DataFrame,
-    seasons: pd.Series[int],
-    counted: pd.Series[bool],
-    pairs: dict[str, tuple[str, str]],
-    settings: ArsenalSettings = ARSENAL_SETTINGS,
-) -> pd.DataFrame:
-    """Each rate of ``pairs`` (``name: (numerator, denominator)``) over the previous season.
-
-    One value per row of ``counts``: the league rate over the counted rows of the previous season
-    present, or :attr:`ArsenalSettings.first_season_rates` for the first season.
-    """
-    kept = counts[counted.to_numpy()]
-    by_season = kept.groupby(seasons[counted.to_numpy()].to_numpy()).sum(numeric_only=True)
-    ordered = sorted(int(season) for season in seasons.unique())
-    previous = dict(zip(ordered[1:], ordered[:-1], strict=True))
-    columns: dict[str, pd.Series[float]] = {}
-    for name, (numerator, denominator) in pairs.items():
-        rates = (by_season[numerator] / by_season[denominator]).to_dict()
-        lookup = {
-            season: float(rates[previous[season]])
-            if season in previous
-            else settings.first_season_rates[name]
-            for season in ordered
-        }
-        columns[name] = seasons.map(lookup).astype(float)
-    return pd.DataFrame(columns, index=counts.index)
-
-
 def _family_pairs(kind: str) -> dict[str, tuple[str, str]]:
     denominators = {"k": "pa_end", "putaway": "two_strike", "whiff": "swings"}
     numerators = {"k": "k", "putaway": "k", "whiff": "whiffs"}
@@ -286,24 +244,24 @@ def pitcher_arsenal_features(
     built = pd.DataFrame(index=starts.index)
     for name in ("fastball_spin", "breaking_spin", "fastball_ivb", "fastball_run",
                  "breaking_break", "extension"):  # fmt: skip
-        built[f"{name}_r10"] = _ratio(sums[f"{name}_sum"], sums[f"{name}_n"]).to_numpy()
+        built[f"{name}_r10"] = ratio(sums[f"{name}_sum"], sums[f"{name}_n"]).to_numpy()
     built["velo_gap_r10"] = (
-        _ratio(sums["fastball_speed_sum"], sums["fastball_speed_n"])
-        - _ratio(sums["slower_speed_sum"], sums["slower_speed_n"])
+        ratio(sums["fastball_speed_sum"], sums["fastball_speed_n"])
+        - ratio(sums["slower_speed_sum"], sums["slower_speed_n"])
     ).to_numpy()
-    built["csw_rate_r10"] = _ratio(
+    built["csw_rate_r10"] = ratio(
         sums["whiffs"] + sums["called_strikes"], sums["statcast_pitches"]
     ).to_numpy()
-    built["o_contact_allowed_r10"] = _ratio(sums["o_contacts"], sums["o_swings"]).to_numpy()
-    built["z_contact_allowed_r10"] = _ratio(sums["z_contacts"], sums["z_swings"]).to_numpy()
+    built["o_contact_allowed_r10"] = ratio(sums["o_contacts"], sums["o_swings"]).to_numpy()
+    built["z_contact_allowed_r10"] = ratio(sums["z_contacts"], sums["z_swings"]).to_numpy()
     pairs = {**_family_pairs("whiff"), **_family_pairs("k"), **_family_pairs("putaway")}
-    league = previous_season_rates(counts, lines["season"], lines["counted"], pairs, settings)
+    league = league_rates(counts, lines["season"], pairs, settings.first_season_rates)
     weights = {"whiff": settings.family_whiff_prior, "k": settings.family_rate_prior,
                "putaway": settings.family_rate_prior}  # fmt: skip
     for name, (numerator, denominator) in pairs.items():
         kind, family = name.split("_", 1)
         column = f"{'k_pct' if kind == 'k' else kind}_{family}_r10"
-        built[column] = _shrunk(
+        built[column] = shrunk(
             sums[numerator], sums[denominator], league[name], weights[kind]
         ).to_numpy()
     return built[list(ARSENAL_COLUMNS)]
@@ -318,10 +276,7 @@ def batter_discipline_rates(
         ``game_pk``, ``batter_id`` and ``zone_seen``, ``o_contact``, ``z_contact``,
         ``contact`` and ``whiff_<family>``, one row per (game, hitter).
     """
-    lines = batter_lines.copy()
-    lines["game_start"] = pd.to_datetime(lines["game_start"], utc=True)
-    lines["counted"] = lines["counted"].fillna(True).astype(bool)
-    lines = lines.sort_values(["game_start", "game_pk", "batter_id"]).reset_index(drop=True)
+    lines = in_time_order(batter_lines, ["batter_id"])
     counts = lines.drop(columns=["game_pk", "batter_id", "season", "game_start", "counted"])
     counts = counts.astype(float)
     counts.loc[~lines["counted"].to_numpy()] = 0.0
@@ -333,13 +288,13 @@ def batter_discipline_rates(
         "contact": ("contacts", "swings"),
         **_family_pairs("whiff"),
     }
-    league = previous_season_rates(counts, lines["season"], lines["counted"], pairs, settings)
+    league = league_rates(counts, lines["season"], pairs, settings.first_season_rates)
     priors = {"zone_seen": settings.zone_prior, "o_contact": settings.contact_prior,
               "z_contact": settings.contact_prior, "contact": settings.contact_prior}  # fmt: skip
     rates = lines[["game_pk", "batter_id"]].copy()
     for name, (numerator, denominator) in pairs.items():
         weight = priors.get(name, settings.family_whiff_prior)
-        rates[name] = _shrunk(sums[numerator], sums[denominator], league[name], weight).to_numpy()
+        rates[name] = shrunk(sums[numerator], sums[denominator], league[name], weight).to_numpy()
     return rates
 
 
@@ -377,7 +332,7 @@ def lineup_discipline(
              "weight": weight[known]}
         )  # fmt: skip
         summed = frame.groupby("row")[["value", "weight"]].sum()
-        built[f"lineup_{name}"] = _ratio(summed["value"], summed["weight"]).reindex(built.index)
+        built[f"lineup_{name}"] = ratio(summed["value"], summed["weight"]).reindex(built.index)
     mix = pd.DataFrame(
         {
             family: starts[list(columns)].sum(axis=1, min_count=1).to_numpy()

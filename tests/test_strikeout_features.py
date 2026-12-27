@@ -327,7 +327,7 @@ class TestSql(unittest.TestCase):
         sides = self.connection.execute(sf.pitcher_side_lines_sql()).df()
         self.assertEqual(sides[["batter_side", "batters", "strikeouts"]].values.tolist(),
                          [["L", 2, 1]])  # fmt: skip
-        hands = self.connection.execute(sf.pitcher_hands_sql()).df()
+        hands = self.connection.execute(strikeout_windows.pitcher_hands_sql()).df()
         self.assertEqual(hands.values.tolist(), [[10, "R"]])
 
     def test_lineup_weights_and_platoon_share(self) -> None:
