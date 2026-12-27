@@ -7,10 +7,13 @@ constant-acceleration flight. No warehouse.
 from __future__ import annotations
 
 import unittest
+from typing import Any
 
 import duckdb
 import pandas as pd
+import pytest
 
+from src.sequencing.tunneling import pair_geometry_sql
 from src.statcast import pitch_trajectory as trajectory
 from tests.support import (
     FRONT_OF_PLATE_FT,
@@ -50,6 +53,29 @@ def _front_of_plate(rows: list[dict[str, object]]) -> pd.DataFrame:
     ).df()
     connection.close()
     return front
+
+
+def _pair(season: int, plane_ft: float) -> pd.Series[float]:
+    """Separations of two pitches in a row whose plate locations are measured at ``plane_ft``."""
+    base: dict[str, Any] = {"game_pk": 1, "at_bat_number": 1, "pitcher": 9, "release_pos_x": -2.0,
+            "release_pos_y": 54.0, "release_pos_z": 6.0}  # fmt: skip
+    first = _pitch(season, plane_ft, pitch_number=1, **base)
+    time = flight_time_to_plane(FIT["vy0"], FIT["ay"], plane_ft)
+    # the second pitch breaks 8 ft/s^2 more to the side, so it is further off mid-plate
+    second = _pitch(season, plane_ft, pitch_number=2, **base)
+    second["ax"] = FIT["ax"] + 8.0
+    second["plate_x"] = _position("x", plane_ft) + 8.0 * time**2 / 2
+    with duckdb.connect() as connection:
+        connection.execute("CREATE SCHEMA silver")
+        create_table(connection, "silver.pitches", pd.DataFrame([first, second]))
+        return connection.execute(pair_geometry_sql((season,))).df().iloc[0]
+
+
+def test_pair_separation_at_the_plate_is_comparable_across_the_2026_change() -> None:
+    before = _pair(2025, FRONT_OF_PLATE_FT)
+    after = _pair(2026, MIDDLE_OF_PLATE_FT)
+    for column in ("plate_sep", "late_break", "tunnel_ratio"):
+        assert after[column] == pytest.approx(before[column], abs=1e-9)
 
 
 def _pitch(season: int, plane_ft: float, row_id: int = 1, **fields: object) -> dict[str, object]:

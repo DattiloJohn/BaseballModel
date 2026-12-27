@@ -145,7 +145,6 @@ def save_final_model(
 
 def list_runs(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Recorded runs, newest first, with their weighted mean log loss per model."""
-    ensure_tables(connection)
     return connection.execute(
         f"""SELECT r.run_at, r.name, r.code_version, r.dirty, s.model,
                    sum(s.log_loss * s."rows") / sum(s."rows") AS log_loss,

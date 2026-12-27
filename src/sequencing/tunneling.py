@@ -10,7 +10,7 @@ For a pitch and the previous pitch of the same plate appearance:
 
 * ``release_sep``: distance between the two release points (ft);
 * ``commit_sep``: distance between the two pitches at the commit point (ft), small is deceptive;
-* ``plate_sep``: distance between them at the plate (ft);
+* ``plate_sep``: distance between them at the front of the plate, in every season (ft);
 * ``late_break = plate_sep - commit_sep``: how far they come apart after the commit point;
 * ``tunnel_ratio = late_break / (release_sep + commit_sep + 0.10)``: late separation per unit of
   early separation, the pair score of ``gold.pitch_tunnel_game`` applied pitch by pitch.
@@ -37,6 +37,7 @@ from src.pitch_metrics.pitch_tunnel import SEPARATION_FLOOR_FT, position_at_comm
 from src.sequencing.data import SEQUENCE_KEY
 from src.sequencing.outcomes import calculate_sequence_outcome_metrics
 from src.sequencing.stats import MIN_PITCHES
+from src.statcast.pitch_trajectory import plate_at_front_sql
 from src.warehouse.warehouse import connect
 
 GEOMETRY_COLUMNS: Final[tuple[str, ...]] = (
@@ -64,14 +65,16 @@ def pair_geometry_sql(seasons: Sequence[int] = ()) -> SqlText:
             FROM silver.pitches
             WHERE vy0 IS NOT NULL AND ay IS NOT NULL AND release_pos_x IS NOT NULL
               AND plate_x IS NOT NULL {season_filter}
-        ), c AS (SELECT p.*, {commit_x} AS xc, {commit_z} AS zc FROM p)
+        ), c AS (SELECT p.*, {commit_x} AS xc, {commit_z} AS zc,
+                          {plate_at_front_sql("p", "x")} AS xp,
+                          {plate_at_front_sql("p", "z")} AS zp FROM p)
         SELECT cur.game_pk, cur.at_bat_number, cur.pitch_number,
                sqrt((cur.rx-prev.rx)*(cur.rx-prev.rx) + (cur.rz-prev.rz)*(cur.rz-prev.rz))
                    AS release_sep,
                sqrt((cur.xc-prev.xc)*(cur.xc-prev.xc) + (cur.zc-prev.zc)*(cur.zc-prev.zc))
                    AS commit_sep,
-               sqrt((cur.plate_x-prev.plate_x)*(cur.plate_x-prev.plate_x)
-                    + (cur.plate_z-prev.plate_z)*(cur.plate_z-prev.plate_z)) AS plate_sep,
+               sqrt((cur.xp-prev.xp)*(cur.xp-prev.xp)
+                    + (cur.zp-prev.zp)*(cur.zp-prev.zp)) AS plate_sep,
                plate_sep - commit_sep AS late_break,
                late_break / (release_sep + commit_sep + {SEPARATION_FLOOR_FT}) AS tunnel_ratio
         FROM c cur

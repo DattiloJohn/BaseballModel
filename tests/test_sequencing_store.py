@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import duckdb
 import numpy as np
@@ -48,6 +53,18 @@ class TestRecording(unittest.TestCase):
         )
         listing = store.list_runs(connection)
         self.assertEqual(set(listing["model"]), {"league", "lightgbm"})
+
+    def test_the_list_command_works_on_a_read_only_warehouse(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "warehouse.duckdb")
+            with duckdb.connect(path) as connection:
+                store.ensure_tables(connection)
+            read_only = duckdb.connect(path, read_only=True)
+            with (
+                mock.patch.object(store, "connect", return_value=read_only),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(store.main(["--list"]), 0)
 
     def test_settings_round_trip_as_json(self) -> None:
         settings = NextPitchSettings(train_rows_per_season=123)

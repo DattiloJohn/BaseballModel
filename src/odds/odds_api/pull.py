@@ -190,14 +190,18 @@ def default_output_name(markets: Sequence[str]) -> str:
 
 
 def completed_instants(path: Path) -> set[str]:
-    """Requested instants already written. A line counts only if it is a complete record."""
+    """Requested instants already written. A line counts only if it is a complete record.
+
+    Complete means ended by its newline, the rule :func:`drop_partial_last_line` cuts by: a cut
+    record that happens to end in ``}`` is not done.
+    """
     if not path.exists():
         return set()
     done: set[str] = set()
     with path.open() as handle:
         for line in handle:
             match = RECORD_START.match(line)
-            if match and line.rstrip().endswith("}"):
+            if match and line.endswith("}\n"):
                 done.add(match.group(1))
     return done
 

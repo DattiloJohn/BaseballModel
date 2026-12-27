@@ -198,13 +198,13 @@ TIMESTAMP_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
 }
 
 BRONZE_DDL: Final[str] = """
-CREATE OR REPLACE TABLE _stage_bronze (
+CREATE OR REPLACE TEMP TABLE _stage_bronze (
     requested_ts TIMESTAMPTZ, snapshot_ts TIMESTAMPTZ, previous_ts TIMESTAMPTZ,
     next_ts TIMESTAMPTZ, credits_remaining INTEGER, n_events INTEGER, snapshot VARCHAR
 )
 """
 SILVER_DDL: Final[str] = """
-CREATE OR REPLACE TABLE _stage_silver (
+CREATE OR REPLACE TEMP TABLE _stage_silver (
     requested_ts TIMESTAMPTZ, snapshot_ts TIMESTAMPTZ, event_id VARCHAR, copy_no INTEGER,
     copies_in_snapshot INTEGER, sport_key VARCHAR,
     commence_ts TIMESTAMPTZ, home_team VARCHAR, away_team VARCHAR, bookmaker_key VARCHAR,
@@ -226,7 +226,7 @@ EVENT_COLUMNS: Final[tuple[str, ...]] = (
     "n_bookmakers",
 )
 EVENT_DDL: Final[str] = """
-CREATE OR REPLACE TABLE _stage_events (
+CREATE OR REPLACE TEMP TABLE _stage_events (
     requested_ts TIMESTAMPTZ, event_id VARCHAR, copy_no INTEGER, copies_in_snapshot INTEGER,
     sport_key VARCHAR, commence_ts TIMESTAMPTZ, home_team VARCHAR, away_team VARCHAR,
     n_bookmakers INTEGER
@@ -455,6 +455,23 @@ def _check_staging(connection: duckdb.DuckDBPyConnection) -> dict[str, int]:
     return {name: fetch_count(connection, sql) for name, sql in WARNING_CHECKS.items()}
 
 
+def _publish(connection: duckdb.DuckDBPyConnection, targets: Targets, builds: Builds) -> None:
+    """Replace the three tables from staging in one transaction: all of them or none."""
+    connection.execute("BEGIN TRANSACTION")
+    try:
+        materialize_table(connection, builds.bronze, "SELECT * FROM _stage_bronze")
+        materialize_table(
+            connection, builds.prices, f"SELECT {targets.price_select} FROM _stage_silver"
+        )
+        materialize_table(connection, builds.events, "SELECT * FROM _stage_events")
+        connection.execute("COMMIT")
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
+    for stage in ("_stage_bronze", "_stage_silver", "_stage_events"):
+        connection.execute(f"DROP TABLE {stage}")
+
+
 def load_file(
     path: Path,
     connection: duckdb.DuckDBPyConnection,
@@ -485,13 +502,7 @@ def load_file(
     for name, groups in _check_staging(connection).items():
         if groups:
             logger.warning("%s: %d groups, kept as loaded", name, groups)
-    materialize_table(connection, builds.bronze, "SELECT * FROM _stage_bronze")
-    materialize_table(
-        connection, builds.prices, f"SELECT {targets.price_select} FROM _stage_silver"
-    )
-    materialize_table(connection, builds.events, "SELECT * FROM _stage_events")
-    for stage in ("_stage_bronze", "_stage_silver", "_stage_events"):
-        connection.execute(f"DROP TABLE {stage}")
+    _publish(connection, targets, builds)
     listings = fetch_count(connection, f"SELECT count(*) FROM {targets.events}")
     distinct_events, books, prices = query_row(
         connection,

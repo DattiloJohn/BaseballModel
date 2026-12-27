@@ -111,12 +111,17 @@ def load_scored_pitches(
     cache: Path | None = SCORED_CACHE,
     refresh: bool = False,
 ) -> pd.DataFrame:
-    """Per-pitch scores for ``seasons`` (a few minutes the first time, then read from ``cache``)."""
+    """Per-pitch scores for ``seasons`` (a few minutes the first time, then read from ``cache``).
+
+    The cache is used only while its ``run_id`` is the newest recorded confirmation run.
+    """
+    run_id = latest_run_id(connection)
     if cache is not None and cache.exists() and not refresh:
         cached = pd.read_parquet(cache)
-        if set(seasons) <= set(cached["season"].unique()):
-            return cached[cached["season"].isin(list(seasons))].reset_index(drop=True)
-    run_id = latest_run_id(connection)
+        same_run = "run_id" in cached and cached["run_id"].eq(run_id).all()
+        if same_run and set(seasons) <= set(cached["season"].unique()):
+            wanted = cached[cached["season"].isin(list(seasons))]
+            return wanted.drop(columns="run_id").reset_index(drop=True)
     parts = []
     for season in seasons:
         logger.info("scoring %d", season)
@@ -124,7 +129,7 @@ def load_scored_pitches(
     table = pd.concat(parts, ignore_index=True)
     if cache is not None:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        table.to_parquet(cache, index=False)
+        table.assign(run_id=run_id).to_parquet(cache, index=False)
     return table
 
 

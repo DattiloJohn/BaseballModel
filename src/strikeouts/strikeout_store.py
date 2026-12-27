@@ -46,6 +46,7 @@ from src.core.config import PROJECT_ROOT
 from src.modeling import store_common
 from src.modeling.model_runs import to_json
 from src.modeling.model_store import MODELS_DIR
+from src.strikeouts.strikeout_features import REQUIRED_TABLES
 from src.strikeouts.strikeout_models import StrikeoutModel, strikeout_season_table
 from src.totals.total_models import TotalMetrics, total_metrics
 
@@ -55,21 +56,9 @@ RUNS_TABLE: Final[str] = "meta.strikeout_model_runs"
 RUN_SEASONS_TABLE: Final[str] = "meta.strikeout_model_run_seasons"
 RUN_PREDICTIONS_TABLE: Final[str] = "meta.strikeout_model_run_predictions"
 DATA_TABLES: Final[tuple[str, ...]] = (
-    "silver.games",
-    "silver.game_boxscore",
-    "silver.pitches",
-    "silver.lineup_actual",
+    *REQUIRED_TABLES,
     "silver.finished_later",
     "bronze.mlb_schedule_info",
-    "gold.pitcher_game_stats",
-    "gold.pitcher_rolling_plus_metrics",
-    "gold.starter_pitch_mix",
-    "gold.batter_game_stats",
-    "gold.platoon_player_game",
-    "gold.bullpen_availability",
-    "gold.team_strength",
-    "gold.game_weather",
-    "platinum.game_features",
     "silver.odds_api_pitcher_prop_prices",
     "silver.odds_api_pitcher_prop_players",
 )

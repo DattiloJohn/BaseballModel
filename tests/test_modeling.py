@@ -153,6 +153,13 @@ class TestModelHelpers(unittest.TestCase):
         self.assertAlmostEqual(float(importances["AdaBoost"].sum()), 1.0)
         self.assertGreater(importances["AdaBoost"]["signal"], importances["AdaBoost"]["noise"])
 
+    def test_the_spread_of_importance_is_across_the_families_only(self) -> None:
+        table = reporting.consensus_importance(
+            {"A": pd.Series({"x": 0.1, "y": 0.9}), "B": pd.Series({"x": 0.3, "y": 0.7})}
+        )
+        self.assertAlmostEqual(table["mean_importance"]["x"], 0.2)
+        self.assertAlmostEqual(table["std_importance"]["x"], float(np.std([0.1, 0.3], ddof=1)))
+
     def test_consensus_importance_title_names_every_family(self) -> None:
         importances = {
             name: pd.Series([0.7, 0.3], index=["signal", "noise"])
