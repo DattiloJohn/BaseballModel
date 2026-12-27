@@ -52,8 +52,8 @@ PULL_SIDE_DEGREES: Final[int] = 15
 SPRAY_ANGLE: Final[SqlText] = f"degrees(atan2(hc_x - {HOME_PLATE_HC_X}, {HOME_PLATE_HC_Y} - hc_y))"
 """The batted ball's direction in degrees: negative toward left field, positive toward right.
 
-Written out rather than calling the warehouse's ``spray_angle()`` macro, because the pitches may
-be read through an in-memory connection that does not have the macro.
+Written out rather than calling the warehouse's ``spray_angle()`` macro, so it also works on a
+connection that does not have the macro (the tests' in-memory databases).
 """
 PULLED_TO_PULL_FIELD: Final[SqlText] = (
     f"((stand = 'R' AND {SPRAY_ANGLE} < -{PULL_SIDE_DEGREES}) "

@@ -147,7 +147,7 @@ def evaluate_windows(
     Raises:
         ValueError: If the rebuilt frame lacks a column of the feature set.
     """
-    artifacts = build_game_features(windows, connection, use_gold_cache=True)
+    artifacts = build_game_features(windows, connection)
     model_frame = prepare_model_frame(artifacts.game_features, lineup_features)
     lineup_columns = lineup_feature_columns(lineup_features) if lineup_features is not None else []
     feature_set = build_feature_set(

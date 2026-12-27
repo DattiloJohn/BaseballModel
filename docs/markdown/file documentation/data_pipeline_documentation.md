@@ -22,9 +22,8 @@ Every feature describes information available before first pitch. Every merge th
 adds columns is guarded against key fan-out, so a duplicated key fails loudly instead
 of silently inflating the dataset.
 
-``build_game_features()`` returns a :class:`FeatureArtifacts`. For notebooks, the module
-also exposes ``game_features``, ``raw_games`` and ``team_games`` as lazily built
-attributes (``from src.data_pipeline import game_features``).
+``build_game_features()`` returns a :class:`FeatureArtifacts`; notebooks read it through
+``get_feature_artifacts()``, which builds it once per process.
 
 ## Constants
 
@@ -172,7 +171,6 @@ The frames produced by :func:`build_game_features`.
 
 - `game_features: pd.DataFrame` — One row per game: identifiers, box-score columns and every engineered feature.
 - `raw_games: pd.DataFrame` — One row per game as loaded from ``bronze.mlb_boxscore`` (innings converted).
-- `team_games: pd.DataFrame` — One row per team-game before rolling, joined to the Statcast aggregates.
 
 ### `MergeFanOutError`
 
@@ -208,7 +206,7 @@ Returns:
 ### `build_team_games`
 
 ```python
-def build_team_games(raw_games: pd.DataFrame, team_game_statcast: pd.DataFrame, connection: duckdb.DuckDBPyConnection, use_gold_cache: bool = True) -> pd.DataFrame
+def build_team_games(raw_games: pd.DataFrame, team_game_statcast: pd.DataFrame, connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
 ```
 
 Reshape game rows into one row per team-game and attach the Statcast aggregates.
@@ -311,7 +309,7 @@ Add rolling bullpen innings (team innings minus starter innings), lagged one gam
 ### `add_starter_statcast`
 
 ```python
-def add_starter_statcast(game_features: pd.DataFrame, raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection, window: int = DEFAULT_FEATURE_WINDOWS.starter_window, use_gold_cache: bool = True) -> pd.DataFrame
+def add_starter_statcast(game_features: pd.DataFrame, raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection, window: int = DEFAULT_FEATURE_WINDOWS.starter_window) -> pd.DataFrame
 ```
 
 Add rolling starting-pitcher stuff and contact metrics (home/away/diff).
@@ -379,7 +377,7 @@ their gap (home − away) and the score × gap interaction.
 ### `add_starter_lineup_matchup`
 
 ```python
-def add_starter_lineup_matchup(game_features: pd.DataFrame, raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection, window: int = DEFAULT_FEATURE_WINDOWS.starter_window, use_gold_cache: bool = True) -> pd.DataFrame
+def add_starter_lineup_matchup(game_features: pd.DataFrame, raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection, window: int = DEFAULT_FEATURE_WINDOWS.starter_window) -> pd.DataFrame
 ```
 
 Add each starter's projected xwOBA allowed against the lineup he faces.
@@ -405,7 +403,7 @@ dropped. When a starter's hand is unknown the matched value is ``NaN``.
 ### `build_game_features`
 
 ```python
-def build_game_features(windows: FeatureWindowSettings = DEFAULT_FEATURE_WINDOWS, connection: duckdb.DuckDBPyConnection | None = None, use_gold_cache: bool = True) -> FeatureArtifacts
+def build_game_features(windows: FeatureWindowSettings = DEFAULT_FEATURE_WINDOWS, connection: duckdb.DuckDBPyConnection | None = None) -> FeatureArtifacts
 ```
 
 Run the full feature pipeline.
@@ -414,7 +412,6 @@ Args:
     windows: Rolling-window lengths.
     connection: Warehouse connection to reuse (DuckDB refuses a second handle to an
         open file with a different configuration). ``None`` opens the warehouse.
-    use_gold_cache: Read the lazily materialised gold aggregates when current.
 
 Returns:
     The game features plus the intermediate raw-game and team-game frames.
@@ -422,7 +419,7 @@ Returns:
 ### `get_feature_artifacts`
 
 ```python
-def get_feature_artifacts(refresh: bool = False) -> FeatureArtifacts
+def get_feature_artifacts() -> FeatureArtifacts
 ```
 
 Build the feature artifacts once per process and return the cached result.
