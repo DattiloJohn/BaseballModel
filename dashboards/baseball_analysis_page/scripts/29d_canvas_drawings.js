@@ -149,6 +149,11 @@ function cardShape() {
   }
   return items;
 }
+/** The line under the name: the season, the hand every column is against (side by side) and the player's facts. */
+function cardSubtitle(facts) {
+  const against = $("pc-body").querySelector("[data-against]")?.dataset.against ?? "";
+  return `${$("pc-season").value} percentile rankings${against}${facts ? "   ·   " + facts : ""}`.slice(0, 120);
+}
 /** The card drawn as an image (one column of rows, two when there are many). Returns the canvas and where each row's bar sits, for checking. */
 function cardImage() {
   const items = cardShape(), rowCount = items.filter(i => i.kind === "row").length;
@@ -171,7 +176,7 @@ function cardImage() {
   ctx.fillStyle = ink2; ctx.font = `500 15px ${body}`;
   const facts = [...$("pp-head").children].map(e => { const copy = e.cloneNode(true); copy.querySelectorAll(".muted").forEach(m => m.remove()); return copy.textContent.trim().replace(/\s+/g, " "); })
     .filter(text => !compare && /^(Throws|Bats|Age|Role|Teams|Pos)/.test(text)).join("   ·   ");   // the facts are the first player's only
-  ctx.fillText(`${$("pc-season").value} percentile rankings${facts ? "   ·   " + facts : ""}`.slice(0, 120), pad, 88);
+  ctx.fillText(cardSubtitle(facts), pad, 88);
   ctx.strokeStyle = token("--rule"); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(pad, 108); ctx.lineTo(width - pad, 108); ctx.stroke();
   const layout = [];
   for (const { item, col, y } of place) {
