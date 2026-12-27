@@ -143,20 +143,23 @@ class TestCardPanels(unittest.TestCase):
           const stores = { batter: { splits: {} } }, cardColumns = {}, esc = String;
           const extrasShown = () => [], ownStats = () => [], usageNotes = () => [], cardKey = () => "";
           const compareColumn = () => "", drawAs = () => false, poolChoice = () => "card";
-          const node = (html, open) => ({ textContent: html, children: [], dataset: {},
+          const node = (html, open) => ({ textContent: html, children: [],
+            dataset: { against: open.match(/data-against="([^"]*)"/)?.[1] },
             classList: { contains: c => c === "pc-title" }, hasAttribute: a => open.includes(a) });
           const body = { innerHTML: "", classList: { contains: () => true }, querySelectorAll: () =>
-            [...body.innerHTML.matchAll(/<div class="pc-title([^>]*)>([^<]*)</g)].map(m => node(m[2], m[1])) };
-          const $ = id => id === "pc-player" ? { value: "Juan Soto" } : body;
+            [...body.innerHTML.matchAll(/<div class="pc-title([^>]*)>([^<]*)</g)].map(m => node(m[2], m[1])),
+            querySelector: () => body.querySelectorAll().find(n => n.dataset.against !== undefined) };
+          const values = { "pc-player": "Juan Soto", "pc-season": "2025" };
+          const $ = id => id in values ? { value: values[id] } : body;
           const shape = view => {
             renderSideBySide("2025 percentile rankings", [], view, false);
-            return cardShape().map(i => i.text);
+            return [cardSubtitle(""), ...cardShape().map(i => i.text)];  // no title of its own: it would move the rows
           };
           console.log(JSON.stringify([shape("L"), shape("all")]));
         """
         self.assertEqual(
-            run_functions("renderSideBySide cardShape", script),
-            [["2025 percentile rankings vs left-handed pitchers"], []],
+            run_functions("renderSideBySide cardShape cardSubtitle", script),
+            [["2025 percentile rankings vs left-handed pitchers"], ["2025 percentile rankings"]],
         )
 
     def test_a_suffix_does_not_stand_for_a_last_name(self) -> None:
