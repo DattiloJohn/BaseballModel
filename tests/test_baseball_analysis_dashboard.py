@@ -233,6 +233,18 @@ class TestGamesThrough(unittest.TestCase):
             self.assertEqual(analysis.games_through(connection), "09/27/2026")
 
 
+@unittest.skipIf(shutil.which("node") is None, "node is not installed")
+class TestPercentiles(unittest.TestCase):
+    def test_ties_count_half_and_a_low_statistic_is_turned_round(self) -> None:
+        script = """
+        const pool = [1, 2, 2, 3];
+        const rank = (value, lower) => percentileAmong(pool, value, lower);
+        console.log(JSON.stringify([rank(2, false), rank(3, false), rank(3, true), rank(0, false), rank(9, false)]));
+        """
+        result = run_functions("finite percentileAmong", script)
+        self.assertEqual(result, [50, 88, 13, 1, 100])
+
+
 class TestStabilityTab(unittest.TestCase):
     NASTY_PAGE = "<!-- x --><script>const DATA = __DATA__; </script><p>é</p>"
 
