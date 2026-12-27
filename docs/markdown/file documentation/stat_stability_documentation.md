@@ -38,9 +38,7 @@ A stat has "stabilized" at the *n* where the curve first reaches a chosen level
 Fisher-z 95% interval, between a stat measured over a window and a target stat over a
 horizon. The window is the player's first *K* games of a season and the horizon the next
 *N* games of the same season (windows and horizons never share a game), or the window is a
-whole season and the horizon the next one (``"next_season"``; consecutive seasons only, so
-2019 has no partner while 2020 is absent). :class:`TopPercent` replaces the mean by the
-mean of a player's top *p*% of events ("best speed"); :func:`threshold_curve` sweeps *p*.
+whole season and the horizon the next one (``"next_season"``; consecutive seasons only).
 
 The plotting functions return matplotlib figures in the style of FanGraphs' charts. Nothing
 here writes to the warehouse.
@@ -93,14 +91,6 @@ BOTH: Final[tuple[Entity, ...]] = ('batter', 'pitcher')
 ```python
 UNIT_LABELS: Final[dict[Unit, str]] = {'pitch': 'Pitches', 'pa': 'PA', 'ab': 'AB', 'bip': 'BIP/StatCast', 'swing': 'Swings', 'taken': 'Taken pitches', 'in_zone': 'Pitches in the zone', 'out_zone': 'Pitches out of the zone', 'first_pitch': 'First pitches', 'game': 'Games'}
 ```
-
-### `UNIT_SHORT_LABELS`
-
-```python
-UNIT_SHORT_LABELS: Final[dict[Unit, str]] = {'pitch': 'pitches', 'pa': 'PA', 'ab': 'AB', 'bip': 'BIP', 'swing': 'swings', 'taken': 'takes', 'in_zone': 'zone pitches', 'out_zone': 'chase pitches', 'first_pitch': 'first pitches', 'game': 'games'}
-```
-
-Units as written inside a line label when one chart mixes units.
 
 ### `DEFAULT_MAX_SAMPLE`
 
@@ -223,18 +213,6 @@ STAT_DEFINITIONS: Final[dict[str, str]] = {'release_speed': "How fast the pitch 
 
 Plain-English meaning of every registered stat, shown on hover in the dashboard.
 
-### `Aggregate`
-
-```python
-Aggregate: TypeAlias = Literal['mean'] | TopPercent
-```
-
-### `ALL_SAMPLES`
-
-```python
-ALL_SAMPLES: Final[SampleBin] = SampleBin(label='all', low=0)
-```
-
 ### `Z_95`
 
 ```python
@@ -308,14 +286,6 @@ NEGATIVE_MARGIN: Final[float] = 0.02
 
 Room left under the lowest reliability when a curve dips below 0.
 
-### `LABEL_GAP`
-
-```python
-LABEL_GAP: Final[float] = 0.035
-```
-
-Smallest vertical gap between two end labels, as a fraction of the y-axis range.
-
 ### `CROSSING_LABEL_FLIP`
 
 ```python
@@ -345,14 +315,6 @@ Legend label, line style and colour of each measure in :func:`plot_stabilization
 ```python
 PREDICTION_X_LABELS: Final[dict[str, str]] = {'window': 'Window (first K games)', 'percentile': 'Threshold (percentile)', 'horizon': 'Horizon (games)'}
 ```
-
-### `STABILIZATION_PLOT_OPTIONS`
-
-```python
-STABILIZATION_PLOT_OPTIONS: Final[tuple[StabilizationPlotOption, ...]] = (StabilizationPlotOption(name='labels at line ends', labels='end'), StabilizationPlotOption(name='legend', labels='legend'), StabilizationPlotOption(name='stabilization points marked', mark_crossings=True), StabilizationPlotOption(name='log sample size', x_scale='log', mark_crossings=True), StabilizationPlotOption(name='first 150 events', x_max=150, mark_crossings=True), StabilizationPlotOption(name='references at 0.6 and 0.8', reference_levels=(0.6, 0.8), mark_crossings=True), StabilizationPlotOption(name='thin lines', line_width=1.2, mark_crossings=True))
-```
-
-The alpha layouts :func:`plot_stabilization_options` draws by default.
 
 ## Classes
 
@@ -394,41 +356,6 @@ A stat name that is not in :data:`STATS`, or not defined for the entity.
 
 *Bases:* `KeyError`
 
-### `TopPercent`
-
-Aggregate a player's events by the mean of his top ``percent``% (e.g. "best speed").
-
-*Bases:* `BaseModel`
-
-**Fields:**
-
-- `percent: float = Field(gt=0, le=100)`
-
-### `SampleBin`
-
-A group of player-seasons by window sample size, e.g. ``SampleBin(label="100+ BBE", low=100)``.
-
-*Bases:* `BaseModel`
-
-**Fields:**
-
-- `label: str`
-- `low: int = Field(ge=0)`
-- `high: int | None = None` — Inclusive upper bound; ``None`` = no upper bound.
-
-### `LineEnd`
-
-Where a line ends, and the label to write there.
-
-*Bases:* `BaseModel`
-
-**Fields:**
-
-- `x: float`
-- `y: float`
-- `label: str`
-- `color: str`
-
 ### `GridLayout`
 
 A grid figure, its visible panels in reading order, and its height and header (inches).
@@ -441,25 +368,6 @@ A grid figure, its visible panels in reading order, and its height and header (i
 - `panels: list[Axes]`
 - `header: float`
 - `height: float`
-
-### `StabilizationPlotOption`
-
-One alpha chart layout for :func:`plot_stabilization_options`.
-
-``name`` is appended to the subtitle; the other fields are passed to
-:func:`plot_stabilization`.
-
-*Bases:* `BaseModel`
-
-**Fields:**
-
-- `name: str`
-- `labels: Literal['auto', 'end', 'legend'] = 'auto'`
-- `reference_levels: tuple[float, ...] = (0.5, 0.7)`
-- `mark_crossings: bool = False`
-- `x_scale: Literal['linear', 'log'] = 'linear'`
-- `x_max: float | None = Field(default=None, gt=0)`
-- `line_width: float = Field(default=2.2, gt=0)`
 
 ## Functions
 
@@ -615,14 +523,6 @@ Per stat, the smallest sample size whose ``method`` reliability reaches ``thresh
 
 ``NaN`` when the curve never reaches it.
 
-### `top_percent_mean`
-
-```python
-def top_percent_mean(values: NDArray[np.float64], percent: float) -> float
-```
-
-The mean of the largest ``percent``% of ``values`` (at least one value).
-
 ### `correlation_with_interval`
 
 ```python
@@ -634,7 +534,7 @@ Pearson r with a Fisher-z 95% interval (``NaN`` below four pairs).
 ### `summarize`
 
 ```python
-def summarize(events: pd.DataFrame, aggregate: Aggregate, keys: Sequence[str]) -> pd.DataFrame
+def summarize(events: pd.DataFrame, keys: Sequence[str]) -> pd.DataFrame
 ```
 
 Per group of ``keys``: the aggregated ``value`` and the number of ``events``.
@@ -642,7 +542,7 @@ Per group of ``keys``: the aggregated ``value`` and the number of ``events``.
 ### `paired_samples`
 
 ```python
-def paired_samples(stat_events: pd.DataFrame, target_events: pd.DataFrame, horizon: Horizon, window_games: int | None = None, player_games: pd.DataFrame | None = None, aggregate: Aggregate = 'mean') -> pd.DataFrame
+def paired_samples(stat_events: pd.DataFrame, target_events: pd.DataFrame, horizon: Horizon, window_games: int | None = None, player_games: pd.DataFrame | None = None) -> pd.DataFrame
 ```
 
 One row per player-season: the stat over the window and the target over the horizon.
@@ -656,7 +556,7 @@ target over the next *N* games, in season; only player-seasons with at least
 ### `predictive_power`
 
 ```python
-def predictive_power(stats: Sequence[str], entity: Entity, horizon: Horizon, target: str | None = None, window_games: Sequence[int] = (10, 20, 40, 60, 81), aggregate: Aggregate = 'mean', min_window_events: int = 1, min_horizon_events: int = 1, sample_bins: Sequence[SampleBin] | None = None, seasons: Sequence[int] | None = None, pitch_types: Sequence[str] | None = None, min_players: int = MIN_PLAYERS, connection: duckdb.DuckDBPyConnection | None = None) -> pd.DataFrame
+def predictive_power(stats: Sequence[str], entity: Entity, horizon: Horizon, target: str | None = None, window_games: Sequence[int] = (10, 20, 40, 60, 81), min_window_events: int = 1, min_horizon_events: int = 1, seasons: Sequence[int] | None = None, pitch_types: Sequence[str] | None = None, min_players: int = MIN_PLAYERS, connection: duckdb.DuckDBPyConnection | None = None) -> pd.DataFrame
 ```
 
 How well each stat predicts ``target`` (default: itself) over ``horizon``.
@@ -681,17 +581,6 @@ same playing time. With ``target=None`` each stat is compared with itself and ne
 same minimum next season; otherwise ``target`` needs ``min_target_events`` of its own
 unit next season. Rows come back in the order of ``stats``.
 
-### `threshold_curve`
-
-```python
-def threshold_curve(stat: str, target: str, entity: Entity = 'batter', percentiles: Sequence[float] = tuple(range(1, 101)), horizon: Horizon = 'next_season', window_games: int | None = None, sample_bins: Sequence[SampleBin] = (SampleBin(label='100+ BBE', low=100), SampleBin(label='30-110 BBE', low=30, high=110)), min_horizon_events: int = 50, seasons: Sequence[int] | None = None, min_players: int = MIN_PLAYERS, connection: duckdb.DuckDBPyConnection | None = None) -> pd.DataFrame
-```
-
-The "exit velo" sweep: ``stat`` as the mean of each player's top *p*% events.
-
-For each *p* in ``percentiles``, correlated with ``target`` over ``horizon``. Returns
-``percentile``, ``bin``, ``players``, ``r``, ``ci_low`` and ``ci_high``.
-
 ### `series_style`
 
 ```python
@@ -699,32 +588,6 @@ def series_style(index: int) -> tuple[str, str]
 ```
 
 Colour and line style of the ``index``-th series (0-based).
-
-### `plot_stabilization`
-
-```python
-def plot_stabilization(curves: pd.DataFrame, method: ReliabilityMethod = 'alpha', title: str | None = 'Reliability', subtitle: str | None = None, reference_levels: Sequence[float] = (0.5, 0.7), labels: Literal['auto', 'end', 'legend'] = 'auto', title_loc: Literal['left', 'center'] = 'left', reference_legend: bool = False, mark_crossings: bool = False, x_scale: Literal['linear', 'log'] = 'linear', x_max: float | None = None, line_width: float = 2.2, save_path: str | Path | None = None) -> Figure
-```
-
-Reliability vs sample size, one labelled line per stat (two panels for ``"both"``).
-
-``labels="auto"`` writes each stat's name at the end of its line when there are at most
-four lines finishing at about the same sample size (FanGraphs style), and uses a legend
-otherwise.
-
-When the stats count different units (PA, batted balls, swings…), each label names its unit.
-``reference_levels`` (default alpha = 0.5 and 0.7) are drawn as red dashed lines. The
-y-axis runs from 0 to 1, extended below 0 when a curve dips negative so no point is hidden.
-
-Layout options: ``title_loc`` places the title; ``reference_legend`` lists the reference
-lines ("α = 0.5", …) in a legend; ``mark_crossings`` dots the first sample size at which
-each curve reaches each reference level and labels it; ``x_scale="log"`` spreads the small
-samples; ``x_max`` shows only samples up to that size; ``line_width`` sets the curves'.
-
-Raises:
-    ValueError: If the curves have no values for a requested method (e.g. a split-half
-        chart of curves computed with ``method="alpha"``), ``x_max`` is below every sample
-        size, or ``line_width`` is not positive.
 
 ### `plot_stabilization_grid`
 
@@ -751,7 +614,7 @@ Raises:
 ### `plot_prediction_grid`
 
 ```python
-def plot_prediction_grid(results: pd.DataFrame, x: Literal['window', 'percentile', 'horizon'] = 'window', panel: Literal['stat', 'bin', 'target'] = 'stat', series: Literal['stat', 'bin', 'target'] | None = None, columns: int = 5, title: str | None = 'Predictive power', subtitle: str | None = None, x_label: str | None = None, y_label: str = 'Correlation', show_interval: bool = True, panel_size: tuple[float, float] = (3.2, 2.5), save_path: str | Path | None = None) -> Figure
+def plot_prediction_grid(results: pd.DataFrame, x: Literal['window', 'horizon'] = 'window', panel: Literal['stat', 'bin', 'target'] = 'stat', series: Literal['stat', 'bin', 'target'] | None = None, columns: int = 5, title: str | None = 'Predictive power', subtitle: str | None = None, x_label: str | None = None, y_label: str = 'Correlation', show_interval: bool = True, panel_size: tuple[float, float] = (3.2, 2.5), save_path: str | Path | None = None) -> Figure
 ```
 
 One small panel per ``panel`` value (default: per stat), ``columns`` per row.
@@ -764,26 +627,6 @@ the top names the series.
 
 Raises:
     ValueError: If ``results`` is empty or ``columns`` is below 1.
-
-### `plot_stabilization_options`
-
-```python
-def plot_stabilization_options(curves: pd.DataFrame, options: Sequence[StabilizationPlotOption] = STABILIZATION_PLOT_OPTIONS, title: str | None = 'Reliability', subtitle: str | None = None) -> list[Figure]
-```
-
-Draw the alpha curves of ``curves`` once per option, to compare layouts.
-
-Every chart is alpha only, in the minimal theme, with a centred title and a legend for
-the red reference lines. Each figure's subtitle is ``subtitle`` followed by the option's
-name. Returns the figures in the order of ``options``; a notebook cell shows them all.
-
-### `plot_prediction`
-
-```python
-def plot_prediction(results: pd.DataFrame, x: Literal['window', 'percentile', 'horizon'] = 'window', series: Literal['stat', 'bin', 'target'] = 'stat', title: str | None = 'Predictive power', subtitle: str | None = None, x_label: str | None = None, y_label: str = 'Correlation', show_interval: bool = False, save_path: str | Path | None = None) -> Figure
-```
-
-Correlation vs ``x`` with one line per ``series`` and a legend on top.
 
 ### `main`
 

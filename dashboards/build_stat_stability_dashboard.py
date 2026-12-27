@@ -164,7 +164,7 @@ def full_season_values(
     """Each player-season's value of ``name``, for seasons with its full-season minimum."""
     keys = ["player_id", "season"]
     totals = stat_stability.load_game_totals(name, entity, connection=connection)
-    per_season = stat_stability.summarize(totals, "mean", keys)
+    per_season = stat_stability.summarize(totals, keys)
     minimum = stat_stability.season_minimum_events(name, entity)
     full_seasons: pd.DataFrame = per_season[per_season["events"] >= minimum]
     return full_seasons[["value"]]
