@@ -184,7 +184,7 @@ class TestMetricsAndWrappers(unittest.TestCase):
         self.assertEqual(sm.ShrunkMargin(Constant(), 0.5, 1.0).predict(rows).tolist(), [-1.0, -1.0])
         model = sm.SpreadModel(Constant(), TRUE_DISTRIBUTION)
         np.testing.assert_allclose(
-            model.home_win_probability(rows), TRUE_DISTRIBUTION.home_win(np.full(2, -3.0))
+            model.distribution.home_win(model.predict(rows)), TRUE_DISTRIBUTION.home_win(np.full(2, -3.0))
         )  # fmt: skip
 
 

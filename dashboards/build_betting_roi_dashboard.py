@@ -257,7 +257,7 @@ def strikeout_predictions(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
         [
             strikeout_twopart.out_of_sample_twopart(
                 frame, list(feature_set.columns), season
-            ).predictions
+            )
             for season in seasons
         ]
     ).rename(columns={"mean": "k_mean", "size": "k_size"})
@@ -268,7 +268,7 @@ def strikeout_predictions(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame
                 list(strikeout_features.COMPACT_STRIKEOUT_COLUMNS),
                 season,
                 builder=strikeout_twopart.TwoPartBuilder(*strikeout_twopart.compact_estimators()),
-            ).predictions
+            )
             for season in seasons
         ]
     ).rename(columns={"mean": "kc_mean", "size": "kc_size"})

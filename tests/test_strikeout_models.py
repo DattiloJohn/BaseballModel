@@ -123,7 +123,7 @@ class TestWalkForward(unittest.TestCase):
         np.testing.assert_array_equal(
             again.loc[earlier, "mean"].to_numpy(), games.loc[earlier, "mean"].to_numpy()
         )
-        table = sm.strikeout_season_table(games, self.frame["strikeouts"], self.frame["season"])
+        table = tm.total_season_table(games, self.frame["strikeouts"], self.frame["season"])
         self.assertTrue((table["mse"] < table["baseline_mse"]).all())
         first = self.frame[self.frame["season"] == 2016]["strikeouts"].mean()
         fold = games[games["season"] == 2017]

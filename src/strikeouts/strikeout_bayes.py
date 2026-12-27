@@ -171,7 +171,7 @@ def empty_table() -> EffectTable:
 def season_ranks(seasons: NDArray[np.int64], fit_seasons: NDArray[np.int64]) -> NDArray[np.int64]:
     """Position of each season among the fitted seasons (a season after them is one step on).
 
-    Counting positions, not years, keeps the missing 2020 from lengthening a step.
+    Counting positions, not years, keeps a season left out of the fit from lengthening a step.
     """
     return np.searchsorted(fit_seasons, seasons).astype(np.int64)
 
@@ -684,18 +684,6 @@ def walk_forward_bayes(
     )
 
 
-def fitted_model(model: TotalRunsModel) -> BayesMean:
-    """The :class:`BayesMean` inside a model built by :class:`BayesStrikeoutBuilder`.
-
-    Raises:
-        TypeError: If the model is some other kind.
-    """
-    inner = model.mean_model
-    if not isinstance(inner, BayesMean):
-        raise TypeError(f"expected a BayesMean, got {type(inner).__name__}")
-    return inner
-
-
 # ---------------------------------------------------------------------------
 # Levels on top of another model's prediction
 # ---------------------------------------------------------------------------
@@ -762,8 +750,8 @@ def season_comparison(
         baseline's squared error.
     """
     strikeouts, seasons = frame[strikeout_features.STRIKEOUT_COLUMN], frame[SEASON_COLUMN]
-    new = strikeout_models.strikeout_season_table(candidate, strikeouts, seasons)
-    old = strikeout_models.strikeout_season_table(reference, strikeouts, seasons)
+    new = total_models.total_season_table(candidate, strikeouts, seasons)
+    old = total_models.total_season_table(reference, strikeouts, seasons)
     return pd.DataFrame(
         {
             "reference_mse": old["mse"],

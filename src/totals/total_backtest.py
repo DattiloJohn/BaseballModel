@@ -188,16 +188,6 @@ def grid_results(
     return backtest.grid_results(games, grid, total_value_bets, stake)
 
 
-def choose_setting(
-    games: pd.DataFrame,
-    grid: Sequence[BetSetting],
-    stake: float = 100.0,
-    min_bets: int = MIN_CHOICE_BETS,
-) -> BetSetting | None:
-    """:func:`src.modeling.backtest.choose_setting` with :func:`total_value_bets`."""
-    return backtest.choose_setting(games, grid, total_value_bets, stake, min_bets)
-
-
 def choose_then_bet(
     bettable: Mapping[int, pd.DataFrame],
     bet_seasons: Sequence[int],

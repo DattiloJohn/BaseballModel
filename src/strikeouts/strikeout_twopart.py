@@ -35,8 +35,6 @@ from typing import Final
 
 import numpy as np
 import pandas as pd
-from catboost import CatBoostRegressor
-from lightgbm import LGBMRegressor
 from sklearn.base import clone
 from sklearn.linear_model import PoissonRegressor
 from sklearn.pipeline import Pipeline
@@ -45,14 +43,11 @@ from xgboost import XGBRegressor
 
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
-    N_JOBS,
-    SEED,
     Features,
     fold_slices,
     optimize_ensemble_weights,
 )
 from src.strikeouts import strikeout_backtest, strikeout_features, strikeout_models
-from src.totals import total_models
 from src.totals.total_models import (
     MeanEnsemble,
     MeanModel,
@@ -85,26 +80,12 @@ BATTERS_LEAF_WEIGHT: Final[float] = 4500.0
 
 def default_batters_estimators() -> dict[str, object]:
     """The strikeout preset's four members, for the batters-faced count."""
-    depth = strikeout_models.PRESET_TREE_DEPTH
-    return {
-        "Poisson GLM": _glm(BATTERS_GLM_ALPHA),
-        "XGBoost": XGBRegressor(
-            objective="count:poisson", n_estimators=600, max_depth=depth, learning_rate=0.03,
-            min_child_weight=BATTERS_LEAF_WEIGHT, reg_lambda=50, subsample=0.7,
-            colsample_bytree=0.5, max_delta_step=0.7, random_state=SEED, n_jobs=N_JOBS,
-            verbosity=0,
-        ),
-        "LightGBM": LGBMRegressor(
-            objective="poisson", n_estimators=600, num_leaves=2**depth, max_depth=depth,
-            learning_rate=0.03, min_child_samples=200, reg_lambda=50, subsample=0.7,
-            subsample_freq=1, colsample_bytree=0.5, random_state=SEED, verbose=-1, n_jobs=N_JOBS,
-        ),
-        "CatBoost": CatBoostRegressor(
-            loss_function="RMSE", iterations=600, depth=depth, learning_rate=0.05,
-            l2_leaf_reg=30, rsm=0.5, verbose=False, random_seed=SEED,
-            allow_writing_files=False, thread_count=N_JOBS,
-        ),
-    }  # fmt: skip
+    members = strikeout_models.default_strikeout_estimators()
+    members["Poisson GLM"] = _glm(BATTERS_GLM_ALPHA)
+    booster = members["XGBoost"]
+    assert isinstance(booster, XGBRegressor)
+    booster.set_params(min_child_weight=BATTERS_LEAF_WEIGHT)
+    return members
 
 
 def default_rate_estimators() -> dict[str, object]:
@@ -181,10 +162,6 @@ class ProductMean:
         self.batters = batters
         self.rate = rate
 
-    def fit(self, features: Features, totals: Totals | None = None) -> ProductMean:
-        """Nothing to fit: both parts already are."""
-        return self
-
     def predict(self, features: Features) -> Means:
         """Each start's expected strikeouts."""
         inputs = features[self.columns]
@@ -215,7 +192,6 @@ class TwoPartBuilder:
         self.rate_estimators = (
             rate_estimators if rate_estimators is not None else default_rate_estimators()
         )
-        self.last: ProductBlend | None = None
 
     def __call__(
         self, x_fit: Features, y_fit: Totals, x_cal: Features, y_cal: Totals
@@ -241,24 +217,7 @@ class TwoPartBuilder:
         ]
         weights = optimize_ensemble_weights([member.predict(x_cal) for member in members], y_cal)
         blend = MeanEnsemble(members, weights)
-        self.last = ProductBlend(batters_model, blend, list(self.rate_estimators))
         return TotalRunsModel(blend, fit_dispersion(y_cal, blend.predict(x_cal)))
-
-
-class ProductBlend:
-    """What the latest fold fitted: the batters-faced model, the blend, and the rate members' names."""
-
-    def __init__(
-        self, batters_model: TotalRunsModel, blend: MeanEnsemble, names: Sequence[str]
-    ) -> None:
-        """Keep the parts for inspection."""
-        self.batters_model = batters_model
-        self.blend = blend
-        self.names = list(names)
-
-    def weights(self) -> dict[str, float]:
-        """The blend weight of each rate member."""
-        return dict(zip(self.names, self.blend.weights.tolist(), strict=True))
 
 
 # ---------------------------------------------------------------------------
@@ -294,7 +253,7 @@ def out_of_sample_twopart(
     columns: Sequence[str],
     test_season: int,
     builder: TwoPartBuilder | None = None,
-) -> strikeout_backtest.SeasonStrikeouts:
+) -> pd.DataFrame:
     """:func:`~src.strikeouts.strikeout_backtest.out_of_sample_strikeouts` with the two-part model.
 
     The same predictions as that season's :func:`walk_forward_twopart` fold, keyed by start.
@@ -324,24 +283,3 @@ def fit_twopart(
     slices = fold_slices((inputs, strikeouts), inputs.iloc[:0], CALIBRATION_FRACTION)
     build = builder if builder is not None else TwoPartBuilder()
     return build(slices.x_fit, slices.y_fit, slices.x_cal, slices.y_cal)
-
-
-def batters_walk_forward(
-    frame: pd.DataFrame, columns: Sequence[str], estimators: Mapping[str, object] | None = None
-) -> pd.DataFrame:
-    """Out-of-sample expected batters faced per start, season by season (the first part alone).
-
-    One row per test start: ``season``, ``label`` (batters faced), ``mean`` and ``size``.
-    """
-    return total_models.walk_forward_totals(
-        frame[list(columns)],
-        frame[BATTERS_COLUMN].astype(int),
-        frame[strikeout_features.SEASON_COLUMN],
-        builder=lambda x_fit, y_fit, x_cal, y_cal: build_total_ensemble(
-            x_fit,
-            y_fit,
-            x_cal,
-            y_cal,
-            estimators if estimators is not None else default_batters_estimators(),
-        ),
-    )

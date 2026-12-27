@@ -33,7 +33,6 @@ from __future__ import annotations
 import sys
 import uuid
 from collections.abc import Mapping
-from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -41,7 +40,6 @@ import duckdb
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict
 
 from src.core.config import PROJECT_ROOT
 from src.modeling import store_common
@@ -118,25 +116,9 @@ class FittedTotalModel(NamedTuple):
     medians: pd.Series[float]
 
 
-class TotalModelArtifact(BaseModel):
+class TotalModelArtifact(store_common.ArtifactRow):
     """One saved totals model, as indexed in :data:`ARTIFACTS_TABLE`."""
 
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    artifact_id: str
-    saved_at: datetime
-    name: str
-    file_name: str
-    sha256: str
-    size_bytes: int
-    code_version: str
-    dirty: bool
-    data_versions: str
-    environment: str
-    feature_columns: str
-    training_seasons: str
-    training_rows: int
-    training_mean: float
     distribution_size: float
     test_games: int | None = None
     test_mse: float | None = None
@@ -154,21 +136,9 @@ class SavedTotalModel(NamedTuple):
     fitted: FittedTotalModel
 
 
-class TotalModelRun(BaseModel):
+class TotalModelRun(store_common.RunRow):
     """One recorded totals walk-forward run, as stored in :data:`RUNS_TABLE`."""
 
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    run_id: str
-    run_at: datetime
-    name: str
-    code_version: str
-    dirty: bool
-    input_hash: str
-    data_versions: str
-    seed: int
-    config: str
-    environment: str
     games: int
     mse: float
     rmse: float

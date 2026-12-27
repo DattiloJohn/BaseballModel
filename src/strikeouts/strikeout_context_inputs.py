@@ -111,14 +111,6 @@ HOOK_COLUMNS: Final[tuple[str, ...]] = (
     "team_starter_pitches_r20", "team_starter_bf_r20", "team_tto3_share_r20",
 )  # fmt: skip
 METRIC_COLUMNS: Final[tuple[str, ...]] = (*CONTEXT_COLUMNS, *HOOK_COLUMNS)
-ITEMS: Final[dict[int, tuple[str, ...]]] = {
-    45: ("no_dh_game",),
-    93: ("no_dh_game",),
-    57: ("is_night",),
-    64: ("local_start_hour", "twilight_start"),
-    92: ("era_pitch_clock", "era_abs"),
-    47: HOOK_COLUMNS,
-}
 
 EASTERN: Final[str] = "America/New_York"
 CENTRAL: Final[str] = "America/Chicago"

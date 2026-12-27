@@ -326,10 +326,6 @@ class SettingsAndGateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sb.bayes_inputs(frame, ["x", sb.PITCHER_COLUMN])
 
-    def test_fitted_model_refuses_another_kind(self) -> None:
-        wrapped = tm.TotalRunsModel(hand_model(), 20.0)
-        self.assertIsInstance(sb.fitted_model(wrapped), sb.BayesMean)
-
 
 class ComparisonTests(unittest.TestCase):
     """The season table and the paired periods, on walk-forwards with known errors."""

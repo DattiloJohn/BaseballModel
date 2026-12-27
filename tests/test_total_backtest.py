@@ -15,6 +15,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from src.features.feature_sets import GAME_ID_COLUMN, SEASON_COLUMN
+from src.modeling import backtest
 from src.modeling.model_store import ModelLoadError
 from src.totals import total_backtest as tb
 from src.totals import total_models as tm
@@ -266,7 +267,7 @@ class TestChooseThenBet(unittest.TestCase):
             2025: self.games(chances, ["push"] * 2 + ["under"] * 4 + ["under"] * 6),
         }
         grid = tb.setting_grid(bands=((0.0, 1.0),), edges=(0.0, 0.1))
-        chosen = tb.choose_setting(bettable[2024], grid, min_bets=1)
+        chosen = backtest.choose_setting(bettable[2024], grid, tb.total_value_bets, min_bets=1)
         self.assertEqual(chosen, tb.BetSetting(band_low=0.0, band_high=1.0, min_edge=0.1))
         row = tb.choose_then_bet(bettable, (2025,), grid, min_bets=1).iloc[0]
         self.assertEqual(row["setting"], "no band, edge 0.10")

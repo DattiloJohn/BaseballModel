@@ -404,3 +404,26 @@ def print_sweep_report(results: pd.DataFrame) -> None:
         f"\nNote: a spread < ~{SWEEP_NOISE_SPREAD} across a dimension means the choice barely "
         "moves the needle on this low-signal target — don't over-tune it."
     )
+
+
+def print_setting_choices(
+    label: str,
+    bettable: Mapping[int, pd.DataFrame],
+    rule: backtest.BetsAtEdge,
+    bet_seasons: Sequence[int] = (2025, 2026),
+) -> None:
+    """Print each season's bets at the setting chosen on the season before, and the best settings.
+
+    ``bettable`` holds each season's bettable games with out-of-sample predictions, and ``rule``
+    is the market's value-bet function (:func:`src.modeling.backtest.choose_then_bet`).
+    """
+    grid = backtest.setting_grid()
+    print(f"===== {label}: setting chosen on season N-1, bet on season N =====")
+    chosen = backtest.choose_then_bet(bettable, bet_seasons, rule, grid)
+    print(chosen.to_string(index=False))
+    for season in bet_seasons:
+        results = backtest.grid_results(bettable[season - 1], grid, rule)
+        eligible = results[results["n_bets"] >= backtest.MIN_CHOICE_BETS]
+        print(f"\n  {season - 1}: best eligible settings (the choice for {season})")
+        print(eligible.sort_values("roi_pct", ascending=False).head(3).to_string(index=False))
+    print()

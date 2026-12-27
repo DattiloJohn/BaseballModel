@@ -157,7 +157,7 @@ class EnvironmentSettings(BaseModel):
     team_prior_games: float = 20.0
     """Games of league-average scoring mixed into a team's runs scored or allowed per game."""
     first_season_league_runs: float = 9.0
-    """League runs per game assumed before the first season in the data (2016: none earlier)."""
+    """League runs per game assumed before the first season in the data (2000: none earlier)."""
 
 
 ENVIRONMENT_SETTINGS: Final[EnvironmentSettings] = EnvironmentSettings()
@@ -193,7 +193,7 @@ def history_sql() -> SqlText:
 
     A game finished on a later day is one Retrosheet marks ``game_status = 'suspended'``, or one
     ``bronze.mlb_first_pitch`` lists as played on more than one date (it lists such a game once
-    per day it was played; it starts in 2024). The second rule is what catches them in a season
+    per day it was played; it starts in 2000). The second rule is what catches them in a season
     Retrosheet has not published yet; the seven-inning rule only concerns 2020-2021.
     """
     return f"""
@@ -294,7 +294,7 @@ def league_runs_per_game(
     """League runs per game before each game's date, shrunk toward the previous season.
 
     Only earlier dates count, so no game of the same day (or the game itself) is used; the
-    previous season present in the data is the prior (2019 for 2021, as 2020 is not here).
+    previous season present in the data is the prior (2020 for 2021).
 
     Returns:
         One value per row of ``games`` (as ordered by :func:`_ordered`).

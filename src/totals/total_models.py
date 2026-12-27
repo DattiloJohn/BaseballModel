@@ -274,10 +274,6 @@ class TotalRunsModel:
         self.mean_model = mean_model
         self.size = size
 
-    def fit(self, features: Features, totals: Totals | None = None) -> TotalRunsModel:
-        """Nothing to fit: the mean model and the size already are."""
-        return self
-
     def predict(self, features: Features) -> Means:
         """Expected total runs per game."""
         return _floor_means(self.mean_model.predict(features))
@@ -659,12 +655,7 @@ def total_season_table(
                 season=int(test_season),
                 n_train=int(earlier.sum()),
                 n_test=metrics.games,
-                mse=metrics.mse,
-                rmse=metrics.rmse,
-                mae=metrics.mae,
-                bias=metrics.bias,
-                poisson_deviance=metrics.poisson_deviance,
-                log_score=metrics.log_score,
+                **metrics.model_dump(exclude={"games"}),
                 baseline_mse=squared_error(
                     fold["label"], np.full(len(fold), total_values[earlier].mean())
                 ),

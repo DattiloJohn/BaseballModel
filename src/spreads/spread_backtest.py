@@ -23,7 +23,6 @@ from typing import Final, Literal, NamedTuple, TypeAlias
 import duckdb
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel, ConfigDict
 
 from src.features.feature_sets import GAME_ID_COLUMN, SEASON_COLUMN
 from src.modeling import backtest
@@ -32,6 +31,7 @@ from src.modeling.backtest import CHOICE_EDGES as CHOICE_EDGES
 from src.modeling.backtest import MIN_CHOICE_BETS as MIN_CHOICE_BETS
 from src.modeling.backtest import (
     BacktestResultRow,
+    BacktestSettings,
     TwoSidedMarket,
     in_market_band,
     settle_two_sided,
@@ -58,19 +58,6 @@ SPREAD_ODDS_COLUMNS: Final[list[str]] = [
 Side: TypeAlias = Literal["home", "away", "favorite", "underdog"]
 """A naive baseline's side: always the home or away team, or always the side laying (favorite)
 or taking (underdog) the runs."""
-
-
-class SpreadBacktestSettings(BaseModel):
-    """Stake, the home-cover band where the model is trusted, and the edge thresholds."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    test_season: int = 2024
-    stake: float = 100.0
-    band_low: float = 0.35
-    band_high: float = 0.65
-    """Band of the model's home-cover chance (push set aside) inside which bets are reported."""
-    min_edges: tuple[float, ...] = (0.0, 0.02, 0.04, 0.06, 0.08, 0.1)
 
 
 class SeasonSpreads(NamedTuple):
@@ -154,7 +141,7 @@ MARKET: Final[TwoSidedMarket] = TwoSidedMarket(
 """The market this backtest bets: its chance column, side labels and closing-odds columns."""
 
 
-def in_home_band(games: pd.DataFrame, settings: SpreadBacktestSettings) -> pd.Series[bool]:
+def in_home_band(games: pd.DataFrame, settings: BacktestSettings) -> pd.Series[bool]:
     """Games whose home-cover chance (push set aside) lies in the band."""
     return in_market_band(games, MARKET, settings.band_low, settings.band_high)
 
@@ -175,7 +162,7 @@ def spread_value_bets(
 
 
 def spread_value_bet_table(
-    games: pd.DataFrame, settings: SpreadBacktestSettings, use_band: bool = True
+    games: pd.DataFrame, settings: BacktestSettings, use_band: bool = True
 ) -> pd.DataFrame:
     """:func:`spread_value_bets` at every threshold in ``settings.min_edges``."""
     return threshold_table(games, settings, spread_value_bets, use_band)
@@ -207,16 +194,6 @@ def grid_results(
 ) -> pd.DataFrame:
     """:func:`src.modeling.backtest.grid_results` with :func:`spread_value_bets`."""
     return backtest.grid_results(games, grid, spread_value_bets, stake)
-
-
-def choose_setting(
-    games: pd.DataFrame,
-    grid: Sequence[BetSetting],
-    stake: float = 100.0,
-    min_bets: int = MIN_CHOICE_BETS,
-) -> BetSetting | None:
-    """:func:`src.modeling.backtest.choose_setting` with :func:`spread_value_bets`."""
-    return backtest.choose_setting(games, grid, spread_value_bets, stake, min_bets)
 
 
 def choose_then_bet(

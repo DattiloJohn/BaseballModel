@@ -230,11 +230,5 @@ class TestHittersAndLineups(unittest.TestCase):
         self.assertTrue(math.isnan(num(matched, 0, "starter_group")))  # his own game not counted
 
 
-class TestBuildSettings(unittest.TestCase):
-    def test_items_name_every_metric(self) -> None:
-        items = [column for columns in mi.ITEMS.values() for column in columns]
-        self.assertEqual(sorted(items), sorted(mi.METRIC_COLUMNS))
-
-
 if __name__ == "__main__":
     unittest.main()

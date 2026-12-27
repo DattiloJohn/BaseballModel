@@ -19,7 +19,7 @@ from sklearn.preprocessing import StandardScaler
 
 from src.strikeouts import strikeout_features as sf
 from src.strikeouts import strikeout_twopart as tp
-from src.totals.total_models import fit_dispersion
+from src.totals.total_models import MeanEnsemble, RecalibratedMean, fit_dispersion
 
 
 def exact_glm() -> Pipeline:
@@ -166,17 +166,21 @@ class BuilderTests(unittest.TestCase):
         return x_test, pd.DataFrame({"mean": model.predict(x_test)}), y_train
 
     def test_both_parts_are_learned(self) -> None:
-        builder = glm_builder()
-        x_test, predicted, _ = self.fold(builder)
+        x_test, predicted, _ = self.fold(glm_builder())
         truth = self.frame.loc[self.frame[sf.SEASON_COLUMN] >= 2018]
         expected = np.exp(3.0 + 0.25 * truth["workload"]) / (
             1 + np.exp(-(-1.3 + 0.4 * truth["skill"]))
         )
         self.assertGreater(float(np.corrcoef(predicted["mean"], expected)[0, 1]), 0.95)
-        assert builder.last is not None
-        batters = np.asarray(builder.last.batters_model.predict(x_test[["workload", "skill"]]))
+        blend = self.model.mean_model
+        assert isinstance(blend, MeanEnsemble)
+        member = blend.members[0]
+        assert isinstance(member, RecalibratedMean)
+        product = member.model
+        assert isinstance(product, tp.ProductMean)
+        batters = np.asarray(product.batters.predict(x_test[["workload", "skill"]]))
         self.assertGreater(float(np.corrcoef(batters, truth[tp.BATTERS_COLUMN])[0, 1]), 0.2)
-        self.assertEqual(sum(builder.last.weights().values()), 1.0)
+        self.assertEqual(blend.weights.sum(), 1.0)
         # the distribution's size is fitted around the blend on the calibration slice (the last 20%)
         inputs = tp.twopart_inputs(self.frame, ["workload", "skill"])
         train = inputs[self.frame[sf.SEASON_COLUMN] < 2018].reset_index(drop=True)
@@ -184,7 +188,7 @@ class BuilderTests(unittest.TestCase):
         labels = self.frame.loc[self.frame[sf.SEASON_COLUMN] < 2018, sf.STRIKEOUT_COLUMN]
         wanted = fit_dispersion(
             labels.reset_index(drop=True)[int(len(train) * 0.8) :],
-            builder.last.blend.predict(calibration),
+            blend.predict(calibration),
         )
         self.assertAlmostEqual(self.model.size, wanted, places=9)
         # the straight-line recalibration makes the mean prediction there equal the mean outcome
@@ -210,17 +214,6 @@ class BuilderTests(unittest.TestCase):
             result["label"], self.frame.loc[result.index, sf.STRIKEOUT_COLUMN]
         )
 
-    def test_the_batters_walk_forward_targets_batters_faced(self) -> None:
-        result = tp.batters_walk_forward(
-            self.frame, ["workload", "skill"], {"Poisson GLM": exact_glm()}
-        )
-        np.testing.assert_array_equal(
-            result["label"], self.frame.loc[result.index, tp.BATTERS_COLUMN]
-        )
-        self.assertAlmostEqual(
-            float(result["mean"].mean()), float(self.frame[tp.BATTERS_COLUMN].mean()), delta=1.0
-        )
-
 
 class PromotedModelTests(unittest.TestCase):
     """The two-part model as the notebook and the dashboard use it."""
@@ -230,11 +223,9 @@ class PromotedModelTests(unittest.TestCase):
         walk = tp.walk_forward_twopart(starts, ["workload", "skill"], glm_builder())
         season = tp.out_of_sample_twopart(starts, ["workload", "skill"], 2018, glm_builder())
         fold = walk[walk["season"] == 2018]
-        np.testing.assert_allclose(season.predictions["mean"], fold["mean"])
-        np.testing.assert_allclose(season.predictions["size"], fold["size"])
-        self.assertEqual(
-            list(season.predictions["game_pk"]), list(starts.loc[fold.index, "game_pk"])
-        )
+        np.testing.assert_allclose(season["mean"], fold["mean"])
+        np.testing.assert_allclose(season["size"], fold["size"])
+        self.assertEqual(list(season["game_pk"]), list(starts.loc[fold.index, "game_pk"]))
 
     def test_the_saved_model_scores_rows_without_the_batters_column(self) -> None:
         starts = simulated_starts()

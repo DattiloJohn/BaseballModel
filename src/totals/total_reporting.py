@@ -9,7 +9,7 @@ reference, the walk-forward table and the over/under backtest.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Final
 
 import matplotlib.pyplot as plt
@@ -26,6 +26,7 @@ from src.totals.total_backtest import (
     total_value_bet_table,
 )
 from src.totals.total_models import (
+    MeanModel,
     TotalRunsModel,
     Totals,
     TotalSearchResult,
@@ -35,11 +36,6 @@ from src.totals.total_models import (
 
 REFERENCE_LINES: Final[tuple[float, ...]] = (7.5, 8.5, 9.5)
 """Half-run lines the over/under calibration is shown at (no pushes)."""
-LEADERBOARD_COLUMNS: Final[tuple[str, ...]] = (
-    "model", "test_mse", "test_rmse", "test_mae", "test_bias", "test_log_score",
-    "train_gain", "test_gain", "gain_drop", "selection_mse", "recalibration", "shrink_weight",
-    "size",
-)  # fmt: skip
 
 
 def _four(value: float) -> str:
@@ -88,8 +84,7 @@ def total_leaderboard(
                 "size": shrinkage.size,
             }
         )
-    table = pd.DataFrame(rows).sort_values("test_mse").reset_index(drop=True)
-    return table[list(LEADERBOARD_COLUMNS)]
+    return pd.DataFrame(rows).sort_values("test_mse").reset_index(drop=True)
 
 
 def plot_predicted_against_actual(
@@ -125,8 +120,15 @@ def print_total_search_report(
     y_train: Totals,
     y_test: Totals,
     plot: bool = True,
+    *,
+    row: str = "game",
+    plot_curves: Callable[
+        [Mapping[str, TotalRunsModel], Features, Totals], None
+    ] = plot_predicted_against_actual,
 ) -> pd.DataFrame:
     """Print the winner, the leaderboard and the training-mean baseline; plot the decile curves.
+
+    ``row`` names what one row is (a game, or a strikeout model's start).
 
     Returns:
         The leaderboard table.
@@ -156,19 +158,18 @@ def print_total_search_report(
     print(table.to_string(index=False, float_format=_four))
     baseline = total_metrics(y_test, np.full(len(y_test), result.training_mean), shrinkage.size)
     print(
-        f"\nBaseline (every game at the training mean {result.training_mean:.3f}): "
+        f"\nBaseline (every {row} at the training mean {result.training_mean:.3f}): "
         f"MSE {baseline.mse:.4f}  RMSE {baseline.rmse:.4f}  MAE {baseline.mae:.4f}  "
         f"bias {baseline.bias:+.3f}"
     )
     print(
-        f"train n={len(y_train):,} | test n={len(y_test):,}   train_gain / test_gain = squared-error "
-        "reduction against the training mean; gain_drop = train_gain - test_gain (large = overfitting)"
+        f"train n={len(y_train):,} | test n={len(y_test):,} {row}s   train_gain / test_gain = "
+        "squared-error reduction against the training mean; gain_drop = train_gain - test_gain "
+        "(large = overfitting)"
     )
     if plot:
         top = table["model"].head(4).tolist()
-        plot_predicted_against_actual(
-            {name: result.deployed_models[name] for name in top}, x_test, y_test
-        )
+        plot_curves({name: result.deployed_models[name] for name in top}, x_test, y_test)
     return table
 
 
@@ -211,47 +212,50 @@ def market_comparison(
     features: Features,
     totals: Totals,
     market: pd.DataFrame,
+    *,
+    row: str = "game",
+    line_column: str = "total_close_total",
+    over_column: str = "total_close_over_prob_novig",
 ) -> pd.DataFrame:
-    """Model against the closing total on the games that have one, pushes set aside.
+    """Model against the closing line on the rows that have one, pushes set aside.
 
     Args:
         model: The deployed winner.
         features: Rows aligned with ``totals`` and ``market``.
-        totals: Actual totals.
-        market: ``total_close_total`` and ``total_close_over_prob_novig`` per row (NaN without).
+        totals: Actual counts.
+        market: ``line_column`` and ``over_column`` per row (NaN without).
+        row: What one row is, for the column names.
+        line_column: The closing line.
+        over_column: The closing no-vig chance of going over.
 
     Returns:
-        One row each for the model and the market: games, squared error of the expected total
+        One row each for the model and the market: rows, squared error of the expected count
         (the line for the market), and the Brier score of the over chance at the closing line.
     """
-    has_line = market["total_close_total"].notna().to_numpy()
+    has_line = market[line_column].notna().to_numpy()
     if not has_line.any():
         return pd.DataFrame()
-    line = market["total_close_total"].to_numpy()[has_line]
+    line = market[line_column].to_numpy()[has_line]
     actual = np.asarray(totals, dtype=np.float64)[has_line]
     decided = actual != line
     chances = model.line_probabilities(features[has_line], line).over_without_push()
     model_mean = model.predict(features[has_line])
     over = (actual > line).astype(float)
-    market_over = market["total_close_over_prob_novig"].to_numpy()[has_line]
+    market_over = market[over_column].to_numpy()[has_line]
     return pd.DataFrame(
         [
             {
-                "source": "model",
-                "games": int(has_line.sum()),
-                "mse": squared_error(actual, model_mean),
-                "decided_games": int(decided.sum()),
-                "over_brier": float(np.mean((chances[decided] - over[decided]) ** 2)),
-                "mean_minus_actual": float(np.mean(model_mean - actual)),
-            },
-            {
-                "source": "market close",
-                "games": int(has_line.sum()),
-                "mse": squared_error(actual, line),
-                "decided_games": int(decided.sum()),
-                "over_brier": float(np.mean((market_over[decided] - over[decided]) ** 2)),
-                "mean_minus_actual": float(np.mean(line - actual)),
-            },
+                "source": source,
+                f"{row}s": int(has_line.sum()),
+                "mse": squared_error(actual, mean),
+                f"decided_{row}s": int(decided.sum()),
+                "over_brier": float(np.mean((chance[decided] - over[decided]) ** 2)),
+                "mean_minus_actual": float(np.mean(mean - actual)),
+            }
+            for source, mean, chance in (
+                ("model", model_mean, chances),
+                ("market close", line, market_over),
+            )
         ]
     )
 
@@ -261,8 +265,15 @@ def print_total_calibration_report(
     curve: pd.DataFrame,
     best_model_name: str,
     market: pd.DataFrame,
+    *,
+    row: str = "game",
+    count: str = "total",
 ) -> None:
-    """Print the over/under calibration at each line, the winner's curve and the market check."""
+    """Print the over/under calibration at each line, the winner's curve and the market check.
+
+    ``row`` names what one row is and ``count`` what the line is on (a game's total, a start's
+    strikeouts).
+    """
     print("===== OVER/UNDER CALIBRATION (Brier = reliability - resolution + uncertainty) =====")
     for line, rows in summary.groupby("line"):
         print(f"\n--- over {line} ---")
@@ -275,12 +286,15 @@ def print_total_calibration_report(
         columns = ["bin_lo", "bin_hi", "n", "mean_pred", "frac_pos", "gap", "gap_sigma"]
         print(rows[columns].round(4).to_string(index=False))
     if market.empty:
-        print("\nno test game has a closing total (platinum.game_spread_total starts in 2024)")
+        print(f"\nno test {row} has a closing {count} line (the closing lines start in 2024)")
         return
-    print("\n===== AGAINST THE CLOSING TOTAL (test games with a line; pushes set aside) =====")
+    print(
+        f"\n===== AGAINST THE CLOSING {count.upper()} LINE "
+        f"(test {row}s with a line; pushes set aside) ====="
+    )
     print(market.round(5).to_string(index=False))
     print(
-        "  mse: of the expected total (the market's is the line itself, a median-type number)\n"
+        f"  mse: of the expected {count} (the market's is the line itself, a median-type number)\n"
         "  over_brier: of the chance of going over the closing line (0.25 is a coin flip)"
     )
 
@@ -350,7 +364,7 @@ def print_total_backtest_report(games: pd.DataFrame, settings: TotalBacktestSett
 # Feature importance
 # ---------------------------------------------------------------------------
 def total_permutation_importance(
-    model: TotalRunsModel,
+    model: MeanModel,
     features: Features,
     totals: Totals,
     n_repeats: int = 5,

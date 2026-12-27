@@ -32,7 +32,7 @@ import duckdb
 import joblib
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from src.core.duckdb_queries import qualified_table_exists
 from src.core.moved_modules import load_pickle
@@ -54,6 +54,44 @@ from src.warehouse.warehouse import connect
 # ---------------------------------------------------------------------------
 # Saved models
 # ---------------------------------------------------------------------------
+class ArtifactRow(BaseModel):
+    """The index columns every saved model has (:func:`artifact_stamp` and the training rows)."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    artifact_id: str
+    saved_at: datetime
+    name: str
+    file_name: str
+    sha256: str
+    size_bytes: int
+    code_version: str
+    dirty: bool
+    data_versions: str
+    environment: str
+    feature_columns: str
+    training_seasons: str
+    training_rows: int
+    training_mean: float
+
+
+class RunRow(BaseModel):
+    """The columns every recorded walk-forward run has, before its scores."""
+
+    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
+
+    run_id: str
+    run_at: datetime
+    name: str
+    code_version: str
+    dirty: bool
+    input_hash: str
+    data_versions: str
+    seed: int
+    config: str
+    environment: str
+
+
 def serialize(fitted: object) -> bytes:
     """``fitted`` as the bytes of a joblib file."""
     payload = io.BytesIO()
