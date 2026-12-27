@@ -56,8 +56,6 @@ from src.modeling.model_runs import ADOPTED_V2_RUN_ID
 from src.totals.total_models import line_probabilities
 from src.warehouse.warehouse import connect
 
-logger = logging.getLogger(__name__)
-
 ModelName: TypeAlias = Literal["elo_anchored", "v2", "totals"]
 MODEL_NAMES: Final[tuple[ModelName, ...]] = ("elo_anchored", "v2", "totals")
 FIRST_MARKET_SEASON: Final[int] = 2021

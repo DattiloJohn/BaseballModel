@@ -234,13 +234,11 @@ class TestPipelineStep(unittest.TestCase):
 
 
 class TestFeatureSetsAndExperiments(unittest.TestCase):
-    def test_weather_groups_are_opt_in(self) -> None:
+    def test_no_default_set_reads_the_weather_groups(self) -> None:
         default = feature_sets.build_feature_set("v2").columns
         self.assertFalse(any(column.startswith("weather_") for column in default))
-        with_weather = feature_sets.build_feature_set(
-            "v2", weather_groups=("indicators", "power")
-        ).columns
-        added = with_weather[len(default) :]
+        groups = feature_sets.WEATHER_GROUP_COLUMNS
+        added = groups["indicators"] + groups["power"]
         self.assertEqual(
             added,
             (

@@ -104,7 +104,7 @@ def league_woba(seasons: pd.DataFrame) -> pd.Series[float]:
 
 
 def previous_season(held: pd.Index[int], season: int) -> float:
-    """The latest season in ``held`` before ``season`` (2019 for 2021), NaN if there is none."""
+    """The latest season in ``held`` before ``season``, NaN if there is none."""
     return float(held[held < season].max()) if (held < season).any() else float("nan")
 
 

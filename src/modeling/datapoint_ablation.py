@@ -48,7 +48,7 @@ from src.features.datapoint_common import (
     orient_for_start,
     side_names,
 )
-from src.features.datapoint_registry import ModelName, load_specs
+from src.features.datapoint_registry import PREREGISTERED, ModelName, load_specs
 from src.modeling import model_experiments as me
 from src.modeling.calibration_metrics import paired_brier_difference
 from src.modeling.parallel_runs import default_workers, map_single_threaded
@@ -131,8 +131,6 @@ def compare(
 class Context(Protocol):
     """A model with its baseline fitted once: ``score(columns)`` compares a candidate with it."""
 
-    style: Style
-
     def score(self, columns: tuple[str, ...]) -> dict[Period, PeriodScore]:
         """The candidate with ``columns`` added to the baseline inputs, against the baseline."""
         ...
@@ -212,8 +210,6 @@ class HomeContext:
 class TotalsContext:
     """The totals preset on the notebook's inputs."""
 
-    style: Style = "levels"
-
     def __init__(self, connection: duckdb.DuckDBPyConnection, family: pd.DataFrame) -> None:
         """Load the totals frame, add the family columns and fit the baseline."""
         inputs = total_features.load_total_inputs(connection)
@@ -251,8 +247,6 @@ class TotalsContext:
 class SpreadContext:
     """The spread preset on the notebook's inputs (squared error of the expected margin)."""
 
-    style: Style = "diff"
-
     def __init__(self, connection: duckdb.DuckDBPyConnection, family: pd.DataFrame) -> None:
         """Load the spread frame, add the family columns and fit the baseline."""
         inputs = spread_features.load_spread_inputs(connection)
@@ -285,8 +279,6 @@ class SpreadContext:
 
 class StrikeoutContext:
     """The strikeout preset on the starts frame, family columns oriented to the starter's side."""
-
-    style: Style = "oriented"
 
     def __init__(
         self, connection: duckdb.DuckDBPyConnection, family: pd.DataFrame, specs: list[FamilySpec]
@@ -483,7 +475,7 @@ def run(
 def main(argv: list[str] | None = None) -> int:
     """Run the matrix for one model."""
     parser = argparse.ArgumentParser(description="Datapoint families on one model")
-    parser.add_argument("--model", required=True, choices=get_models())
+    parser.add_argument("--model", required=True, choices=PREREGISTERED.models)
     parser.add_argument("--family", action="append", help="only this family (repeatable)")
     parser.add_argument("--items", action="store_true", help="also score each item alone")
     parser.add_argument(
@@ -515,13 +507,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(table.to_string())
     return 0
-
-
-def get_models() -> list[str]:
-    """The model names of the pre-registered matrix."""
-    from src.features.datapoint_registry import PREREGISTERED
-
-    return list(PREREGISTERED.models)
 
 
 if __name__ == "__main__":

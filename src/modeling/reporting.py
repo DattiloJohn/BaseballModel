@@ -27,7 +27,6 @@ from src.modeling.run_models import (
     ModelSearchResult,
     ProbabilityModel,
     home_win_probability,
-    underlying_estimator,
 )
 
 TREE_MODEL_NAMES: Final[tuple[str, ...]] = (
@@ -256,7 +255,7 @@ def tree_feature_importances(
 ) -> dict[str, pd.Series[float]]:
     """Raw split importances of each tree family's underlying (uncalibrated) estimator."""
     return {
-        name: pd.Series(underlying_estimator(model).feature_importances_, index=list(columns))  # type: ignore[attr-defined]  # untyped sklearn estimators
+        name: pd.Series(model.estimator.feature_importances_, index=list(columns))  # type: ignore[attr-defined]  # untyped sklearn estimators
         for name, model in models.items()
         if name in TREE_MODEL_NAMES
     }

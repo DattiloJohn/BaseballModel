@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from src.features import umpire, weather
 from src.features.data_pipeline import DEFAULT_FEATURE_WINDOWS, ROLLING_TEAM_METRICS
 from src.pitch_metrics import swing_timing
-from src.players import bullpen_availability, defense, platoon_splits, player_slots
+from src.players import bullpen_availability, platoon_splits, player_slots
 from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS
 
@@ -159,7 +159,6 @@ DROPPED_TEAM_ROLLING_COLUMNS: Final[frozenset[str]] = frozenset(
         "teamAvgLA_rolling_avg_diff",
         "teamFBRate_rolling_avg_diff",
         "teamSP_FIP_rolling_avg_diff",
-        "teamAvgDistance_rolling_avg_diff",
         "teamAvgDist_rolling_avg_diff",
         "teamSP_PPI_rolling_avg_diff",
         # an input to the starter-vs-lineup matchup features, not a standalone signal
@@ -179,7 +178,7 @@ STARTER_STATCAST_COLUMNS: Final[tuple[str, ...]] = (
     "teamSP_sc_induced_move_fb_diff",
     "teamSP_sc_xera_diff",
 )
-"""Rolling 45-start starter stuff quality (differences)."""
+"""Rolling 5-start starter stuff quality (differences)."""
 
 MATCHUP_COLUMNS: Final[tuple[str, ...]] = ("sp_matchup_xwOBA_diff",)
 """Each starter's projected xwOBA allowed against tonight's lineup handedness."""
@@ -255,8 +254,8 @@ WEATHER_GROUP_COLUMNS: Final[dict[WeatherGroup, tuple[str, ...]]] = {
     "favorite": weather.FAVORITE_INTERACTION_COLUMNS,
 }
 """Game-time weather (:mod:`src.features.weather`): the temperature and wind category indicators,
-the matchup power gap with its interactions, and the Elo-log-odds interactions. Opt-in via
-``weather_groups``; no default set uses them until an experiment adopts them."""
+the matchup power gap with its interactions, and the Elo-log-odds interactions. For the
+experiment suites; no default set uses them."""
 
 UMPIRE_GROUP_COLUMNS: Final[dict[UmpireGroup, tuple[str, ...]]] = {
     "categories": umpire.CATEGORY_COLUMNS,
@@ -265,8 +264,7 @@ UMPIRE_GROUP_COLUMNS: Final[dict[UmpireGroup, tuple[str, ...]]] = {
 }
 """Plate-umpire tendency (:mod:`src.features.umpire`): the five category indicators, the single
 pitcher-friendly flag, and the umpire score with the starters' border-share gap and their
-interaction. Opt-in via
-``umpire_groups``; no default set uses them until an experiment adopts them."""
+interaction. For the experiment suites; no default set uses them."""
 
 BULLPEN_GROUP_COLUMNS: Final[dict[BullpenGroup, tuple[str, ...]]] = {
     "rest": bullpen_availability.difference_columns(bullpen_availability.REST_COLUMNS),
@@ -301,15 +299,6 @@ the platoon advantage against the opposing starter, the lineup's and the starter
 crossed with tonight's nine, and the neutral / platoon / reverse groups of the hitters and the
 starter. The columns live in ``gold.platoon_game``; only the ``platoon_*`` experiment suites read
 them, and no default set uses them until an experiment adopts them."""
-
-DEFENSE_GROUP_COLUMNS: Final[dict[defense.DefenseGroup, tuple[str, ...]]] = dict(
-    defense.GROUP_COLUMNS.items()
-)
-"""Catcher framing and team defence (:mod:`src.players.defense`), home minus away: the starting
-catcher's extra strikes per game, tonight's fielders' outs above expected per game, and the
-team's own outs above expected per game. The columns live in ``gold.defense_game``; only the
-``defense_*`` experiment suites read them, and no default set uses them until an experiment
-adopts them."""
 
 LINEUP_SWING_DECISION_LONG_COLUMNS: Final[tuple[str, ...]] = (
     "home_lineup_decision_quality_plus_45",
@@ -430,8 +419,6 @@ def build_feature_set(
     bullpen_window: int = MODELED_BULLPEN_WINDOW,
     rest_windows: Sequence[int] = DEFAULT_FEATURE_WINDOWS.rest_windows,
     include_team_strength: bool = False,
-    weather_groups: Sequence[WeatherGroup] = (),
-    umpire_groups: Sequence[UmpireGroup] = (),
     player_groups: Sequence[PlayerGroup] = (),
     bullpen_groups: Sequence[BullpenGroup] = (),
 ) -> FeatureSet:
@@ -443,8 +430,6 @@ def build_feature_set(
         bullpen_window: Bullpen-usage window whose difference is used.
         rest_windows: Game-density windows whose differences are used.
         include_team_strength: Append :data:`TEAM_STRENGTH_COLUMNS`.
-        weather_groups: Append these :data:`WEATHER_GROUP_COLUMNS` groups.
-        umpire_groups: Append these :data:`UMPIRE_GROUP_COLUMNS` groups.
         player_groups: Append these :data:`PLAYER_GROUP_COLUMNS` groups (``v2`` only).
         bullpen_groups: Append these :data:`BULLPEN_GROUP_COLUMNS` groups. The frame needs
             ``bullpen_features`` in :func:`prepare_model_frame`.
@@ -453,18 +438,10 @@ def build_feature_set(
         ValueError: If ``version`` is a set built elsewhere, or ``lineup_columns`` or
             ``player_groups`` is given for ``v1``.
     """
-    if version == "total":
+    if version not in ("v1", "v2"):
         raise ValueError(
-            "the totals set is built by src.totals.total_features.build_total_feature_set"
-        )
-    if version == "spread":
-        raise ValueError(
-            "the spread set is built by src.spreads.spread_features.build_spread_feature_set"
-        )
-    if version == "strikeout":
-        raise ValueError(
-            "the strikeout set is built by "
-            "src.strikeouts.strikeout_features.build_strikeout_feature_set"
+            f"the {version} set is built elsewhere: src.totals.total_features, "
+            "src.spreads.spread_features or src.strikeouts.strikeout_features"
         )
     if version == "v1" and lineup_columns:
         raise ValueError("lineup_columns only apply to the v2 feature set")
@@ -485,8 +462,6 @@ def build_feature_set(
         *lineup_columns,
         *(column for group in player_groups for column in PLAYER_GROUP_COLUMNS[group]),
         *(TEAM_STRENGTH_COLUMNS if include_team_strength else ()),
-        *(column for group in weather_groups for column in WEATHER_GROUP_COLUMNS[group]),
-        *(column for group in umpire_groups for column in UMPIRE_GROUP_COLUMNS[group]),
         *(column for group in bullpen_groups for column in BULLPEN_GROUP_COLUMNS[group]),
     ]
     return FeatureSet(version=version, columns=tuple(columns))
@@ -501,7 +476,7 @@ def prepare_model_frame(
 ) -> pd.DataFrame:
     """The modeled games with the label attached.
 
-    Drops games before ``first_season`` (default :data:`~src.statcast.coverage.MODEL_FIRST_SEASON`:
+    Drops games before ``first_season`` (default :data:`MODEL_FIRST_SEASON`:
     the 2000-2015 rows have no pitch, weather or umpire features), drops ``exclude_months``
     (default March-May, whose rolling features rest on too few games) and adds
     :data:`LABEL_COLUMN`. With ``lineup_features`` the lineup block is

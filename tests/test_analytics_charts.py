@@ -158,7 +158,7 @@ def test_add_strike_zone_draws_the_zone_and_thirds() -> None:
     fig = add_strike_zone(go.Figure(), StrikeZone())
     assert len(fig.layout.shapes) == 5  # the rectangle and four dividers
     assert len(fig.data) == 1  # the plate
-    assert len(add_strike_zone(go.Figure(), show_thirds=False, show_plate=False).layout.shapes) == 1
+    assert len(add_strike_zone(go.Figure(), show_plate=False).data) == 0
 
 
 def test_drop_unplottable_counts_and_names_missing_columns() -> None:

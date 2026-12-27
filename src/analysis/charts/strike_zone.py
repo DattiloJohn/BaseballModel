@@ -72,8 +72,8 @@ def view_x(plate_x: Column, view: View = "catcher") -> Column:
     return plate_x if view == "catcher" else -plate_x
 
 
-def zone_shapes(zone: StrikeZone, show_thirds: bool = True) -> list[go.layout.Shape]:
-    """The zone rectangle and, optionally, its nine cells as Plotly shapes."""
+def zone_shapes(zone: StrikeZone) -> list[go.layout.Shape]:
+    """The zone rectangle and its nine cells as Plotly shapes."""
     shapes = [
         go.layout.Shape(
             type="rect",
@@ -85,26 +85,23 @@ def zone_shapes(zone: StrikeZone, show_thirds: bool = True) -> list[go.layout.Sh
             layer="above",
         )
     ]
-    if show_thirds:
-        for fraction in (1 / 3, 2 / 3):
-            x = -zone.half_width_ft + 2 * zone.half_width_ft * fraction
-            y = zone.bottom_ft + (zone.top_ft - zone.bottom_ft) * fraction
-            line = {"color": "#888888", "width": 1, "dash": "dot"}
-            shapes.append(
-                go.layout.Shape(
-                    type="line", x0=x, x1=x, y0=zone.bottom_ft, y1=zone.top_ft, line=line
-                )
+    for fraction in (1 / 3, 2 / 3):
+        x = -zone.half_width_ft + 2 * zone.half_width_ft * fraction
+        y = zone.bottom_ft + (zone.top_ft - zone.bottom_ft) * fraction
+        line = {"color": "#888888", "width": 1, "dash": "dot"}
+        shapes.append(
+            go.layout.Shape(type="line", x0=x, x1=x, y0=zone.bottom_ft, y1=zone.top_ft, line=line)
+        )
+        shapes.append(
+            go.layout.Shape(
+                type="line",
+                x0=-zone.half_width_ft,
+                x1=zone.half_width_ft,
+                y0=y,
+                y1=y,
+                line=line,
             )
-            shapes.append(
-                go.layout.Shape(
-                    type="line",
-                    x0=-zone.half_width_ft,
-                    x1=zone.half_width_ft,
-                    y0=y,
-                    y1=y,
-                    line=line,
-                )
-            )
+        )
     return shapes
 
 
@@ -112,12 +109,11 @@ def add_strike_zone(
     fig: go.Figure,
     zone: StrikeZone | None = None,
     view: View = "catcher",
-    show_thirds: bool = True,
     show_plate: bool = True,
 ) -> go.Figure:
     """Draw the zone (and a schematic home plate) on ``fig`` and set equal-feet axes."""
     zone = zone or StrikeZone()
-    for shape in zone_shapes(zone, show_thirds):
+    for shape in zone_shapes(zone):
         fig.add_shape(shape)
     if show_plate:
         half = HOME_PLATE_HALF_WIDTH_FT

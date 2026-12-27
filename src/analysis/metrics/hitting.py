@@ -36,7 +36,8 @@ _VALUE_AND_FLAGS: Final[frozenset[str]] = frozenset(
 )
 
 
-def _keys(counts: pd.DataFrame) -> list[str]:
+def key_columns(counts: pd.DataFrame) -> list[str]:
+    """The columns a count table is grouped by: everything but its counts and values."""
     return [column for column in counts.columns if column not in _VALUE_AND_FLAGS]
 
 
@@ -68,7 +69,7 @@ def hitting_rates(counts: pd.DataFrame) -> pd.DataFrame:
     c = counts
     walks = c["ubb"] + c["ibb"]
     on_base_den = c["ab"] + walks + c["hbp"] + c["sf"]
-    out = c[_keys(c)].copy()
+    out = c[key_columns(c)].copy()
     out["pa"], out["ab"], out["hits"], out["home_runs"] = c["pa"], c["ab"], c["hit"], c["home_run"]
     out["walks"], out["strikeouts"] = walks, c["strikeout"]
     out["avg"] = safe_ratio(c["hit"], c["ab"])
@@ -104,7 +105,7 @@ def contact_rates(counts: pd.DataFrame) -> pd.DataFrame:
     """
     require_columns(counts, ["bip", "hard_hit", "barrel", "gb", "ld", "fb", "pu"], "contact_rates")
     c = counts
-    out = c[_keys(c)].copy()
+    out = c[key_columns(c)].copy()
     out["bip"] = c["bip"]
     out["hard_hit_pct"] = safe_ratio(c["hard_hit"], c["bip"])
     out["barrel_pct"] = safe_ratio(c["barrel"], c["barrel_known"])

@@ -33,19 +33,12 @@ import joblib
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
+from sports_core.database import create_meta_tables, insert_frame
+from sports_core.run_records import input_hash, to_json
 
 from src.core.duckdb_queries import qualified_table_exists
 from src.core.moved_modules import load_pickle
-from src.modeling.model_runs import (
-    code_state,
-    create_meta_tables,
-    data_versions,
-    environment,
-    input_hash,
-    insert_frame,
-    run_environment,
-    to_json,
-)
+from src.modeling.model_runs import code_state, data_versions, environment, run_environment
 from src.modeling.model_store import ModelLoadError, read_search_file, write_search_file
 from src.modeling.run_models import SEED
 from src.warehouse.warehouse import connect

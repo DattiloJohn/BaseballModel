@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from datetime import date
 from typing import Final
 
 import duckdb
@@ -63,8 +62,6 @@ class PitchQuery(BaseModel):
     batters: tuple[int, ...] = ()
     pitchers: tuple[int, ...] = ()
     seasons: tuple[int, ...] = ()
-    start_date: date | None = None
-    end_date: date | None = None
     whole_games: bool = False
     """Return every pitch of the games the other filters match, not only the matching pitches.
 
@@ -106,10 +103,6 @@ def pitch_query_sql(query: PitchQuery) -> SqlText:
         filters.append(f"p.pitcher IN ({_id_list(query.pitchers)})")
     if query.seasons:
         filters.append(f"p.game_year IN ({_id_list(query.seasons)})")
-    if query.start_date is not None:
-        filters.append(f"p.game_date >= DATE '{query.start_date.isoformat()}'")
-    if query.end_date is not None:
-        filters.append(f"p.game_date <= DATE '{query.end_date.isoformat()}'")
     where = " AND ".join(filters)
     if query.whole_games:
         where = (

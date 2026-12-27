@@ -40,10 +40,10 @@ import duckdb
 import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
+from sports_core.run_records import to_json
 
 from src.core.config import PROJECT_ROOT
 from src.modeling import store_common
-from src.modeling.model_runs import to_json
 from src.modeling.model_store import MODELS_DIR
 from src.spreads.spread_models import (
     SpreadMetrics,

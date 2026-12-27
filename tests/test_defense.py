@@ -533,7 +533,7 @@ class TestGates(unittest.TestCase):
 # ---------------------------------------------------------------------------
 class TestExperimentWiring(unittest.TestCase):
     def test_the_groups_are_the_tables_model_columns(self) -> None:
-        grouped = [c for columns in feature_sets.DEFENSE_GROUP_COLUMNS.values() for c in columns]
+        grouped = [c for columns in d.GROUP_COLUMNS.values() for c in columns]
         self.assertEqual(sorted(grouped), sorted(d.MODEL_COLUMNS))
         self.assertEqual(me.DEFENSE_FAMILY.columns, tuple(grouped))
         self.assertIn(me.DEFENSE_TABLE, me.FAMILY_TABLES)

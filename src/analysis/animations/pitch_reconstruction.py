@@ -523,20 +523,6 @@ def _pitches_in_order(plate_appearance: pd.DataFrame) -> list[Mapping[str, Any]]
     return _as_rows(plate_appearance.sort_values("pitch_number").reset_index(drop=True))
 
 
-def _path_outline(path: pd.DataFrame) -> go.Scatter:
-    """A faint dotted line along a pitch's whole flight, hidden at first."""
-    return go.Scatter(
-        x=path["y"],
-        y=path["z"],
-        mode="lines",
-        line={"color": "#BBBBBB", "width": 1, "dash": "dot"},
-        hoverinfo="skip",
-        xaxis="x",
-        yaxis="y",
-        visible=False,
-    )
-
-
 def _numbered_marks() -> go.Scatter:
     """The numbered dots where pitches crossed the plate, empty before the first one lands."""
     return go.Scatter(
@@ -633,8 +619,6 @@ def animate_at_bat(
         title,
         "Each pitch is Statcast's measured trajectory fit; the zone is this batter's",
     )
-    for path in paths:
-        fig.add_trace(_path_outline(path))
     first_moving = len(fig.data)
     for trace in [_numbered_marks(), *_ball_traces(colors[0], "ball")]:
         fig.add_trace(trace)

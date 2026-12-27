@@ -42,35 +42,10 @@ from sports_core.database import create_meta_tables, insert_frame
 from sports_core.run_records import CodeState, input_hash, to_json
 
 from src.core.config import PROJECT_ROOT
+from src.core.duckdb_queries import qualified_table_exists
 from src.modeling.run_models import DECISION_THRESHOLD, SEED, season_table
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import read_build_state
-
-__all__ = [
-    "ADOPTED_ELO_RUN_ID",
-    "ADOPTED_V2_RUN_ID",
-    "DATA_TABLES",
-    "ENVIRONMENT_PACKAGES",
-    "RUNS_TABLE",
-    "RUN_PREDICTIONS_TABLE",
-    "RUN_SEASONS_TABLE",
-    "SHARED_PACKAGE",
-    "CodeState",
-    "ModelRun",
-    "code_state",
-    "create_meta_tables",
-    "data_versions",
-    "ensure_run_tables",
-    "environment",
-    "input_hash",
-    "insert_frame",
-    "load_runs",
-    "main",
-    "prediction_rows",
-    "record_run",
-    "run_environment",
-    "to_json",
-]
 
 ADOPTED_V2_RUN_ID: Final[str] = "334a0ea18bc2406d8092441fd2b73d07"
 """The recorded walk-forward run of the adopted V2 model (README §2; recorded 2026-12-21 from
@@ -290,11 +265,7 @@ def ensure_run_tables(connection: duckdb.DuckDBPyConnection) -> None:
 
 def load_runs(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Every recorded run, newest first (empty if none is recorded yet)."""
-    exists = connection.execute(
-        "SELECT count(*) FROM information_schema.tables "
-        "WHERE table_schema = 'meta' AND table_name = 'model_runs'"
-    ).fetchone()
-    if not exists or not exists[0]:
+    if not qualified_table_exists(connection, RUNS_TABLE):
         return pd.DataFrame()
     return connection.execute(f"SELECT * FROM {RUNS_TABLE} ORDER BY run_at DESC").df()
 

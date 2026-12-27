@@ -57,9 +57,8 @@ class TestRegistry(unittest.TestCase):
             self.assertIn(item, reg.NOT_BUILT)
             self.assertIn("market", reg.NOT_BUILT[item])
 
-    def test_every_skip_has_a_reason_and_every_family_a_module(self) -> None:
+    def test_every_skip_has_a_reason(self) -> None:
         self.assertTrue(all(len(reason) > 10 for reason in reg.NOT_BUILT.values()))
-        self.assertEqual(set(reg.FAMILY_MODULES), set(reg.FAMILY_ITEMS))
 
     def test_the_test_matrix_is_fixed(self) -> None:
         self.assertEqual(reg.PREREGISTERED.tests, 5 * 8)

@@ -61,6 +61,7 @@ from sports_core.model_search import (
 )
 from sports_core.model_search import MeanModel as MeanModel
 from sports_core.model_search import squared_error as squared_error
+from sports_core.run_records import input_hash
 from xgboost import XGBRegressor
 
 from src.core.config import get_logger
@@ -68,7 +69,7 @@ from src.modeling import store_common
 from src.modeling.calibration_metrics import (
     paired_squared_error_difference as paired_squared_error_difference,
 )
-from src.modeling.model_runs import environment, input_hash
+from src.modeling.model_runs import environment
 from src.modeling.model_store import SEARCHES_DIR
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,

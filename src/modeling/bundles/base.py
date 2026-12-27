@@ -3,8 +3,7 @@
 In plain words: loads the past games that the group of tested ideas in this folder all need.
 
 Every history here is used with days strictly before the game's day, and a game finished on a
-later day (``counted`` False) adds to none. 2020 is not in the main schema, so the "previous
-season" of 2021 is 2019.
+later day (``counted`` False) adds to none.
 """
 
 from __future__ import annotations

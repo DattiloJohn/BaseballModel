@@ -14,7 +14,7 @@ from typing import Final
 import pandas as pd
 
 from src.analysis.analytics_schemas import MetricInfo, metric_table, require_columns
-from src.analysis.metrics.pitch_flags import FLAG_COLUMNS, PITCHING_COUNT_COLUMNS, VALUE_COLUMNS
+from src.analysis.metrics.hitting import key_columns
 from src.core.functions import safe_ratio
 
 
@@ -38,12 +38,7 @@ def discipline_rates(counts: pd.DataFrame) -> pd.DataFrame:
     """
     require_columns(counts, ["pitch", "swing", "chase", "zone_swing"], "discipline_rates")
     c = counts
-    keys = [
-        column
-        for column in c.columns
-        if column not in {*FLAG_COLUMNS, *VALUE_COLUMNS, *PITCHING_COUNT_COLUMNS}
-    ]
-    out = c[keys].copy()
+    out = c[key_columns(c)].copy()
     out["pitches"] = c["pitch"]
     out["swing_pct"] = safe_ratio(c["swing"], c["pitch"])
     out["zone_swing_pct"] = safe_ratio(c["zone_swing"], c["in_zone"])

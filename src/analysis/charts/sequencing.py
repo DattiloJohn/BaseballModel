@@ -10,7 +10,6 @@ library's pitch colours (``OTHER`` is grey). The strike zone is drawn in the cat
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import Final
 
 import numpy as np
@@ -29,7 +28,8 @@ PLOT_Z_RANGE: Final[tuple[float, float]] = (0.4, 4.8)
 LOW_SAMPLE_OPACITY: Final[float] = 0.35
 
 
-def _color(name: str) -> str:
+def class_color(name: str) -> str:
+    """The pitch class's colour (grey for an unknown class)."""
     return CLASS_COLORS.get(name, "#999999")
 
 
@@ -142,7 +142,7 @@ def plot_usage_by_count(usage: pd.DataFrame, title: str = "Pitch usage by count"
     for name in PITCH_CLASSES:
         if name in usage.columns and usage[name].sum() > 0:
             fig.add_bar(
-                name=name, x=usage[index].astype(str), y=usage[name], marker_color=_color(name)
+                name=name, x=usage[index].astype(str), y=usage[name], marker_color=class_color(name)
             )
     fig.update_layout(barmode="stack")
     fig.update_yaxes(title="share of pitches", tickformat=".0%")
@@ -179,7 +179,7 @@ def plot_pitch_sequence(
                 text=group["pitch_in_seq"].astype(str),
                 textposition="middle center",
                 textfont={"color": "white", "size": 11},
-                marker={"size": 24, "color": _color(str(name))},
+                marker={"size": 24, "color": class_color(str(name))},
                 customdata=np.column_stack([group["cur_speed"], group["cur_result"]]),
                 hovertemplate="pitch %{text}: %{customdata[0]:.1f} mph, %{customdata[1]}<extra></extra>",
             )
@@ -313,7 +313,7 @@ def plot_next_pitch_calibration(
                     y=part["observed"],
                     mode="lines+markers",
                     name=name,
-                    line={"color": _color(name)},
+                    line={"color": class_color(name)},
                 )
             )
     fig.update_xaxes(title="predicted probability", range=[0, 1])
@@ -355,7 +355,7 @@ def plot_usage_trend(usage: pd.DataFrame, title: str = "Pitch usage by season") 
                     y=usage[name],
                     mode="lines+markers",
                     name=name,
-                    line={"color": _color(name)},
+                    line={"color": class_color(name)},
                 )
             )
     fig.update_yaxes(title="share of pitches", tickformat=".0%")
@@ -378,36 +378,6 @@ def plot_model_comparison(
         title=metric, range=[ordered[metric].min() * 0.95, ordered[metric].max() * 1.01]
     )
     return base_layout(fig, title or f"Next-pitch {metric} by model", "lower is better")
-
-
-def plot_features_importance(
-    importance: Column, top: int = 25, title: str = "Feature importance"
-) -> go.Figure:
-    """Horizontal bars of the ``top`` importances."""
-    shown = importance.sort_values().tail(top)
-    fig = go.Figure(
-        go.Bar(x=shown.to_numpy(), y=list(shown.index), orientation="h", marker_color="#0072B2")
-    )
-    return base_layout(fig, title)
-
-
-__all__: Sequence[str] = [
-    "location_density",
-    "plot_confusion",
-    "plot_features_importance",
-    "plot_hitter_vulnerability",
-    "plot_model_comparison",
-    "plot_next_pitch_calibration",
-    "plot_pitch_location_by_sequence",
-    "plot_pitch_location_comparison",
-    "plot_pitch_sequence",
-    "plot_pitch_transition_heatmap",
-    "plot_sequence_effectiveness",
-    "plot_sequence_frequency",
-    "plot_sequence_rate_difference",
-    "plot_usage_by_count",
-    "plot_usage_trend",
-]
 
 
 def plot_sequence_rate_difference(

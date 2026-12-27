@@ -34,7 +34,7 @@ import io
 import json
 import sys
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Final, NamedTuple
@@ -45,18 +45,13 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
+from sports_core.database import insert_frame
+from sports_core.run_records import input_hash, to_json
 
 from src.core.config import PROJECT_ROOT
+from src.core.duckdb_queries import qualified_table_exists
 from src.core.moved_modules import load_pickle
-from src.modeling.model_runs import (
-    DATA_TABLES,
-    code_state,
-    data_versions,
-    environment,
-    input_hash,
-    insert_frame,
-    to_json,
-)
+from src.modeling.model_runs import DATA_TABLES, code_state, data_versions, environment
 from src.modeling.run_models import (
     DECISION_THRESHOLD,
     ModelSearchResult,
@@ -246,16 +241,8 @@ def save_model(
     return artifact
 
 
-def _has_artifact_table(connection: duckdb.DuckDBPyConnection) -> bool:
-    exists = connection.execute(
-        "SELECT count(*) FROM information_schema.tables "
-        "WHERE table_schema = 'meta' AND table_name = 'model_artifacts'"
-    ).fetchone()
-    return bool(exists and exists[0])
-
-
 def _artifact_row(connection: duckdb.DuckDBPyConnection, artifact_id: str) -> ModelArtifact:
-    if not _has_artifact_table(connection):
+    if not qualified_table_exists(connection, ARTIFACTS_TABLE):
         raise ModelLoadError(f"no saved model with id {artifact_id}")
     result = connection.execute(
         f"SELECT * FROM {ARTIFACTS_TABLE} WHERE artifact_id = ?", [artifact_id]
@@ -265,6 +252,21 @@ def _artifact_row(connection: duckdb.DuckDBPyConnection, artifact_id: str) -> Mo
         raise ModelLoadError(f"no saved model with id {artifact_id}")
     columns = [description[0] for description in result.description]
     return ModelArtifact(**dict(zip(columns, row, strict=True)))
+
+
+def _require_same_environment(saved: Mapping[str, str], built: str) -> None:
+    """Raise a :class:`ModelLoadError` unless the library versions are the ones ``saved``."""
+    current = environment()
+    changed = [
+        f"{key} {saved.get(key)} -> {current.get(key)}"
+        for key in sorted(set(saved) | set(current))
+        if saved.get(key) != current.get(key)
+    ]
+    if changed:
+        raise ModelLoadError(
+            f"{built} with different library versions ({', '.join(changed)}); "
+            "pass allow_version_mismatch=True to load it anyway"
+        )
 
 
 def load_model(
@@ -288,19 +290,8 @@ def load_model(
     content = path.read_bytes()
     if hashlib.sha256(content).hexdigest() != artifact.sha256:
         raise ModelLoadError(f"{path} does not match the checksum recorded for it")
-    saved = json.loads(artifact.environment)
-    current = environment()
-    if saved != current and not allow_version_mismatch:
-        changed = [
-            f"{key} {saved.get(key)} -> {current.get(key)}"
-            for key in sorted(set(saved) | set(current))
-            if saved.get(key) != current.get(key)
-        ]
-        raise ModelLoadError(
-            "built with different library versions ("
-            + ", ".join(changed)
-            + "); pass allow_version_mismatch=True to load it anyway"
-        )
+    if not allow_version_mismatch:
+        _require_same_environment(json.loads(artifact.environment), "built")
     fitted = load_pickle(content, FittedModel)
     return SavedModel(artifact, fitted)
 
@@ -387,18 +378,8 @@ def load_search(
             "run the search once and save it"
         )
     saved = read_search_file(path, SavedSearch)
-    current = environment()
-    if saved.environment != current and not allow_version_mismatch:
-        changed = [
-            f"{key} {saved.environment.get(key)} -> {current.get(key)}"
-            for key in sorted(set(saved.environment) | set(current))
-            if saved.environment.get(key) != current.get(key)
-        ]
-        raise ModelLoadError(
-            "the saved search was built with different library versions ("
-            + ", ".join(changed)
-            + "); pass allow_version_mismatch=True to load it anyway"
-        )
+    if not allow_version_mismatch:
+        _require_same_environment(saved.environment, "the saved search was built")
     return saved.result
 
 
@@ -420,7 +401,7 @@ def home_win_probabilities(fitted: FittedModel, features: pd.DataFrame) -> Proba
 
 def load_artifacts(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Every indexed model, newest first (empty if none is saved yet)."""
-    if not _has_artifact_table(connection):
+    if not qualified_table_exists(connection, ARTIFACTS_TABLE):
         return pd.DataFrame()
     return connection.execute(f"SELECT * FROM {ARTIFACTS_TABLE} ORDER BY saved_at DESC").df()
 

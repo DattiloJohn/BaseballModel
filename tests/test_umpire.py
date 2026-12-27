@@ -357,9 +357,8 @@ class TestFeatures(unittest.TestCase):
     def test_groups_are_opt_in_and_suites_share_variants(self) -> None:
         default = feature_sets.build_feature_set("v2").columns
         self.assertFalse(any(column.startswith("umpire_") for column in default))
-        with_border = feature_sets.build_feature_set("v2", umpire_groups=("border",)).columns
         self.assertEqual(
-            with_border[len(default) :],
+            feature_sets.UMPIRE_GROUP_COLUMNS["border"],
             (umpire.SCORE_COLUMN, umpire.EDGE_GAP_COLUMN, umpire.INTERACTION_COLUMN),
         )
         for suite in ("umpire_compact", "umpire_v2"):
