@@ -1,7 +1,6 @@
 """Tests for src/pitch_metrics/pitch_plus (Stuff+ / Location+).
 
-Synthetic in-memory DuckDB with hand-checkable arithmetic — no warehouse and no
-LightGBM. Covered independently:
+Synthetic in-memory DuckDB with hand-checkable arithmetic; no warehouse. Covered independently:
 
 * the leakage-safe rolling SQL: manual rolling means, first start NULL, season reset
   while career spans, no duplicate grain;
@@ -946,10 +945,6 @@ class TestFrozenGrades(unittest.TestCase):
             alone = pp.grade_pitches(_as_loaded(training), grouped, _count_free_tables())
             together = pp.grade_pitches(_as_loaded(combined), grouped, _count_free_tables())
         np.testing.assert_array_equal(together[250:1750], alone)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestSingleThreaded(unittest.TestCase):

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import unittest
 import unittest.mock
-from typing import cast
 
 import duckdb
 import numpy as np
@@ -17,18 +16,9 @@ import pandas as pd
 from src.features.feature_sets import FeatureLeakageError, FeatureSet
 from src.strikeouts import strikeout_features as sf
 from src.strikeouts import strikeout_windows
+from tests.support import cell, number
 
 COUNTS = [c for c in sf.START_COUNT_COLUMNS if c not in ("pitches", "outs")]
-
-
-def cell(frame: pd.DataFrame, key: object, column: str) -> float:
-    """One value of ``frame`` as a number."""
-    return float(cast("float", frame.at[key, column]))
-
-
-def number(value: object) -> float:
-    """A scalar pandas gives back, as a number."""
-    return float(cast("float", value))
 
 
 def start_lines(rows: list[dict[str, object]]) -> pd.DataFrame:
@@ -407,10 +397,6 @@ class TestFeatureSet(unittest.TestCase):
             sf.require_pre_game_strikeout_features(
                 FeatureSet(version="strikeout", columns=("umpire_score",)), frozenset()
             )
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestLoading(unittest.TestCase):

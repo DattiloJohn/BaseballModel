@@ -21,16 +21,11 @@ from src.modeling import model_experiments as me
 from src.players import platoon_corrected as pc
 from src.players.platoon_splits import PLAYER_TABLE
 from src.warehouse.warehouse_meta import DataQualityError
-from tests.support import create_table
+from tests.support import create_table, number
 
 HOME_SP, AWAY_SP = 900, 901
 HOME_HITTERS = list(range(1, 10))
 AWAY_HITTERS = list(range(11, 20))
-
-
-def number(value: Any) -> float:
-    """A scalar from a frame cell, as a float."""
-    return float(value)
 
 
 def warehouse(
@@ -118,9 +113,13 @@ def warehouse(
     return connection
 
 
-def table(connection: duckdb.DuckDBPyConnection) -> pd.Series[Any]:
-    """The one game's row of :data:`pc.TABLE`, built from :func:`pc.table_sql`."""
-    return connection.execute(pc.table_sql()).df().iloc[0]
+def table(**changes: Any) -> pd.Series[Any]:
+    """The row of :func:`pc.table_sql` for the one game of :func:`warehouse` with ``changes``."""
+    connection = warehouse(**changes)
+    try:
+        return connection.execute(pc.table_sql()).df().iloc[0]
+    finally:
+        connection.close()
 
 
 def column(group: pc.CorrectionGroup, target: str) -> str:
@@ -130,11 +129,7 @@ def column(group: pc.CorrectionGroup, target: str) -> str:
 class TestLineupGroups(unittest.TestCase):
     def test_left_handed_nine_against_a_left_and_a_right_hander(self) -> None:
         # home hitters face the away starter (L): same hand; away hitters face R: opposite
-        connection = warehouse()
-        try:
-            row = table(connection)
-        finally:
-            connection.close()
+        row = table()
         home, away = "home_lineup_woba_vs_sp", "away_lineup_woba_vs_sp"
         self.assertAlmostEqual(number(row[column("hand", home)]), 0.300)
         self.assertAlmostEqual(number(row[column("hand", away)]), 0.330)
@@ -147,11 +142,7 @@ class TestLineupGroups(unittest.TestCase):
         self.assertAlmostEqual(number(row[column("rates_lineup", away)]), 0.338)
 
     def test_a_switch_hitter_has_the_advantage_only_against_a_right_hander(self) -> None:
-        connection = warehouse(hitter_hand="S")
-        try:
-            row = table(connection)
-        finally:
-            connection.close()
+        row = table(hitter_hand="S")
         # home nine face the left-hander: a switch hitter's "same"
         self.assertAlmostEqual(
             number(row[column("offset_lineup", "home_lineup_woba_vs_sp")]), 0.292
@@ -162,21 +153,13 @@ class TestLineupGroups(unittest.TestCase):
         self.assertAlmostEqual(number(row[column("rates_lineup", "home_lineup_woba_vs_sp")]), 0.282)
 
     def test_unknown_hands_fall_back_to_the_level(self) -> None:
-        connection = warehouse(home_sp_hand=None, away_sp_hand=None)
-        try:
-            row = table(connection)
-        finally:
-            connection.close()
+        row = table(home_sp_hand=None, away_sp_hand=None)
         for side in ("home", "away"):
             target = f"{side}_lineup_woba_vs_sp"
             self.assertAlmostEqual(number(row[column("hand", target)]), 0.320)
             self.assertAlmostEqual(number(row[column("offset_lineup", target)]), 0.320)
             self.assertAlmostEqual(number(row[column("rates_lineup", target)]), 0.310)
-        connection = warehouse(hitter_hand=None)
-        try:
-            row = table(connection)
-        finally:
-            connection.close()
+        row = table(hitter_hand=None)
         self.assertAlmostEqual(
             number(row[column("offset_lineup", "home_lineup_woba_vs_sp")]), 0.320
         )
@@ -185,11 +168,7 @@ class TestLineupGroups(unittest.TestCase):
         )
 
     def test_a_hitter_without_stats_takes_the_league_prior_slot_weighted(self) -> None:
-        connection = warehouse(stats_missing=(1,))  # the home leadoff hitter
-        try:
-            row = table(connection)
-        finally:
-            connection.close()
+        row = table(stats_missing=(1,))  # the home leadoff hitter
         weights = pd.Series(SLOT_PA_WEIGHTS)
         lead = weights[1] / weights.sum()
         expected_hand = round(lead * LEAGUE_WOBA_PRIOR + (1 - lead) * 0.300, 4)
@@ -202,11 +181,7 @@ class TestLineupGroups(unittest.TestCase):
 
 class TestStarterGroups(unittest.TestCase):
     def test_a_right_hander_is_opposite_to_left_handed_hitters(self) -> None:
-        connection = warehouse()  # home starter R, away starter L
-        try:
-            row = table(connection)
-        finally:
-            connection.close()
+        row = table()  # home starter R, away starter L
         # R: vs L = .300 + 0.4 * .020, vs R = .300 - 0.6 * .020; L the other way round
         expected = {
             "home_SP_xwoba_allowed_vs_L": (0.308, 0.312),
@@ -221,11 +196,7 @@ class TestStarterGroups(unittest.TestCase):
             self.assertAlmostEqual(number(row[column("rates_starter", target)]), rate)
 
     def test_an_unknown_hand_gives_the_level_or_null(self) -> None:
-        connection = warehouse(home_sp_hand=None)
-        try:
-            row = table(connection)
-        finally:
-            connection.close()
+        row = table(home_sp_hand=None)
         for side in ("L", "R"):
             target = f"home_SP_xwoba_allowed_vs_{side}"
             self.assertAlmostEqual(number(row[column("offset_starter", target)]), 0.300)

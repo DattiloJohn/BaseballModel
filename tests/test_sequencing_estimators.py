@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import numpy as np
 import pandas as pd
 
+from src.sequencing import estimators
 from src.sequencing.estimators import BASELINE_LEVELS, ShrinkageChain
 from src.sequencing.priors import (
     LeagueRates,
@@ -63,18 +65,11 @@ class TestShrinkageChain(unittest.TestCase):
         self.assertGreater(heavy[0], 0.5)
 
     def test_chunking_gives_the_same_answer(self) -> None:
-        import src.sequencing.estimators as module
-
-        setattr_chunk = module.__dict__
         rows = _rows()
         chain = ShrinkageChain(BASELINE_LEVELS["markov1"]).fit(rows)
         whole = chain.predict_proba(rows)
-        original = module.CHUNK_ROWS
-        setattr_chunk["CHUNK_ROWS"] = 7
-        try:
+        with mock.patch.object(estimators, "CHUNK_ROWS", 7):
             chunked = chain.predict_proba(rows)
-        finally:
-            setattr_chunk["CHUNK_ROWS"] = original
         np.testing.assert_allclose(whole, chunked)
 
 

@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from src.features import lineup_context as lc
+from tests.support import cell
 
 SMALL = lc.LineupSettings(
     regular_games=3,
@@ -24,11 +25,6 @@ SMALL = lc.LineupSettings(
     bullpen_games=3,
     min_bullpen_batters=1.0,
 )
-
-
-def at(frame: pd.DataFrame, key: object, column: str) -> float:
-    """The float at ``frame.loc[key, column]``."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(key)])
 
 
 class TestLeaderboardSeason(unittest.TestCase):
@@ -74,23 +70,23 @@ class TestLeftShare(unittest.TestCase):
     def test_totals_through_the_latest_counted_game_before_each_lineup(self) -> None:
         lines, games, lineup = self.frames()
         out = lc.left_share_to_date(lines, games, lineup).set_index("game_pk")
-        self.assertEqual((at(out, 1, "pa_to_date"), at(out, 1, "left_to_date")), (0.0, 0.0))
-        self.assertEqual((at(out, 2, "pa_to_date"), at(out, 2, "left_to_date")), (4.0, 4.0))
+        self.assertEqual((cell(out, 1, "pa_to_date"), cell(out, 1, "left_to_date")), (0.0, 0.0))
+        self.assertEqual((cell(out, 2, "pa_to_date"), cell(out, 2, "left_to_date")), (4.0, 4.0))
         # game 3 finished later: it is not history for anyone, but it still has its own lineup
-        self.assertEqual((at(out, 3, "pa_to_date"), at(out, 3, "left_to_date")), (8.0, 4.0))
-        self.assertEqual((at(out, 4, "pa_to_date"), at(out, 4, "left_to_date")), (8.0, 4.0))
+        self.assertEqual((cell(out, 3, "pa_to_date"), cell(out, 3, "left_to_date")), (8.0, 4.0))
+        self.assertEqual((cell(out, 4, "pa_to_date"), cell(out, 4, "left_to_date")), (8.0, 4.0))
 
     def test_a_hitter_who_never_bats_today_still_has_his_history(self) -> None:
         lines, games, lineup = self.frames()
         out = lc.left_share_to_date(lines, games, lineup).set_index("game_pk")
-        self.assertEqual((at(out, 5, "pa_to_date"), at(out, 5, "left_to_date")), (12.0, 4.0))
+        self.assertEqual((cell(out, 5, "pa_to_date"), cell(out, 5, "left_to_date")), (12.0, 4.0))
 
     def test_todays_own_plate_appearances_never_enter(self) -> None:
         lines, games, lineup = self.frames()
         changed = lines.copy()
         changed.loc[changed["game_pk"] == 4, ["pa", "left_pa"]] = [400, 400]
         out = lc.left_share_to_date(changed, games, lineup).set_index("game_pk")
-        self.assertEqual((at(out, 4, "pa_to_date"), at(out, 4, "left_to_date")), (8.0, 4.0))
+        self.assertEqual((cell(out, 4, "pa_to_date"), cell(out, 4, "left_to_date")), (8.0, 4.0))
 
     def test_a_hitter_with_no_history_has_zero_totals(self) -> None:
         lines, games, lineup = self.frames()
@@ -150,13 +146,13 @@ class TestLineupMeans(unittest.TestCase):
         )
         out = lc.lineup_means(frame, SMALL).set_index(["game_pk", "team_id"])
         key = (1, 110)
-        self.assertEqual(at(out, key, "lineup_sprint_speed"), 27.0)
-        self.assertAlmostEqual(at(out, key, "lineup_rookie_share"), 1 / 3)
-        self.assertAlmostEqual(at(out, key, "lineup_age_mean"), (25 + 31 + 28) / 3)
+        self.assertEqual(cell(out, key, "lineup_sprint_speed"), 27.0)
+        self.assertAlmostEqual(cell(out, key, "lineup_rookie_share"), 1 / 3)
+        self.assertAlmostEqual(cell(out, key, "lineup_age_mean"), (25 + 31 + 28) / 3)
         self.assertEqual(
-            at(out, key, "leadoff_obp"), 0.350
+            cell(out, key, "leadoff_obp"), 0.350
         )  # the batting_order 1 hitter's, not the mean
-        self.assertEqual(at(out, key, "catcher_pop_2b"), 1.95)
+        self.assertEqual(cell(out, key, "catcher_pop_2b"), 1.95)
 
     def test_too_few_hitters_with_a_value_leaves_the_mean_empty(self) -> None:
         frame = hitters(
@@ -167,13 +163,13 @@ class TestLineupMeans(unittest.TestCase):
         )
         out = lc.lineup_means(frame, SMALL).set_index(["game_pk", "team_id"])
         self.assertTrue(
-            math.isnan(at(out, (1, 110), "lineup_sprint_speed"))
+            math.isnan(cell(out, (1, 110), "lineup_sprint_speed"))
         )  # one of the two needed
 
     def test_a_lineup_without_a_catcher_has_no_pop_time(self) -> None:
         frame = hitters([{"batting_order": 1, "mlbam_id": 1}])
         out = lc.lineup_means(frame, SMALL).set_index(["game_pk", "team_id"])
-        self.assertTrue(math.isnan(at(out, (1, 110), "catcher_pop_2b")))
+        self.assertTrue(math.isnan(cell(out, (1, 110), "catcher_pop_2b")))
 
 
 def game(*players: int, catcher: int | None = None, counted: bool = True) -> lc.TeamGame:
@@ -278,12 +274,12 @@ class TestHistory(unittest.TestCase):
             ["game_pk", "team_id", "season", "game_start", "counted"]
         ]
         out = lc.history_features(slots, lineup, SMALL).set_index("game_pk")
-        self.assertTrue(math.isnan(at(out, 1, "regulars_missing")))  # no history
-        self.assertTrue(math.isnan(at(out, 2, "regulars_missing")))  # one earlier game: under two
+        self.assertTrue(math.isnan(cell(out, 1, "regulars_missing")))  # no history
+        self.assertTrue(math.isnan(cell(out, 2, "regulars_missing")))  # one earlier game: under two
         self.assertEqual(
-            at(out, 3, "regulars_missing"), 0.0
+            cell(out, 3, "regulars_missing"), 0.0
         )  # two earlier games, everyone a regular
-        self.assertEqual(at(out, 5, "catcher_start_share_r20"), 1.0)
+        self.assertEqual(cell(out, 5, "catcher_start_share_r20"), 1.0)
 
 
 class TestRollingRatio(unittest.TestCase):

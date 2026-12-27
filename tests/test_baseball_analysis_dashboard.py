@@ -53,6 +53,16 @@ def theme_colors(template: str) -> list[tuple[str, ...]]:
     return themes + list(zip(*plain, strict=True))
 
 
+def run_script(script: str) -> Any:
+    """What ``script`` prints under Node, read as JSON; Node's own message if it fails."""
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=False
+    )
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
 def run_functions(names: str, script: str) -> Any:
     """What a script prints, run in Node with the named functions of the page."""
     template = analysis.template()
@@ -66,13 +76,7 @@ def run_functions(names: str, script: str) -> Any:
         if found is None:
             raise AssertionError(f"the page has no {name}")
         code.append(found[0])
-    result = subprocess.run(
-        ["node", "--input-type=module", "-e", "\n".join([*code, script])],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return json.loads(result.stdout)
+    return run_script("\n".join([*code, script]))
 
 
 PANEL_STUBS = """
@@ -350,15 +354,6 @@ class TestStabilityTab(unittest.TestCase):
             ':root[data-theme^="parchment"] .masthead {', template
         )  # the layout is shared
 
-        def luminance(color: str) -> float:
-            channels = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
-            linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
-            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-
-        def contrast(first: str, second: str) -> float:
-            high, low = sorted((luminance(first), luminance(second)), reverse=True)
-            return (high + 0.05) / (low + 0.05)
-
         for ground in (surface, wash):
             for text_color, floor in ((ink, 7), (ink_2, 7), (muted, 4.5), (accent, 4.5)):
                 self.assertGreaterEqual(contrast(text_color, ground), floor, (text_color, ground))
@@ -423,14 +418,8 @@ class TestStabilityTab(unittest.TestCase):
         script = (
             f"{code}\nconsole.log(JSON.stringify({json.dumps(list(cases))}.map(splitStatements)))"
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), list(cases.values()))
+        result = run_script(script)
+        self.assertEqual(result, list(cases.values()))
 
     @unittest.skipIf(shutil.which("node") is None, "node is not installed")
     def test_two_columns_of_one_name_keep_their_own_values(self) -> None:
@@ -453,14 +442,8 @@ const described = {{ toArray: () => {described} }};
 const conn = {{ query: async () => described, send: async sql => {{ sent.push(sql); return reader; }} }};
 const {{ chartSql }} = await runStatement(conn, {{ check() {{}} }}, {json.dumps(sql)});
 console.log(JSON.stringify([sent[0], chartSql]));"""
-            result = subprocess.run(
-                ["node", "--input-type=module", "-e", script],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            shown, charted = json.loads(result.stdout)
+            result = run_script(script)
+            shown, charted = result
             table = connection.execute(shown)
             self.assertEqual([c[0] for c in table.description], names)
             self.assertEqual((table.fetchone() or ())[:4], (1.5, 2, 3, 4))
@@ -542,14 +525,8 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
             f"{code}\nconsole.log(JSON.stringify([2015, 2016].map("
             'season => playerButton(7, season, "hitters", "Ray"))))'
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        before, since = json.loads(result.stdout)
+        result = run_script(script)
+        before, since = result
         self.assertEqual(before, "Ray")
         self.assertIn('data-player="hitters|2016|7"', since)
 
@@ -571,14 +548,8 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
             " words: placeWords(Array.from({length: 12}, (_, i) => ({w: 60 - 3 * i, h: 18})), 400, 200),"
             " limits: controlLimits([10, 12, 11, 13, 12, 10, 11, 12]), sankey}))"
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        out = json.loads(result.stdout)
+        result = run_script(script)
+        out = result
         values = [6, 6, 4, 3, 2, 2, 1]
         for rect, value in zip(out["tree"], values, strict=True):
             self.assertAlmostEqual(rect["w"] * rect["h"], value, places=6)
@@ -650,14 +621,8 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
             " modelProblem({...spec, joins: [{...spec.joins[0], on: [['undefined', 'gamePk']]}]},"
             " columnsOf)]}))"
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        out = json.loads(result.stdout)
+        result = run_script(script)
+        out = result
         self.assertEqual(out["keys"], [["game_pk", "gamePk"]])
         self.assertEqual(
             [o["name"] for o in out["built"]["origin"]], ["game_pk", "score", "game_odds_Score"]
@@ -703,14 +668,8 @@ console.log(JSON.stringify([1, 1e6].map(s => invertMatrix(twice(s)))
             " fields: {x: 'season', y, group: [], agg: 'mean'}});\n"
             "console.log(JSON.stringify([missingColumns(spec('m')), missingColumns(spec('m2'))]))"
         )
-        result = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), [["m"], []])
+        result = run_script(script)
+        self.assertEqual(result, [["m"], []])
 
     def test_every_chart_type_in_the_picker_has_a_drawing_function(self) -> None:
         template = analysis.template()

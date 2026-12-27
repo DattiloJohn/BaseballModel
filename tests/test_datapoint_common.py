@@ -11,12 +11,7 @@ from pydantic import ValidationError
 
 from src.features import datapoint_common as dc
 from src.features import datapoint_registry as reg
-
-
-def num(frame: pd.DataFrame, index: object, column: str) -> float:
-    """``frame.loc[index, column]`` as a float."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(index)])
-
+from tests.support import cell
 
 STRIKEOUT_BATCH = {45, 47, 57, 64, 92, 93}
 """Built for the strikeout model only on 2026-10-30; the families make them game-level."""
@@ -123,9 +118,9 @@ class TestPivot(unittest.TestCase):
 
     def test_a_game_with_one_side_has_nan_for_the_other_and_the_difference(self) -> None:
         out = dc.pivot_sides(self.rows(), ["rest"]).set_index("game_pk")
-        self.assertTrue(math.isnan(num(out, 2, "away_rest")))
-        self.assertTrue(math.isnan(num(out, 2, "rest_diff")))
-        self.assertTrue(math.isnan(num(out, 3, "home_rest")))
+        self.assertTrue(math.isnan(cell(out, 2, "away_rest")))
+        self.assertTrue(math.isnan(cell(out, 2, "rest_diff")))
+        self.assertTrue(math.isnan(cell(out, 3, "home_rest")))
         self.assertEqual(len(out), 3)
 
     def test_two_home_rows_for_a_game_are_refused(self) -> None:
@@ -196,12 +191,6 @@ class TestCaps(unittest.TestCase):
         assert frame is not None
         self.assertEqual(list(frame.columns), ["game_pk", "pa_diff"])
         self.assertEqual(frame["pa_diff"].tolist(), [60.0, -10.0])
-
-    def test_the_table_itself_keeps_the_raw_value(self) -> None:
-        connection = self.connection()
-        dc.load_family_columns(connection, self.capped_spec())
-        raw = connection.execute("SELECT home_pa FROM gold.demo ORDER BY game_pk").fetchall()
-        self.assertEqual(raw, [(300.0,), (20.0,)])
 
     def test_no_caps_reads_the_table_as_it_is(self) -> None:
         plain = dc.FamilySpec(

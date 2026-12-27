@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import duckdb
 import numpy as np
 import pandas as pd
@@ -72,6 +74,21 @@ def query_int(connection: duckdb.DuckDBPyConnection, sql: str) -> int:
     value = query_value(connection, sql)
     assert isinstance(value, int), f"expected an integer, got {value!r}"
     return value
+
+
+def number(value: Any) -> float:
+    """A single value as a float (NaN for NULL)."""
+    return float("nan") if value is None or pd.isna(value) else float(value)
+
+
+def value_at(frame: pd.DataFrame, row: int, column: str) -> float:
+    """The value at row position ``row`` as a float (NaN for NULL)."""
+    return float(frame[column].to_numpy(dtype=float)[row])
+
+
+def cell(frame: pd.DataFrame, key: object, column: str) -> float:
+    """``frame.loc[key, column]`` as a float (NaN for NULL); ``key`` may be a tuple."""
+    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(key)])
 
 
 FRONT_OF_PLATE_FT: float = 1.417

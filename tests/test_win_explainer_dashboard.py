@@ -173,7 +173,3 @@ class TestOtherPanels(SimulatedDashboard):
         assert isinstance(events, dict)
         self.assertIn("home_run", events[str(SEASONS[0])])
         self.assertEqual(len(wd.BASE_NAMES), 8)
-
-
-if __name__ == "__main__":
-    unittest.main()

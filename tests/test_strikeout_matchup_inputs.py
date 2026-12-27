@@ -15,11 +15,7 @@ import pandas as pd
 
 from src.strikeouts import strikeout_matchup_inputs as mi
 from src.strikeouts import strikeout_windows
-
-
-def num(frame: pd.DataFrame, index: object, column: str) -> float:
-    """``frame.loc[index, column]`` as a float."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(index)])
+from tests.support import cell
 
 
 def pitch_table(connection: duckdb.DuckDBPyConnection) -> None:
@@ -58,9 +54,9 @@ class TestSql(unittest.TestCase):
 
     def test_plate_appearances_and_strikeouts_per_hitter(self) -> None:
         rows = self.connection.execute(mi.plate_appearances_sql()).df().set_index("batter_id")
-        self.assertEqual((int(num(rows, 20, "pa")), int(num(rows, 20, "k"))), (1, 1))
+        self.assertEqual((int(cell(rows, 20, "pa")), int(cell(rows, 20, "k"))), (1, 1))
         self.assertEqual(
-            (int(num(rows, 21, "pa")), int(num(rows, 21, "k"))), (1, 0)
+            (int(cell(rows, 21, "pa")), int(cell(rows, 21, "k"))), (1, 0)
         )  # not truncated
 
 
@@ -91,12 +87,12 @@ class TestProfilesAndBands(unittest.TestCase):
         through = mi.profile_counts(rows, include_game=True)
         before = mi.profile_counts(rows, include_game=False)
         # game 4: 2023 (100 pitches) + games 2 and 4 of 2024; game 3 adds nothing
-        self.assertEqual(num(through, 3, "n_four_seam"), 50 + 30 + 40)
-        self.assertEqual(num(before, 3, "n_four_seam"), 50 + 30)
-        self.assertEqual(num(before, 1, "n_four_seam"), 50)  # 2024 opener: last season only
+        self.assertEqual(cell(through, 3, "n_four_seam"), 50 + 30 + 40)
+        self.assertEqual(cell(before, 3, "n_four_seam"), 50 + 30)
+        self.assertEqual(cell(before, 1, "n_four_seam"), 50)  # 2024 opener: last season only
         shaped = mi.profiles(through)
-        self.assertAlmostEqual(num(shaped, 3, "share_four_seam"), 120 / 240)
-        self.assertAlmostEqual(num(shaped, 3, "speed"), (4700 + 2850 + 3840) / 120)
+        self.assertAlmostEqual(cell(shaped, 3, "share_four_seam"), 120 / 240)
+        self.assertAlmostEqual(cell(shaped, 3, "speed"), (4700 + 2850 + 3840) / 120)
         few = mi.profiles(mi.profile_counts(rows.iloc[[1]].reset_index(drop=True), True))
         self.assertTrue(few.isna().all(axis=None))  # 60 pitches: under the minimum
 
@@ -168,12 +164,12 @@ class TestHittersAndLineups(unittest.TestCase):
         rates = mi.batter_rates(plate, labels, settings).set_index("game_pk")
         # game 3: games 1 (4 PA, 2 K) and 2 (finished later: nothing) before it
         overall = (2 + 10 * 0.2) / (4 + 10)
-        self.assertAlmostEqual(num(rates, 3, "overall"), overall)
-        self.assertAlmostEqual(num(rates, 3, "band_3"), (2 + 10 * overall) / (3 + 10))
-        self.assertAlmostEqual(num(rates, 3, "band_0"), (0 + 10 * overall) / (1 + 10))
-        self.assertAlmostEqual(num(rates, 3, "group_8"), (2 + 10 * overall) / (3 + 10))
-        self.assertAlmostEqual(num(rates, 3, "band_1"), overall)  # no PA: his own rate
-        self.assertAlmostEqual(num(rates, 1, "overall"), 0.2)  # first game: the league rate
+        self.assertAlmostEqual(cell(rates, 3, "overall"), overall)
+        self.assertAlmostEqual(cell(rates, 3, "band_3"), (2 + 10 * overall) / (3 + 10))
+        self.assertAlmostEqual(cell(rates, 3, "band_0"), (0 + 10 * overall) / (1 + 10))
+        self.assertAlmostEqual(cell(rates, 3, "group_8"), (2 + 10 * overall) / (3 + 10))
+        self.assertAlmostEqual(cell(rates, 3, "band_1"), overall)  # no PA: his own rate
+        self.assertAlmostEqual(cell(rates, 1, "overall"), 0.2)  # first game: the league rate
 
     def test_lineup_means_use_the_starter_s_band_and_group_and_slot_weights(self) -> None:
         starters = pd.DataFrame(
@@ -202,12 +198,12 @@ class TestHittersAndLineups(unittest.TestCase):
         overall = (w1 * 0.20 + w9 * 0.30) / (w1 + w9)
         band = (w1 * 0.3 + w9 * 0.15) / (w1 + w9)
         similar = (w1 * 0.04 + w9 * 0.08) / (w1 + w9)
-        self.assertAlmostEqual(num(out, 0, "lineup_k_vs_velo_band"), band)
-        self.assertAlmostEqual(num(out, 0, "lineup_velo_band_k_gap"), band - overall)
-        self.assertAlmostEqual(num(out, 0, "lineup_k_vs_similar"), similar)
-        self.assertAlmostEqual(num(out, 0, "lineup_similar_k_gap"), similar - overall)
-        self.assertTrue(math.isnan(num(out, 1, "lineup_k_vs_velo_band")))  # no band: missing
-        self.assertAlmostEqual(num(out, 1, "lineup_k_vs_similar"), 0.03)
+        self.assertAlmostEqual(cell(out, 0, "lineup_k_vs_velo_band"), band)
+        self.assertAlmostEqual(cell(out, 0, "lineup_velo_band_k_gap"), band - overall)
+        self.assertAlmostEqual(cell(out, 0, "lineup_k_vs_similar"), similar)
+        self.assertAlmostEqual(cell(out, 0, "lineup_similar_k_gap"), similar - overall)
+        self.assertTrue(math.isnan(cell(out, 1, "lineup_k_vs_velo_band")))  # no band: missing
+        self.assertAlmostEqual(cell(out, 1, "lineup_k_vs_similar"), 0.03)
 
     def test_the_starter_s_speed_and_profile_use_earlier_games_only(self) -> None:
         rows = games(
@@ -223,12 +219,8 @@ class TestHittersAndLineups(unittest.TestCase):
             rows, starts, pd.DataFrame({"pitcher_id": [7], "hand": ["R"]}), groups,
             mi.MatchupSettings(groups_per_hand=3),
         )  # fmt: skip
-        self.assertTrue(math.isnan(num(matched, 0, "starter_fastball_speed")))  # debut
-        self.assertAlmostEqual(num(matched, 1, "starter_fastball_speed"), 94.0)  # game 1 only
-        self.assertEqual(num(matched, 1, "starter_velo_band"), 2.0)
-        self.assertFalse(math.isnan(num(matched, 1, "starter_group")))  # 120 pitches before
-        self.assertTrue(math.isnan(num(matched, 0, "starter_group")))  # his own game not counted
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertTrue(math.isnan(cell(matched, 0, "starter_fastball_speed")))  # debut
+        self.assertAlmostEqual(cell(matched, 1, "starter_fastball_speed"), 94.0)  # game 1 only
+        self.assertEqual(cell(matched, 1, "starter_velo_band"), 2.0)
+        self.assertFalse(math.isnan(cell(matched, 1, "starter_group")))  # 120 pitches before
+        self.assertTrue(math.isnan(cell(matched, 0, "starter_group")))  # his own game not counted

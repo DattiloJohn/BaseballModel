@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import unittest
 from collections.abc import Hashable, Sequence
-from typing import ClassVar, NamedTuple, cast
+from typing import ClassVar, NamedTuple
 from unittest import mock
 
 import duckdb
@@ -22,7 +22,7 @@ from src.modeling import model_experiments as me
 from src.players import bullpen_availability as ba
 from src.players.player_features import LEAGUE_SEASON_CONSTANTS
 from src.warehouse.warehouse_meta import DataQualityError
-from tests.support import create_table
+from tests.support import cell, create_table
 
 ACTUAL_WOBA = 0.9
 """wOBA value written on every ball in play: never the number the tables should use."""
@@ -149,11 +149,6 @@ def of_pitcher(frame: pd.DataFrame, team: int, pitcher: int) -> pd.DataFrame:
 def games_on_hand(frame: pd.DataFrame, team: int, pitcher: int) -> list[int]:
     """The games for which ``pitcher`` is in ``team``'s bullpen."""
     return [int(game) for game in of_pitcher(frame, team, pitcher)["game_pk"]]
-
-
-def cell(frame: pd.DataFrame, key: Hashable, column: str) -> float:
-    """One value of ``frame`` as a number (a flag reads 0.0 or 1.0, a NULL reads NaN)."""
-    return float(cast("float", frame.at[key, column]))
 
 
 def cells(frame: pd.DataFrame, key: Hashable, columns: Sequence[str]) -> list[float]:

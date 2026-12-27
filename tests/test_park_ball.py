@@ -10,11 +10,7 @@ import numpy as np
 import pandas as pd
 
 from src.features import park_ball as pb
-
-
-def at(frame: pd.DataFrame, key: object, column: str) -> float:
-    """The float at ``frame.loc[key, column]``."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(key)])
+from tests.support import cell
 
 
 def sun(stamp: str, lat: float, lon: float) -> tuple[float, float]:
@@ -76,26 +72,26 @@ class TestSun(unittest.TestCase):
     def test_fielders_eyes_need_a_low_sun_behind_home_plate(self) -> None:
         # New York, 20 June, 7:05 pm Eastern daylight: the sun is low in the west-northwest
         low = pb.sun_features(self.games("2024-06-20 19:05", 90.0))
-        self.assertTrue(0 < at(low, 0, "sun_elevation_deg") < 25)
+        self.assertTrue(0 < cell(low, 0, "sun_elevation_deg") < 25)
         self.assertEqual(
-            at(low, 0, "sun_in_fielders_eyes"), 1.0
+            cell(low, 0, "sun_in_fielders_eyes"), 1.0
         )  # centre field due east: sun behind the plate
         northeast = pb.sun_features(self.games("2024-06-20 19:05", 45.0))
         self.assertEqual(
-            at(northeast, 0, "sun_in_fielders_eyes"), 0.0
+            cell(northeast, 0, "sun_in_fielders_eyes"), 0.0
         )  # sun 125 degrees round: too far
         noon = pb.sun_features(self.games("2024-06-20 13:05", 90.0))
-        self.assertEqual(at(noon, 0, "sun_in_fielders_eyes"), 0.0)  # too high
+        self.assertEqual(cell(noon, 0, "sun_in_fielders_eyes"), 0.0)  # too high
         night = pb.sun_features(self.games("2024-06-20 22:05", 90.0))
-        self.assertEqual(at(night, 0, "sun_in_fielders_eyes"), 0.0)  # below the horizon
-        self.assertAlmostEqual(at(low, 0, "sun_relative_azimuth_deg"), -170.0, delta=25.0)
+        self.assertEqual(cell(night, 0, "sun_in_fielders_eyes"), 0.0)  # below the horizon
+        self.assertAlmostEqual(cell(low, 0, "sun_relative_azimuth_deg"), -170.0, delta=25.0)
 
     def test_a_park_without_a_position_has_no_sun_values(self) -> None:
         games = self.games("2024-06-20 19:05", 90.0)
         games["latitude"] = np.nan
         out = pb.sun_features(games)
-        self.assertTrue(math.isnan(at(out, 0, "sun_elevation_deg")))
-        self.assertTrue(math.isnan(at(out, 0, "sun_in_fielders_eyes")))
+        self.assertTrue(math.isnan(cell(out, 0, "sun_elevation_deg")))
+        self.assertTrue(math.isnan(cell(out, 0, "sun_in_fielders_eyes")))
 
 
 SETTINGS = pb.BallSettings(
@@ -170,9 +166,9 @@ class TestCarry(unittest.TestCase):
         games = pd.DataFrame({"game_pk": [1, 2, 3, 4], "season": [2016, 2016, 2017, 2022]})
         out = pb.game_residuals(balls, games, SETTINGS).set_index("game_pk")
         # frozen bin mean over the four 2016-2017 balls is 308.75
-        self.assertAlmostEqual(at(out, 1, "resid_sum"), (310 - 308.75) + (320 - 308.75))
-        self.assertEqual(at(out, 1, "resid_n"), 2.0)
-        self.assertEqual(at(out, 4, "resid_n"), 0.0)  # no balls: a zero row, not a missing one
+        self.assertAlmostEqual(cell(out, 1, "resid_sum"), (310 - 308.75) + (320 - 308.75))
+        self.assertEqual(cell(out, 1, "resid_n"), 2.0)
+        self.assertEqual(cell(out, 4, "resid_n"), 0.0)  # no balls: a zero row, not a missing one
 
     def test_league_carry_is_the_mean_over_the_previous_days_only(self) -> None:
         games = self.games()
@@ -207,7 +203,6 @@ class TestCarry(unittest.TestCase):
         )  # the first day of 2023 sees nothing of 2022
         games.loc[1, "counted"] = False
         again = pb.league_carry(games, residuals, SETTINGS)
-        self.assertTrue(math.isnan(float(again.iloc[1 + 0])) or True)
         self.assertAlmostEqual(float(again.iloc[2]), 10 / 2)  # day 2's balls add nothing
 
     def test_venue_carry_is_the_mean_of_the_venues_previous_games(self) -> None:
@@ -242,14 +237,14 @@ class TestParkFactors(unittest.TestCase):
         )
         out = pb.park_factors(games, lines, SETTINGS).set_index("game_pk")
         self.assertTrue(
-            math.isnan(at(out, 1, "park_hr_factor_lhb"))
+            math.isnan(cell(out, 1, "park_hr_factor_lhb"))
         )  # no earlier game at the venue
         # game 3: venue 1's game 1 (10 PA, 1 HR: .1); the league over 1 April: 20 PA, 1 HR: .05
-        self.assertAlmostEqual(at(out, 3, "park_hr_factor_lhb"), 0.1 / 0.05)
+        self.assertAlmostEqual(cell(out, 3, "park_hr_factor_lhb"), 0.1 / 0.05)
         # game 5: venue 1's games 1 and 3 (20 PA, 4 HR: .2); league over 1-2 April: 40 PA, 5 HR: .125
-        self.assertAlmostEqual(at(out, 5, "park_hr_factor_lhb"), 0.2 / 0.125)
+        self.assertAlmostEqual(cell(out, 5, "park_hr_factor_lhb"), 0.2 / 0.125)
         self.assertTrue(
-            math.isnan(at(out, 5, "park_hr_factor_rhb"))
+            math.isnan(cell(out, 5, "park_hr_factor_rhb"))
         )  # no right-handed plate appearances
 
     def test_the_prior_pulls_a_thin_park_toward_the_league(self) -> None:
@@ -267,7 +262,7 @@ class TestParkFactors(unittest.TestCase):
         thin = pb.BallSettings(factor_games=2, min_factor_games=1, factor_prior_pa=10.0)
         out = pb.park_factors(games, lines, thin).set_index("game_pk")
         # game 2: park 2 HR / 10 PA, league 2 / 10 (only 1 April): rate (2 + 10*.2) / (10 + 10) = .2 -> factor 1
-        self.assertAlmostEqual(at(out, 2, "park_hr_factor_rhb"), 1.0)
+        self.assertAlmostEqual(cell(out, 2, "park_hr_factor_rhb"), 1.0)
 
     def test_uncounted_games_add_nothing(self) -> None:
         games = pd.DataFrame(
@@ -283,7 +278,7 @@ class TestParkFactors(unittest.TestCase):
         )
         out = pb.park_factors(games, lines, SETTINGS).set_index("game_pk")
         self.assertAlmostEqual(
-            at(out, 3, "park_hr_factor_lhb"), 1.0
+            cell(out, 3, "park_hr_factor_lhb"), 1.0
         )  # park = league: only game 1 counts
 
 
@@ -299,9 +294,9 @@ class TestPullPorch(unittest.TestCase):
         )
         walls = pd.DataFrame({"game_pk": [1], "left_line_ft": [330], "right_line_ft": [315]})
         out = pb.pull_porch(lineup, walls).set_index("is_home")
-        self.assertAlmostEqual(at(out, True, "lineup_pull_air_x_porch"), 0.2 * 15)
+        self.assertAlmostEqual(cell(out, True, "lineup_pull_air_x_porch"), 0.2 * 15)
         self.assertTrue(
-            math.isnan(at(out, False, "lineup_pull_air_x_porch"))
+            math.isnan(cell(out, False, "lineup_pull_air_x_porch"))
         )  # six hitters: under seven
 
     def test_missing_rates_are_skipped_and_a_long_park_goes_negative(self) -> None:
@@ -375,8 +370,8 @@ class TestSqlAndBuild(unittest.TestCase):
 
     def test_lineup_sql_joins_the_pre_game_pull_rate(self) -> None:
         lineup = self.connection().execute(pb.lineup_sql()).df().set_index("mlbam_id")
-        self.assertAlmostEqual(at(lineup, 500, "pull_air"), 0.3)
-        self.assertTrue(math.isnan(at(lineup, 501, "pull_air")))
+        self.assertAlmostEqual(cell(lineup, 500, "pull_air"), 0.3)
+        self.assertTrue(math.isnan(cell(lineup, 501, "pull_air")))
 
     def test_a_small_build_has_one_row_per_game_and_every_column(self) -> None:
         connection = self.connection()
@@ -384,10 +379,10 @@ class TestSqlAndBuild(unittest.TestCase):
         self.assertEqual(sorted(frame["game_pk"].tolist()), [1, 2])
         self.assertEqual(list(frame.columns), ["game_pk", *pb.SPEC.model_columns])
         row = frame.set_index("game_pk")
-        self.assertAlmostEqual(at(row, 1, "wall_mean_ft"), (328 + 375 + 404 + 375 + 328) / 5)
-        self.assertEqual(at(row, 1, "elevation_ft"), 270.0)
+        self.assertAlmostEqual(cell(row, 1, "wall_mean_ft"), (328 + 375 + 404 + 375 + 328) / 5)
+        self.assertEqual(cell(row, 1, "elevation_ft"), 270.0)
         # game 1's home lineup: one hitter with a rate is under the seven needed
-        self.assertTrue(math.isnan(at(row, 1, "home_lineup_pull_air_x_porch")))
+        self.assertTrue(math.isnan(cell(row, 1, "home_lineup_pull_air_x_porch")))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""The traditional season totals, on a synthetic two-game play-by-play."""
+"""The traditional season totals, on a synthetic one-game play-by-play."""
 
 from __future__ import annotations
 

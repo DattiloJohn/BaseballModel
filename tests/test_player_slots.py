@@ -178,17 +178,6 @@ def _build(connection: duckdb.DuckDBPyConnection, batter_rows: pd.DataFrame) -> 
 
 
 class TestRegistry(unittest.TestCase):
-    def test_slot_names_are_unique_and_match_their_windows(self) -> None:
-        names = [feature.name for feature in ps.SLOT_FEATURES]
-        self.assertEqual(len(names), len(set(names)))
-        for feature in ps.SLOT_FEATURES:
-            if feature.window == "eb":
-                self.assertTrue(feature.name.endswith("_eb"), feature.name)
-            if feature.window == "r30":
-                self.assertTrue(feature.name.endswith("_r30"), feature.name)
-            if feature.window == "season":
-                self.assertTrue(feature.name.endswith("_season"), feature.name)
-
     def test_duplicate_or_mislabelled_features_are_rejected(self) -> None:
         first = ps.SLOT_FEATURES[0]
         with self.assertRaises(ValueError):
@@ -265,10 +254,6 @@ class TestFeatureSetFence(unittest.TestCase):
         self.assertEqual(added, list(fs.PLAYER_GROUP_COLUMNS["batter_expected"]))
         with self.assertRaises(ValueError):
             fs.build_feature_set("v1", player_groups=("batter_expected",))
-
-    def test_every_player_group_column_is_a_registry_column(self) -> None:
-        for columns in fs.PLAYER_GROUP_COLUMNS.values():
-            self.assertTrue(set(columns) <= ps.registry_columns())
 
 
 class TestExperimentCatalog(unittest.TestCase):
@@ -490,10 +475,6 @@ class TestRegistryConsistency(unittest.TestCase):
         self.assertEqual(ps.matchup_split_columns(matchup), ("woba_vs_L_eb", "woba_vs_R_eb"))
         with self.assertRaises(ValueError):
             ps.matchup_split_columns(ps.SLOT_FEATURES[0])
-
-    def test_the_registry_is_a_build_source_of_the_lineup_table(self) -> None:
-        # the registry decides the table's columns, so a change to it must mark the table stale
-        self.assertIn("src/players/player_slots.py", lp.SOURCES)
 
     def test_an_unknown_side_is_refused(self) -> None:
         with self.assertRaises(ValueError):

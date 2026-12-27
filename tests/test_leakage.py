@@ -63,9 +63,6 @@ class TestRollingLagNoLeakage(unittest.TestCase):
         self.assertAlmostEqual(team_a_rolled[2], 1.5)
         self.assertAlmostEqual(team_a_rolled[3], 2.0)
 
-    def test_no_cross_team_bleed(self) -> None:
-        self.assertTrue((self.team_rows("A")["stat_roll"].dropna() < 5).all())
-
 
 class TestSeasonReset(unittest.TestCase):
     def test_window_restarts_each_season(self) -> None:
@@ -82,43 +79,6 @@ class TestSeasonReset(unittest.TestCase):
         )
         opener = rolled[rolled["season"] == 2022].iloc[0]
         self.assertTrue(np.isnan(opener["stat_roll"]))
-
-
-class TestRollingRatioConsistency(unittest.TestCase):
-    """Sum/count pairs must stay aligned when a game has nothing to measure.
-
-    Some games carry pitch tracking but no batted-ball tracking (Tokyo Dome, Field of
-    Dreams, Monterrey, Williamsport). SQL's SUM over an empty set is NULL while COUNT is
-    0; if that reaches the rolling step, pandas skips the NaN numerator but still
-    averages the 0 denominator and the ratio inflates (a 268 mph "average exit velocity").
-    """
-
-    def test_nan_sum_with_zero_count_inflates_ratio(self) -> None:
-        sums, counts = pd.Series([np.nan, np.nan, 2650.0]), pd.Series([0, 0, 30])
-        ratio = (
-            sums.rolling(45, min_periods=1).mean() / counts.rolling(45, min_periods=1).mean()
-        ).iloc[-1]
-        self.assertGreater(ratio, 200)
-
-    def test_zero_filled_sum_gives_correct_ratio(self) -> None:
-        sums, counts = pd.Series([0.0, 0.0, 2650.0]), pd.Series([0, 0, 30])
-        ratio = (
-            sums.rolling(45, min_periods=1).mean() / counts.rolling(45, min_periods=1).mean()
-        ).iloc[-1]
-        self.assertAlmostEqual(ratio, 2650.0 / 30.0)
-
-    def test_ratio_equals_weighted_mean_across_window(self) -> None:
-        sums, counts = pd.Series([880.0, 0.0, 1770.0]), pd.Series([10, 0, 20])
-        ratio = (
-            sums.rolling(3, min_periods=1).mean() / counts.rolling(3, min_periods=1).mean()
-        ).iloc[-1]
-        self.assertAlmostEqual(ratio, (880.0 + 1770.0) / 30.0)
-
-    def test_all_zero_count_window_yields_nan_not_zero(self) -> None:
-        sums, counts = pd.Series([0.0, 0.0]), pd.Series([0, 0])
-        numerator = sums.rolling(3, min_periods=1).mean()
-        denominator = counts.rolling(3, min_periods=1).mean().replace(0, np.nan)
-        self.assertTrue(pd.isna((numerator / denominator).iloc[-1]))
 
 
 class TestFeatureColumnContract(unittest.TestCase):

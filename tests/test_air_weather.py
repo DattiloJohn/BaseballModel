@@ -9,11 +9,7 @@ import duckdb
 import pandas as pd
 
 from src.features import air_weather as aw
-
-
-def at(frame: pd.DataFrame, key: object, column: str) -> float:
-    """The float at ``frame.loc[key, column]``."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(key)])
+from tests.support import cell
 
 
 def series(*values: float) -> pd.Series[float]:
@@ -111,9 +107,9 @@ class TestBuild(unittest.TestCase):
             ),
         ).set_index("game_pk")
         self.assertEqual(
-            at(out, 1, "air_temp_f_pre"), 70.0
+            cell(out, 1, "air_temp_f_pre"), 70.0
         )  # not the 22:10 report: after the cutoff
-        self.assertAlmostEqual(at(out, 1, "obs_age_min"), 14.0)
+        self.assertAlmostEqual(cell(out, 1, "obs_age_min"), 14.0)
         self.assertEqual(out.loc[1, "station"], "BOS")
 
     def test_a_report_exactly_at_the_cutoff_counts(self) -> None:
@@ -133,8 +129,8 @@ class TestBuild(unittest.TestCase):
             games((1, self.start, 3, 21.0), (2, self.start, 3289, 10.0)),
             reports(("BOS", "2022-07-01 21:55", 70.0), ("LGA", "2022-07-01 21:55", 80.0)),
         ).set_index("game_pk")
-        self.assertEqual(at(out, 1, "air_temp_f_pre"), 70.0)
-        self.assertEqual(at(out, 2, "air_temp_f_pre"), 80.0)
+        self.assertEqual(cell(out, 1, "air_temp_f_pre"), 70.0)
+        self.assertEqual(cell(out, 2, "air_temp_f_pre"), 80.0)
 
     def test_a_venue_without_a_station_is_empty_but_kept(self) -> None:
         out = aw.build_frame(
@@ -142,8 +138,8 @@ class TestBuild(unittest.TestCase):
             reports(("BOS", "2022-07-01 21:55", 70.0)),
         ).set_index("game_pk")
         self.assertEqual(sorted(out.index.tolist()), [1, 2])
-        self.assertTrue(math.isnan(at(out, 1, "air_density_kgm3")))
-        self.assertFalse(math.isnan(at(out, 2, "air_density_kgm3")))
+        self.assertTrue(math.isnan(cell(out, 1, "air_density_kgm3")))
+        self.assertFalse(math.isnan(cell(out, 2, "air_density_kgm3")))
 
     def test_the_lead_time_is_a_setting(self) -> None:
         late = aw.AirSettings(lead_minutes=0)
@@ -158,9 +154,9 @@ class TestBuild(unittest.TestCase):
             reports(("DEN", "2022-07-01 21:55", 80.0), ("BOS", "2022-07-01 21:55", 80.0)),
         ).set_index("game_pk")
         self.assertLess(
-            at(out, 1, "station_pressure_hpa"), at(out, 2, "station_pressure_hpa") - 150
+            cell(out, 1, "station_pressure_hpa"), cell(out, 2, "station_pressure_hpa") - 150
         )
-        self.assertLess(at(out, 1, "air_density_kgm3"), at(out, 2, "air_density_kgm3") * 0.85)
+        self.assertLess(cell(out, 1, "air_density_kgm3"), cell(out, 2, "air_density_kgm3") * 0.85)
 
     def test_columns_are_the_spec_plus_the_info_columns(self) -> None:
         out = aw.build_frame(

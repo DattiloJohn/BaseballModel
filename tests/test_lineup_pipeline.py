@@ -291,10 +291,6 @@ class TestLineupFeatures(unittest.TestCase):
         self.assertEqual(lp.build_lineup_serving_views(self.connection), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestStatcastAgreement(unittest.TestCase):
     """A doubleheader linked to the wrong Retrosheet game shows up against Statcast."""
 

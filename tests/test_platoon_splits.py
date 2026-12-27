@@ -22,11 +22,10 @@ from src.modeling import model_experiments as me
 from src.players import platoon_splits as ps
 from src.players.player_features import LEAGUE_SEASON_CONSTANTS, PRIORS
 from src.warehouse.warehouse_meta import DataQualityError
-from tests.support import create_table
+from tests.support import create_table, number
 
 DECOY_WOBA = 0.9
 """wOBA value written on every ball in play: never the number the tables should use."""
-PLAYER_KEY = ["game_pk", "role", "player_id"]
 
 
 class Game(NamedTuple):
@@ -159,9 +158,13 @@ def player_row(
     return row
 
 
-def number(value: Any) -> float:
-    """A cell as a float (NaN for NULL)."""
-    return float("nan") if value is None or pd.isna(value) else float(value)
+def built_row(pas: Sequence[PA], player: int, role: str = "batter") -> dict[str, Any]:
+    """The player's row in game 2 of :data:`SEASON_2022` after the plate appearances ``pas``."""
+    connection = built(SEASON_2022, pas)
+    try:
+        return player_row(connection, 2, player, role)
+    finally:
+        connection.close()
 
 
 def shrunk(group: ps.HandGroup, split: float, same: int, opposite: int) -> float:
@@ -227,11 +230,7 @@ def history(
 
 class TestHands(unittest.TestCase):
     def _hand(self, pas: Sequence[PA], player: int = 1, role: str = "batter") -> object:
-        connection = built(SEASON_2022, pas)
-        try:
-            return player_row(connection, 2, player, role)["hand"]
-        finally:
-            connection.close()
+        return built_row(pas, player, role)["hand"]
 
     def test_the_more_common_side(self) -> None:
         self.assertEqual(self._hand(history(1, "R", 5, 5) + history(1, "L", 0, 3)), "R")
@@ -249,11 +248,7 @@ class TestHands(unittest.TestCase):
         self.assertEqual(self._hand(pas, player=900, role="pitcher"), "R")
 
     def test_a_debut_has_no_hand_and_no_values(self) -> None:
-        connection = built(SEASON_2022, history(2, "R", 3, 3))
-        try:
-            row = player_row(connection, 2, 1)
-        finally:
-            connection.close()
+        row = built_row(history(2, "R", 3, 3), 1)
         self.assertIsNone(row["hand"])
         for column in ("split_eb", "level_eb", "xwoba_opp_eb", "platoon_group"):
             self.assertTrue(pd.isna(row[column]), column)
@@ -263,11 +258,7 @@ class TestShrinkage(unittest.TestCase):
     def test_the_split_moves_from_the_league_gap_toward_the_players_own(self) -> None:
         # a right-handed hitter: .400 against lefties (opposite), .300 against righties (same)
         pas = history(1, "R", 40, 0, x=0.4) + history(1, "R", 0, 60, x=0.3)
-        connection = built(SEASON_2022, pas)
-        try:
-            row = player_row(connection, 2, 1)
-        finally:
-            connection.close()
+        row = built_row(pas, 1)
         self.assertEqual((row["pa_same"], row["pa_opp"]), (60, 40))
         self.assertAlmostEqual(number(row["split_raw"]), 0.1)
         self.assertAlmostEqual(number(row["split_pa"]), 48.0)
@@ -275,43 +266,27 @@ class TestShrinkage(unittest.TestCase):
         self.assertEqual(row["hand_group"], "RHB")
 
     def test_one_sided_history_is_the_league_gap(self) -> None:
-        connection = built(SEASON_2022, history(1, "L", 0, 30))
-        try:
-            row = player_row(connection, 2, 1)
-        finally:
-            connection.close()
+        row = built_row(history(1, "L", 0, 30), 1)
         self.assertAlmostEqual(number(row["split_eb"]), ps.PLATOON_CONSTANTS["LHB"].gap)
         self.assertTrue(pd.isna(row["split_raw"]))
 
     def test_a_switch_hitters_opposite_is_against_right_handers(self) -> None:
         pas = history(1, "R", 30, 0, x=0.25) + history(1, "L", 0, 70, x=0.35)
-        connection = built(SEASON_2022, pas)
-        try:
-            row = player_row(connection, 2, 1)
-        finally:
-            connection.close()
+        row = built_row(pas, 1)
         self.assertEqual((row["hand"], row["pa_same"], row["pa_opp"]), ("S", 30, 70))
         self.assertAlmostEqual(number(row["split_raw"]), 0.1)
         self.assertAlmostEqual(number(row["split_eb"]), shrunk("SHB", 0.1, 30, 70))
 
     def test_a_pitchers_split_is_allowed_vs_opposite_minus_same(self) -> None:
         pas = [PA(1, 50, 900, "L", "R", 0.4)] * 30 + [PA(1, 51, 900, "R", "R", 0.25)] * 50
-        connection = built(SEASON_2022, pas)
-        try:
-            row = player_row(connection, 2, 900, "pitcher")
-        finally:
-            connection.close()
+        row = built_row(pas, 900, "pitcher")
         self.assertEqual((row["hand"], row["pa_same"], row["pa_opp"]), ("R", 50, 30))
         self.assertAlmostEqual(number(row["split_raw"]), 0.15)
         self.assertAlmostEqual(number(row["split_eb"]), shrunk("RHP", 0.15, 50, 30))
 
     def test_level_and_split_rates_average_back_to_the_level(self) -> None:
         pas = history(1, "R", 40, 0, x=0.4) + history(1, "R", 0, 60, x=0.3)
-        connection = built(SEASON_2022, pas)
-        try:
-            row = player_row(connection, 2, 1)
-        finally:
-            connection.close()
+        row = built_row(pas, 1)
         league = LEAGUE_SEASON_CONSTANTS[2021].league_woba
         prior = PRIORS.xwoba_stabilization_pa
         level = (40 * 0.4 + 60 * 0.3 + prior * league) / (100 + prior)
@@ -341,11 +316,7 @@ class TestGroups(unittest.TestCase):
             pas = [PA(1, 50, 900, "L", "L", 0.3)] * 4000
             pas += [PA(1, 51, 900, "R", "L", 0.3 + split)] * 4000
             player = 900
-        connection = built(SEASON_2022, pas)
-        try:
-            row = player_row(connection, 2, player, role)
-        finally:
-            connection.close()
+        row = built_row(pas, player, role)
         return row["platoon_group"], row["better_vs"]
 
     def test_hitters(self) -> None:
@@ -455,9 +426,15 @@ def side_warehouse(
     return connection
 
 
-def home_side(connection: duckdb.DuckDBPyConnection) -> dict[str, Any]:
-    """The home batting side's row of :data:`ps.SIDE_COLUMNS`."""
-    rows = connection.execute(f"SELECT * FROM ({ps.side_sql()}) WHERE is_home").df()
+def home_side(
+    hitters: Sequence[tuple[str | None, str | None]], starter: tuple[str | None, str | None]
+) -> dict[str, Any]:
+    """The home batting side's row of :data:`ps.SIDE_COLUMNS` in :func:`side_warehouse`."""
+    connection = side_warehouse(hitters, starter)
+    try:
+        rows = connection.execute(f"SELECT * FROM ({ps.side_sql()}) WHERE is_home").df()
+    finally:
+        connection.close()
     side: dict[str, Any] = rows.iloc[0].to_dict()
     return side
 
@@ -471,11 +448,7 @@ MIXED_NINE: list[tuple[str | None, str | None]] = [
 
 class TestSides(unittest.TestCase):
     def test_advantage_and_group_counts_against_a_right_hander(self) -> None:
-        connection = side_warehouse(MIXED_NINE, ("R", "standard"))
-        try:
-            side = home_side(connection)
-        finally:
-            connection.close()
+        side = home_side(MIXED_NINE, ("R", "standard"))
         self.assertEqual(side["pl_unknown_hitters"], 1)
         self.assertEqual((side["pl_adv_hitters"], side["pl_same_hitters"]), (5, 3))
         self.assertAlmostEqual(number(side["pl_adv_share"]), 5 / 8)
@@ -494,11 +467,7 @@ class TestSides(unittest.TestCase):
     def test_a_switch_hitter_has_the_advantage_against_a_left_hander_too(self) -> None:
         nine: list[tuple[str | None, str | None]] = [("S", "neutral")] * 3
         nine += [("L", "platoon")] * 6
-        connection = side_warehouse(nine, ("L", "neutral"))
-        try:
-            side = home_side(connection)
-        finally:
-            connection.close()
+        side = home_side(nine, ("L", "neutral"))
         self.assertEqual((side["pl_adv_hitters"], side["pl_same_hitters"]), (3, 6))
         # a switch hitter against a left-hander gets his "same" (against left-handers) rate
         weights = [SLOT_PA_WEIGHTS[slot] for slot in range(1, 10)]
@@ -509,11 +478,7 @@ class TestSides(unittest.TestCase):
         self.assertAlmostEqual(number(side["pl_matchup_xwoba"]), hitter + starter - 0.31)
 
     def test_lineup_rates_are_slot_weighted_over_known_hitters(self) -> None:
-        connection = side_warehouse(MIXED_NINE, ("R", "neutral"))
-        try:
-            side = home_side(connection)
-        finally:
-            connection.close()
+        side = home_side(MIXED_NINE, ("R", "neutral"))
         weights = {slot: SLOT_PA_WEIGHTS[slot] for slot in range(1, 9)}
         advantage = {1, 2, 3, 7, 8}
         hitter = sum(w * (0.34 if s in advantage else 0.30) for s, w in weights.items())
@@ -522,11 +487,7 @@ class TestSides(unittest.TestCase):
         )
 
     def test_an_unknown_starter_hand_leaves_the_matchup_missing(self) -> None:
-        connection = side_warehouse(MIXED_NINE, (None, None))
-        try:
-            side = home_side(connection)
-        finally:
-            connection.close()
+        side = home_side(MIXED_NINE, (None, None))
         for column in (
             "pl_adv_hitters", "pl_adv_share", "pl_hitter_xwoba_vs_sp", "pl_platoon_adv",
             "pl_sp_standard", "pl_sp_standard_x_same",

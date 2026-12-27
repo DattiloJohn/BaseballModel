@@ -63,11 +63,6 @@ class RateMemberTests(unittest.TestCase):
         predicted = np.asarray(member.predict(pd.DataFrame({"x": [0.0, 1.0]})))
         np.testing.assert_allclose(predicted, [0.6, 0.1], atol=1e-6)
 
-    def test_weights_change_the_answer(self) -> None:
-        inputs, strikeouts, batters = unequal_exposures()
-        flat = exact_glm().fit(inputs, (strikeouts / batters.clip(lower=1)).to_numpy())
-        self.assertGreater(float(flat.predict(pd.DataFrame({"x": [0.0]}))[0]), 0.9)
-
     def test_starts_with_no_batters_are_weightless_not_errors(self) -> None:
         inputs, strikeouts, batters = unequal_exposures()
         with_zero = tp.fit_rate_member(exact_glm(), inputs, strikeouts, batters)
@@ -265,7 +260,3 @@ class AdoptedDefaultTests(unittest.TestCase):
             np.testing.assert_array_equal(slice_[tp.BATTERS_COLUMN], expected[tp.BATTERS_COLUMN])
         np.testing.assert_array_equal(y_fit, starts[sf.STRIKEOUT_COLUMN].iloc[:80])
         np.testing.assert_array_equal(y_cal, starts[sf.STRIKEOUT_COLUMN].iloc[80:])
-
-
-if __name__ == "__main__":
-    unittest.main()

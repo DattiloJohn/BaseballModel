@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from src.features import data_pipeline, feature_sets, weather
 from src.modeling import model_experiments as me
 from src.retrosheet import config as retrosheet_config
+from tests.support import value_at
 
 # game_pk, retrosheet id, temperature, wind speed, wind direction, sky
 CONDITIONS: list[tuple[int, str, float | None, float | None, str, str]] = [
@@ -117,10 +118,6 @@ class TestCategories(unittest.TestCase):
         self.assertEqual(rows[6], "warm")  # 90 °F is no longer hot
 
 
-def _at(frame: pd.DataFrame, row: int, column: str) -> float:
-    return float(frame[column].to_numpy(dtype=float)[row])
-
-
 def _categories() -> pd.DataFrame:
     return pd.DataFrame(
         {
@@ -163,12 +160,16 @@ class TestIndicators(unittest.TestCase):
                 ),
             ],
         )
-        self.assertAlmostEqual(_at(interactions, 0, weather.POWER_GAP_COLUMN), 0.03)
-        self.assertAlmostEqual(_at(interactions, 0, "weather_temp_hot_x_power"), 0.03)
-        self.assertEqual(_at(interactions, 0, "weather_temp_cold_x_power"), 0.0)
-        self.assertAlmostEqual(_at(interactions, 0, "weather_temp_hot_x_elo"), np.log(0.6 / 0.4))
-        self.assertTrue(np.isnan(_at(interactions, 3, "weather_temp_cold_x_power")))
-        self.assertAlmostEqual(_at(interactions, 3, "weather_temp_cold_x_elo"), np.log(0.4 / 0.6))
+        self.assertAlmostEqual(value_at(interactions, 0, weather.POWER_GAP_COLUMN), 0.03)
+        self.assertAlmostEqual(value_at(interactions, 0, "weather_temp_hot_x_power"), 0.03)
+        self.assertEqual(value_at(interactions, 0, "weather_temp_cold_x_power"), 0.0)
+        self.assertAlmostEqual(
+            value_at(interactions, 0, "weather_temp_hot_x_elo"), np.log(0.6 / 0.4)
+        )
+        self.assertTrue(np.isnan(value_at(interactions, 3, "weather_temp_cold_x_power")))
+        self.assertAlmostEqual(
+            value_at(interactions, 3, "weather_temp_cold_x_elo"), np.log(0.4 / 0.6)
+        )
 
 
 class TestPipelineStep(unittest.TestCase):
@@ -280,7 +281,3 @@ class TestFeatureSetsAndExperiments(unittest.TestCase):
         model.predict_proba(features)
         expected = ["elo_logit", *weather.INDICATOR_COLUMNS]
         self.assertEqual(seen, [expected, expected])
-
-
-if __name__ == "__main__":
-    unittest.main()

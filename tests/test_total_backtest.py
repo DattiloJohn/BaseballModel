@@ -215,10 +215,6 @@ class TestStore(unittest.TestCase):
         self.assertTrue(ts.load_total_runs(self.connection).empty)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestRecordAlignment(unittest.TestCase):
     def test_misaligned_totals_are_refused(self) -> None:
         connection = duckdb.connect(":memory:")

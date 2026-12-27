@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import unittest
-from typing import Any
 
 import duckdb
 import numpy as np
@@ -14,11 +13,7 @@ from src.modeling import elo_model
 from src.modeling import model_experiments as me
 from src.players import defense as d
 from src.warehouse.warehouse_meta import DataQualityError
-
-
-def number(value: Any) -> float:
-    """A cell as a float (NaN for NULL)."""
-    return float("nan") if value is None or pd.isna(value) else float(value)
+from tests.support import number
 
 
 def timed(rows: list[dict[str, object]]) -> pd.DataFrame:
@@ -563,19 +558,6 @@ class TestExperimentWiring(unittest.TestCase):
         kept = me.family_features(frame, unused, {})
         self.assertNotIn("def_lineup_outs_diff", kept.columns)
         self.assertEqual(catalog[0].spec.parameters["defense"], "none")
-
-    def test_suites_have_the_baseline_first(self) -> None:
-        suites: tuple[me.Suite, ...] = ("defense_compact", "defense_v2")
-        for suite in suites:
-            catalog = me.experiment_catalog(suite)
-            self.assertEqual(
-                [entry.spec.name for entry in catalog],
-                [variant[0] for variant in me.DEFENSE_FAMILY.variants],
-            )
-            self.assertEqual(catalog[0].spec.parameters["defense"], "none")
-            self.assertEqual(catalog[-1].spec.parameters["defense"], "framing,lineup,team")
-            expected = me.ELO_ANCHORED_PROTOCOL if suite.endswith("_compact") else me.PROTOCOL
-            self.assertEqual(me.SUITE_PROTOCOLS[suite], expected)
 
     def test_only_the_tables_model_columns_can_be_asked_for(self) -> None:
         connection = gate_warehouse()

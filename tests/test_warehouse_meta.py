@@ -357,7 +357,3 @@ class TestAutoRebuild(unittest.TestCase):
         built.assert_called_once_with(["gold"])
         self.assertIn("still stale: gold.b", printed.getvalue())
         self.assertNotIn("gold.a", printed.getvalue())
-
-
-if __name__ == "__main__":
-    unittest.main()

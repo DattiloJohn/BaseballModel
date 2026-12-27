@@ -9,13 +9,9 @@ import duckdb
 import pandas as pd
 
 from src.features import game_setting as gs
+from tests.support import cell
 
 SETTINGS = gs.SettingSettings(history_games=3, min_games=2)
-
-
-def at(frame: pd.DataFrame, key: object, column: str) -> float:
-    """The float at ``frame.loc[key, column]``."""
-    return float(frame[column].to_numpy(dtype=float)[frame.index.get_loc(key)])
 
 
 def team_games(*rows: dict[str, object]) -> pd.DataFrame:
@@ -42,31 +38,31 @@ class TestPace(unittest.TestCase):
     def test_mean_of_the_previous_games_of_the_season(self) -> None:
         frame = team_games({}, {}, {}, {}, {})  # durations 150, 160, 170, 180, 190
         out = gs.pace_features(frame, SETTINGS).set_index("game_pk")
-        self.assertTrue(math.isnan(at(out, 1, "pace_min_r20")))
-        self.assertTrue(math.isnan(at(out, 2, "pace_min_r20")))  # one game: under the minimum
-        self.assertEqual(at(out, 3, "pace_min_r20"), 155.0)  # 150, 160
-        self.assertEqual(at(out, 4, "pace_min_r20"), 160.0)  # 150, 160, 170
-        self.assertEqual(at(out, 5, "pace_min_r20"), 170.0)  # 160, 170, 180: oldest dropped
+        self.assertTrue(math.isnan(cell(out, 1, "pace_min_r20")))
+        self.assertTrue(math.isnan(cell(out, 2, "pace_min_r20")))  # one game: under the minimum
+        self.assertEqual(cell(out, 3, "pace_min_r20"), 155.0)  # 150, 160
+        self.assertEqual(cell(out, 4, "pace_min_r20"), 160.0)  # 150, 160, 170
+        self.assertEqual(cell(out, 5, "pace_min_r20"), 170.0)  # 160, 170, 180: oldest dropped
 
     def test_a_games_own_duration_never_enters_its_value(self) -> None:
         base = gs.pace_features(team_games({}, {}, {}, {}), SETTINGS).set_index("game_pk")
         changed = gs.pace_features(team_games({}, {}, {}, {"duration": 999.0}), SETTINGS).set_index(
             "game_pk"
         )
-        self.assertEqual(at(base, 4, "pace_min_r20"), at(changed, 4, "pace_min_r20"))
+        self.assertEqual(cell(base, 4, "pace_min_r20"), cell(changed, 4, "pace_min_r20"))
 
     def test_finished_later_and_missing_durations_add_nothing_but_keep_their_slot(self) -> None:
         frame = team_games({}, {"counted": False}, {"duration": float("nan")}, {}, {})
         out = gs.pace_features(frame, SETTINGS).set_index("game_pk")
         # game 4 sees games 1-3 but only game 1 has a counted duration: under the minimum
-        self.assertTrue(math.isnan(at(out, 4, "pace_min_r20")))
+        self.assertTrue(math.isnan(cell(out, 4, "pace_min_r20")))
         # game 5 sees games 2-4: only game 4 (180) counts: under the minimum
-        self.assertTrue(math.isnan(at(out, 5, "pace_min_r20")))
+        self.assertTrue(math.isnan(cell(out, 5, "pace_min_r20")))
         more = team_games({}, {}, {"counted": False}, {}, {})
         out = gs.pace_features(more, gs.SettingSettings(history_games=4, min_games=2)).set_index(
             "game_pk"
         )
-        self.assertEqual(at(out, 5, "pace_min_r20"), (150 + 160 + 180) / 3)  # game 3 adds nothing
+        self.assertEqual(cell(out, 5, "pace_min_r20"), (150 + 160 + 180) / 3)  # game 3 adds nothing
 
     def test_a_new_season_starts_empty_and_teams_do_not_mix(self) -> None:
         frame = team_games(
@@ -77,8 +73,8 @@ class TestPace(unittest.TestCase):
             {"team_id": 111, "duration": 300.0},
         )  # fmt: skip
         out = gs.pace_features(frame, SETTINGS).set_index("game_pk")
-        self.assertTrue(math.isnan(at(out, 4, "pace_min_r20")))  # 2017's first game
-        self.assertEqual(at(out, 7, "pace_min_r20"), 300.0)  # team 111 sees only its own games
+        self.assertTrue(math.isnan(cell(out, 4, "pace_min_r20")))  # 2017's first game
+        self.assertEqual(cell(out, 7, "pace_min_r20"), 300.0)  # team 111 sees only its own games
 
 
 class TestCrowd(unittest.TestCase):
@@ -92,10 +88,10 @@ class TestCrowd(unittest.TestCase):
         )
         out = gs.crowd_features(frame, SETTINGS).set_index("game_pk")
         self.assertNotIn(2, out.index)  # the road game has no home value
-        self.assertTrue(math.isnan(at(out, 1, "home_attendance_pct_r20")))
-        self.assertTrue(math.isnan(at(out, 3, "home_attendance_pct_r20")))  # one prior home game
-        self.assertAlmostEqual(at(out, 4, "home_attendance_pct_r20"), (0.5 + 0.75) / 2)
-        self.assertAlmostEqual(at(out, 5, "home_attendance_pct_r20"), (0.5 + 0.75 + 1.0) / 3)
+        self.assertTrue(math.isnan(cell(out, 1, "home_attendance_pct_r20")))
+        self.assertTrue(math.isnan(cell(out, 3, "home_attendance_pct_r20")))  # one prior home game
+        self.assertAlmostEqual(cell(out, 4, "home_attendance_pct_r20"), (0.5 + 0.75) / 2)
+        self.assertAlmostEqual(cell(out, 5, "home_attendance_pct_r20"), (0.5 + 0.75 + 1.0) / 3)
 
     def test_an_attendance_of_zero_is_missing_not_an_empty_park(self) -> None:
         frame = team_games(
@@ -104,7 +100,7 @@ class TestCrowd(unittest.TestCase):
         out = gs.crowd_features(frame, gs.SettingSettings(history_games=5, min_games=2)).set_index(
             "game_pk"
         )
-        self.assertAlmostEqual(at(out, 4, "home_attendance_pct_r20"), (0.5 + 0.75) / 2)
+        self.assertAlmostEqual(cell(out, 4, "home_attendance_pct_r20"), (0.5 + 0.75) / 2)
 
     def test_missing_attendance_or_capacity_adds_nothing(self) -> None:
         frame = team_games(
@@ -115,7 +111,7 @@ class TestCrowd(unittest.TestCase):
             "game_pk"
         )
         # game 5 sees 20000/40000 and 30000/40000 only
-        self.assertAlmostEqual(at(out, 5, "home_attendance_pct_r20"), (0.5 + 0.75) / 2)
+        self.assertAlmostEqual(cell(out, 5, "home_attendance_pct_r20"), (0.5 + 0.75) / 2)
 
 
 class TestFrameAndSql(unittest.TestCase):
@@ -169,11 +165,11 @@ class TestFrameAndSql(unittest.TestCase):
         frame = gs.build_frame(games, rows, SETTINGS).set_index("game_pk")
         self.assertEqual(sorted(frame.index.tolist()), [1, 2])
         self.assertEqual(list(frame.columns), list(gs.SPEC.model_columns))
-        self.assertEqual(at(frame, 1, "no_dh_game"), 1.0)
-        self.assertEqual(at(frame, 2, "no_dh_game"), 0.0)
-        self.assertEqual(at(frame, 2, "era_pitch_clock"), 1.0)
-        self.assertEqual(at(frame, 1, "era_pitch_clock"), 0.0)
-        self.assertAlmostEqual(at(frame, 1, "local_start_hour"), 19.0)  # Eastern 20:00 in Chicago
+        self.assertEqual(cell(frame, 1, "no_dh_game"), 1.0)
+        self.assertEqual(cell(frame, 2, "no_dh_game"), 0.0)
+        self.assertEqual(cell(frame, 2, "era_pitch_clock"), 1.0)
+        self.assertEqual(cell(frame, 1, "era_pitch_clock"), 0.0)
+        self.assertAlmostEqual(cell(frame, 1, "local_start_hour"), 19.0)  # Eastern 20:00 in Chicago
 
 
 if __name__ == "__main__":

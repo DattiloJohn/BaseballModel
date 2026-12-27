@@ -95,10 +95,10 @@ class RandomWalkLayoutTests(unittest.TestCase):
         self.assertEqual(table.entities(), 2)
         np.testing.assert_allclose(table.sqrt_gap, [0.0, 1.0, 0.0])
 
-    def test_a_skipped_season_lengthens_the_step_but_the_missing_2020_does_not(self) -> None:
+    def test_a_skipped_season_lengthens_the_step_but_one_absent_from_the_fit_does_not(self) -> None:
         seasons = np.array([2018, 2019, 2021, 2022], dtype=np.int64)
         table = sb.effect_table(ints([5, 5, 6, 6]), ints([2019, 2021, 2018, 2022]), seasons)
-        # 5: 2019 -> 2021 is one fitted step (2020 does not exist); 6: 2018 -> 2022 skips two
+        # 5: 2019 -> 2021 is one fitted step (2020 is not in the fit); 6: 2018 -> 2022 skips two
         np.testing.assert_allclose(table.sqrt_gap, [0.0, 1.0, 0.0, np.sqrt(3.0)])
 
     def test_rows_of_finds_each_start_and_refuses_an_unknown_pair(self) -> None:
@@ -589,7 +589,3 @@ class SamplingTests(unittest.TestCase):
         self.assertIsNotNone(builder.last)
         self.assertEqual(builder.fits[0].through_season, 2016)
         self.assertEqual(builder.diagnostics().shape[0], 1)
-
-
-if __name__ == "__main__":
-    unittest.main()

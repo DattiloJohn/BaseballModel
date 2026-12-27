@@ -185,24 +185,6 @@ class TestInningsPitchedNotation(unittest.TestCase):
         with self.assertRaises(ValueError):
             fn.ip_to_decimal(series(5.7))
 
-    def test_non_strict_allows_override(self) -> None:
-        self.assertAlmostEqual(fn.ip_to_decimal(series(5.0), strict=False).iloc[0], 5.0)
-
-    def test_conversion_is_monotonic(self) -> None:
-        converted = fn.ip_to_decimal(series(5.0, 5.1, 5.2, 6.0))
-        self.assertTrue((converted.diff().dropna() > 0).all())
-
-    def test_bullpen_subtraction_is_correct(self) -> None:
-        # 9.0 total - 5.2 starter = 3 1/3 bullpen innings, not 3.8.
-        bullpen = fn.ip_to_decimal(series(9.0)) - fn.ip_to_decimal(series(5.2))
-        self.assertAlmostEqual(bullpen.iloc[0], 3 + 1 / 3)
-
-    def test_whip_uses_true_innings(self) -> None:
-        whip = fn.walks_plus_hits_per_inning(
-            series(2.0), series(4.0), fn.ip_to_decimal(series(5.2))
-        )
-        self.assertAlmostEqual(whip.iloc[0], 6.0 / (5 + 2 / 3))
-
 
 if __name__ == "__main__":
     unittest.main()

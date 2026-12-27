@@ -14,7 +14,7 @@ import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from unittest import mock
 
 import requests
@@ -64,8 +64,16 @@ class RecordingGetter:
         return self.responses.pop(0)
 
 
-def fake_getter(responses: list[FakeResponse]) -> RecordingGetter:
-    return RecordingGetter(responses)
+def run(get: RecordingGetter, out: Path, **changes: Any) -> int:
+    """``run_pull`` for one day with one worker and no credit reserve, apart from ``changes``."""
+    settings: dict[str, Any] = {
+        "dates": [dt.date(2024, 6, 1)],
+        "books": oap.DEFAULT_BOOKS,
+        "api_key": "K",
+        "workers": 1,
+        "reserve": 0,
+    }
+    return oap.run_pull(get=get, out=out, **(settings | changes))
 
 
 def failing_then_ok(errors: list[Exception], response: FakeResponse) -> Callable[..., FakeResponse]:
@@ -120,9 +128,6 @@ class TestCost(unittest.TestCase):
 
 
 class TestMarkets(unittest.TestCase):
-    def test_default_is_moneyline_only(self) -> None:
-        self.assertEqual(oap.DEFAULT_MARKETS, ("h2h",))
-
     def test_markets_come_back_in_fixed_order_without_repeats(self) -> None:
         self.assertEqual(oap.parse_markets("totals, spreads,totals"), ("spreads", "totals"))
         self.assertEqual(oap.parse_markets("totals,h2h,spreads"), ("h2h", "spreads", "totals"))
@@ -162,13 +167,13 @@ class TestGameDates(unittest.TestCase):
                 {"date": "2024-10-05", "games": [{"gameType": "D"}, {"gameType": "S"}]},
             ]
         }
-        get = fake_getter([FakeResponse(200, schedule)])
+        get = RecordingGetter([FakeResponse(200, schedule)])
         dates = oap.game_dates(dt.date(2024, 1, 1), dt.date(2024, 12, 31), get)
         self.assertEqual(dates, [dt.date(2024, 3, 28), dt.date(2024, 10, 5)])
 
     def test_schedule_is_requested_one_year_at_a_time(self) -> None:
         empty = FakeResponse(200, {"dates": []})
-        get = fake_getter([empty, empty, empty])
+        get = RecordingGetter([empty, empty, empty])
         oap.game_dates(dt.date(2024, 1, 1), dt.date(2026, 9, 30), get)
         windows = [(call.params["startDate"], call.params["endDate"]) for call in get.calls]
         self.assertEqual(
@@ -204,7 +209,7 @@ class TestResume(unittest.TestCase):
 
 class TestFetch(unittest.TestCase):
     def test_rate_limit_is_retried_then_succeeds(self) -> None:
-        get = fake_getter(
+        get = RecordingGetter(
             [
                 FakeResponse(429, text="slow down"),
                 FakeResponse(200, {"timestamp": "x", "data": []}, {"x-requests-remaining": "4990"}),
@@ -219,7 +224,7 @@ class TestFetch(unittest.TestCase):
         self.assertEqual(len(get.calls), 2)
 
     def test_request_parameters_name_books_and_one_market(self) -> None:
-        get = fake_getter([FakeResponse(200, {"data": []})])
+        get = RecordingGetter([FakeResponse(200, {"data": []})])
         oap.fetch_snapshot(get, "K", dt.datetime(2024, 6, 1, 4, tzinfo=dt.UTC), ("draftkings",))
         params = get.calls[0].params
         self.assertEqual(params["markets"], "h2h")
@@ -228,7 +233,7 @@ class TestFetch(unittest.TestCase):
         self.assertIn("/historical/sports/baseball_mlb/odds", get.calls[0].url)
 
     def test_spreads_and_totals_are_requested_in_one_call(self) -> None:
-        get = fake_getter([FakeResponse(200, {"data": []})])
+        get = RecordingGetter([FakeResponse(200, {"data": []})])
         oap.fetch_snapshot(
             get,
             "K",
@@ -239,7 +244,7 @@ class TestFetch(unittest.TestCase):
         self.assertEqual(get.calls[0].params["markets"], "spreads,totals")
 
     def test_unauthorised_error_raises_without_leaking_the_key(self) -> None:
-        get = fake_getter([FakeResponse(401, text="invalid key SECRET-KEY")])
+        get = RecordingGetter([FakeResponse(401, text="invalid key SECRET-KEY")])
         with self.assertRaises(oap.OddsApiError) as caught:
             oap.fetch_snapshot(get, "SECRET-KEY", dt.datetime(2024, 6, 1, tzinfo=dt.UTC), ("x",))
         self.assertNotIn("SECRET-KEY", str(caught.exception))
@@ -264,93 +269,39 @@ class TestRunPull(unittest.TestCase):
             mock.patch.object(requests, "get", side_effect=schedule_only),
             mock.patch.dict(os.environ, {}, clear=True),
         ):
-            self.assertEqual(
-                oap.main(["--dry-run", "--start", "2024-06-01", "--end", "2024-06-01"]), 0
-            )
-
-    def test_dry_run_with_spreads_and_totals_makes_no_odds_request(self) -> None:
-        def schedule_only(
-            url: str, params: dict[str, object] | None = None, timeout: int = 0
-        ) -> FakeResponse:
-            if "odds" in url:
-                raise AssertionError("dry run must not call the odds API")
-            return FakeResponse(
-                200, {"dates": [{"date": "2024-06-01", "games": [{"gameType": "R"}]}]}
-            )
-
-        with (
-            mock.patch.object(requests, "get", side_effect=schedule_only),
-            mock.patch.dict(os.environ, {}, clear=True),
-        ):
-            self.assertEqual(
-                oap.main(
-                    [
-                        "--dry-run",
-                        "--markets",
-                        "spreads,totals",
-                        "--start",
-                        "2024-06-01",
-                        "--end",
-                        "2024-06-01",
-                    ]
-                ),
-                0,
-            )
+            for markets in ([], ["--markets", "spreads,totals"]):
+                with self.subTest(markets=markets):
+                    day = ["--start", "2024-06-01", "--end", "2024-06-01"]
+                    self.assertEqual(oap.main(["--dry-run", *day, *markets]), 0)
 
     def test_run_pull_sends_the_markets_with_every_request(self) -> None:
-        get = fake_getter([FakeResponse(200, {"data": []}, {"x-requests-remaining": "100"})] * 2)
+        get = RecordingGetter(
+            [FakeResponse(200, {"data": []}, {"x-requests-remaining": "100"})] * 2
+        )
         with tempfile.TemporaryDirectory() as tmp:
-            oap.run_pull(
-                dates=[dt.date(2024, 6, 1)],
-                books=oap.DEFAULT_BOOKS,
-                markets=("spreads", "totals"),
-                out=Path(tmp) / "odds.jsonl",
-                api_key="K",
-                get=get,
-                workers=1,
-                reserve=0,
-                max_requests=2,
-            )
+            run(get, Path(tmp) / "odds.jsonl", markets=("spreads", "totals"), max_requests=2)
         self.assertEqual({call.params["markets"] for call in get.calls}, {"spreads,totals"})
 
     def test_resume_skips_instants_already_written(self) -> None:
         responses = [FakeResponse(200, {"data": []}, {"x-requests-remaining": "100"})] * 3
-        get = fake_getter(responses)
+        get = RecordingGetter(responses)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "odds.jsonl"
             out.write_text(
                 json.dumps({"requested": "2024-06-01T04:00:00Z", "remaining": None, "snapshot": {}})
                 + "\n"
             )
-            oap.run_pull(
-                dates=[dt.date(2024, 6, 1)],
-                books=oap.DEFAULT_BOOKS,
-                out=out,
-                api_key="K",
-                get=get,
-                workers=1,
-                reserve=0,
-                max_requests=3,
-            )
+            run(get, out, max_requests=3)
             requested = [call.params["date"] for call in get.calls]
             self.assertNotIn("2024-06-01T04:00:00Z", requested)
             self.assertEqual(len(requested), 3)
 
     def test_stops_when_credits_fall_below_the_reserve(self) -> None:
         responses = [FakeResponse(200, {"data": []}, {"x-requests-remaining": "50"})] * 300
-        get = fake_getter(responses)
+        get = RecordingGetter(responses)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "odds.jsonl"
-            code = oap.run_pull(
-                dates=[dt.date(2024, 6, 1)],
-                books=oap.DEFAULT_BOOKS,
-                out=out,
-                api_key="K",
-                get=get,
-                workers=1,
-                reserve=100,
-                max_requests=250,
-            )
+            code = run(get, out, reserve=100, max_requests=250)
             self.assertEqual(code, 2)
             # the stop comes after the first response, so only the requests already queued run
             self.assertLessEqual(len(get.calls), oap.IN_FLIGHT_PER_WORKER)
@@ -387,25 +338,16 @@ class TestFailures(unittest.TestCase):
         self.assertIn("ConnectionError", str(caught.exception))
 
     def test_a_200_that_is_not_a_snapshot_raises(self) -> None:
-        get = fake_getter([FakeResponse(200, {"message": "quota exceeded"})])
+        get = RecordingGetter([FakeResponse(200, {"message": "quota exceeded"})])
         with self.assertRaises(oap.OddsApiError):
             oap.fetch_snapshot(
                 get, "K", dt.datetime(2024, 6, 1, 4, tzinfo=dt.UTC), oap.DEFAULT_BOOKS
             )
 
     def test_a_fatal_error_stops_new_requests(self) -> None:
-        get = fake_getter([FakeResponse(401, text="bad key")] * 10)
+        get = RecordingGetter([FakeResponse(401, text="bad key")] * 10)
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(oap.OddsApiError):
-            oap.run_pull(
-                dates=[dt.date(2024, 6, 1)],
-                books=oap.DEFAULT_BOOKS,
-                out=Path(tmp) / "odds.jsonl",
-                api_key="K",
-                get=get,
-                workers=1,
-                reserve=0,
-                max_requests=0,
-            )
+            run(get, Path(tmp) / "odds.jsonl", max_requests=0)
         # 96 instants were planned; only the requests already queued may have been sent
         self.assertLessEqual(len(get.calls), oap.IN_FLIGHT_PER_WORKER)
 
@@ -447,20 +389,13 @@ class TestPartialLine(unittest.TestCase):
             self.assertEqual(oap.drop_partial_last_line(path), 0)
 
     def test_resume_refetches_the_instant_whose_record_was_cut(self) -> None:
-        get = fake_getter([FakeResponse(200, {"data": []}, {"x-requests-remaining": "100"})] * 2)
+        get = RecordingGetter(
+            [FakeResponse(200, {"data": []}, {"x-requests-remaining": "100"})] * 2
+        )
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "odds.jsonl"
             out.write_text(self.RECORD + self.FRAGMENT)
-            oap.run_pull(
-                dates=[dt.date(2024, 6, 1)],
-                books=oap.DEFAULT_BOOKS,
-                out=out,
-                api_key="K",
-                get=get,
-                workers=1,
-                reserve=0,
-                max_requests=2,
-            )
+            run(get, out, max_requests=2)
             requested = [call.params["date"] for call in get.calls]
             # every line must parse on its own: the fragment is gone, not merged into a record
             parsed = [json.loads(line) for line in out.read_text().splitlines()]

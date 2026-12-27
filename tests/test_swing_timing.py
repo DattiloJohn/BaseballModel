@@ -774,10 +774,9 @@ class TestTeamTiming(unittest.TestCase):
         self.assertEqual(cell(self.table, 4, "timing_swings"), 4)
 
     def test_the_window_resets_with_the_season(self) -> None:
-        k, league_2024 = 10.0, 5 / 8  # 2025 shrinks toward 2024's league share
+        league_2024 = 5 / 8  # 2025 shrinks toward 2024's league share
         self.assertAlmostEqual(cell(self.table, 5, "team_timing_pct"), round(league_2024, 4))
         self.assertEqual(cell(self.table, 5, "timing_swings"), 0)
-        self.assertTrue(k > 0)
 
 
 class TestLineupTiming(unittest.TestCase):
@@ -840,7 +839,3 @@ class TestLineupTiming(unittest.TestCase):
         self.assertEqual(flags, [0.0, 0.0, 0.0, 0.0, 1.0])
         self.assertTrue(math.isnan(cell(self.game, 1, st.team_timing_flag("away", "great"))))
         self.assertEqual(cell(self.game, 1, "home_team_timing_level"), 5)
-
-
-if __name__ == "__main__":
-    unittest.main()

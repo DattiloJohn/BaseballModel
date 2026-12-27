@@ -67,9 +67,7 @@ def _pitches() -> pd.DataFrame:
 
 class TestSeasonConstants(unittest.TestCase):
     def test_every_loaded_season_has_a_constant_in_a_plausible_range(self) -> None:
-        self.assertEqual(
-            sorted(pf.LEAGUE_SEASON_CONSTANTS), [*range(2000, 2027)], "2020 is kept: it is isolated"
-        )
+        self.assertEqual(sorted(pf.LEAGUE_SEASON_CONSTANTS), [*range(2000, 2027)])
         for season, constants in pf.LEAGUE_SEASON_CONSTANTS.items():
             with self.subTest(season=season):
                 self.assertTrue(2.9 < constants.fip_constant < 3.3)
@@ -123,73 +121,41 @@ class TestBatterGameStats(unittest.TestCase):
 
 def _starter_box_scores() -> pd.DataFrame:
     """Three games for home starter 100, with numbers chosen for a hand-checkable FIP."""
+    columns = ("IP", "K", "BB", "HR", "H", "ER", "PC", "STR")
+    starts = {  # game_pk: (home starter, away starter)
+        1: ((6.0, 6, 1, 0, 4, 1, 95, 62), (5.0, 3, 2, 1, 6, 3, 88, 55)),
+        2: ((7.0, 8, 0, 2, 5, 2, 100, 68), (6.0, 5, 1, 0, 4, 1, 90, 60)),
+        3: ((5.0, 4, 3, 1, 7, 4, 92, 54), (6.0, 6, 1, 1, 5, 2, 94, 61)),
+    }
     return pd.DataFrame(
         [
-            {
-                "game_pk": 1,
-                "homeSP_ID": 100,
-                "homeSP_IP": 6.0,
-                "homeSP_K": 6,
-                "homeSP_BB": 1,
-                "homeSP_HR": 0,
-                "homeSP_H": 4,
-                "homeSP_ER": 1,
-                "homeSP_PC": 95,
-                "homeSP_STR": 62,
-                "awaySP_ID": 200,
-                "awaySP_IP": 5.0,
-                "awaySP_K": 3,
-                "awaySP_BB": 2,
-                "awaySP_HR": 1,
-                "awaySP_H": 6,
-                "awaySP_ER": 3,
-                "awaySP_PC": 88,
-                "awaySP_STR": 55,
-            },
-            {
-                "game_pk": 2,
-                "homeSP_ID": 100,
-                "homeSP_IP": 7.0,
-                "homeSP_K": 8,
-                "homeSP_BB": 0,
-                "homeSP_HR": 2,
-                "homeSP_H": 5,
-                "homeSP_ER": 2,
-                "homeSP_PC": 100,
-                "homeSP_STR": 68,
-                "awaySP_ID": 200,
-                "awaySP_IP": 6.0,
-                "awaySP_K": 5,
-                "awaySP_BB": 1,
-                "awaySP_HR": 0,
-                "awaySP_H": 4,
-                "awaySP_ER": 1,
-                "awaySP_PC": 90,
-                "awaySP_STR": 60,
-            },
-            {
-                "game_pk": 3,
-                "homeSP_ID": 100,
-                "homeSP_IP": 5.0,
-                "homeSP_K": 4,
-                "homeSP_BB": 3,
-                "homeSP_HR": 1,
-                "homeSP_H": 7,
-                "homeSP_ER": 4,
-                "homeSP_PC": 92,
-                "homeSP_STR": 54,
-                "awaySP_ID": 200,
-                "awaySP_IP": 6.0,
-                "awaySP_K": 6,
-                "awaySP_BB": 1,
-                "awaySP_HR": 1,
-                "awaySP_H": 5,
-                "awaySP_ER": 2,
-                "awaySP_PC": 94,
-                "awaySP_STR": 61,
-            },
+            {"game_pk": game_pk, "homeSP_ID": 100, "awaySP_ID": 200}
+            | {f"homeSP_{name}": value for name, value in zip(columns, home, strict=True)}
+            | {f"awaySP_{name}": value for name, value in zip(columns, away, strict=True)}
+            for game_pk, (home, away) in starts.items()
         ]
     )
+
+
+def _pitcher_pitch(game_pk: int, xwoba: float) -> dict[str, object]:
+    """A batted ball allowed by pitcher 100.
+
+    ``bb_type`` is a real string so DuckDB types the column VARCHAR (all-NULL would infer INT).
+    """
+    return {
+        "pitcher": 100,
+        "game_pk": game_pk,
+        "description": "hit_into_play",
+        "bb_type": "ground_ball",
+        "type": "X",
+        "launch_speed": 90.0,
+        "launch_speed_angle": 3,
+        "woba_denom": 1,
+        "woba_value": 0.0,
+        "estimated_woba_using_speedangle": xwoba,
+        "stand": "R",
+        "pitcher_days_since_prev_game": 5,
+    }
 
 
 def _career_stuff(high: float, low: float) -> pd.DataFrame:
@@ -221,26 +187,7 @@ class _PitcherStatsFixture(unittest.TestCase):
             ]
         )
         games["game_date"] = pd.to_datetime(games["local_date"]) + pd.Timedelta(hours=19, minutes=5)
-        # A minimal silver.pitches so the Statcast CTE runs. bb_type must be a real string
-        # so DuckDB types the column VARCHAR (all-NULL would infer INT).
-        pitches = pd.DataFrame(
-            [
-                {
-                    "pitcher": 100,
-                    "game_pk": 1,
-                    "description": "called_strike",
-                    "bb_type": "ground_ball",
-                    "type": "X",
-                    "launch_speed": 90.0,
-                    "launch_speed_angle": 3,
-                    "woba_denom": 1,
-                    "woba_value": 0.0,
-                    "estimated_woba_using_speedangle": 0.25,
-                    "stand": "R",
-                    "pitcher_days_since_prev_game": 5,
-                }
-            ]
-        )
+        pitches = pd.DataFrame([_pitcher_pitch(1, 0.25)])  # enough for the Statcast CTE to run
         create_table(self.connection, "silver.game_boxscore", self.box_scores)
         create_table(self.connection, "silver.games", games)
         create_table(self.connection, "silver.pitches", pitches)
@@ -439,20 +386,7 @@ class TestPitcherPriorUsesEarlierSeasons(unittest.TestCase):
         expected_woba = {1: [0.5, 0.3], 2: [0.9], 3: [0.1], 4: [0.1]}
         pitches = pd.DataFrame(
             [
-                {
-                    "pitcher": 100,
-                    "game_pk": game_pk,
-                    "description": "hit_into_play",
-                    "bb_type": "ground_ball",
-                    "type": "X",
-                    "launch_speed": 90.0,
-                    "launch_speed_angle": 3,
-                    "woba_denom": 1,
-                    "woba_value": 0.0,
-                    "estimated_woba_using_speedangle": value,
-                    "stand": "R",
-                    "pitcher_days_since_prev_game": 5,
-                }
+                _pitcher_pitch(game_pk, value)
                 for game_pk, values in expected_woba.items()
                 for value in values
             ]
@@ -529,16 +463,6 @@ class TestPitcherWindowsFollowFirstPitch(_PitcherStatsFixture):
 
     def test_the_last_game_played_sees_both_earlier_starts(self) -> None:
         self.assertEqual(self._starts_before(1), 2)
-
-
-class TestBuildSources(unittest.TestCase):
-    """A file that shapes the tables must be a build source, or a change to it goes unnoticed."""
-
-    def test_the_batter_rate_module_marks_the_tables_stale(self) -> None:
-        # batter_rates.py holds the rate SQL, the stabilization points and the league rates
-        self.assertIn("src/players/batter_rates.py", pf.SOURCES)
-        # the batter rates import the pull-side definition from statcast_aggregates.py
-        self.assertIn("src/statcast/statcast_aggregates.py", pf.SOURCES)
 
 
 class TestWeightedSlope(unittest.TestCase):

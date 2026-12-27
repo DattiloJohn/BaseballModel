@@ -318,10 +318,6 @@ class TestWalkForward(unittest.TestCase):
         )  # fmt: skip
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestMarginCalibration(unittest.TestCase):
     def test_a_perfect_model_scores_near_zero_and_a_shift_is_found(self) -> None:
         from src.spreads import spread_reporting as sr

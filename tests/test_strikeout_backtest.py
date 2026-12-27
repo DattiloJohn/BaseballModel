@@ -8,7 +8,6 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from typing import cast
 
 import duckdb
 import numpy as np
@@ -20,16 +19,7 @@ from src.strikeouts import strikeout_backtest as sb
 from src.strikeouts import strikeout_store as ss
 from src.totals import total_models as tm
 from src.totals.total_backtest import TotalBacktestSettings
-
-
-def cell(frame: pd.DataFrame, key: object, column: str) -> float:
-    """One value of ``frame`` as a number."""
-    return float(cast("float", frame.at[key, column]))
-
-
-def number(value: object) -> float:
-    """A scalar pandas gives back, as a number."""
-    return float(cast("float", value))
+from tests.support import cell, number
 
 
 def quote(
@@ -356,7 +346,3 @@ class TestStore(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "labels"):
             ss.record_strikeout_run(self.connection, keys=keys, starts=wrong, **common)  # type: ignore[arg-type]
         self.assertTrue(ss.load_strikeout_runs(self.connection).empty)
-
-
-if __name__ == "__main__":
-    unittest.main()

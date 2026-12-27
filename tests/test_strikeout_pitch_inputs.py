@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import math
 import unittest
-from typing import cast
 
 import duckdb
 import numpy as np
@@ -18,11 +17,7 @@ from src.pitch_metrics.pitch_plus import OBSERVED_SPIN_AXIS_FIRST_SEASON
 from src.strikeouts import strikeout_pitch_inputs as spi
 from src.strikeouts.strikeout_arsenal import FAMILIES
 from src.strikeouts.strikeout_windows import SLOT_WEIGHTS
-
-
-def number(value: object) -> float:
-    """A scalar pandas gives back, as a number."""
-    return float(cast("float", value))
+from tests.support import number
 
 
 class TestCopiedConstants(unittest.TestCase):
@@ -245,7 +240,3 @@ class TestLineupAndTeam(unittest.TestCase):
         rates = spi.team_shift_rates(alignment).set_index("game_pk")["team_shift_rate_r20"]
         self.assertTrue(np.isnan(rates.loc[1]))
         self.assertAlmostEqual(number(rates.loc[3]), 50 / 200)
-
-
-if __name__ == "__main__":
-    unittest.main()

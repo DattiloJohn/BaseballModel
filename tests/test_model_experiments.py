@@ -21,6 +21,7 @@ from src.modeling import model_experiments as me
 from src.modeling.calibration_metrics import calibration_slope_intercept
 from src.modeling.run_models import default_ensemble_estimators, walk_forward_predictions
 from src.players import bullpen_availability, player_slots
+from tests.support import create_table
 
 
 def _compact_frame(
@@ -68,7 +69,8 @@ class TestProtocol(unittest.TestCase):
 
 class TestCatalog(unittest.TestCase):
     def test_every_suite_has_unique_names_and_a_baseline_first(self) -> None:
-        for suite in ("compact", "v2"):
+        suites: tuple[me.Suite, ...] = ("compact", "v2", "defense_compact", "defense_v2")
+        for suite in suites:
             catalog = me.experiment_catalog(suite)
             names = [entry.spec.name for entry in catalog]
             self.assertEqual(len(names), len(set(names)))
@@ -266,9 +268,7 @@ class TestV2DataLeakGuard(unittest.TestCase):
         lineup_row.update({"game_pk": 1, self.SLOT_COLUMN: 0.3})
         self.connection = duckdb.connect()
         self.connection.execute("CREATE SCHEMA platinum; CREATE SCHEMA meta")
-        self.connection.register("_lineup", pd.DataFrame([lineup_row]))
-        self.connection.execute("CREATE TABLE platinum.lineup_features AS SELECT * FROM _lineup")
-        self.connection.unregister("_lineup")
+        create_table(self.connection, "platinum.lineup_features", pd.DataFrame([lineup_row]))
         self.connection.execute("CREATE TABLE meta.feature_columns (column_name VARCHAR)")
 
     def tearDown(self) -> None:
@@ -309,11 +309,7 @@ class TestV2DataLeakGuard(unittest.TestCase):
             }
         )
         self.connection.execute("CREATE SCHEMA gold")
-        self.connection.register("_bullpen", rows)
-        self.connection.execute(
-            f"CREATE TABLE {bullpen_availability.BULLPEN_TABLE} AS SELECT * FROM _bullpen"
-        )
-        self.connection.unregister("_bullpen")
+        create_table(self.connection, bullpen_availability.BULLPEN_TABLE, rows)
 
     def test_a_bullpen_column_comes_from_its_own_table(self) -> None:
         self._allow(self.game_columns)

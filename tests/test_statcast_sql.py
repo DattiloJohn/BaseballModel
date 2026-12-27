@@ -90,7 +90,3 @@ class TestPitchConditions(unittest.TestCase):
         self.assertIs(evaluate(tracked, type="X", hc_x=100.0, hc_y=None, la=12.0), False)
         self.assertIs(evaluate(tracked, type="S", hc_x=100.0, hc_y=100.0, la=12.0), False)
         self.assertEqual(statcast_sql.tracked_batted_ball().count("launch_angle IS NOT NULL"), 1)
-
-
-if __name__ == "__main__":
-    unittest.main()

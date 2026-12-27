@@ -263,10 +263,6 @@ class TestStore(unittest.TestCase):
         self.assertTrue(ss.load_spread_runs(self.connection).empty)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def priced_games(home_chances: list[float], results: list[str], price: float = 2.0) -> pd.DataFrame:
     """Bettable games with the given home-cover chances and results, every price ``price``."""
     return pd.DataFrame(

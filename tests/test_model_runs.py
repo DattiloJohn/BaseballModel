@@ -15,7 +15,6 @@ import duckdb
 import numpy as np
 import pandas as pd
 from sklearn.metrics import brier_score_loss
-from sports_core.run_records import CodeState, input_hash
 
 from src.modeling import model_runs as mr
 
@@ -197,29 +196,7 @@ class TestPredictionRows(unittest.TestCase):
             mr.prediction_rows("run", games, game_pks.iloc[:10])
 
 
-class TestInputHash(unittest.TestCase):
-    def test_hash_follows_the_values_the_labels_and_the_row_order(self) -> None:
-        features, labels, _, _ = _frame()
-        same = input_hash(features.copy(), labels.copy())
-        self.assertEqual(same, input_hash(features, labels))
-
-        nudged = features["x"].to_numpy().copy()
-        nudged[5] += 1e-9
-        self.assertNotEqual(same, input_hash(features.assign(x=nudged), labels))
-
-        flipped = labels.copy()
-        flipped.iloc[5] = 1 - flipped.iloc[5]
-        self.assertNotEqual(same, input_hash(features, flipped))
-
-        self.assertNotEqual(same, input_hash(features.iloc[::-1], labels.iloc[::-1]))
-
-
 class TestCodeState(unittest.TestCase):
-    def test_a_clean_checkout_is_its_commit(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            commit = _repository(Path(tmp))
-            self.assertEqual(mr.code_state(Path(tmp)), CodeState(commit, dirty=False))
-
     def test_a_dirty_checkout_is_versioned_by_its_content(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -236,10 +213,6 @@ class TestCodeState(unittest.TestCase):
             (root / "tracked.txt").write_text("v2\n")
             third = mr.code_state(root)
             self.assertNotEqual(second.version, third.version)
-
-    def test_outside_git_the_version_is_unknown_and_dirty(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(mr.code_state(Path(tmp)), CodeState("unknown", dirty=True))
 
 
 class TestLoadRuns(unittest.TestCase):

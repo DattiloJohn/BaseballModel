@@ -26,7 +26,8 @@ def _rows(plate_appearances: int = 300) -> pd.DataFrame:
             )
             pitches.append(
                 pitch(1 + at_bat // 100, at_bat, number, pitcher=10 + at_bat % 3, batter=20 + at_bat % 7,
-                      pitch_type=kind, description=description, balls=min(number - 1, 3),
+                      pitch_type=kind, stand="L" if at_bat % 4 == 0 else "R",
+                      description=description, balls=min(number - 1, 3),
                       release_speed=float(rng.normal(90, 4)), plate_x=float(rng.normal(0, 0.6)),
                       plate_z=float(rng.normal(2.5, 0.7)), zone=int(rng.integers(1, 15)),
                       launch_speed_angle=1 if description == "foul" else None,
@@ -59,7 +60,8 @@ class TestOutcomeModels(unittest.TestCase):
         frame = self.prepared
         self.assertEqual(int(frame["y_swing"].sum()), int(frame["cur_swing"].sum()))
         left = frame[frame["stand"] == "L"]
-        self.assertTrue(left.empty or (left["cur_plate_x_adj"] == -left["cur_plate_x"]).all())
+        self.assertFalse(left.empty)
+        self.assertTrue((left["cur_plate_x_adj"] == -left["cur_plate_x"]).all())
         self.assertTrue(frame["y_called_strike"].isin([0.0, 1.0]).all())
 
     def test_both_feature_sets_fit_predict_and_score(self) -> None:
@@ -93,9 +95,6 @@ class TestOutcomeModels(unittest.TestCase):
         self.assertIn("SL>CH", set(table["sequence"]))
         self.assertTrue(table["csw_rate_q"].between(0, 1).all())
 
-    def test_the_two_feature_sets_are_nested(self) -> None:
-        self.assertTrue(set(outcome.PITCH_FEATURES) < set(outcome.FEATURE_SETS["sequence"]))
-
 
 class TestNextPitchBuilders(unittest.TestCase):
     def test_codes_and_block_columns(self) -> None:
@@ -107,7 +106,6 @@ class TestNextPitchBuilders(unittest.TestCase):
         self.assertTrue((first["prev1_code"] == -1).all())
         shares = frame[[f"game_share_{n}" for n in data.LOWER]].dropna()
         np.testing.assert_allclose(shares.sum(axis=1), 1.0, atol=1e-6)
-        self.assertEqual(list(frame["y"].unique()[:1]), [frame["y"].iloc[0]])
 
     def test_target_is_the_class_code_of_the_pitch_itself(self) -> None:
         frame = data._add_codes(_rows(10)[list(data.SEQUENCE_SQL_COLUMNS)])

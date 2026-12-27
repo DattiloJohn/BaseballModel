@@ -134,10 +134,6 @@ class TestParsing(unittest.TestCase):
         self.assertIn("AB", batting.columns)
         self.assertEqual(set(batting["team_side"]), {"away", "home"})
 
-    def test_event_tables_are_empty_with_schema(self) -> None:
-        tables = parse.EMPTY_TABLE_SCHEMAS
-        self.assertIn("pitcher_id", tables["events"])
-
 
 class TestValidation(unittest.TestCase):
     def test_clean_data_passes(self) -> None:
@@ -435,10 +431,6 @@ class TestDownloadAndPipelineHelpers(unittest.TestCase):
         self.assertEqual(pipeline.resolve_seasons([2021, 2023]), (2021, 2022, 2023))
         self.assertEqual(pipeline.resolve_seasons([2024, 2021]), (2024, 2021))
         self.assertEqual(pipeline.resolve_seasons(None)[0], 2015)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestCrosswalkFromWarehouse(unittest.TestCase):

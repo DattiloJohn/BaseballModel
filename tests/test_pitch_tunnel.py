@@ -238,40 +238,58 @@ _SHAPES: dict[str, tuple[float, float, float]] = {
 }
 
 
-def _tie_pitches(type_order: list[str]) -> pd.DataFrame:
-    rows: list[dict[str, object]] = []
-    for pitch_type in type_order:
-        release_x, plate_x, plate_z = _SHAPES[pitch_type]
-        rows += [
-            {
-                "pitcher": 7, "game_pk": 1, "game_year": 2021, "pitch_type": pitch_type,
-                "release_pos_x": release_x, "release_pos_y": 54.0, "release_pos_z": 6.0,
-                "vx0": 5.0 * (release_x + 2.0), "vy0": -135.0, "vz0": -5.0,
-                "ax": 3.0 * plate_x, "ay": 28.0, "az": -15.0 + 2.0 * plate_z,
-                "plate_x": plate_x, "plate_z": plate_z,
-            }
-            for _ in range(3)
-        ]  # fmt: skip
-    return pd.DataFrame(rows)
+Shapes = list[tuple[str, float, float, float]]
+"""Pitch type, release_pos_x, plate_x and plate_z of each pitch type a starter throws."""
 
 
-def _tunnel_game(type_order: list[str]) -> pd.DataFrame:
+def _games_from_shapes(starts: list[tuple[int, int, Shapes]]) -> pd.DataFrame:
+    """``gold.pitch_tunnel_game`` rows for ``(game_pk, season, shapes)`` home starts."""
+    pitches = [
+        {
+            "pitcher": 100 + game_pk, "game_pk": game_pk, "game_year": season,
+            "pitch_type": pitch_type,
+            "release_pos_x": release_x, "release_pos_y": 54.0, "release_pos_z": 6.0,
+            "vx0": 5.0 * (release_x + 2.0), "vy0": -135.0, "vz0": -5.0,
+            "ax": 3.0 * plate_x, "ay": 28.0, "az": -15.0 + 2.0 * plate_z,
+            "plate_x": plate_x, "plate_z": plate_z,
+        }
+        for game_pk, season, shapes in starts
+        for pitch_type, release_x, plate_x, plate_z in shapes
+        for _ in range(3)
+    ]  # fmt: skip
     connection = duckdb.connect()
     connection.execute("CREATE SCHEMA silver")
-    create_table(connection, "silver.pitches", _tie_pitches(type_order))
+    create_table(connection, "silver.pitches", pd.DataFrame(pitches))
     create_table(
         connection,
         "silver.games",
-        pd.DataFrame({"game_pk": [1], "local_date": ["2021-04-01"], "season": [2021]}),
+        pd.DataFrame(
+            {
+                "game_pk": [game_pk for game_pk, _, _ in starts],
+                "local_date": [f"{season}-06-01" for _, season, _ in starts],
+                "season": [season for _, season, _ in starts],
+            }
+        ),
     )
     create_table(
         connection,
         "silver.game_boxscore",
-        pd.DataFrame({"game_pk": [1], "homeSP_ID": [7], "awaySP_ID": [None]}),
+        pd.DataFrame(
+            {
+                "game_pk": [game_pk for game_pk, _, _ in starts],
+                "homeSP_ID": [100 + game_pk for game_pk, _, _ in starts],
+                "awaySP_ID": [None] * len(starts),
+            }
+        ),
     )
     game = connection.execute(pt.pitch_tunnel_game_sql()).df()
     connection.close()
     return game
+
+
+def _tunnel_game(type_order: list[str]) -> pd.DataFrame:
+    """One start whose pitch types come in ``type_order``."""
+    return _games_from_shapes([(1, 2021, [(kind, *_SHAPES[kind]) for kind in type_order])])
 
 
 class TestDeterministicTieBreaks(unittest.TestCase):
@@ -351,60 +369,13 @@ class TestAddStarterTunneling(unittest.TestCase):
 LATER_SEASON = GRADER_LAST_TRAINING_SEASON + 4
 
 
-def _start_pitches(game_pk: int, season: int, shape: int) -> list[dict[str, object]]:
-    """A four-seamer and a slider whose plate location varies with ``shape``."""
-    rows: list[dict[str, object]] = []
-    for pitch_type, release_x, plate_x, plate_z in (
-        ("FF", -1.8, 0.2, 2.8),
-        ("SL", -1.9, -0.3 - 0.15 * shape, 1.8 + 0.07 * shape),
-    ):
-        rows += [
-            {
-                "pitcher": 100 + game_pk, "game_pk": game_pk, "game_year": season,
-                "pitch_type": pitch_type,
-                "release_pos_x": release_x, "release_pos_y": 54.0, "release_pos_z": 6.0,
-                "vx0": 5.0 * (release_x + 2.0), "vy0": -135.0, "vz0": -5.0,
-                "ax": 3.0 * plate_x, "ay": 28.0, "az": -15.0 + 2.0 * plate_z,
-                "plate_x": plate_x, "plate_z": plate_z,
-            }
-            for _ in range(3)
-        ]  # fmt: skip
-    return rows
-
-
 def _scored_starts(starts: list[tuple[int, int, int]]) -> pd.DataFrame:
-    """``gold.pitch_tunnel_game`` rows for ``(game_pk, season, shape)`` home starts."""
-    connection = duckdb.connect()
-    connection.execute("CREATE SCHEMA silver")
-    pitches = [
-        row for game_pk, season, shape in starts for row in _start_pitches(game_pk, season, shape)
+    """Rows for ``(game_pk, season, shape)`` starts: a slider whose location varies with ``shape``."""
+    shapes = [
+        (game_pk, season, [("FF", -1.8, 0.2, 2.8), ("SL", -1.9, -0.3 - 0.15 * k, 1.8 + 0.07 * k)])
+        for game_pk, season, k in starts
     ]
-    create_table(connection, "silver.pitches", pd.DataFrame(pitches))
-    create_table(
-        connection,
-        "silver.games",
-        pd.DataFrame(
-            {
-                "game_pk": [game_pk for game_pk, _, _ in starts],
-                "local_date": [f"{season}-06-01" for _, season, _ in starts],
-                "season": [season for _, season, _ in starts],
-            }
-        ),
-    )
-    create_table(
-        connection,
-        "silver.game_boxscore",
-        pd.DataFrame(
-            {
-                "game_pk": [game_pk for game_pk, _, _ in starts],
-                "homeSP_ID": [100 + game_pk for game_pk, _, _ in starts],
-                "awaySP_ID": [None] * len(starts),
-            }
-        ),
-    )
-    game = connection.execute(pt.pitch_tunnel_game_sql()).df()
-    connection.close()
-    return game.set_index("game_pk").sort_index()
+    return _games_from_shapes(shapes).set_index("game_pk").sort_index()
 
 
 REFERENCE_STARTS: list[tuple[int, int, int]] = [

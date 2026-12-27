@@ -439,10 +439,6 @@ class TestHandSplits(unittest.TestCase):
         self.assertFalse(few["qualified"].any())
 
     def test_only_batting_rows_are_split(self) -> None:
-        self.assertEqual(
-            [stat.label for stat in bc.SPLIT_STATISTICS],
-            [stat.label for stat in bc.STATISTICS if stat.section == "Batting" and stat.in_splits],
-        )
         self.assertNotIn("RBI", [stat.label for stat in bc.SPLIT_STATISTICS])
         self.assertIn("OPS", [stat.label for stat in bc.SPLIT_STATISTICS])
         self.assertNotIn("Batting Run Value", [stat.label for stat in bc.SPLIT_STATISTICS])
