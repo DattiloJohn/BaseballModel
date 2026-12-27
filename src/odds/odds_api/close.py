@@ -44,8 +44,8 @@ Tables written:
 
 The two platinum tables used to be built from the SBR feed by ``src.odds.odds_join``. They keep their
 old columns and types, with every opening-line column empty: this source has no opening line.
-Before the first replacement the eight SBR odds tables are copied unchanged into the ``archive``
-schema (see :func:`archive_sbr_odds`).
+The eight SBR odds tables were copied unchanged into the ``archive`` schema on 2026-10-12, and
+every build checks those copies first (see :func:`check_sbr_archive`).
 
     python -m src.odds.odds_api.close              fetch first-pitch times, then build
     python -m src.odds.odds_api.close --no-fetch   build from the first-pitch times already in bronze
@@ -147,7 +147,6 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/mlb/mlb_api.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.odds.odds_api.close --no-fetch"
-SBR_BUILDER: Final[str] = "python -m src.odds.odds_join"
 
 FIRST_PITCH_TABLE: Final[str] = "bronze.mlb_first_pitch"
 EVENT_GAMES_TABLE: Final[str] = "silver.odds_api_event_games"
@@ -1240,12 +1239,6 @@ ARCHIVE_TABLES: Final[dict[str, str]] = {
 }
 """Each SBR odds table and the frozen copy of it. The copies are never rebuilt."""
 
-SBR_ONLY_COLUMN: Final[dict[str, str]] = {
-    "platinum.game_odds": "open_home_prob_novig",
-    "platinum.game_spread_total": "total_open_total",
-}
-"""A column only SBR data fills (an opening line), checked before a platinum table is archived."""
-
 MANIFEST_COLUMNS: Final[tuple[str, ...]] = (
     "archive_table", "source_table", "rows", "row_hash", "columns", "source_builder",
     "source_built_at", "archived_at", "duckdb_version",
@@ -1315,25 +1308,6 @@ def _verify_archive_table(connection: duckdb.DuckDBPyConnection, target: str) ->
     _check_against(table_fingerprint(connection, target), recorded[0], target, "its manifest row")
 
 
-def _require_sbr_source(connection: duckdb.DuckDBPyConnection, source: str) -> tuple[str, str]:
-    """The source's builder and build time, after checking it still holds SBR data.
-
-    Raises:
-        ArchiveError: If the table was not built by ``src.odds.odds_join``, or (for the platinum
-            tables) no longer holds any opening line.
-    """
-    record = connection.execute(
-        "SELECT builder, built_at::VARCHAR FROM meta.build_state WHERE table_name = ?", [source]
-    ).fetchone()
-    if record is None or record[0] != SBR_BUILDER:
-        builder = None if record is None else record[0]
-        raise ArchiveError(f"{source} was last built by {builder!r}, not by {SBR_BUILDER!r}")
-    column = SBR_ONLY_COLUMN.get(source)
-    if column and fetch_count(connection, f"SELECT count({column}) FROM {source}") == 0:
-        raise ArchiveError(f"{source} holds no {column}, so it is not the SBR table")
-    return str(record[0]), str(record[1])
-
-
 def _in_transaction(connection: duckdb.DuckDBPyConnection, work: Callable[[], None]) -> None:
     """Run ``work`` in one transaction, so a failure leaves none of it behind."""
     connection.execute("BEGIN TRANSACTION")
@@ -1343,26 +1317,6 @@ def _in_transaction(connection: duckdb.DuckDBPyConnection, work: Callable[[], No
     except BaseException:
         connection.execute("ROLLBACK")
         raise
-
-
-def _copy_into_archive(
-    connection: duckdb.DuckDBPyConnection, source: str, target: str, builder: str, built_at: str
-) -> int:
-    """Copy one table into the archive with its manifest row, or leave nothing. Returns the rows."""
-    original = table_fingerprint(connection, source)
-
-    def work() -> None:
-        connection.execute(f"CREATE TABLE {target} AS SELECT * FROM {source}")
-        copy = table_fingerprint(connection, target)
-        if copy != original:
-            raise ArchiveError(f"the copy of {source} differs from it: {original} vs {copy}")
-        connection.execute(
-            f"INSERT INTO {ARCHIVE_MANIFEST} VALUES (?, ?, ?, ?, ?, ?, ?, now(), ?)",
-            [target, source, *copy, builder, built_at, duckdb.__version__],
-        )
-
-    _in_transaction(connection, work)
-    return original[0]
 
 
 def _file_of(directory: Path, target: str) -> Path:
@@ -1446,50 +1400,37 @@ def restore_archive(connection: duckdb.DuckDBPyConnection, directory: Path) -> l
     return restored
 
 
-def archive_sbr_odds(
-    connection: duckdb.DuckDBPyConnection, directory: Path | None = None
-) -> list[str]:
-    """Copy each SBR odds table into ``archive`` unchanged, once. Returns the tables copied now.
+def check_sbr_archive(connection: duckdb.DuckDBPyConnection, directory: Path | None = None) -> None:
+    """Make sure the frozen SBR odds tables are safe before the platinum tables are replaced.
 
-    An archive table that already exists is never rewritten; on every run it is checked against
-    its manifest row, so a changed archive stops the build. A table is copied only while it
-    still holds SBR data, so the Odds API tables can never be archived as SBR. Each copy and its
-    manifest row are written in one transaction and the copy is checked against its source by
-    row count, row hash and column types. The archive tables carry no build record: they are
-    not rebuilt and do not appear in the freshness report.
-
-    With ``directory``, archive tables missing from the warehouse are first restored from the
-    files there, and afterwards every archive table is also kept there as a file.
-
-    A source table that does not exist and was never archived is skipped: on a rebuilt warehouse
-    ``src.odds.odds_join`` no longer creates the platinum tables, so there is nothing to protect.
+    Every archive table is checked against its manifest row, so a changed archive stops the
+    build. With ``directory``, archive tables missing from the warehouse are first restored from
+    the files there, and afterwards every archive table is also kept there as a file. The archive
+    tables carry no build record: they are not rebuilt and do not appear in the freshness report.
 
     Raises:
-        ArchiveError: If a table cannot be archived safely, or an archive table no longer
-            matches its manifest row. Nothing is replaced in that case.
+        ArchiveError: If a source table exists without its archive table, an archive table no
+            longer matches its manifest row, or a manifest row has no table.
     """
     _ensure_manifest(connection)
     if directory is not None:
         restore_archive(connection, directory)
-    copied: list[str] = []
     for source, target in ARCHIVE_TABLES.items():
         if qualified_table_exists(connection, target):
             _verify_archive_table(connection, target)
-            continue
-        if _manifest_rows(connection, target):
+        elif _manifest_rows(connection, target):
             raise ArchiveError(f"{target} is in the manifest but the table is missing")
-        if not qualified_table_exists(connection, source):
-            logger.warning("%s does not exist and was never archived: nothing to archive", source)
-            continue
-        builder, built_at = _require_sbr_source(connection, source)
-        rows = _copy_into_archive(connection, source, target, builder, built_at)
-        copied.append(target)
-        logger.info("archived %s as %s (%s rows)", source, target, f"{rows:,}")
+        elif qualified_table_exists(connection, source):
+            raise ArchiveError(
+                f"{source} exists but {target} does not: restore the archive files to "
+                f"{default_archive_dir()} first"
+            )
+        else:
+            logger.warning("neither %s nor %s exists: nothing to protect", source, target)
     if directory is not None:
         written = export_archive(connection, directory)
         if written:
             logger.info("archive files written to %s: %s", directory, ", ".join(written))
-    return copied
 
 
 # ---------------------------------------------------------------------------
@@ -1508,7 +1449,6 @@ class CloseSummary:
     suspect_first_pitch_games: list[int]
     non_primary_closes: list[int]
     mlb_games_with_close: dict[str, int]
-    archived_now: list[str]
 
 
 def run(
@@ -1518,7 +1458,7 @@ def run(
     archive_dir: Path | None = None,
     allow_fewer_closes: bool = False,
 ) -> CloseSummary:
-    """Archive the SBR tables if needed, then build every closing-line table.
+    """Check the frozen SBR archive, then build every closing-line table.
 
     With ``first_pitch`` None, the first-pitch times already in bronze are used. With
     ``archive_dir``, the archive is also restored from and kept in that folder. A build that
@@ -1527,14 +1467,14 @@ def run(
 
     Raises:
         ValueError: If ``first_pitch`` is None and bronze has no first-pitch table yet.
-        ArchiveError: If the SBR tables cannot be archived safely.
+        ArchiveError: If the SBR archive is missing or changed.
         DataQualityError: If a staged table fails a gate. Nothing is replaced then.
     """
     if first_pitch is None and not qualified_table_exists(connection, FIRST_PITCH_TABLE):
         raise ValueError(f"{FIRST_PITCH_TABLE} does not exist yet: build once without --no-fetch")
     if first_pitch is not None:
         write_first_pitch(connection, first_pitch)
-    archived = archive_sbr_odds(connection, archive_dir)
+    check_sbr_archive(connection, archive_dir)
     cutoffs = game_cutoffs(connection)
     closes: dict[str, pd.DataFrame] = {}
     problems: dict[str, dict[str, int]] = {}
@@ -1565,7 +1505,6 @@ def run(
             int(game_pk) for game_pk in used.loc[used["h2h_event_role"] != ROLE_PRIMARY, "game_pk"]
         ),
         mlb_games_with_close={name: fetch_count(connection, sql) for name, sql in mlb.items()},
-        archived_now=archived,
     )
 
 
