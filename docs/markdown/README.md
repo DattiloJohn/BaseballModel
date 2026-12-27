@@ -428,8 +428,8 @@ package as `../sports-core`, so install from the repository root with the two fo
 | `retrosheet/validate.py` | Hard errors (ids, dates, teams) and warnings; `ValidationResult` with typed stats. |
 | `retrosheet/match.py` | Tiered Retrosheet → `game_pk` matching with greedy one-to-one assignment. A doubleheader's games are numbered by start time, not `game_pk` (the second game has the smaller id in about half of them). |
 | `retrosheet/report.py` | `MatchingStats` and the matching report. |
-| `retrosheet/pipeline.py` | Orchestrates download → parse → validate → match → report; `--from-warehouse` re-matches the stored `bronze.retro_games` when the raw game logs are gone. |
-| `retrosheet/events.py` | Event files → play-by-play, substitutions, starting lineups and weather in `bronze.retro_*`. |
+| `retrosheet/pipeline.py` | Orchestrates download → parse → validate → match → report; `--from-warehouse` re-matches the stored `bronze.retro_games` when the raw game logs are gone. Its files replace the bronze tables whole, so it refuses a `--seasons` list that lacks a season `bronze.retro_games` holds, and writes them only after validation. |
+| `retrosheet/events.py` | Event files → play-by-play, substitutions, starting lineups and weather in `bronze.retro_*`. Replaces the tables whole: a run that lacks a stored season, or has no event files for a requested one, loads nothing and exits 1. |
 | `retrosheet/verify_crosswalk.py` | Independent round-trip audit of `silver.game_crosswalk` against `bronze.retro_games` and `silver.games`. |
 
 ### Odds (`src/odds/`)
@@ -1562,7 +1562,7 @@ tables are read-only analytics (no closing line is touched).
 
 | Table | Grain | Holds |
 |---|---|---|
-| `gold.pitch_sequence` (7,161,144) | pitch: `(game_pk, at_bat_number, pitch_number)` | The count and situation; the previous four pitches' class and result and the previous two pitches' speed, location and shape (`prev1_` … `prev4_`); counts of fastballs, breaking balls and offspeed pitches so far (`seq_*`); the pitcher's earlier pitches of the game by class (`game_*`); and the pitch itself (`cur_*`: class, speed, location, result, swing/whiff/chase/contact flags, contact quality, run value). |
+| `gold.pitch_sequence` (7,424,728) | pitch: `(game_pk, at_bat_number, pitch_number)` | The count and situation; the previous four pitches' class and result and the previous two pitches' speed, location and shape (`prev1_` … `prev4_`); counts of fastballs, breaking balls and offspeed pitches so far (`seq_*`); the pitcher's earlier pitches of the game by class (`game_*`); and the pitch itself (`cur_*`: class, speed, location, result, swing/whiff/chase/contact flags, contact quality, run value). |
 | `gold.pitcher_pitch_mix_prior` (208,707) | `(pitcher, game_pk)` | Counts over the pitcher's previous 40 games (a game finished on a later day adds nothing): by class, by batter side, by count group, and by the previous pitch of the plate appearance (the first-order transitions). 153 count columns. |
 | `gold.batter_pitch_seen_prior` (501,586) | `(batter, game_pk)` | Counts over the batter's previous 100 games: pitches seen, swings and whiffs by class, and pitches seen from each pitcher hand. |
 

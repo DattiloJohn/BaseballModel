@@ -183,6 +183,8 @@ class SequenceReport(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
     rows: int
+    source_rows: int
+    """Rows of ``silver.pitches``."""
     duplicate_grain: int
     first_pitch_with_history: int
     """Rows at ``pitch_in_seq = 1`` that have a previous class (must be 0)."""
@@ -199,7 +201,7 @@ class SequenceReport(BaseModel):
 def quality_report(connection: duckdb.DuckDBPyConnection) -> SequenceReport:
     """Measure the gates on the built table."""
     one = connection.execute(
-        f"""SELECT count(*),
+        f"""SELECT count(*), (SELECT count(*) FROM silver.pitches),
                    count(*) - (SELECT count(*) FROM (SELECT DISTINCT game_pk, at_bat_number,
                                                      pitch_number FROM {TABLE})),
                    sum(CAST(pitch_in_seq = 1 AND prev1_result IS NOT NULL AS INTEGER)),
@@ -213,14 +215,15 @@ def quality_report(connection: duckdb.DuckDBPyConnection) -> SequenceReport:
     assert one is not None
     return SequenceReport(
         rows=int(one[0]),
-        duplicate_grain=int(one[1]),
-        first_pitch_with_history=int(one[2]),
-        later_pitch_without_count=int(one[3]),
-        unmapped_results=int(one[4]),
-        swing_rate=None if one[5] is None else float(one[5]),
-        whiff_per_swing=None if one[6] is None else float(one[6]),
-        chase_rate=None if one[7] is None else float(one[7]),
-        four_seam_share=None if one[8] is None else float(one[8]),
+        source_rows=int(one[1]),
+        duplicate_grain=int(one[2]),
+        first_pitch_with_history=int(one[3]),
+        later_pitch_without_count=int(one[4]),
+        unmapped_results=int(one[5]),
+        swing_rate=None if one[6] is None else float(one[6]),
+        whiff_per_swing=None if one[7] is None else float(one[7]),
+        chase_rate=None if one[8] is None else float(one[8]),
+        four_seam_share=None if one[9] is None else float(one[9]),
     )
 
 
@@ -236,7 +239,8 @@ def gate_rules(report: SequenceReport) -> list[QualityRule]:
                 "unmapped_results",
             ),
         ),
-        range_rule("rows", float(report.rows), 7.0e6, 7.6e6),
+        # a share, not a count: the table grows by about 700,000 rows a season
+        range_rule("share_of_source", report.rows / max(report.source_rows, 1), 0.99, 1.0),
         range_rule("swing_rate", report.swing_rate, 0.44, 0.50),
         range_rule("whiff_per_swing", report.whiff_per_swing, 0.20, 0.30),
         range_rule("chase_rate", report.chase_rate, 0.25, 0.33),

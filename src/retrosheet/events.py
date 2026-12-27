@@ -18,8 +18,10 @@ which is how the pitcher of record is tracked for each play.
 
 CLI::
 
-    python -m src.retrosheet.events --seasons 2016 2017 2018 2019
-    python -m src.retrosheet.events --seasons all
+    python -m src.retrosheet.events --seasons all    # files already on disk are kept
+
+The tables are replaced whole, so a run that lacks a stored season, or a requested season
+without event files (a failed download), stops before it loads anything.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ import requests
 from src.core.config import get_logger
 from src.core.http_client import RetryPolicy, with_retries
 from src.retrosheet.config import EVENTS_DIR, EVENTS_URL_TEMPLATE, SEASONS
+from src.retrosheet.validate import SeasonsLostError, require_stored_seasons
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import TableBuild, materialize_table
 
@@ -247,7 +250,14 @@ def parse_events(seasons: tuple[int, ...] = SEASONS) -> dict[str, pd.DataFrame]:
 # Warehouse
 # ---------------------------------------------------------------------------
 def load_into(connection: duckdb.DuckDBPyConnection, tables: dict[str, pd.DataFrame]) -> None:
-    """Materialise each non-empty parsed table as ``bronze.retro_<name>`` and record it."""
+    """Materialise each non-empty parsed table as ``bronze.retro_<name>`` and record it.
+
+    Raises:
+        SeasonsLostError: If the warehouse holds a season the parsed plays lack.
+    """
+    plays = tables["events"]
+    parsed = set() if plays.empty else set(plays["season"])
+    require_stored_seasons(connection, "retro_events", parsed)
     for name, frame in tables.items():
         if frame.empty:
             logger.warning("%s: no rows parsed, skipping", name)
@@ -265,7 +275,8 @@ def load_into(connection: duckdb.DuckDBPyConnection, tables: dict[str, pd.DataFr
 def main(argv: list[str] | None = None) -> int:
     """Download and load the Retrosheet event files of ``--seasons``.
 
-    ``--skip-download`` loads the files already on disk.
+    ``--skip-download`` loads the files already on disk. Exit code 1, with nothing loaded, if a
+    requested season has no event files or a stored season was not requested.
     """
     parser = argparse.ArgumentParser(description="Ingest Retrosheet event files into DuckDB")
     parser.add_argument("--seasons", nargs="+", default=["all"], help="seasons, or 'all'")
@@ -278,11 +289,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     if not arguments.skip_download:
         download_events(seasons)
+    missing = [
+        season for season in seasons if not _season_has_event_files(EVENTS_DIR / str(season))
+    ]
+    if missing:
+        logger.error("no event files for seasons %s: nothing was loaded", missing)
+        return 1
     tables = parse_events(seasons)
     for name, frame in tables.items():
         print(f"  {name:16} {len(frame):>9,} rows")
-    with connect() as connection:
-        load_into(connection, tables)
+    try:
+        with connect() as connection:
+            load_into(connection, tables)
+    except SeasonsLostError as error:
+        logger.error("nothing was loaded: %s", error)
+        return 1
     return 0
 
 

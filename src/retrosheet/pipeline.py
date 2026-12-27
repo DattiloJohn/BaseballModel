@@ -4,11 +4,11 @@ In plain words: runs every Retrosheet step in the right order.
 
 Restartable and idempotent: downloads skip valid archives; parsing, validation and
 matching are pure functions of the raw files; every run overwrites the derived
-parquet, CSV and report deliverables. Load them with ``python -m src.warehouse.warehouse``.
+parquet, CSV and report deliverables, so it must cover every season ``bronze.retro_games``
+holds (``--seasons`` is for a warehouse without them). Load them with ``python -m src.warehouse.warehouse``.
 
 CLI:
     python -m src.retrosheet.pipeline               # all seasons
-    python -m src.retrosheet.pipeline --seasons 2021 2024
     python -m src.retrosheet.pipeline --skip-download
     python -m src.retrosheet.pipeline --force
     python -m src.retrosheet.pipeline --from-warehouse  # crosswalk only, from bronze.retro_games
@@ -133,20 +133,23 @@ def run_pipeline(
     """Download, parse, validate, match and report.
 
     Raises:
-        RuntimeError: If any season fails to download.
+        RuntimeError: If any season fails to download, or the warehouse holds a season that is
+            not in ``seasons`` (:class:`~src.retrosheet.validate.SeasonsLostError`).
         ValidationFailedError: If validation fails and ``stop_on_validation_fail``.
     """
     ensure_dirs()
     started_at = datetime.now(UTC)
     logger.info("pipeline start | seasons=%s", list(seasons))
+    with connect(read_only=True) as connection:
+        validate.require_stored_seasons(connection, "retro_games", seasons)
     if skip_download:
         logger.info("skipping download (using existing raw files)")
     else:
         _download(seasons, force_download)
 
     tables = parse.parse_all(seasons)
-    parse.write_tables(tables)
     validation = _validate(tables["games"], stop_on_validation_fail)
+    parse.write_tables(tables)
 
     crosswalk = match.build_crosswalk(tables["games"], match.load_mlb_games())
     write_crosswalk(crosswalk)

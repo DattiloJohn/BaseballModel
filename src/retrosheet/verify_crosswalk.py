@@ -20,6 +20,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.teams import retro_franchise_code
 from src.retrosheet.config import PROCESSED_DIR, SIDES_SWAPPED_METHOD
 from src.retrosheet.match import (
     CONFIDENCE_EXACT,
@@ -76,6 +77,9 @@ def _round_trip(
         columns={"home_team": "r_home", "away_team": "r_away", "home_score": "r_hs",
                  "away_score": "r_as", "game_date": "r_date"}
     )[["retrosheet_game_id", "r_home", "r_away", "r_hs", "r_as", "r_date"]]  # fmt: skip
+    # MLB names collapse to franchise keys (both Athletics spellings are OAK); so must ATH
+    for column in ("r_home", "r_away"):
+        retro_facts[column] = retro_facts[column].map(retro_franchise_code)
     mlb_facts = mlb_games.rename(
         columns={"gamePk": "mlb_gamepk", "home_code": "m_home", "away_code": "m_away",
                  "home_score": "m_hs", "away_score": "m_as", "local_date": "m_date"}
