@@ -3,7 +3,7 @@
 In plain words: the main prediction model. It starts from a team strength rating (Elo) and adjusts
 it with a few facts about tonight's game.
 
-The primary home-win model since 2026-12-21 (:data:`src.modeling.model_runs.ADOPTED_ELO_RUN_ID`).
+The primary home-win model since 2026-12-21 (run ``a4fe784b6bf34671b3545a3e66590a85`` in ``meta.model_runs``).
 
 The 140-column ensemble loses to Elo alone by ~0.005 Brier, because it dilutes the
 strongest signal. This model starts from Elo instead: a heavily regularized logistic

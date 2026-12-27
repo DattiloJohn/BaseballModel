@@ -101,7 +101,6 @@ from pydantic import BaseModel, ConfigDict
 from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText, table_exists
 from src.features import feature_sets
-from src.odds.odds_api.close import FIRST_PITCH_TABLE
 from src.statcast.coverage import PITCHES_FIRST_SEASON
 from src.statcast.statcast_sql import (
     FASTBALL,
@@ -609,7 +608,7 @@ REQUIRED_TABLES: Final[tuple[str, ...]] = (
     "gold.batter_game_stats", "gold.platoon_player_game", "gold.bullpen_availability",
     "gold.team_strength", "gold.game_weather", "gold.pitcher_appearance", "gold.defense_game",
     PITCH_INPUTS_TABLE, MATCHUP_TABLE, UMPIRE_RATES_TABLE, CONTEXT_TABLE, REGISTER_TABLE, "gold.pitch_tunnel_rolling",
-    "platinum.game_features", FIRST_PITCH_TABLE,
+    "platinum.game_features", finished_later.TABLE,
 )  # fmt: skip
 
 

@@ -68,7 +68,7 @@ from src.core.config import get_logger
 from src.features import feature_sets
 from src.features.datapoint_registry import ModelName
 from src.modeling import model_experiments as me
-from src.modeling.datapoint_ablation import PERIODS, Period, PeriodScore, compare
+from src.modeling.datapoint_ablation import PERIODS, Period, PeriodScore, compare, totals_preset
 from src.modeling.parallel_runs import default_workers, map_single_threaded
 from src.modeling.run_models import (
     CALIBRATION_FRACTION,
@@ -279,15 +279,22 @@ def load_power_frame(model: ModelName) -> PowerFrame:
         if model == "home_v2":
             return _home_frame(model, me.v2_data(connection, False))
         if model == "totals":
-            return _totals_frame(connection)
+            frame, base = totals_preset(connection)
+            return _plain_frame(
+                model, frame, base, total_features.TOTAL_COLUMN, feature_sets.SEASON_COLUMN
+            )
         if model == "spread":
             inputs = spread_features.load_spread_inputs(connection)
             frame = spread_features.prepare_spread_frame(inputs)
-            base = spread_features.build_spread_feature_set(
+            spread_set = spread_features.build_spread_feature_set(
                 spread_features.v2_feature_columns(inputs), spread_features.SPREAD_GROUPS
-            ).columns
+            )
             return _plain_frame(
-                model, frame, list(base), spread_features.MARGIN_COLUMN, feature_sets.SEASON_COLUMN
+                model,
+                frame,
+                list(spread_set.columns),
+                spread_features.MARGIN_COLUMN,
+                feature_sets.SEASON_COLUMN,
             )
         inputs_k = strikeout_features.load_strikeout_inputs(connection)
         frame_k = strikeout_features.prepare_strikeout_frame(inputs_k)
@@ -298,22 +305,6 @@ def load_power_frame(model: ModelName) -> PowerFrame:
             model, frame_k, list(base_k), strikeout_features.STRIKEOUT_COLUMN,
             strikeout_features.SEASON_COLUMN,
         )  # fmt: skip
-
-
-def _totals_frame(connection: Any) -> PowerFrame:
-    inputs = total_features.load_total_inputs(connection)
-    lineup_columns = feature_sets.lineup_feature_columns(inputs.lineup_features)
-    v2_columns = feature_sets.build_feature_set(
-        "v2", lineup_columns, include_team_strength=True,
-        bullpen_groups=("rest", "roster", "available"),
-    ).columns  # fmt: skip
-    frame = total_features.prepare_total_frame(inputs)
-    base = total_features.build_total_feature_set(
-        v2_columns, list(frame.columns), total_features.BASE_GROUPS
-    ).columns
-    return _plain_frame(
-        "totals", frame, list(base), total_features.TOTAL_COLUMN, feature_sets.SEASON_COLUMN
-    )
 
 
 def _home_builder(model: ModelName) -> EstimatorBuilder:

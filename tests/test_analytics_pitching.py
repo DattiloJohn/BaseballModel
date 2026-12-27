@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 
 from src.analysis.analytics_data import PitchQuery, pitch_query_sql
-from src.analysis.analytics_schemas import DataUnavailableError, MissingColumnsError
+from src.analysis.analytics_schemas import MissingColumnsError
 from src.analysis.metrics.arsenal import arsenal_table, compare_arsenals, shape_means
 from src.analysis.metrics.pitch_flags import add_pitch_flags
 from src.analysis.metrics.pitch_shape import (
@@ -18,13 +18,11 @@ from src.analysis.metrics.pitch_shape import (
 )
 from src.analysis.metrics.pitching import (
     add_pitching_context,
-    earned_run_average,
     game_log_volatility,
     group_pitching_counts,
     incomplete_games,
     league_hr_per_fly_ball,
     pitching_rates,
-    siera,
 )
 from src.statcast.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql
 from tests.test_analytics_metrics import pitch
@@ -170,13 +168,6 @@ def test_fip_constant_by_season_and_unknown_season() -> None:
     assert default == pytest.approx(custom)
     with pytest.raises(ValueError, match="no FIP constant"):
         pitching_rates(counts, fip_constant={1999: 3.0})
-
-
-def test_unavailable_metrics_say_why() -> None:
-    with pytest.raises(DataUnavailableError, match="earned runs"):
-        earned_run_average()
-    with pytest.raises(DataUnavailableError, match="SIERA"):
-        siera()
 
 
 def test_game_log_volatility() -> None:

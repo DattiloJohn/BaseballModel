@@ -56,9 +56,11 @@ from pydantic import BaseModel, ConfigDict
 from src.core.parks import SCHEDULE_TABLE, park_keys
 from src.core.sql_helpers import SqlText, table_exists
 from src.features import feature_sets
-from src.odds.odds_api.close import FIRST_PITCH_BUILD, FIRST_PITCH_TABLE, PLAYED_SQL
 from src.players import bullpen_availability
 from src.players.lineup_pipeline import BULLPEN_STAT_COLUMNS
+from src.warehouse.finished_later import BUILDER_COMMAND as FINISHED_LATER_COMMAND
+from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
+from src.warehouse.finished_later import counted_sql
 from src.warehouse.warehouse import EARLY_SEASON_MONTHS
 
 TotalGroup: TypeAlias = Literal["levels", "bullpen_levels", "run_rates", "environment", "humidity"]
@@ -188,35 +190,21 @@ def history_sql() -> SqlText:
 
     A regulation game was scheduled for nine innings (every 2021 doubleheader game was scheduled
     for seven: Retrosheet's ``doubleheader`` is 1 or 2), was not suspended and finished on a later
-    day (its result was not known after its first pitch's day, so it never counts toward
-    anything), is not a tie, and saw the home team pitch at least nine innings (not called early).
-
-    A game finished on a later day is one Retrosheet marks ``game_status = 'suspended'``, or one
-    ``bronze.mlb_first_pitch`` lists as played on more than one date (it lists such a game once
-    per day it was played; it starts in 2000). The second rule is what catches them in a season
-    Retrosheet has not published yet; the seven-inning rule only concerns 2020-2021.
+    day (``silver.finished_later``: its result was not known after its first pitch's day, so it
+    never counts toward anything), is not a tie, and saw the home team pitch at least nine innings
+    (not called early). The seven-inning rule only concerns 2020-2021.
     """
     return f"""
-        WITH resumed AS (
-            SELECT game_pk FROM {FIRST_PITCH_TABLE}
-            WHERE status IN ({PLAYED_SQL})
-            GROUP BY game_pk
-            HAVING count(DISTINCT local_date) > 1 OR count(DISTINCT scheduled_ts) > 1
-        )
         SELECT g.game_pk, CAST(g.season AS INTEGER) AS season, g.local_date,
                g.game_date AS game_start, g.home_team_id, g.away_team_id,
                g.home_score, g.away_score, g.is_tie,
-               (coalesce(r.game_status = 'suspended', FALSE) OR m.game_pk IS NOT NULL)
-                   AS was_suspended,
-               coalesce(g.season IN (2020, 2021) AND r.doubleheader IN (1, 2), FALSE) AS seven_innings,
                (b."homePitchingIP" >= {REGULATION_INNINGS} AND NOT g.is_tie
-                AND NOT coalesce(r.game_status = 'suspended', FALSE) AND m.game_pk IS NULL
+                AND {counted_sql("g.game_pk")}
                 AND NOT coalesce(g.season IN (2020, 2021) AND r.doubleheader IN (1, 2), FALSE)
                ) AS is_regulation,
                r.park_id, v.venue_id
         FROM silver.games g
         LEFT JOIN silver.game_boxscore b USING (game_pk)
-        LEFT JOIN resumed m ON m.game_pk = g.game_pk
         LEFT JOIN silver.game_crosswalk x ON x.mlb_gamepk = g.game_pk
         LEFT JOIN bronze.retro_games r ON r.retrosheet_game_id = x.retrosheet_game_id
         LEFT JOIN {SCHEDULE_TABLE} v ON v.game_pk = g.game_pk
@@ -238,7 +226,7 @@ def load_total_inputs(connection: duckdb.DuckDBPyConnection) -> TotalInputs:
     """Read the published tables the totals frame needs (a read-only connection is enough).
 
     Raises:
-        ValueError: If ``gold.bullpen_availability`` or ``bronze.mlb_first_pitch`` is not built.
+        ValueError: If a table is not built (``platinum`` tables aside).
     """
     availability = bullpen_availability.load_game_features(connection)
     if availability is None:
@@ -246,8 +234,8 @@ def load_total_inputs(connection: duckdb.DuckDBPyConnection) -> TotalInputs:
             f"{bullpen_availability.BULLPEN_TABLE} is not built: "
             f"{bullpen_availability.BUILDER_COMMAND}"
         )
-    if not table_exists(connection, *FIRST_PITCH_TABLE.split(".")):
-        raise ValueError(f"{FIRST_PITCH_TABLE} is not built: {FIRST_PITCH_BUILD.builder}")
+    if not table_exists(connection, *FINISHED_LATER_TABLE.split(".")):
+        raise ValueError(f"{FINISHED_LATER_TABLE} is not built: {FINISHED_LATER_COMMAND}")
     if not table_exists(connection, *SCHEDULE_TABLE.split(".")):
         raise ValueError(f"{SCHEDULE_TABLE} is not built: python -m src.mlb.fetch_schedule_info")
     return TotalInputs(
@@ -600,11 +588,14 @@ def require_pre_game_total_features(
     feature_set: feature_sets.FeatureSet,
     allowed_columns: frozenset[str],
     exempt: Sequence[str],
+    forbidden_columns: frozenset[str] = FORBIDDEN_COLUMNS,
+    forbidden_prefixes: tuple[str, ...] = FORBIDDEN_PREFIXES,
 ) -> None:
     """Fail unless every input is pre-game and none is a result or a market column.
 
     The allowlist check is :func:`src.features.feature_sets.require_pre_game_features`; on top of it, the
-    game's own score, the target and every market column are refused even if exempted.
+    game's own score, the target and every market column (``forbidden_columns``, and names starting
+    with ``forbidden_prefixes``) are refused even if exempted.
 
     Raises:
         FeatureLeakageError: Naming the offending columns.
@@ -612,7 +603,7 @@ def require_pre_game_total_features(
     forbidden = [
         column
         for column in feature_set.columns
-        if column in FORBIDDEN_COLUMNS or column.startswith(FORBIDDEN_PREFIXES)
+        if column in forbidden_columns or column.startswith(forbidden_prefixes)
     ]
     if forbidden:
         raise feature_sets.FeatureLeakageError(f"result or market columns as inputs: {forbidden}")

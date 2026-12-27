@@ -40,10 +40,6 @@ class MissingColumnsError(ValueError):
     """A DataFrame lacks columns a calculation reads."""
 
 
-class DataUnavailableError(RuntimeError):
-    """A metric needs data the warehouse does not hold (player tracking, official OAA ...)."""
-
-
 class Qualification(BaseModel):
     """A minimum sample for a player to be ranked or compared."""
 

@@ -55,7 +55,6 @@ RUN_SEASONS_TABLE: Final[str] = "meta.strikeout_model_run_seasons"
 RUN_PREDICTIONS_TABLE: Final[str] = "meta.strikeout_model_run_predictions"
 DATA_TABLES: Final[tuple[str, ...]] = (
     *REQUIRED_TABLES,
-    "silver.finished_later",
     "bronze.mlb_schedule_info",
     "silver.odds_api_pitcher_prop_prices",
     "silver.odds_api_pitcher_prop_players",

@@ -57,6 +57,7 @@ from src.modeling.backtest import (
 )
 from src.modeling.backtest import BetSetting as BetSetting
 from src.modeling.backtest import setting_grid as setting_grid
+from src.odds.odds_api.close import BALANCE_TOLERANCE, consensus_line
 from src.odds.odds_join import MIN_AMERICAN_ODDS, VALID_OVERROUND
 from src.strikeouts.strikeout_features import (
     GAME_ID_COLUMN,
@@ -74,8 +75,6 @@ PLAYERS_TABLE: Final[str] = "silver.odds_api_pitcher_prop_players"
 MAX_CLOSE_LEAD_MINUTES: Final[float] = 30.0
 """A book's quote older than this at the cutoff is not a close (as for the game markets)."""
 OVERROUND_TOLERANCE: Final[float] = 1e-9
-BALANCE_TOLERANCE: Final[float] = 1e-9
-"""Two lines whose no-vig chances are this close to equally far from even are tied."""
 CLOSE_COLUMNS: Final[tuple[str, ...]] = (
     GAME_ID_COLUMN, PITCHER_COLUMN, "k_close_line", "k_close_over_dec", "k_close_under_dec",
     "k_close_over_prob_novig", "k_n_books", "k_books_quoting", "k_line_tied",
@@ -157,15 +156,8 @@ def book_closes(priced: pd.DataFrame) -> pd.DataFrame:
 
 
 def _consensus_row(group: pd.DataFrame) -> dict[str, object]:
-    """One pitcher's consensus: the most-quoted line, a tie going to the nearest even, then lower."""
-    counts = group["line"].value_counts()
-    top = sorted(float(line) for line in counts.index[counts == counts.max()])
-    distance = {
-        line: abs(float(group.loc[group["line"] == line, "over_prob_novig"].median()) - 0.5)
-        for line in top
-    }
-    best = min(distance.values())
-    line = min(value for value in top if distance[value] - best <= BALANCE_TOLERANCE)
+    """One pitcher's consensus line (:func:`consensus_line`) and the median prices at it."""
+    line, tied = consensus_line(group, "line", "over_prob_novig")
     at_line = group[group["line"] == line]
     return {
         "k_close_line": line,
@@ -174,7 +166,7 @@ def _consensus_row(group: pd.DataFrame) -> dict[str, object]:
         "k_close_over_prob_novig": float(at_line["over_prob_novig"].median()),
         "k_n_books": len(at_line),
         "k_books_quoting": len(group),
-        "k_line_tied": len(top) > 1,
+        "k_line_tied": tied,
         "k_close_lead_minutes": float(at_line["lead_minutes"].max()),
     }
 

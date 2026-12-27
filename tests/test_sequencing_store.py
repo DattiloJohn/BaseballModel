@@ -1,4 +1,4 @@
-"""Tests for src/sequencing/next_pitch_store.py and predict_next_pitch (no warehouse file)."""
+"""Tests for src/sequencing/next_pitch_store.py and predict_with (no warehouse file)."""
 
 from __future__ import annotations
 
@@ -14,10 +14,9 @@ import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
 
-from src.sequencing import next_pitch as np_module
 from src.sequencing import next_pitch_store as store
 from src.sequencing.evaluation import score_probabilities
-from src.sequencing.next_pitch import FoldScores, NextPitchSettings, predict_next_pitch
+from src.sequencing.next_pitch import FoldScores, NextPitchSettings, predict_with
 from src.sequencing.next_pitch_data import LOWER
 from src.sequencing.pitch_types import PITCH_CLASSES
 from src.sequencing.sequence_effectiveness import load_stored_propensity
@@ -93,19 +92,11 @@ class TestPredict(unittest.TestCase):
         frame = pd.DataFrame({"a": rng.normal(size=300), "b": rng.normal(size=300)})
         y = (frame["a"] > 0).astype(int) * 3  # classes 0 and 3 only
         model = LogisticRegression().fit(frame, y)
-        out = predict_next_pitch(frame, model, ["a", "b"])
-        self.assertEqual(list(out.columns), list(PITCH_CLASSES))
+        out = pd.DataFrame(predict_with(model, frame, ["a", "b"]), columns=list(PITCH_CLASSES))
         np.testing.assert_allclose(out.sum(axis=1), 1.0)
         self.assertTrue((out.loc[frame["a"] > 1, "SL"] > 0.5).all())  # class 3 is SL
-        self.assertEqual(float(out["FF"].max() + out["SL"].max() > 1), 1.0)
-
-    def test_the_columns_are_required_for_a_bare_estimator(self) -> None:
-        with self.assertRaises(ValueError):
-            predict_next_pitch(pd.DataFrame({"a": [1.0]}), object())
-
-    def test_module_exports_the_model_a_entry_points(self) -> None:
-        for name in ("WalkForward", "predict_next_pitch", "training_seasons", "run_ablation"):
-            self.assertTrue(hasattr(np_module, name))
+        self.assertTrue((out.loc[frame["a"] < -1, "FF"] > 0.5).all())  # class 0 is FF
+        self.assertTrue((out.drop(columns=["FF", "SL"]) == 0).all().all())  # not in training
 
 
 if __name__ == "__main__":

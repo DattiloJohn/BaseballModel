@@ -78,14 +78,6 @@ class TestRule(unittest.TestCase):
         finally:
             connection.close()
 
-    def test_the_totals_model_drops_the_same_games(self) -> None:
-        """The totals history's own rule (``was_suspended``) uses the same two sources."""
-        from src.totals import total_features
-
-        sql = total_features.history_sql()
-        self.assertIn("game_status = 'suspended'", sql)
-        self.assertIn("count(DISTINCT local_date) > 1 OR count(DISTINCT scheduled_ts) > 1", sql)
-
 
 if __name__ == "__main__":
     unittest.main()

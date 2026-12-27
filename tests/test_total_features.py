@@ -17,6 +17,7 @@ from src.core import parks
 from src.features import feature_sets
 from src.players import bullpen_availability
 from src.totals import total_features as tf
+from src.warehouse import finished_later
 from tests.support import cell, create_table
 
 SETTINGS = tf.EnvironmentSettings(
@@ -84,6 +85,9 @@ def history_flags(
         create_table(connection, "bronze.retro_games", retro.drop(columns="game_pk"))
         timed = first_pitch.assign(scheduled_ts=first_pitch["local_date"])
         create_table(connection, "bronze.mlb_first_pitch", timed)
+        connection.execute(
+            f"CREATE TABLE {finished_later.TABLE} AS {finished_later.finished_later_sql()}"
+        )
         create_table(connection, parks.SCHEDULE_TABLE, spine[["game_pk"]].assign(venue_id=3))
         return connection.execute(tf.history_sql()).df().set_index("game_pk")
     finally:
@@ -336,8 +340,6 @@ class TestReviewFixes(unittest.TestCase):
         # 1-2: 2021 doubleheader (even though game 2 reached nine innings); 3: a 2022
         # doubleheader is nine innings; 4: suspended; 5: called after five innings
         self.assertEqual(rows["is_regulation"].tolist(), [False, False, True, False, False])
-        self.assertEqual(rows["seven_innings"].tolist(), [True, True, False, False, False])
-        self.assertEqual(rows["was_suspended"].tolist(), [False, False, False, True, False])
 
     def test_roofs_of_a_season_without_weather_come_from_the_parks_last_season(self) -> None:
         games = ordered(
@@ -418,19 +420,18 @@ class TestResumedGames(unittest.TestCase):
             }
         )
         rows = history_flags(games, retro_games, first_pitch).loc[[1, 2, 3, 4]]
-        self.assertEqual(rows["was_suspended"].tolist(), [True, False, False, True])
         self.assertEqual(rows["is_regulation"].tolist(), [False, True, True, False])
         self.assertTrue(rows.loc[[1, 2, 3], "park_id"].isna().all())  # no Retrosheet match
         self.assertEqual(rows["venue_id"].tolist(), [3, 3, 3, 3])  # MLB places every game
 
-    def test_loading_refuses_a_warehouse_without_the_first_pitch_table(self) -> None:
+    def test_loading_refuses_a_warehouse_without_the_finished_later_table(self) -> None:
         connection = duckdb.connect()
         try:
             with (
                 unittest.mock.patch.object(
                     bullpen_availability, "load_game_features", return_value=pd.DataFrame()
                 ),
-                self.assertRaisesRegex(ValueError, "bronze.mlb_first_pitch is not built"),
+                self.assertRaisesRegex(ValueError, "silver.finished_later is not built"),
             ):
                 tf.load_total_inputs(connection)
         finally:
@@ -439,8 +440,8 @@ class TestResumedGames(unittest.TestCase):
     def test_loading_refuses_a_warehouse_without_the_schedule_table(self) -> None:
         connection = duckdb.connect()
         try:
-            connection.execute("CREATE SCHEMA bronze")
-            create_table(connection, "bronze.mlb_first_pitch", pd.DataFrame({"game_pk": [1]}))
+            connection.execute("CREATE SCHEMA silver")
+            create_table(connection, finished_later.TABLE, pd.DataFrame({"game_pk": [1]}))
             with (
                 unittest.mock.patch.object(
                     bullpen_availability, "load_game_features", return_value=pd.DataFrame()

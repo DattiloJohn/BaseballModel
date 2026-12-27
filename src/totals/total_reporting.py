@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
-from src.modeling.calibration_metrics import calibration_summary, calibration_table
+from src.modeling.calibration_metrics import calibration_summary, calibration_table, mean_bins
 from src.modeling.run_models import Features
 from src.totals.total_backtest import (
     TotalBacktestSettings,
@@ -88,27 +88,24 @@ def total_leaderboard(
 
 
 def plot_predicted_against_actual(
-    models: Mapping[str, TotalRunsModel], x_test: Features, y_test: Totals, bins: int = 10
+    models: Mapping[str, TotalRunsModel],
+    x_test: Features,
+    y_test: Totals,
+    bins: int = 10,
+    unit: str = "total",
+    title: str = "Holdout: predicted vs actual total runs",
 ) -> None:
     """Mean actual total in each decile of predicted total, one line per model."""
-    actual = np.asarray(y_test, dtype=np.float64)
     _figure, axis = plt.subplots(figsize=(7, 6))
     low, high = np.inf, -np.inf
     for name, model in models.items():
-        predicted = model.predict(x_test)
-        edges = np.unique(np.quantile(predicted, np.linspace(0, 1, bins + 1)))
-        index = np.clip(np.searchsorted(edges, predicted, side="left") - 1, 0, len(edges) - 2)
-        means = (
-            pd.DataFrame({"bin": index, "predicted": predicted, "actual": actual})
-            .groupby("bin")
-            .mean()
-        )
+        means = mean_bins(model.predict(x_test), y_test, bins)[["predicted", "actual"]]
         axis.plot(means["predicted"], means["actual"], marker="o", label=name)
         low, high = min(low, means.min().min()), max(high, means.max().max())
     axis.plot([low, high], [low, high], linestyle="--", color="grey", label="perfect")
-    axis.set_xlabel("predicted total (decile mean)")
-    axis.set_ylabel("actual total (decile mean)")
-    axis.set_title("Holdout: predicted vs actual total runs")
+    axis.set_xlabel(f"predicted {unit} (decile mean)")
+    axis.set_ylabel(f"actual {unit} (decile mean)")
+    axis.set_title(title)
     axis.legend(fontsize=8)
     plt.show()
 
@@ -327,8 +324,18 @@ def print_total_walk_forward(table: pd.DataFrame, incomplete: Sequence[int] = ()
         )
 
 
-def print_total_backtest_report(games: pd.DataFrame, settings: TotalBacktestSettings) -> None:
-    """Print band coverage, the over-chance Brier (model vs market), value bets and baselines."""
+def print_total_backtest_report(
+    games: pd.DataFrame,
+    settings: TotalBacktestSettings,
+    *,
+    rows: str = "games",
+    unit: str = "total",
+    line: str = "total",
+) -> None:
+    """Print band coverage, the over-chance Brier (model vs market), value bets and baselines.
+
+    ``rows``, ``unit`` and ``line`` are the report's words for the rows, the count and its closing line.
+    """
     band = in_over_band(games, settings)
     decided = games["result"] != "push"
     over = (games["result"] == "over").astype(float)
@@ -336,13 +343,13 @@ def print_total_backtest_report(games: pd.DataFrame, settings: TotalBacktestSett
     model_brier = float(((games["p_over_decided"] - over)[in_band] ** 2).mean())
     market_brier = float(((games["total_close_over_prob_novig"] - over)[in_band] ** 2).mean())
     band_label = f"[{settings.band_low},{settings.band_high}]"
-    print(f"{settings.test_season} games with a prediction and a closing total: {len(games)}")
+    print(f"{settings.test_season} {rows} with a prediction and a closing {line}: {len(games)}")
     print(f"pushes: {int((~decided).sum())}  |  in band p_over in {band_label}: {int(band.sum())}")
     print(
         f"  band over Brier (pushes set aside): model {model_brier:.4f} | market {market_brier:.4f}"
     )
     print(
-        f"  mean expected total {games['mean'].mean():.3f} | mean line "
+        f"  mean expected {unit} {games['mean'].mean():.3f} | mean line "
         f"{games['total_close_total'].mean():.3f} | mean actual {games['total_runs'].mean():.3f}\n"
     )
     print(f"===== {settings.test_season} OVER/UNDER RETURN — band p_over in {band_label} =====")

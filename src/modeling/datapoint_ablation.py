@@ -207,23 +207,27 @@ class HomeContext:
         }  # fmt: skip
 
 
+def totals_preset(connection: duckdb.DuckDBPyConnection) -> tuple[pd.DataFrame, list[str]]:
+    """The totals frame and the preset's columns (:data:`total_features.BASE_GROUPS`)."""
+    inputs = total_features.load_total_inputs(connection)
+    lineup_columns = feature_sets.lineup_feature_columns(inputs.lineup_features)
+    v2_columns = feature_sets.build_feature_set(
+        "v2", lineup_columns, include_team_strength=True,
+        bullpen_groups=("rest", "roster", "available"),
+    ).columns  # fmt: skip
+    frame = total_features.prepare_total_frame(inputs)
+    base = total_features.build_total_feature_set(
+        v2_columns, list(frame.columns), total_features.BASE_GROUPS
+    ).columns
+    return frame, list(base)
+
+
 class TotalsContext:
     """The totals preset on the notebook's inputs."""
 
     def __init__(self, connection: duckdb.DuckDBPyConnection, family: pd.DataFrame) -> None:
         """Load the totals frame, add the family columns and fit the baseline."""
-        inputs = total_features.load_total_inputs(connection)
-        lineup_columns = feature_sets.lineup_feature_columns(inputs.lineup_features)
-        v2_columns = feature_sets.build_feature_set(
-            "v2", lineup_columns, include_team_strength=True,
-            bullpen_groups=("rest", "roster", "available"),
-        ).columns  # fmt: skip
-        frame = total_features.prepare_total_frame(inputs)
-        self.base = list(
-            total_features.build_total_feature_set(
-                v2_columns, list(frame.columns), total_features.BASE_GROUPS
-            ).columns
-        )
+        frame, self.base = totals_preset(connection)
         merged = merge_family(frame, family)
         self.frame = merged
         self.totals = merged[total_features.TOTAL_COLUMN]
