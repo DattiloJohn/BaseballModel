@@ -54,7 +54,6 @@ CLI
 
 from __future__ import annotations
 
-import argparse
 import sys
 from collections import Counter, deque
 from itertools import pairwise
@@ -66,22 +65,18 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
-from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
-from src.features.datapoint_common import FamilySpec, pivot_sides
+from src.features.datapoint_common import FamilySpec, materialize_frame, pivot_sides, run_family
 from src.retrosheet.config import SIDES_SWAPPED_METHOD
 from src.strikeouts.strikeout_windows import lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
-from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
     enforce_quality_rules,
-    materialize_table,
     range_rule,
 )
-
-logger = get_logger(__name__)
 
 TABLE: Final[str] = "gold.lineup_context"
 BUILDER_COMMAND: Final[str] = "python -m src.features.lineup_context"
@@ -543,10 +538,7 @@ def build_frame(
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> dict[str, pd.DataFrame]:
     """Every raw frame :func:`build_frame` needs, read on one DuckDB thread."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         counted = counted_condition(connection, "l.game_pk")
         lineup = connection.execute(lineup_rows_sql(counted)).df()
         games = lineup[["game_pk", "game_start", "counted"]].drop_duplicates("game_pk")
@@ -561,25 +553,6 @@ def load_inputs(connection: duckdb.DuckDBPyConnection) -> dict[str, pd.DataFrame
             "steals": connection.execute(steals_sql()).df(),
             "bullpen": connection.execute(bullpen_hand_sql()).df(),
         }
-    finally:
-        connection.execute(f"SET threads = {threads}")
-
-
-def materialize(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> int:
-    """Write ``frame`` as :data:`TABLE` and record its build."""
-    build = TableBuild(
-        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
-    )
-    connection.register("_lineup_context_frame", frame)
-    try:
-        return materialize_table(
-            connection,
-            build,
-            "SELECT f.* FROM _lineup_context_frame f JOIN silver.games g USING (game_pk) "
-            "ORDER BY g.game_date, f.game_pk",
-        )
-    finally:
-        connection.unregister("_lineup_context_frame")
 
 
 class LineupReport(BaseModel):
@@ -646,36 +619,18 @@ def enforce(
     enforce_quality_rules(connection, TABLE, rules, persist=persist)
 
 
-def build() -> None:
-    """Build :data:`TABLE` in the warehouse and enforce its gates."""
-    with connect() as connection:
-        logger.info("Lineup context")
-        inputs = load_inputs(connection)
-        materialize(
-            connection,
-            build_frame(
-                inputs["lineup"], inputs["values"], inputs["person"], inputs["stand"],
-                inputs["sprint"], inputs["pop"], inputs["steals"], inputs["bullpen"],
-            ),
-        )  # fmt: skip
-        report = quality_report(connection)
-        logger.info("  dq: %s", report.model_dump())
-        enforce(connection, report)
+def build(connection: duckdb.DuckDBPyConnection) -> None:
+    """Build :data:`TABLE` and record its build."""
+    frame = build_frame(**load_inputs(connection))  # type: ignore[arg-type]
+    record = TableBuild(
+        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
+    )
+    materialize_frame(connection, record, frame)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Build the table and enforce its gates (``--report``: read-only gates)."""
-    parser = argparse.ArgumentParser(description="Lineup context")
-    parser.add_argument("--report", action="store_true", help="print the gates (read-only)")
-    arguments = parser.parse_args(argv)
-    if not arguments.report:
-        build()
-        return 0
-    with connect(read_only=True) as connection:
-        report = quality_report(connection)
-        print(report.model_dump())
-        enforce(connection, report, persist=False)
-    return 0
+    return run_family("Lineup context", argv, build, quality_report, enforce)
 
 
 if __name__ == "__main__":

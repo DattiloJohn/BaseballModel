@@ -14,7 +14,7 @@ Table                           Grain and content
                                 and outs above expected he was responsible for (the
                                 game's own facts), and his pre-game rating
 ``gold.defense_game``           one row per (game, side): the starting catcher's and
-                                the eight starting fielders' pre-game values, and
+                                the seven starting fielders' pre-game values, and
                                 the team's own pre-game defence
 ==============================  ====================================================
 
@@ -97,7 +97,6 @@ from typing import Final, Literal, NamedTuple, TypeAlias
 import duckdb
 import numpy as np
 import pandas as pd
-from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
@@ -219,13 +218,13 @@ def recency_scores(
 
     Rows are ordered by ``start_time`` then ``game_pk`` within ``key``. An earlier row counts
     ``0.5 ** (days since it / half_life_days)``; the score is ``100 × weighted value /
-    (weighted weight + prior)``. A row whose :data:`COUNTED` column is False (when present) is
+    (weighted weight + prior)``. A row whose :data:`COUNTED` column is False is
     scored but adds nothing, not even to ``prior_rows``. Returns ``prior_rows`` (earlier rows
     that count), ``prior_weight`` (unweighted sum) and
     ``score``, indexed like ``rows``; rows without a key get ``NaN``.
     """
     keyed = rows[rows[key].notna()].sort_values([key, "start_time", "game_pk"], kind="stable")
-    counted = counted_mask(keyed)
+    counted = keyed[COUNTED].to_numpy(dtype=float)
     values = keyed[value].fillna(0.0).to_numpy(dtype=float) * counted
     weights = keyed[weight].fillna(0.0).to_numpy(dtype=float) * counted
     days = (
@@ -258,13 +257,6 @@ def recency_scores(
     return result.reindex(rows.index)
 
 
-def counted_mask(rows: pd.DataFrame) -> NDArray[np.float64]:
-    """1.0 for rows that count toward histories, 0.0 for games finished on a later day."""
-    if COUNTED not in rows:
-        return np.ones(len(rows))
-    return rows[COUNTED].to_numpy(dtype=float)
-
-
 def earlier_dates_mean(
     rows: pd.DataFrame, group: str, value: str, weight: str, prior_weight: float
 ) -> pd.Series[float]:
@@ -274,7 +266,7 @@ def earlier_dates_mean(
     previous season's mean for the group (0 for its first season) mixed in. Rows whose
     :data:`COUNTED` column is False add nothing.
     """
-    counted = counted_mask(rows)
+    counted = rows[COUNTED].to_numpy(dtype=float)
     sums = pd.DataFrame(
         {value: rows[value] * counted, weight: rows[weight] * counted},
         index=rows.index,
@@ -511,13 +503,9 @@ def adjusted_balls(
             residual=("league_residual", "sum"),
             balls=("one", "sum"),
             variance=("expected_converted", lambda p: float((p * (1 - p)).sum())),
+            counted=(COUNTED, "first"),
         )
         .reset_index()
-    )
-    park_games[COUNTED] = (
-        balls.groupby(["park", "game_pk"], sort=False)[COUNTED].first().to_numpy()
-        if COUNTED in balls
-        else True
     )
     training = park_games[park_games["season"] <= GRADER_LAST_TRAINING_SEASON]
     by_park_season = training.groupby(["park", "season"])[["residual", "balls", "variance"]].sum()
@@ -529,12 +517,12 @@ def adjusted_balls(
         "park",
         "residual",
         "balls",
-        Recency(half_life_days=None, prior=shrinkage.pseudo_count),
+        Recency(half_life_days=None, prior=shrinkage),
     )
     park_games["park_adjustment"] = effects["score"] / 100
     balls = balls.merge(park_games[["game_pk", "park_adjustment"]], on="game_pk", how="left")
     balls["adjusted_oae"] = balls["league_residual"] - balls["park_adjustment"]
-    balls.attrs["park_pseudo_balls"] = shrinkage.pseudo_count
+    balls.attrs["park_pseudo_balls"] = shrinkage
     return balls.drop(columns="one")
 
 
@@ -655,10 +643,7 @@ def game_rows(
     lineup = field.groupby(["game_pk", "is_home"]).agg(
         fielders=("player_id", "size"),
         rated_fielders=("fielder_rating", "count"),
-        def_lineup_outs=(
-            "outs",
-            lambda outs: float(outs.sum(min_count=1)) if outs.notna().any() else np.nan,
-        ),
+        def_lineup_outs=("outs", lambda outs: outs.sum(min_count=1)),
     )
     rows = teams[
         [

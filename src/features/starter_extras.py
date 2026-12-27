@@ -41,7 +41,6 @@ CLI
 
 from __future__ import annotations
 
-import argparse
 import sys
 from typing import Final, NamedTuple
 
@@ -51,33 +50,29 @@ import pandas as pd
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
-from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
-from src.features.datapoint_common import FamilySpec, pivot_sides
+from src.features.datapoint_common import FamilySpec, materialize_frame, pivot_sides, run_family
 from src.statcast.coverage import PITCHES_FIRST_SEASON
+from src.statcast.statcast_sql import FASTBALL, PA_END, STRIKEOUT_EVENT, THROWN
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
-from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
     enforce_quality_rules,
-    materialize_table,
     range_rule,
 )
-
-logger = get_logger(__name__)
 
 TABLE: Final[str] = "gold.starter_extras"
 BUILDER_COMMAND: Final[str] = "python -m src.features.starter_extras"
 SOURCES: Final[tuple[str, ...]] = (
     "src/features/starter_extras.py",
     "src/features/datapoint_common.py",
-    "src/features/lineup_context.py",
-    "src/strikeouts/strikeout_windows.py",
     "src/core/sql_helpers.py",
+    "src/statcast/statcast_sql.py",
+    "src/core/functions.py",
     "src/warehouse/finished_later.py",
     "src/statcast/coverage.py",
-    "src/retrosheet/config.py",
 )
 DEPENDS_ON: Final[tuple[str, ...]] = (
     "silver.games",
@@ -89,10 +84,6 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
     "gold.batter_game_stats",
     FINISHED_LATER_TABLE,
 )
-PA_END: Final[SqlText] = "events IS NOT NULL AND events NOT IN ('truncated_pa', 'game_advisory')"
-STRIKEOUT: Final[SqlText] = "events IN ('strikeout', 'strikeout_double_play')"
-THROWN: Final[SqlText] = "description NOT IN ('automatic_ball', 'automatic_strike')"
-FASTBALLS: Final[SqlText] = "pitch_type IN ('FF', 'SI')"
 
 SIDE_COLUMNS: Final[tuple[str, ...]] = (
     "hvp_k_edge", "hvp_pa_total", "battery_k_edge", "battery_pa", "spring_velo_delta",
@@ -128,7 +119,6 @@ class ExtrasSettings(BaseModel):
     min_hitters: int = 6
     min_spring_fastballs: int = 30
     spring_window_days: int = 45
-    catcher_position: int = 2
 
 
 SETTINGS: Final[ExtrasSettings] = ExtrasSettings()
@@ -142,7 +132,7 @@ def matchup_lines_sql() -> SqlText:
     return f"""
         SELECT game_pk, pitcher AS pitcher_id, batter AS batter_id,
                count(*) FILTER (WHERE {PA_END}) AS pa,
-               count(*) FILTER (WHERE {STRIKEOUT}) AS k
+               count(*) FILTER (WHERE {STRIKEOUT_EVENT}) AS k
         FROM silver.pitches WHERE {THROWN}
         GROUP BY game_pk, pitcher, batter HAVING count(*) FILTER (WHERE {PA_END}) > 0
     """
@@ -153,7 +143,7 @@ def battery_lines_sql() -> SqlText:
     return f"""
         SELECT game_pk, pitcher AS pitcher_id, fielder_2 AS catcher_id,
                count(*) FILTER (WHERE {PA_END}) AS pa,
-               count(*) FILTER (WHERE {STRIKEOUT}) AS k
+               count(*) FILTER (WHERE {STRIKEOUT_EVENT}) AS k
         FROM silver.pitches WHERE {THROWN} AND fielder_2 IS NOT NULL
         GROUP BY game_pk, pitcher, fielder_2 HAVING count(*) FILTER (WHERE {PA_END}) > 0
     """
@@ -208,7 +198,7 @@ def spring_sql() -> SqlText:
                                 AND s.release_speed IS NOT NULL) AS fastballs,
                avg(s.release_speed) FILTER (WHERE s.pitch_type IN ('FF', 'SI')) AS fastball_speed,
                count(*) FILTER (WHERE {PA_END.replace("events", "s.events")}) AS spring_pa,
-               count(*) FILTER (WHERE {STRIKEOUT.replace("events", "s.events")}) AS spring_k
+               count(*) FILTER (WHERE {STRIKEOUT_EVENT.replace("events", "s.events")}) AS spring_k
         FROM bronze.statcast_pitches s
         JOIN first_game f ON f.pitcher_id = s.pitcher AND f.season = year(s.game_date)
         WHERE s.game_type = 'S' AND s.game_date < f.first_date
@@ -223,7 +213,7 @@ def regular_speed_sql() -> SqlText:
         SELECT pitcher AS pitcher_id, CAST(g.season AS INTEGER) AS season,
                avg(release_speed) AS regular_speed
         FROM silver.pitches p JOIN silver.games g USING (game_pk)
-        WHERE {FASTBALLS} AND release_speed IS NOT NULL AND p.{THROWN} GROUP BY 1, 2
+        WHERE {FASTBALL} AND release_speed IS NOT NULL AND p.{THROWN} GROUP BY 1, 2
     """
 
 
@@ -408,10 +398,7 @@ def build_frame(
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> dict[str, pd.DataFrame]:
     """Every raw frame :func:`build_frame` needs, read on one DuckDB thread."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         counted = counted_condition(connection, "g.game_pk")
         return {
             "starts": connection.execute(starts_sql(counted)).df(),
@@ -421,25 +408,6 @@ def load_inputs(connection: duckdb.DuckDBPyConnection) -> dict[str, pd.DataFrame
             "spring": connection.execute(spring_sql()).df(),
             "regular": connection.execute(regular_speed_sql()).df(),
         }
-    finally:
-        connection.execute(f"SET threads = {threads}")
-
-
-def materialize(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> int:
-    """Write ``frame`` as :data:`TABLE` and record its build."""
-    build = TableBuild(
-        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
-    )
-    connection.register("_starter_extras_frame", frame)
-    try:
-        return materialize_table(
-            connection,
-            build,
-            "SELECT f.* FROM _starter_extras_frame f JOIN silver.games g USING (game_pk) "
-            "ORDER BY g.game_date, f.game_pk",
-        )
-    finally:
-        connection.unregister("_starter_extras_frame")
 
 
 class ExtrasReport(BaseModel):
@@ -503,30 +471,18 @@ def enforce(
     enforce_quality_rules(connection, TABLE, rules, persist=persist)
 
 
-def build() -> None:
-    """Build :data:`TABLE` in the warehouse and enforce its gates."""
-    with connect() as connection:
-        logger.info("Starter extras")
-        inputs = load_inputs(connection)
-        materialize(connection, build_frame(**inputs))  # type: ignore[arg-type]
-        report = quality_report(connection)
-        logger.info("  dq: %s", report.model_dump())
-        enforce(connection, report)
+def build(connection: duckdb.DuckDBPyConnection) -> None:
+    """Build :data:`TABLE` and record its build."""
+    frame = build_frame(**load_inputs(connection))  # type: ignore[arg-type]
+    record = TableBuild(
+        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
+    )
+    materialize_frame(connection, record, frame)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Build the table and enforce its gates (``--report``: read-only gates)."""
-    parser = argparse.ArgumentParser(description="Starter extras")
-    parser.add_argument("--report", action="store_true", help="print the gates (read-only)")
-    arguments = parser.parse_args(argv)
-    if not arguments.report:
-        build()
-        return 0
-    with connect(read_only=True) as connection:
-        report = quality_report(connection)
-        print(report.model_dump())
-        enforce(connection, report, persist=False)
-    return 0
+    return run_family("Starter extras", argv, build, quality_report, enforce)
 
 
 if __name__ == "__main__":

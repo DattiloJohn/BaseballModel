@@ -186,18 +186,12 @@ class TestCaps(unittest.TestCase):
         )
         self.assertEqual(frame["night"].tolist(), [0.5, 0.0])  # a game column is capped too
 
-    def test_a_requested_subset_is_capped_the_same_way(self) -> None:
-        frame = dc.load_family_columns(self.connection(), self.capped_spec(), ["pa_diff"])
-        assert frame is not None
-        self.assertEqual(list(frame.columns), ["game_pk", "pa_diff"])
-        self.assertEqual(frame["pa_diff"].tolist(), [60.0, -10.0])
-
     def test_no_caps_reads_the_table_as_it_is(self) -> None:
         plain = dc.FamilySpec(
             name="demo", table="gold.demo", builder_command="x", items={1: ("pa",)},
             side_columns=("pa",),
         )  # fmt: skip
-        frame = dc.load_family_columns(self.connection(), plain, ["home_pa"])
+        frame = dc.load_family_columns(self.connection(), plain)
         assert frame is not None
         self.assertEqual(frame["home_pa"].tolist(), [300.0, 20.0])
 
@@ -223,11 +217,6 @@ class TestLoader(unittest.TestCase):
         self.assertEqual(
             list(frame.columns), ["game_pk", "home_rest", "away_rest", "rest_diff", "night"]
         )
-        with self.assertRaises(KeyError):
-            dc.load_family_columns(connection, spec(), ["secret_outcome"])
-        only = dc.load_family_columns(connection, spec(), ["rest_diff"])
-        assert only is not None
-        self.assertEqual(list(only.columns), ["game_pk", "rest_diff"])
 
 
 if __name__ == "__main__":

@@ -717,7 +717,7 @@ class TestBuiltTables(SimulatedLeague):
         self.assertEqual(int(teams.loc[teams["relievers"] == 0, "bp_rested_share"].count()), 0)
 
     def test_the_gates_pass(self) -> None:
-        report = ba.quality_report(self.connection, LEAGUE_SETTINGS)
+        report = ba.quality_report(self.connection)
         for check in ba.QUALITY_ZERO_CHECKS:
             self.assertEqual(getattr(report, check), 0, check)
         self.assertEqual(report.rest_states, 10)
@@ -746,7 +746,7 @@ class TestBuiltTables(SimulatedLeague):
             faulty.execute(f"DELETE FROM {bullpen} WHERE game_pk = 5 AND is_home")
             faulty.execute(f"INSERT INTO {bullpen} SELECT * FROM {bullpen} WHERE game_pk = 7")
             faulty.execute(f"UPDATE {relievers} SET availability = 1.2 WHERE game_pk = 9")
-            found = ba.quality_report(faulty, LEAGUE_SETTINGS)
+            found = ba.quality_report(faulty)
             self.assertEqual(found.relievers_seen_in_their_own_game, 3)
             self.assertEqual(found.starters_listed_as_relievers, 1)
             self.assertEqual(found.team_games_missing, 1)
@@ -760,7 +760,7 @@ class TestBuiltTables(SimulatedLeague):
             faulty.close()
 
     def test_the_gate_wants_every_rest_state(self) -> None:
-        report = ba.quality_report(self.connection, LEAGUE_SETTINGS)
+        report = ba.quality_report(self.connection)
         short = report.model_copy(update={**REAL_LOOKING, "rest_states": 9})
         with self.assertRaisesRegex(DataQualityError, "rest_states = 9"):
             ba.enforce(self.connection, short, LEAGUE_SETTINGS, persist=False)

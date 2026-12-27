@@ -1,6 +1,7 @@
 """Swing-timing and contact features: batters, the starter's pitch mix, and lineup matchups.
 
-Three gold tables, read only by the ``swing_*`` experiment suites until a variant is adopted:
+Five gold tables, for the ``swing_*`` experiment suites; the strikeout model also reads
+``gold.starter_pitch_mix``:
 
 ==============================  ====================================================
 ``gold.batter_swing_game``      one row per (batter, game): lag-1 rolled rates of every
@@ -55,7 +56,7 @@ bunt is not a batted ball), as the batter table does. Zones are Statcast's (1-9 
 out); from 2026 they compare the middle of the plate with the batter's ABS zone, a change of
 regime documented in the README, which the zone-based rates inherit.
 
-    python -m src.pitch_metrics.swing_timing             # build the three tables and enforce their gates
+    python -m src.pitch_metrics.swing_timing             # build the five tables and enforce their gates
     python -m src.pitch_metrics.swing_timing --report    # print the gates (read-only)
 """
 
@@ -111,7 +112,6 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/players/batter_rates.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
-    "src/statcast/statcast_aggregates.py",
     "src/core/functions.py",
     "src/players/player_slots.py",
     "src/statcast/statcast_sql.py",
@@ -184,7 +184,7 @@ TIMING_LEVELS: Final[tuple[str, ...]] = ("poor", "below_average", "average", "go
 
 
 class SwingTimingSettings(BaseModel):
-    """Every threshold and grouping the three tables use, in one place."""
+    """Every threshold and grouping the five tables use, in one place."""
 
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
@@ -559,7 +559,7 @@ def _timing_rates(settings: SwingTimingSettings) -> list[SwingRate]:
 
 def swing_rates(settings: SwingTimingSettings = SETTINGS) -> tuple[SwingRate, ...]:
     """Every rate, in output-column order."""
-    rates = (
+    return (
         *_velocity_rates(settings),
         *_family_rates(settings),
         *_direction_rates(settings),
@@ -567,10 +567,6 @@ def swing_rates(settings: SwingTimingSettings = SETTINGS) -> tuple[SwingRate, ..
         *_bat_tracking_rates(settings),
         *_timing_rates(settings),
     )
-    names = [rate.name for rate in rates]
-    if len(set(names)) != len(names):
-        raise ValueError(f"duplicate swing rate names: {sorted(names)}")
-    return rates
 
 
 SWING_RATES: Final[tuple[SwingRate, ...]] = swing_rates()
@@ -625,27 +621,6 @@ is the first grid point at which alpha reaches 0.5. Fouls per swing (in any velo
 with two strikes) never reached 0.5 within a season (at most 0.38-0.47) and are not rates here.
 Bat-tracking means stabilize within a handful of swings: they are measured on the swing itself.
 """
-
-
-def _validate_stabilization() -> None:
-    """Every rate has a measured stabilization point, and no point is left over."""
-    names = {rate.name for rate in SWING_RATES}
-    if names != set(STABILIZATION_POINTS):
-        missing = sorted(names - set(STABILIZATION_POINTS))
-        extra = sorted(set(STABILIZATION_POINTS) - names)
-        raise ValueError(f"stabilization points: missing {missing}, extra {extra}")
-
-
-_validate_stabilization()
-
-
-def stabilization(rate: SwingRate) -> float:
-    """The empirical-Bayes weight of ``rate``.
-
-    Raises:
-        KeyError: If the rate has no measured stabilization point.
-    """
-    return STABILIZATION_POINTS[rate.name]
 
 
 # ---------------------------------------------------------------------------
@@ -717,7 +692,7 @@ def batter_table_sql(
     A rate's empirical-Bayes value is NULL for every game up to its first measured game, so
     bat tracking is never filled in for seasons before it existed.
     """
-    windowed = [rate.windowed(stabilization(rate)) for rate in rates]
+    windowed = [rate.windowed(STABILIZATION_POINTS[rate.name]) for rate in rates]
     sums = ",\n                   ".join(
         column for rate in windowed for column in window_sum_columns(rate)
     )

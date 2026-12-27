@@ -20,14 +20,13 @@ tracking such as the Tokyo Dome and Field of Dreams).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
-from typing import Final, NamedTuple
+from collections.abc import Callable, Sequence
+from typing import Final
 
 import duckdb
 import pandas as pd
 
-from src.core.config import get_logger, get_settings
+from src.core.config import get_logger
 from src.core.functions import BARREL_CODE, HARD_HIT_MPH
 from src.core.sql_helpers import SqlText, sql_in_list, table_exists
 from src.core.teams import ATHLETICS_RENAME_SEASON, ATHLETICS_RENAMED, STATCAST_ABBR_TO_FULLNAME
@@ -92,68 +91,6 @@ TEAM_GAME_SPLIT_COMPONENTS: Final[tuple[str, ...]] = (
 
 _TRACKED_BATTED_BALL: Final[str] = tracked_batted_ball("la")
 """A tracked batted ball, with the launch angle under this module's name for it (``la``)."""
-
-
-class StatcastUnavailableError(RuntimeError):
-    """Raised when ``silver.pitches`` cannot be read from an up-to-date warehouse."""
-
-
-class PitchesSource(NamedTuple):
-    """A connection plus the relation name to read Statcast pitches from."""
-
-    connection: duckdb.DuckDBPyConnection
-    relation: str
-
-
-# ---------------------------------------------------------------------------
-# Connection handling
-# ---------------------------------------------------------------------------
-@contextmanager
-def open_pitches_source(
-    connection: duckdb.DuckDBPyConnection | None = None,
-) -> Iterator[PitchesSource]:
-    """Yield where to read ``silver.pitches`` from, closing any connection opened here.
-
-    A caller's warehouse connection is reused as-is: DuckDB refuses a second handle to
-    a file that is already open with a different configuration. Otherwise an in-memory
-    connection attaches the warehouse read-only, so concurrent readers (a notebook) are
-    never blocked and registering lookup frames still works.
-
-    Raises:
-        StatcastUnavailableError: If the warehouse is missing, older than the Statcast
-            landing files, or has no ``silver.pitches``.
-    """
-    if connection is not None:
-        yield PitchesSource(connection=connection, relation="silver.pitches")
-        return
-    memory_connection = duckdb.connect()
-    try:
-        _attach_current_warehouse(memory_connection)
-        yield PitchesSource(connection=memory_connection, relation="wh.silver.pitches")
-    finally:
-        memory_connection.close()
-
-
-def _attach_current_warehouse(memory_connection: duckdb.DuckDBPyConnection) -> None:
-    paths = get_settings().paths
-    warehouse_path = paths.warehouse_path
-    landing_files = sorted(paths.statcast_landing_dir.glob("*.csv"))
-    # Landing files are disposable once ingested; when present, a warehouse older than
-    # any of them may be missing their pitches, so it must not feed the features.
-    warehouse_is_current = warehouse_path.exists() and all(
-        landing_file.stat().st_mtime <= warehouse_path.stat().st_mtime
-        for landing_file in landing_files
-    )
-    if warehouse_is_current:
-        memory_connection.execute(f"ATTACH '{warehouse_path}' AS wh (READ_ONLY)")
-        if table_exists(memory_connection, "silver", "pitches", catalog="wh"):
-            return
-        memory_connection.execute("DETACH wh")
-    raise StatcastUnavailableError(
-        f"Statcast not available from the warehouse ({warehouse_path}).\n"
-        "silver.pitches is missing, or bronze is older than the landing files. Rebuild:\n"
-        "    python -m src.warehouse.warehouse --layers bronze silver gold"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -495,17 +432,15 @@ def pitcher_hand_sql(pitches_relation: str) -> SqlText:
 # Frame builders
 # ---------------------------------------------------------------------------
 def build_team_batting_statcast(
-    connection: duckdb.DuckDBPyConnection | None = None,
+    connection: duckdb.DuckDBPyConnection,
 ) -> pd.DataFrame:
     """Compute ``gold.team_batting_statcast`` rows from ``silver.pitches``."""
-    with open_pitches_source(connection) as source:
-        return source.connection.execute(team_batting_statcast_sql(source.relation)).df()
+    return connection.execute(team_batting_statcast_sql("silver.pitches")).df()
 
 
-def build_team_game_statcast(connection: duckdb.DuckDBPyConnection | None = None) -> pd.DataFrame:
+def build_team_game_statcast(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Compute ``gold.team_game_statcast`` rows from ``silver.pitches``."""
-    with open_pitches_source(connection) as source:
-        return source.connection.execute(team_game_statcast_sql(source.relation)).df()
+    return connection.execute(team_game_statcast_sql("silver.pitches")).df()
 
 
 def _starter_ids(raw_games: pd.DataFrame) -> pd.DataFrame:
@@ -514,34 +449,33 @@ def _starter_ids(raw_games: pd.DataFrame) -> pd.DataFrame:
 
 def _run_with_starter_ids(
     raw_games: pd.DataFrame,
-    connection: duckdb.DuckDBPyConnection | None,
+    connection: duckdb.DuckDBPyConnection,
     sql_for: Callable[[str, str], SqlText],
 ) -> pd.DataFrame:
     """Register the game's starter ids as a lookup relation, run the SQL, then clean up."""
-    with open_pitches_source(connection) as source:
-        source.connection.register("starter_ids", _starter_ids(raw_games))
-        try:
-            return source.connection.execute(sql_for(source.relation, "starter_ids")).df()
-        finally:
-            source.connection.unregister("starter_ids")
+    connection.register("starter_ids", _starter_ids(raw_games))
+    try:
+        return connection.execute(sql_for("silver.pitches", "starter_ids")).df()
+    finally:
+        connection.unregister("starter_ids")
 
 
 def build_starter_statcast(
-    raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection | None = None
+    raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection
 ) -> pd.DataFrame:
     """Compute ``gold.sp_game_statcast`` rows for the starters listed in ``raw_games``."""
     return _run_with_starter_ids(raw_games, connection, starter_statcast_sql)
 
 
 def build_starter_platoon(
-    raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection | None = None
+    raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection
 ) -> pd.DataFrame:
     """Compute ``gold.sp_platoon`` rows for the starters listed in ``raw_games``."""
     return _run_with_starter_ids(raw_games, connection, starter_platoon_sql)
 
 
 def load_starter_hands(
-    raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection | None = None
+    raw_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection
 ) -> pd.DataFrame:
     """Throwing hand of each game's home and away starter, keyed by ``game_id``.
 
@@ -551,8 +485,7 @@ def load_starter_hands(
     Returns:
         Columns ``game_id, home_sp_throws, away_sp_throws``.
     """
-    with open_pitches_source(connection) as source:
-        hands = source.connection.execute(pitcher_hand_sql(source.relation)).df()
+    hands = connection.execute(pitcher_hand_sql("silver.pitches")).df()
     hand_by_pitcher = dict(zip(hands["pitcher"], hands["throws"], strict=True))
     starters = (
         raw_games[["game_id", "homeSP_ID", "awaySP_ID"]].drop_duplicates(subset=["game_id"]).copy()
@@ -591,7 +524,6 @@ def load_or_build_gold_table(
     table_name: str,
     build: Callable[[duckdb.DuckDBPyConnection], pd.DataFrame],
     depends_on: Sequence[str],
-    use_cache: bool = True,
 ) -> pd.DataFrame:
     """Read ``gold.<table_name>``, rebuilding (and persisting) it when absent or stale.
 
@@ -600,14 +532,12 @@ def load_or_build_gold_table(
     the connection is writable, so read-only callers still get correct data.
     """
     qualified_name = f"gold.{table_name}"
-    if (
-        use_cache
-        and table_exists(connection, "gold", table_name)
-        and _cached_table_is_usable(connection, qualified_name)
+    if table_exists(connection, "gold", table_name) and _cached_table_is_usable(
+        connection, qualified_name
     ):
         return connection.execute(f"SELECT * FROM {qualified_name}").df()
     frame = build(connection)
-    if use_cache and not connection_is_read_only(connection):
+    if not connection_is_read_only(connection):
         connection.execute("CREATE SCHEMA IF NOT EXISTS gold")
         connection.register("_gold_frame", frame)
         try:
@@ -631,7 +561,7 @@ def load_or_build_gold_table(
 
 
 def load_optional_gold_table(
-    connection: duckdb.DuckDBPyConnection | None,
+    connection: duckdb.DuckDBPyConnection,
     table_name: str,
     columns: Sequence[str],
     build_hint: str,
@@ -639,16 +569,11 @@ def load_optional_gold_table(
     """Read selected columns of an optional ``gold`` table, or ``None`` if it is not built.
 
     Args:
-        connection: Warehouse connection; ``None`` opens the warehouse read-only.
+        connection: Warehouse connection.
         table_name: Table in the ``gold`` schema.
         columns: Columns to select.
         build_hint: Command that builds the table, shown when it is missing.
     """
-    if connection is None:
-        from src.warehouse.warehouse import connect
-
-        with connect(read_only=True) as owned_connection:
-            return load_optional_gold_table(owned_connection, table_name, columns, build_hint)
     if not table_exists(connection, "gold", table_name):
         logger.info("  gold.%s missing — skipping its features (run: %s)", table_name, build_hint)
         return None

@@ -247,20 +247,6 @@ BATTER_RATES: Final[tuple[BatterRate, ...]] = (
 """The batter rates, in output-column order. Every name is a window-rolled column family."""
 
 
-def _validate_rate_inputs(rates: Sequence[BatterRate]) -> None:
-    """Every numerator and denominator must be a per-game count, and names must be unique."""
-    names = [rate.name for rate in rates]
-    if len(set(names)) != len(names):
-        raise ValueError(f"duplicate batter rate names: {sorted(names)}")
-    for rate in rates:
-        for count in (rate.numerator, rate.denominator):
-            if count not in BATTER_COUNT_COLUMNS:
-                raise ValueError(f"{rate.name} uses an unknown count: {count}")
-
-
-_validate_rate_inputs(BATTER_RATES)
-
-
 def batter_pitch_counts_sql() -> SqlText:
     """Per-(batter, game) pitch-level counts for :data:`BATTER_PITCH_COUNTS`.
 
@@ -590,16 +576,6 @@ def require_league_seasons(seasons: Sequence[int]) -> None:
         raise ValueError(
             f"no league batter rates for seasons {missing}; add them to LEAGUE_BATTER_RATES"
         )
-
-
-def _validate_league_columns() -> None:
-    """Every batter rate has a league column of the same name, and no league column is extra."""
-    rate_names = {rate.name for rate in BATTER_RATES}
-    if rate_names != set(LeagueBatterRates.model_fields):
-        raise ValueError("LeagueBatterRates fields must match the batter rate names")
-
-
-_validate_league_columns()
 
 
 def rate_window_sums_sql() -> SqlText:

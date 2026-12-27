@@ -16,7 +16,7 @@ from src.features.umpire import SETTINGS as UMPIRE_SETTINGS
 from src.pitch_metrics.pitch_plus import OBSERVED_SPIN_AXIS_FIRST_SEASON
 from src.strikeouts import strikeout_pitch_inputs as spi
 from src.strikeouts.strikeout_arsenal import FAMILIES
-from src.strikeouts.strikeout_windows import SLOT_WEIGHTS
+from src.strikeouts.strikeout_windows import SLOT_WEIGHTS, league_rates
 from tests.support import number
 
 
@@ -188,8 +188,7 @@ class TestPitcherFeatures(unittest.TestCase):
 class TestLeagueRates(unittest.TestCase):
     def test_previous_season_present_and_the_first_season(self) -> None:
         counts = pd.DataFrame({"a": [1.0, 3.0, 5.0], "b": [10.0, 10.0, 10.0]})
-        settings = spi.PitchInputSettings(first_season={"r": 0.9})
-        rates = spi.league_rates(counts, pd.Series([2019, 2021, 2022]), {"r": ("a", "b")}, settings)
+        rates = league_rates(counts, pd.Series([2019, 2021, 2022]), {"r": ("a", "b")}, {"r": 0.9})
         self.assertEqual(rates["r"].tolist(), [0.9, 0.1, 0.3])  # 2021 takes 2019 (no 2020)
 
 

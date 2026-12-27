@@ -73,41 +73,7 @@ TEAM_GAME_SPLIT_COMPONENTS: Final[tuple[str, ...]] = ('sweet_spot_count', 'csw_c
 
 ## Classes
 
-### `StatcastUnavailableError`
-
-Raised when ``silver.pitches`` cannot be read from an up-to-date warehouse.
-
-*Bases:* `RuntimeError`
-
-### `PitchesSource`
-
-A connection plus the relation name to read Statcast pitches from.
-
-*Bases:* `NamedTuple`
-
-**Fields:**
-
-- `connection: duckdb.DuckDBPyConnection`
-- `relation: str`
-
 ## Functions
-
-### `open_pitches_source`
-
-```python
-def open_pitches_source(connection: duckdb.DuckDBPyConnection | None = None) -> Iterator[PitchesSource]
-```
-
-Yield where to read ``silver.pitches`` from, closing any connection opened here.
-
-A caller's warehouse connection is reused as-is: DuckDB refuses a second handle to
-a file that is already open with a different configuration. Otherwise an in-memory
-connection attaches the warehouse read-only, so concurrent readers (a notebook) are
-never blocked and registering lookup frames still works.
-
-Raises:
-    StatcastUnavailableError: If the warehouse is missing, older than the Statcast
-        landing files, or has no ``silver.pitches``.
 
 ### `team_batting_statcast_sql`
 

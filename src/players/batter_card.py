@@ -60,6 +60,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.functions import (
     BARREL_CODE,
     HARD_HIT_MPH,
@@ -777,10 +778,7 @@ def load_inputs(
     connection: duckdb.DuckDBPyConnection,
 ) -> CardInputs:
     """Every frame the two tables are built from, read on one DuckDB thread."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         columns = sorted({s.savant_rank for s in STATISTICS if s.savant_rank is not None})
         ranks = connection.execute(
             f"SELECT season, player_id, {', '.join(columns)} FROM bronze.savant_batter_percentiles"
@@ -794,8 +792,6 @@ def load_inputs(
             ranks=ranks,
             boards=boards,
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 def materialize(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> int:

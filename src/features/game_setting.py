@@ -37,7 +37,6 @@ CLI
 
 from __future__ import annotations
 
-import argparse
 import sys
 from typing import Final
 
@@ -45,22 +44,24 @@ import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
-from src.features.datapoint_common import FamilySpec, pivot_sides
+from src.features.datapoint_common import (
+    FamilySpec,
+    materialize_frame,
+    ordered,
+    pivot_sides,
+    run_family,
+)
 from src.strikeouts.strikeout_context_inputs import CONTEXT_COLUMNS, game_context, games_sql
 from src.strikeouts.strikeout_windows import lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
-from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
     enforce_quality_rules,
-    materialize_table,
     range_rule,
 )
-
-logger = get_logger(__name__)
 
 TABLE: Final[str] = "gold.game_setting"
 BUILDER_COMMAND: Final[str] = "python -m src.features.game_setting"
@@ -134,14 +135,6 @@ def team_games_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """
 
 
-def _ordered(rows: pd.DataFrame) -> pd.DataFrame:
-    out = rows.copy()
-    out["game_start"] = pd.to_datetime(out["game_start"])
-    return out.sort_values(
-        ["team_id", "season", "game_start", "game_pk"], kind="stable"
-    ).reset_index(drop=True)
-
-
 def _window_mean(
     rows: pd.DataFrame, value: pd.Series[float], settings: SettingSettings
 ) -> pd.Series[float]:
@@ -161,7 +154,7 @@ def _window_mean(
 
 def pace_features(team_games: pd.DataFrame, settings: SettingSettings = SETTINGS) -> pd.DataFrame:
     """``game_pk``, ``team_id`` and ``pace_min_r20`` for every team-game."""
-    rows = _ordered(team_games)
+    rows = ordered(team_games)
     return pd.DataFrame(
         {
             "game_pk": rows["game_pk"],
@@ -179,7 +172,7 @@ def crowd_features(team_games: pd.DataFrame, settings: SettingSettings = SETTING
     attendance of 0 is a missing value, not an empty park: it appears in every season at big-market
     parks (Citi Field, Yankee Stadium...), 140 times in all, and adds nothing.
     """
-    home = _ordered(team_games[team_games["is_home"].astype(bool)])
+    home = ordered(team_games[team_games["is_home"].astype(bool)])
     capacity = home["capacity"].astype(float)
     attendance = home["attendance"].astype(float)
     share = (attendance / capacity).where((capacity > 0) & (attendance > 0))
@@ -219,34 +212,12 @@ GAMES_SQL: Final[SqlText] = f"""
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> tuple[pd.DataFrame, pd.DataFrame]:
     """``(games, team_games)``, read on one DuckDB thread (the sums are then identical every build)."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         counted = counted_condition(connection, "g.game_pk")
         return (
             connection.execute(GAMES_SQL).df(),
             connection.execute(team_games_sql(counted)).df(),
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
-
-
-def materialize(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> int:
-    """Write ``frame`` as :data:`TABLE` and record its build."""
-    build = TableBuild(
-        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
-    )
-    connection.register("_game_setting_frame", frame)
-    try:
-        return materialize_table(
-            connection,
-            build,
-            "SELECT f.* FROM _game_setting_frame f JOIN silver.games g USING (game_pk) "
-            "ORDER BY g.game_date, f.game_pk",
-        )
-    finally:
-        connection.unregister("_game_setting_frame")
 
 
 class SettingReport(BaseModel):
@@ -311,30 +282,18 @@ def enforce(
     enforce_quality_rules(connection, TABLE, rules, persist=persist)
 
 
-def build() -> None:
-    """Build :data:`TABLE` in the warehouse and enforce its gates."""
-    with connect() as connection:
-        logger.info("Game setting")
-        games, team_games = load_inputs(connection)
-        materialize(connection, build_frame(games, team_games))
-        report = quality_report(connection)
-        logger.info("  dq: %s", report.model_dump())
-        enforce(connection, report)
+def build(connection: duckdb.DuckDBPyConnection) -> None:
+    """Build :data:`TABLE` and record its build."""
+    frame = build_frame(*load_inputs(connection))
+    record = TableBuild(
+        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
+    )
+    materialize_frame(connection, record, frame)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Build the table and enforce its gates (``--report``: read-only gates)."""
-    parser = argparse.ArgumentParser(description="Game setting")
-    parser.add_argument("--report", action="store_true", help="print the gates (read-only)")
-    arguments = parser.parse_args(argv)
-    if not arguments.report:
-        build()
-        return 0
-    with connect(read_only=True) as connection:
-        report = quality_report(connection)
-        print(report.model_dump())
-        enforce(connection, report, persist=False)
-    return 0
+    return run_family("Game setting", argv, build, quality_report, enforce)
 
 
 if __name__ == "__main__":

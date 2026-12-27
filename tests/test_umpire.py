@@ -51,8 +51,7 @@ class TestShrinkage(unittest.TestCase):
             counts,
             counts * p * (1 - p),
         )
-        self.assertAlmostEqual(estimate.between_variance, 0.02**2, delta=0.00008)
-        self.assertAlmostEqual(estimate.pseudo_count, p * (1 - p) / 0.02**2, delta=150)
+        self.assertAlmostEqual(estimate, p * (1 - p) / 0.02**2, delta=150)
 
     def test_refuses_groups_without_real_differences(self) -> None:
         counts = pd.Series([1000.0, 1000.0])
@@ -363,7 +362,7 @@ class TestFeatures(unittest.TestCase):
 
 class TestDependencies(unittest.TestCase):
     def test_both_tables_record_the_finished_later_games_they_read(self) -> None:
-        frame, shrinkage = pd.DataFrame(), mock.Mock(pseudo_count=1.0)
+        frame, shrinkage = pd.DataFrame(), 1.0
         with (
             mock.patch.object(umpire, "umpire_game_frame", return_value=frame),
             mock.patch.object(umpire, "starter_edge_frame", return_value=(frame, shrinkage, 0.5)),

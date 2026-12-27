@@ -34,7 +34,6 @@ CLI
 
 from __future__ import annotations
 
-import argparse
 import sys
 from typing import Final
 
@@ -43,19 +42,14 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.core.config import get_logger
-from src.features.datapoint_common import FamilySpec
-from src.warehouse.warehouse import connect
+from src.features.datapoint_common import FamilySpec, materialize_frame, run_family
 from src.warehouse.warehouse_meta import (
     TableBuild,
     enforce_quality_rules,
-    materialize_table,
     range_rule,
 )
 from src.weather.iem_asos import FIRST_YEAR as ASOS_FIRST_YEAR
 from src.weather.iem_asos import VENUE_STATIONS
-
-logger = get_logger(__name__)
 
 TABLE: Final[str] = "gold.air_weather"
 BUILDER_COMMAND: Final[str] = "python -m src.features.air_weather"
@@ -238,23 +232,6 @@ def load_inputs(connection: duckdb.DuckDBPyConnection) -> tuple[pd.DataFrame, pd
     )
 
 
-def materialize(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> int:
-    """Write ``frame`` as :data:`TABLE` and record its build."""
-    build = TableBuild(
-        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
-    )
-    connection.register("_air_weather_frame", frame)
-    try:
-        return materialize_table(
-            connection,
-            build,
-            "SELECT f.* FROM _air_weather_frame f JOIN silver.games g USING (game_pk) "
-            "ORDER BY g.game_date, f.game_pk",
-        )
-    finally:
-        connection.unregister("_air_weather_frame")
-
-
 class AirReport(BaseModel):
     """Grain and sanity checks on :data:`TABLE`."""
 
@@ -313,29 +290,18 @@ def enforce(connection: duckdb.DuckDBPyConnection, report: AirReport, persist: b
     enforce_quality_rules(connection, TABLE, rules, persist=persist)
 
 
-def build() -> None:
-    """Build :data:`TABLE` in the warehouse and enforce its gates."""
-    with connect() as connection:
-        logger.info("Air weather")
-        materialize(connection, build_frame(*load_inputs(connection)))
-        report = quality_report(connection)
-        logger.info("  dq: %s", report.model_dump())
-        enforce(connection, report)
+def build(connection: duckdb.DuckDBPyConnection) -> None:
+    """Build :data:`TABLE` and record its build."""
+    frame = build_frame(*load_inputs(connection))
+    record = TableBuild(
+        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
+    )
+    materialize_frame(connection, record, frame)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Build the table and enforce its gates (``--report``: read-only gates)."""
-    parser = argparse.ArgumentParser(description="Air weather")
-    parser.add_argument("--report", action="store_true", help="print the gates (read-only)")
-    arguments = parser.parse_args(argv)
-    if not arguments.report:
-        build()
-        return 0
-    with connect(read_only=True) as connection:
-        report = quality_report(connection)
-        print(report.model_dump())
-        enforce(connection, report, persist=False)
-    return 0
+    return run_family("Air weather", argv, build, quality_report, enforce)
 
 
 if __name__ == "__main__":

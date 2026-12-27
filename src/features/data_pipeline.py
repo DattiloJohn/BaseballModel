@@ -18,15 +18,15 @@ Every feature describes information available before first pitch. Every merge th
 adds columns is guarded against key fan-out, so a duplicated key fails loudly instead
 of silently inflating the dataset.
 
-``build_game_features()`` returns a :class:`FeatureArtifacts`. For notebooks, the module
-also exposes ``game_features``, ``raw_games`` and ``team_games`` as lazily built
-attributes (``from src.features.data_pipeline import game_features``).
+``build_game_features()`` returns a :class:`FeatureArtifacts`; notebooks read it through
+``get_feature_artifacts()``, which builds it once per process.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
+from functools import cache
 from typing import Final, TypeAlias
 
 import duckdb
@@ -118,8 +118,6 @@ class FeatureArtifacts(BaseModel):
     """One row per game: identifiers, box-score columns and every engineered feature."""
     raw_games: pd.DataFrame
     """One row per game as loaded from ``bronze.mlb_boxscore`` (innings converted)."""
-    team_games: pd.DataFrame
-    """One row per team-game before rolling, joined to the Statcast aggregates."""
 
 
 class MergeFanOutError(RuntimeError):
@@ -148,8 +146,6 @@ RAW_TEAM_GAME_COLUMNS: Final[list[str]] = [
     # Box-score starting pitcher
     "teamSP_IP",
     "teamSP_H",
-    "teamSP_R",
-    "teamSP_ER",
     "teamSP_BB",
     "teamSP_K",
     "teamSP_HR",
@@ -162,20 +158,6 @@ RAW_TEAM_GAME_COLUMNS: Final[list[str]] = [
     "launch_angle_nonnull_count",
     "hit_distance_sc_sum",
     "hit_distance_sc_nonnull_count",
-    "bat_speed_sum",
-    "bat_speed_nonnull_count",
-    "swing_length_sum",
-    "swing_length_nonnull_count",
-    "hc_x_sum",
-    "hc_x_nonnull_count",
-    "hc_y_sum",
-    "hc_y_nonnull_count",
-    "plate_x_sum",
-    "plate_x_nonnull_count",
-    "plate_z_sum",
-    "plate_z_nonnull_count",
-    "release_speed_sum",
-    "release_speed_nonnull_count",
     "is_hard_hit_sum",
     "is_barrel_sum",
     "is_hr_sum",
@@ -459,7 +441,6 @@ def build_team_games(
     raw_games: pd.DataFrame,
     team_game_statcast: pd.DataFrame,
     connection: duckdb.DuckDBPyConnection,
-    use_gold_cache: bool = True,
 ) -> pd.DataFrame:
     """Reshape game rows into one row per team-game and attach the Statcast aggregates."""
     team_games = pd.concat(
@@ -467,38 +448,30 @@ def build_team_games(
     )
     team_games = team_games.sort_values(by=["team_name", "game_date"])
     team_games = team_games.merge(
-        team_game_statcast,
+        team_game_statcast.drop(columns=["game_date", "is_home"]),
         how="left",
         left_on=["game_id", "team_name"],
         right_on=["game_pk", "team"],
     )
-    # Both frames carry game_date, so the merge suffixes them; keep the team row's value.
-    merged_date_column = "game_date_x" if "game_date_x" in team_games.columns else "game_date_y"
-    team_games["game_date"] = pd.to_datetime(team_games[merged_date_column])
-    team_games = team_games.drop(
-        columns=[c for c in ("game_date_x", "game_date_y") if c in team_games.columns]
-    )
+    team_games["game_date"] = pd.to_datetime(team_games["game_date"])
     team_games = team_games.drop_duplicates(subset=["game_id", "team_name"]).reset_index(drop=True)
-    return _attach_team_batting_statcast(team_games, connection, use_gold_cache)
+    return _attach_team_batting_statcast(team_games, connection)
 
 
 def _attach_team_batting_statcast(
-    team_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection, use_gold_cache: bool
+    team_games: pd.DataFrame, connection: duckdb.DuckDBPyConnection
 ) -> pd.DataFrame:
     """Join the team-offense aggregate on (game, batting side) — robust to franchise renames."""
-    # The statcast merge above can suffix the side flag to is_home_x (team) / is_home_y (aggregate).
-    side_column = "is_home_x" if "is_home_x" in team_games.columns else "is_home"
     team_batting = load_or_build_gold_table(
         connection,
         "team_batting_statcast",
         build_team_batting_statcast,
         depends_on=("silver.pitches",),
-        use_cache=use_gold_cache,
     ).rename(columns={"game_pk": "_batting_game_pk", "bat_is_home": "_batting_is_home"})
     expected_rows = len(team_games)
     team_games = team_games.merge(
         team_batting,
-        left_on=["game_id", side_column],
+        left_on=["game_id", "is_home"],
         right_on=["_batting_game_pk", "_batting_is_home"],
         how="left",
     ).drop(columns=["_batting_game_pk", "_batting_is_home"])
@@ -519,8 +492,7 @@ def add_team_rolling_features(
     Games in ``finished_later_games`` keep their slot in each window and add nothing.
     """
     team_games = team_games.copy()
-    # Windows reset each season so they never span the missing 2020 season or carry
-    # prior-year form into the current one.
+    # Windows reset each season so they never carry prior-year form into the current one.
     team_games["_season"] = _season_of(team_games["game_date"])
     rolled = add_lagged_rolling_means(
         team_games,
@@ -585,24 +557,23 @@ def _expected_offense_rates(
     def component(name: str) -> pd.Series[float]:
         return _rolled(team_games, f"{name}{suffix}")
 
-    split = f"_{suffix[1:]}" if suffix else ""
     return {
-        f"teamwOBA{split}_rolling_avg": rounded_ratio(
+        f"teamwOBA{suffix}_rolling_avg": rounded_ratio(
             component("bat_woba_num"), component("bat_woba_den")
         ),
-        f"teamxwOBA{split}_rolling_avg": rounded_ratio(
+        f"teamxwOBA{suffix}_rolling_avg": rounded_ratio(
             component("bat_xwoba_num"), component("bat_woba_den")
         ),
-        f"teamxwOBACON{split}_rolling_avg": rounded_ratio(
+        f"teamxwOBACON{suffix}_rolling_avg": rounded_ratio(
             component("bat_xwobacon_sum"), component("bat_bip")
         ),
-        f"teamxwOBAminuswOBA{split}_rolling_avg": rounded_ratio(
+        f"teamxwOBAminuswOBA{suffix}_rolling_avg": rounded_ratio(
             component("bat_xwoba_num") - component("bat_woba_num"), component("bat_woba_den")
         ),
-        f"teamxSLG{split}_rolling_avg": rounded_ratio(
+        f"teamxSLG{suffix}_rolling_avg": rounded_ratio(
             component("bat_xslg_sum"), component("bat_bip")
         ),
-        f"teamxBA{split}_rolling_avg": rounded_ratio(
+        f"teamxBA{suffix}_rolling_avg": rounded_ratio(
             component("bat_xba_sum"), component("bat_bip")
         ),
     }
@@ -616,17 +587,16 @@ def _discipline_rates(
     def component(name: str) -> pd.Series[float]:
         return _rolled(team_games, f"{side}_{name}{suffix}")
 
-    split = f"_{suffix[1:]}" if suffix else ""
     in_zone, out_of_zone = component("pitches_in_zone"), component("pitches_out_zone")
     return {
         # in / (in + out), so the ~0.4% of pitches with a null zone cannot skew it
-        f"{prefix}ZonePct{split}_rolling_avg": rounded_ratio(in_zone, in_zone + out_of_zone),
-        f"{prefix}ZSwingPct{split}_rolling_avg": rounded_ratio(component("z_swings"), in_zone),
-        f"{prefix}ChasePct{split}_rolling_avg": rounded_ratio(component("o_swings"), out_of_zone),
-        f"{prefix}SwingPct{split}_rolling_avg": rounded_ratio(
+        f"{prefix}ZonePct{suffix}_rolling_avg": rounded_ratio(in_zone, in_zone + out_of_zone),
+        f"{prefix}ZSwingPct{suffix}_rolling_avg": rounded_ratio(component("z_swings"), in_zone),
+        f"{prefix}ChasePct{suffix}_rolling_avg": rounded_ratio(component("o_swings"), out_of_zone),
+        f"{prefix}SwingPct{suffix}_rolling_avg": rounded_ratio(
             component("swings"), component("pitches")
         ),
-        f"{prefix}WhiffPct{split}_rolling_avg": rounded_ratio(
+        f"{prefix}WhiffPct{suffix}_rolling_avg": rounded_ratio(
             component("whiffs"), component("swings")
         ),
     }
@@ -694,34 +664,26 @@ def _batted_ball_rates(team_games: pd.DataFrame, suffix: str = "") -> dict[str, 
         return _rolled(team_games, f"{name}{suffix}")
 
     batted_events = component("batted_events_count")
-    if suffix:
-        return {
-            f"teamAvgEV_{suffix[1:]}_rolling_avg": safe_ratio(
-                component("exit_velocity_sum"), component("exit_velocity_nonnull_count")
-            ),
-            f"teamHardHit_{suffix[1:]}_rolling_avg": safe_ratio(
-                component("is_hard_hit_sum"), batted_events
-            ),
-            f"teamBarrel_{suffix[1:]}_rolling_avg": safe_ratio(
-                component("is_barrel_sum"), batted_events
-            ),
-            f"teamGBRate_{suffix[1:]}_rolling_avg": safe_ratio(
-                component("is_ground_ball_sum"), batted_events
-            ),
-        }
-    return {
-        "teamAvgEV_rolling_avg": safe_ratio(
+    rates = {
+        f"teamAvgEV{suffix}_rolling_avg": safe_ratio(
             component("exit_velocity_sum"), component("exit_velocity_nonnull_count")
         ),
+        f"teamHardHit{suffix}_rolling_avg": safe_ratio(component("is_hard_hit_sum"), batted_events),
+        f"teamBarrel{suffix}_rolling_avg": safe_ratio(component("is_barrel_sum"), batted_events),
+        f"teamGBRate{suffix}_rolling_avg": safe_ratio(
+            component("is_ground_ball_sum"), batted_events
+        ),
+    }
+    if suffix:
+        return rates
+    return {
+        **rates,
         "teamAvgLA_rolling_avg": safe_ratio(
             component("launch_angle_sum"), component("launch_angle_nonnull_count")
         ),
         "teamAvgDist_rolling_avg": safe_ratio(
             component("hit_distance_sc_sum"), component("hit_distance_sc_nonnull_count")
         ),
-        "teamHardHit_rolling_avg": safe_ratio(component("is_hard_hit_sum"), batted_events),
-        "teamBarrel_rolling_avg": safe_ratio(component("is_barrel_sum"), batted_events),
-        "teamGBRate_rolling_avg": safe_ratio(component("is_ground_ball_sum"), batted_events),
         "teamLDRate_rolling_avg": safe_ratio(component("is_line_drive_sum"), batted_events),
         "teamFBRate_rolling_avg": safe_ratio(component("is_fly_ball_sum"), batted_events),
         "teamPopupRate_rolling_avg": safe_ratio(component("is_popup_sum"), batted_events),
@@ -824,6 +786,17 @@ def join_team_features(
         game_features = game_features.merge(side_rows, on=["game_id", f"{side}_name"], how="left")
     assert_no_fan_out(game_features, expected_rows, label)
     return _add_home_minus_away(game_features, feature_columns)
+
+
+def _join_by_game_pk(
+    game_features: pd.DataFrame, raw_games: pd.DataFrame, rows: pd.DataFrame, label: str
+) -> pd.DataFrame:
+    """Attach per-game rows keyed by ``game_pk`` (missing where a game has none)."""
+    game_keys = raw_games[["game_id", "game_pk"]].drop_duplicates(subset=["game_id"])
+    keyed = game_keys.merge(rows, on="game_pk", how="left").drop(columns="game_pk")
+    joined = game_features.merge(keyed, on="game_id", how="left")
+    assert_no_fan_out(joined, len(game_features), label)
+    return joined
 
 
 def _starter_side_rows(
@@ -1010,14 +983,14 @@ def add_pythagorean_win_percentage(
         [
             raw_games[["game_id", "game_date", "home_name", "home_score", "away_score"]].rename(
                 columns={
-                    "home_name": "team",
+                    "home_name": "team_name",
                     "home_score": "runs_scored",
                     "away_score": "runs_allowed",
                 }
             ),
             raw_games[["game_id", "game_date", "away_name", "away_score", "home_score"]].rename(
                 columns={
-                    "away_name": "team",
+                    "away_name": "team_name",
                     "away_score": "runs_scored",
                     "home_score": "runs_allowed",
                 }
@@ -1028,10 +1001,12 @@ def add_pythagorean_win_percentage(
     team_results["game_date"] = pd.to_datetime(team_results["game_date"], utc=True, errors="coerce")
     team_results["games"] = 1
     team_results["_season"] = team_results["game_date"].dt.year
-    team_results = team_results.sort_values(["team", "_season", "game_date"])
+    team_results = team_results.sort_values(["team_name", "_season", "game_date"])
     totals = ["runs_scored", "runs_allowed", "games"]
     counted = team_results[totals].mask(team_results["game_id"].isin(finished_later_games))
-    trailing_totals = counted.groupby([team_results["team"], team_results["_season"]]).transform(
+    trailing_totals = counted.groupby(
+        [team_results["team_name"], team_results["_season"]]
+    ).transform(
         lambda totals: totals.rolling(window, min_periods=PYTHAGOREAN_MIN_GAMES).sum().shift(1)
     )
     runs_scored, runs_allowed = trailing_totals["runs_scored"], trailing_totals["runs_allowed"]
@@ -1041,18 +1016,7 @@ def add_pythagorean_win_percentage(
     team_results["pyth_winpct"] = (
         runs_scored.pow(exponent) / denominator.replace(0, np.nan)
     ).round(4)
-
-    expected_rows = len(game_features)
-    for side in ("home", "away"):
-        side_rows = team_results[["game_id", "team", "pyth_winpct"]].rename(
-            columns={"team": f"{side}_name", "pyth_winpct": f"{side}_pyth_winpct"}
-        )
-        game_features = game_features.merge(side_rows, on=["game_id", f"{side}_name"], how="left")
-    assert_no_fan_out(game_features, expected_rows, "pythagorean")
-    game_features["pyth_winpct_diff"] = (
-        game_features["home_pyth_winpct"] - game_features["away_pyth_winpct"]
-    )
-    return game_features
+    return join_team_features(game_features, team_results, ["pyth_winpct"], "pythagorean")
 
 
 def _trailing_bullpen_innings(
@@ -1169,7 +1133,6 @@ def add_starter_statcast(
     raw_games: pd.DataFrame,
     connection: duckdb.DuckDBPyConnection,
     window: int = DEFAULT_FEATURE_WINDOWS.starter_window,
-    use_gold_cache: bool = True,
     finished_later_games: AbstractSet[int] = frozenset(),
 ) -> pd.DataFrame:
     """Add rolling starting-pitcher stuff and contact metrics (home/away/diff)."""
@@ -1178,7 +1141,6 @@ def add_starter_statcast(
         "sp_game_statcast",
         lambda gold_connection: build_starter_statcast(raw_games, gold_connection),
         depends_on=("silver.pitches", "bronze.mlb_boxscore"),
-        use_cache=use_gold_cache,
     )
     metrics = _starter_statcast_metrics(
         _rolling_starter_sums(starter_games, window, finished_later_games)
@@ -1192,7 +1154,7 @@ def add_starter_statcast(
 def _add_optional_starter_block(
     game_features: pd.DataFrame,
     raw_games: pd.DataFrame,
-    connection: duckdb.DuckDBPyConnection | None,
+    connection: duckdb.DuckDBPyConnection,
     table_name: str,
     metrics: Sequence[str],
     build_hint: str,
@@ -1215,7 +1177,7 @@ def _add_optional_starter_block(
 def add_starter_stuff_plus(
     game_features: pd.DataFrame,
     raw_games: pd.DataFrame,
-    connection: duckdb.DuckDBPyConnection | None = None,
+    connection: duckdb.DuckDBPyConnection,
 ) -> pd.DataFrame:
     """Add each starter's rolling Stuff+/Location+ (no-op when the gold table is not built)."""
     return _add_optional_starter_block(
@@ -1232,7 +1194,7 @@ def add_starter_stuff_plus(
 def add_starter_tunneling(
     game_features: pd.DataFrame,
     raw_games: pd.DataFrame,
-    connection: duckdb.DuckDBPyConnection | None = None,
+    connection: duckdb.DuckDBPyConnection,
 ) -> pd.DataFrame:
     """Add each starter's rolling tunneling scores (no-op when the gold table is not built)."""
     return _add_optional_starter_block(
@@ -1249,7 +1211,7 @@ def add_starter_tunneling(
 def add_lineup_swing_decision(
     game_features: pd.DataFrame,
     raw_games: pd.DataFrame,
-    connection: duckdb.DuckDBPyConnection | None = None,
+    connection: duckdb.DuckDBPyConnection,
 ) -> pd.DataFrame:
     """Add each side's lineup Swing Decision+ (no-op when the gold table is not built)."""
     lineup_rows = load_optional_gold_table(
@@ -1267,19 +1229,14 @@ def add_lineup_swing_decision(
         columns={metric: f"away_{metric}" for metric in LINEUP_SD_METRICS}
     )
     both_sides = home_rows.merge(away_rows, on="game_pk", how="outer")
-    game_keys = raw_games[["game_id", "game_pk"]].drop_duplicates(subset=["game_id"])
-    both_sides = game_keys.merge(both_sides, on="game_pk", how="left").drop(columns="game_pk")
-
-    expected_rows = len(game_features)
-    game_features = game_features.merge(both_sides, on="game_id", how="left")
-    assert_no_fan_out(game_features, expected_rows, "lineup Swing Decision+")
+    game_features = _join_by_game_pk(game_features, raw_games, both_sides, "lineup Swing Decision+")
     return _add_home_minus_away(game_features, LINEUP_SD_METRICS)
 
 
 def add_team_strength(
     game_features: pd.DataFrame,
     raw_games: pd.DataFrame,
-    connection: duckdb.DuckDBPyConnection | None = None,
+    connection: duckdb.DuckDBPyConnection,
 ) -> pd.DataFrame:
     """Add the cross-season team-strength priors (no-op when the gold table is not built).
 
@@ -1298,11 +1255,7 @@ def add_team_strength(
     )
     if strength_rows is None:
         return game_features
-    game_keys = raw_games[["game_id", "game_pk"]].drop_duplicates(subset=["game_id"])
-    strength_rows = game_keys.merge(strength_rows, on="game_pk", how="left").drop(columns="game_pk")
-    expected_rows = len(game_features)
-    game_features = game_features.merge(strength_rows, on="game_id", how="left")
-    assert_no_fan_out(game_features, expected_rows, "team strength")
+    game_features = _join_by_game_pk(game_features, raw_games, strength_rows, "team strength")
     return _add_home_minus_away(game_features, TEAM_STRENGTH_METRICS)
 
 
@@ -1327,7 +1280,7 @@ def _blank_before_season(
 def add_weather(
     game_features: pd.DataFrame,
     raw_games: pd.DataFrame,
-    connection: duckdb.DuckDBPyConnection | None = None,
+    connection: duckdb.DuckDBPyConnection,
 ) -> pd.DataFrame:
     """Add the game-time weather categories and their interactions (:mod:`src.features.weather`).
 
@@ -1343,11 +1296,7 @@ def add_weather(
     )
     if weather_rows is None:
         return game_features
-    game_keys = raw_games[["game_id", "game_pk"]].drop_duplicates(subset=["game_id"])
-    weather_rows = game_keys.merge(weather_rows, on="game_pk", how="left").drop(columns="game_pk")
-    expected_rows = len(game_features)
-    game_features = game_features.merge(weather_rows, on="game_id", how="left")
-    assert_no_fan_out(game_features, expected_rows, "weather")
+    game_features = _join_by_game_pk(game_features, raw_games, weather_rows, "weather")
     categories = game_features.pop("temperature_category").to_frame()
     categories["wind_category"] = game_features.pop("wind_category")
     game_features = pd.concat([game_features, weather.weather_indicators(categories)], axis=1)
@@ -1369,7 +1318,7 @@ def add_weather(
 def add_umpire(
     game_features: pd.DataFrame,
     raw_games: pd.DataFrame,
-    connection: duckdb.DuckDBPyConnection | None = None,
+    connection: duckdb.DuckDBPyConnection,
 ) -> pd.DataFrame:
     """Add the plate umpire's pre-game tendency and the starters' border shares (:mod:`src.features.umpire`).
 
@@ -1395,15 +1344,8 @@ def add_umpire(
     shares = pd.DataFrame(
         {"_home_edge_share": sides.get(True), "_away_edge_share": sides.get(False)}
     ).reset_index()
-    game_keys = raw_games[["game_id", "game_pk"]].drop_duplicates(subset=["game_id"])
-    rows = (
-        game_keys.merge(umpire_rows, on="game_pk", how="left")
-        .merge(shares, on="game_pk", how="left")
-        .drop(columns="game_pk")
-    )
-    expected_rows = len(game_features)
-    game_features = game_features.merge(rows, on="game_id", how="left")
-    assert_no_fan_out(game_features, expected_rows, "umpire")
+    rows = umpire_rows.merge(shares, on="game_pk", how="outer")
+    game_features = _join_by_game_pk(game_features, raw_games, rows, "umpire")
     inputs = game_features[["umpire_score", "umpire_category"]]
     features = umpire.umpire_features(
         inputs, game_features["_home_edge_share"], game_features["_away_edge_share"]
@@ -1450,7 +1392,6 @@ def add_starter_lineup_matchup(
     raw_games: pd.DataFrame,
     connection: duckdb.DuckDBPyConnection,
     window: int = DEFAULT_FEATURE_WINDOWS.starter_window,
-    use_gold_cache: bool = True,
     finished_later_games: AbstractSet[int] = frozenset(),
 ) -> pd.DataFrame:
     """Add each starter's projected xwOBA allowed against the lineup he faces.
@@ -1465,7 +1406,6 @@ def add_starter_lineup_matchup(
         "sp_platoon",
         lambda gold_connection: build_starter_platoon(raw_games, gold_connection),
         depends_on=("silver.pitches", "bronze.mlb_boxscore"),
-        use_cache=use_gold_cache,
     )
     by_hand = _rolling_platoon_xwoba(platoon_games, window, finished_later_games)
     game_features = join_starter_features(
@@ -1498,7 +1438,7 @@ def add_batting_platoon_matchup(
     game_features: pd.DataFrame,
     team_games: pd.DataFrame,
     raw_games: pd.DataFrame,
-    connection: duckdb.DuckDBPyConnection | None = None,
+    connection: duckdb.DuckDBPyConnection,
 ) -> pd.DataFrame:
     """Add each Statcast batting rate matched to the hand of the opposing starter.
 
@@ -1555,7 +1495,6 @@ def add_batting_platoon_matchup(
 def build_game_features(
     windows: FeatureWindowSettings = DEFAULT_FEATURE_WINDOWS,
     connection: duckdb.DuckDBPyConnection | None = None,
-    use_gold_cache: bool = True,
 ) -> FeatureArtifacts:
     """Run the full feature pipeline.
 
@@ -1563,7 +1502,6 @@ def build_game_features(
         windows: Rolling-window lengths.
         connection: Warehouse connection to reuse (DuckDB refuses a second handle to an
             open file with a different configuration). ``None`` opens the warehouse.
-        use_gold_cache: Read the lazily materialised gold aggregates when current.
 
     Returns:
         The game features plus the intermediate raw-game and team-game frames.
@@ -1572,11 +1510,11 @@ def build_game_features(
         from src.warehouse.warehouse import connect
 
         with connect() as owned_connection:
-            return build_game_features(windows, owned_connection, use_gold_cache)
+            return build_game_features(windows, owned_connection)
 
     raw_games, team_game_statcast = load_raw_games(connection)
     late = load_finished_later(connection)
-    team_games = build_team_games(raw_games, team_game_statcast, connection, use_gold_cache)
+    team_games = build_team_games(raw_games, team_game_statcast, connection)
     rolled_team_games = add_team_rolling_features(team_games, windows.team_window, late)
 
     game_features = join_team_rolling_metrics(
@@ -1589,12 +1527,12 @@ def build_game_features(
     )
     game_features = add_bullpen_usage(game_features, team_games, windows.bullpen_windows, late)
     game_features = add_starter_statcast(
-        game_features, raw_games, connection, windows.starter_window, use_gold_cache, late
+        game_features, raw_games, connection, windows.starter_window, late
     )
     game_features = add_starter_stuff_plus(game_features, raw_games, connection)
     game_features = add_starter_tunneling(game_features, raw_games, connection)
     game_features = add_starter_lineup_matchup(
-        game_features, raw_games, connection, windows.starter_window, use_gold_cache, late
+        game_features, raw_games, connection, windows.starter_window, late
     )
     game_features = add_batting_platoon_matchup(
         game_features, rolled_team_games, raw_games, connection
@@ -1603,32 +1541,10 @@ def build_game_features(
     game_features = add_team_strength(game_features, raw_games, connection)
     game_features = add_weather(game_features, raw_games, connection)
     game_features = add_umpire(game_features, raw_games, connection)
-    return FeatureArtifacts(game_features=game_features, raw_games=raw_games, team_games=team_games)
+    return FeatureArtifacts(game_features=game_features, raw_games=raw_games)
 
 
-# ---------------------------------------------------------------------------
-# Lazy module attributes for notebooks (PEP 562)
-# ---------------------------------------------------------------------------
-_cached_artifacts: list[FeatureArtifacts] = []
-_LAZY_ATTRIBUTES: Final[tuple[str, ...]] = ("game_features", "raw_games", "team_games")
-
-
-def get_feature_artifacts(refresh: bool = False) -> FeatureArtifacts:
-    """Build the feature artifacts once per process and return the cached result."""
-    if refresh or not _cached_artifacts:
-        _cached_artifacts.clear()
-        _cached_artifacts.append(build_game_features())
-    return _cached_artifacts[0]
-
-
-def __getattr__(name: str) -> pd.DataFrame:
-    """Build the pipeline on first access to ``game_features`` / ``raw_games`` / ``team_games``."""
-    if name in _LAZY_ATTRIBUTES:
-        artifacts = get_feature_artifacts()
-        frame: pd.DataFrame = getattr(artifacts, name)
-        return frame
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-def __dir__() -> list[str]:
-    return sorted([*globals(), *_LAZY_ATTRIBUTES])
+@cache
+def get_feature_artifacts() -> FeatureArtifacts:
+    """The feature artifacts, built once per process."""
+    return build_game_features()

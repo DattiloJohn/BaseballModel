@@ -39,8 +39,8 @@ and similar). Decision features are also NULL in a batter's first game of the se
 
 - `SlotFeature` — `name` (the output stem), `group`, `source` (`batter`, `decision` or `matchup`),
   `column` (the source column; for a matchup feature the split against left-handers, whose `_vs_L_` gives the
-  `_vs_R_` partner), `window` (`eb`, `r30`, `season` or `matchup`) and `description`.
-  The name must be lower snake case and end with its window's suffix.
+  `_vs_R_` partner) and `description`; `source` follows from the group.
+  The name must be lower snake case.
 - `StarterFeature` — `name`, `group`, `expression` (SQL over `gold.pitcher_game_stats` as `p`) and `description`.
 
 Type aliases: `Side`, `SlotGroup` (`batter_expected`, `batter_discipline`, `batter_contact`,
@@ -62,7 +62,7 @@ Type aliases: `Side`, `SlotGroup` (`batter_expected`, `batter_discipline`, `batt
 
 ## Checks
 
-`tests/test_player_slots.py` covers the registry (unique names, window suffixes, rejected names and
+`tests/test_player_slots.py` covers the registry (unique names, rejected names and
 slots), the column naming, the baseline fence in `feature_sets` (a new numeric column is refused,
 a missing pinned column is refused, player groups are opt-in and V2-only), the experiment catalog
 and the pivot on a two-game fixture: a hitter who bats third in one game and fifth in the next,

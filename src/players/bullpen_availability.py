@@ -479,9 +479,7 @@ QUALITY_ZERO_CHECKS: Final[tuple[str, ...]] = (
 )
 
 
-def quality_report(
-    connection: duckdb.DuckDBPyConnection, settings: AvailabilitySettings = SETTINGS
-) -> AvailabilityQualityReport:
+def quality_report(connection: duckdb.DuckDBPyConnection) -> AvailabilityQualityReport:
     """Evaluate the gates on the built tables."""
 
     def duplicates(table: str, key: str) -> int:

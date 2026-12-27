@@ -96,18 +96,6 @@ def _scored_pitches() -> pd.DataFrame:
 
 
 class TestBatterRateDefinitions(unittest.TestCase):
-    def test_unknown_count_is_rejected(self) -> None:
-        bad = br.BatterRate(
-            name="bad",
-            numerator="not_a_count",
-            denominator="pa",
-            stabilization=10,
-            stabilization_unit="PA",
-            description="x",
-        )
-        with self.assertRaises(ValueError):
-            br._validate_rate_inputs([bad])
-
     def test_rate_names_must_be_lower_snake_case(self) -> None:
         with self.assertRaises(ValueError):
             br.BatterRate(

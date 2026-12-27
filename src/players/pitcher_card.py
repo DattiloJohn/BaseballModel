@@ -5,8 +5,8 @@ card: one row per (season, pitcher, statistic) for every pitcher who faced a reg
 batter, in the sections Value (pitching run value, and by fastball, breaking and offspeed
 pitches) and Pitching. The splits table holds the Pitching rows again against right-handed and
 left-handed batters. The Baseball Analysis page draws both: the sixteen rows of Savant's card
-(``shown_by_default``), and further pitching statistics the viewer can add (:data:`EXTRAS`), in
-``neutral`` ones ranked higher for a higher value.
+(``shown_by_default``), and further pitching statistics the viewer can add (:data:`EXTRAS`); the
+``neutral`` ones are ranked higher for a higher value.
 
 **Not a model input.** A row describes the whole season it is filed under.
 
@@ -27,7 +27,8 @@ Wins, losses, saves, innings, strikeouts, ERA and WHIP are the season totals of
 ``gold.pitcher_season_stats`` (:mod:`src.players.season_stats`); an ERA or WHIP qualifies from one
 inning per team game.
 
-**Percentiles** run from 1 to 100, higher always better for the pitcher. Savant's rank where its
+**Percentiles** run from 1 to 100, higher better for the pitcher (for a ``neutral``
+statistic, higher only means a higher value). Savant's rank where its
 percentile board gives one (its xERA rank equals its xwOBA rank); otherwise computed here against
 the pitchers Savant ranked, or, where it ranks none, against those who face
 :data:`BF_PER_TEAM_GAME` batters per team game. In the splits every percentile is computed,
@@ -52,6 +53,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.functions import BARREL_CODE, HARD_HIT_MPH
 from src.core.sql_helpers import SqlText, sql_in_list
 from src.players.batter_card import (
@@ -103,7 +105,6 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
 )
 BF_PER_TEAM_GAME: Final[float] = 1.25
 """Savant's pitching qualifier: batters faced per team game."""
-SIDES: Final[tuple[str, ...]] = ("L", "R")
 FASTBALL_VELOCITY_TYPES: Final[tuple[str, ...]] = ("FF", "SI")
 CURVE_TYPES: Final[tuple[str, ...]] = ("CU", "KC")
 NOT_A_STRIKE: Final[tuple[str, ...]] = ("ball", "blocked_ball", "hit_by_pitch", "pitchout")
@@ -477,10 +478,7 @@ class CardInputs(NamedTuple):
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> CardInputs:
     """Every frame the two tables are built from, read on one DuckDB thread."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         columns = sorted({s.savant_rank for s in STATISTICS if s.savant_rank is not None})
         return CardInputs(
             totals=connection.execute(pitching_totals_sql()).df(),
@@ -493,8 +491,6 @@ def load_inputs(connection: duckdb.DuckDBPyConnection) -> CardInputs:
             ).df(),
             boards={n: connection.execute(sql).df() for n, sql in leaderboard_sql().items()},
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 _COLUMNS_SQL: Final[SqlText] = (

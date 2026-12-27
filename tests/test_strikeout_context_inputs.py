@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 import unittest
-from zoneinfo import ZoneInfo
 
 import duckdb
 import pandas as pd
@@ -20,41 +19,6 @@ from tests.support import cell
 
 def times(*stamps: str) -> pd.Series[pd.Timestamp]:
     return pd.Series(pd.to_datetime(list(stamps)))
-
-
-class TestZones(unittest.TestCase):
-    def test_every_zone_name_is_valid(self) -> None:
-        for zone in {*ci.PARK_TIME_ZONES.values(), *ci.TEAM_TIME_ZONES.values()}:
-            ZoneInfo(zone)
-
-    def test_park_beats_home_team_and_team_fills_the_rest(self) -> None:
-        games = pd.DataFrame(
-            {
-                "park_id": ["TOK01", None, "NOPE"],
-                "home_team": ["Chicago Cubs", "Chicago Cubs", "Seattle Mariners"],
-            }
-        )
-        zones = ci.park_zones(games)
-        self.assertEqual(zones.iloc[0], "Asia/Tokyo")
-        self.assertEqual(zones.iloc[1], "America/Chicago")
-        self.assertEqual(zones.iloc[2], "America/Los_Angeles")
-
-    def test_the_venues_own_zone_beats_the_park_and_the_club(self) -> None:
-        games = pd.DataFrame(
-            {
-                "venue_time_zone": ["America/Mexico_City", None, "America/Chicago"],
-                "park_id": [None, "TOK01", "TOK01"],
-                "home_team": ["Arizona Diamondbacks", "Chicago Cubs", "Chicago Cubs"],
-            }
-        )
-        zones = ci.park_zones(games)
-        self.assertEqual(zones.iloc[0], "America/Mexico_City")  # club would say Phoenix
-        self.assertEqual(zones.iloc[1], "Asia/Tokyo")  # no venue zone: the park
-        self.assertEqual(zones.iloc[2], "America/Chicago")  # venue wins over the park
-
-    def test_unknown_park_and_team_gives_no_zone(self) -> None:
-        zones = ci.park_zones(pd.DataFrame({"park_id": [None], "home_team": ["Nobody"]}))
-        self.assertTrue(pd.isna(zones.iloc[0]))
 
 
 class TestLocalHours(unittest.TestCase):
@@ -93,8 +57,7 @@ class TestGameContext(unittest.TestCase):
                 "game_pk": range(1, len(rows) + 1),
                 "season": [season for _, season, _ in rows],
                 "game_start": pd.to_datetime([stamp for stamp, _, _ in rows]),
-                "home_team": "Chicago Cubs",
-                "park_id": None,
+                "venue_time_zone": "America/Chicago",
                 "retro_night": 1.0,
                 "pitcher_bats": [bats for _, _, bats in rows],
             }
@@ -135,7 +98,7 @@ class TestGameContext(unittest.TestCase):
 
     def test_a_game_without_a_zone_has_no_clock_values(self) -> None:
         games = self.games([("2024-07-01 20:00", 2024, False)])
-        games["home_team"] = "Nobody"
+        games["venue_time_zone"] = None
         out = ci.game_context(games)
         self.assertTrue(math.isnan(float(out["is_night"].iloc[0])))
         self.assertTrue(math.isnan(float(out["twilight_start"].iloc[0])))
@@ -262,7 +225,7 @@ class TestSqlAndFrame(unittest.TestCase):
         )
         connection.execute(
             """CREATE TABLE bronze.mlb_schedule_info AS SELECT * FROM (VALUES
-               (2, 'America/Los_Angeles')) AS t(game_pk, venue_time_zone)"""
+               (1, 'America/Chicago'), (2, 'America/Los_Angeles')) AS t(game_pk, venue_time_zone)"""
         )
         connection.execute(
             """CREATE TABLE gold.pitcher_appearance AS SELECT * FROM (VALUES
@@ -273,14 +236,12 @@ class TestSqlAndFrame(unittest.TestCase):
         )
         return connection
 
-    def test_games_sql_finds_the_batting_pitcher_and_retrosheets_park(self) -> None:
+    def test_games_sql_finds_the_batting_pitcher_and_the_day_night_flag(self) -> None:
         games = self.connection().execute(ci.games_sql()).df().set_index("game_pk")
         self.assertTrue(bool(games.loc[1, "pitcher_bats"]))  # a position-1 slot in both lineups
         # game 2: one pitcher-slot lineup against a designated hitter (a two-way player), not a no-DH game
         self.assertFalse(bool(games.loc[2, "pitcher_bats"]))
-        self.assertEqual(games.loc[1, "park_id"], "CHI11")
         self.assertEqual(games.loc[1, "retro_night"], 1)
-        self.assertTrue(pd.isna(games.loc[2, "park_id"]))
         self.assertTrue(pd.isna(games.loc[2, "retro_night"]))
 
     def test_starts_sql_gives_each_starter_his_own_team(self) -> None:

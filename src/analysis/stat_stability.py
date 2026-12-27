@@ -35,8 +35,7 @@ Fisher-z 95% interval, between a stat measured over a window and a target stat o
 horizon. The window is the player's first *K* games of a season and the horizon the next
 *N* games of the same season (windows and horizons never share a game), or the window is a
 whole season and the horizon the next one (``"next_season"``; consecutive seasons
-only). :class:`TopPercent` replaces the mean by the
-mean of a player's top *p*% of events ("best speed"); :func:`threshold_curve` sweeps *p*.
+only).
 
 The plotting functions return matplotlib figures in the style of FanGraphs' charts. Nothing
 here writes to the warehouse.
@@ -105,19 +104,6 @@ UNIT_LABELS: Final[dict[Unit, str]] = {
     "first_pitch": "First pitches",
     "game": "Games",
 }
-UNIT_SHORT_LABELS: Final[dict[Unit, str]] = {
-    "pitch": "pitches",
-    "pa": "PA",
-    "ab": "AB",
-    "bip": "BIP",
-    "swing": "swings",
-    "taken": "takes",
-    "in_zone": "zone pitches",
-    "out_zone": "chase pitches",
-    "first_pitch": "first pitches",
-    "game": "games",
-}
-"""Units as written inside a line label when one chart mixes units."""
 DEFAULT_MAX_SAMPLE: Final[dict[Unit, int]] = {
     "pitch": 2000,
     "pa": 700,
@@ -1335,37 +1321,6 @@ def stabilization_point(
 # ---------------------------------------------------------------------------
 # Prediction
 # ---------------------------------------------------------------------------
-class TopPercent(BaseModel):
-    """Aggregate a player's events by the mean of his top ``percent``% (e.g. "best speed")."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    percent: float = Field(gt=0, le=100)
-
-
-Aggregate: TypeAlias = Literal["mean"] | TopPercent
-
-
-class SampleBin(BaseModel):
-    """A group of player-seasons by window sample size, e.g. ``SampleBin(label="100+ BBE", low=100)``."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    label: str
-    low: int = Field(ge=0)
-    high: int | None = None
-    """Inclusive upper bound; ``None`` = no upper bound."""
-
-
-ALL_SAMPLES: Final[SampleBin] = SampleBin(label="all", low=0)
-
-
-def top_percent_mean(values: NDArray[np.float64], percent: float) -> float:
-    """The mean of the largest ``percent``% of ``values`` (at least one value)."""
-    keep = max(1, math.ceil(values.size * percent / 100))
-    return float(np.sort(values)[::-1][:keep].mean())
-
-
 Z_95: Final[float] = NormalDist().inv_cdf(0.975)
 """Two-sided 95% normal critical value."""
 
@@ -1386,29 +1341,18 @@ def correlation_with_interval(
     return correlation, math.tanh(fisher_z - half_width), math.tanh(fisher_z + half_width)
 
 
-def summarize(events: pd.DataFrame, aggregate: Aggregate, keys: Sequence[str]) -> pd.DataFrame:
-    """Per group of ``keys``: the aggregated ``value`` and the number of ``events``.
+def summarize(events: pd.DataFrame, keys: Sequence[str]) -> pd.DataFrame:
+    """Per group of ``keys``: the mean ``value`` and the number of ``events``.
 
-    ``events`` has one row per event (:func:`load_events`) or, for a mean, one row per game
+    ``events`` has one row per event (:func:`load_events`) or one row per game
     (:func:`load_game_totals`).
     """
     keys = list(keys)
     if "valued" in events:
-        if aggregate != "mean":
-            raise ValueError("game totals give means only: pass the events")
         sums = events.groupby(keys)[["total", "valued", "events"]].sum()
         return pd.DataFrame({"value": sums["total"] / sums["valued"], "events": sums["events"]})
-    counts = events.groupby(keys)["value"].size()
-    if aggregate == "mean":
-        values = events.groupby(keys)["value"].mean()
-    else:
-        # the top p% of each group: rank values high to low and keep ceil(n * p / 100) of them
-        ordered = events.sort_values([*keys, "value"], ascending=[*([True] * len(keys)), False])
-        rank = ordered.groupby(keys).cumcount().to_numpy() + 1
-        size = ordered.groupby(keys)["value"].transform("size").to_numpy()
-        keep = rank <= np.maximum(1, np.ceil(size * aggregate.percent / 100))
-        values = ordered[keep].groupby(keys)["value"].mean()
-    return pd.DataFrame({"value": values, "events": counts})
+    values = events.groupby(keys)["value"]
+    return pd.DataFrame({"value": values.mean(), "events": values.size()})
 
 
 def _with_game_numbers(events: pd.DataFrame, player_games: pd.DataFrame) -> pd.DataFrame:
@@ -1426,7 +1370,6 @@ def paired_samples(
     horizon: Horizon,
     window_games: int | None = None,
     player_games: pd.DataFrame | None = None,
-    aggregate: Aggregate = "mean",
 ) -> pd.DataFrame:
     """One row per player-season: the stat over the window and the target over the horizon.
 
@@ -1438,8 +1381,8 @@ def paired_samples(
     """
     keys = ["player_id", "season"]
     if horizon == "next_season":
-        window = summarize(stat_events, aggregate, keys)
-        following = summarize(target_events, "mean", keys).reset_index()
+        window = summarize(stat_events, keys)
+        following = summarize(target_events, keys).reset_index()
         following["season"] -= 1
         following = following.set_index(keys)
     else:
@@ -1452,8 +1395,8 @@ def paired_samples(
         in_horizon = target_rows[
             target_rows["game_number"].between(window_games + 1, window_games + horizon)
         ]
-        window = summarize(in_window, aggregate, keys)
-        following = summarize(in_horizon, "mean", keys)
+        window = summarize(in_window, keys)
+        following = summarize(in_horizon, keys)
     paired = window.join(following, lsuffix="_x", rsuffix="_y", how="inner").reset_index()
     return paired.rename(
         columns={"value_x": "x", "events_x": "x_events", "value_y": "y", "events_y": "y_events"}
@@ -1461,19 +1404,18 @@ def paired_samples(
 
 
 def _correlate(
-    paired: pd.DataFrame, bin_: SampleBin, min_horizon_events: int, min_players: int
+    paired: pd.DataFrame, min_window_events: int, min_horizon_events: int, min_players: int
 ) -> dict[str, float | int | str]:
-    in_bin = paired["x_events"] >= bin_.low
-    if bin_.high is not None:
-        in_bin &= paired["x_events"] <= bin_.high
-    qualifying = paired[in_bin & (paired["y_events"] >= min_horizon_events)]
+    qualifying = paired[
+        (paired["x_events"] >= min_window_events) & (paired["y_events"] >= min_horizon_events)
+    ]
     correlation, low, high = correlation_with_interval(
         qualifying["x"].to_numpy(float), qualifying["y"].to_numpy(float)
     )
     if len(qualifying) < min_players:
         correlation = low = high = float("nan")
     return {
-        "bin": bin_.label,
+        "bin": "all",
         "players": len(qualifying),
         "r": correlation,
         "ci_low": low,
@@ -1487,10 +1429,8 @@ def predictive_power(
     horizon: Horizon,
     target: str | None = None,
     window_games: Sequence[int] = (10, 20, 40, 60, 81),
-    aggregate: Aggregate = "mean",
     min_window_events: int = 1,
     min_horizon_events: int = 1,
-    sample_bins: Sequence[SampleBin] | None = None,
     seasons: Sequence[int] | None = None,
     pitch_types: Sequence[str] | None = None,
     min_players: int = MIN_PLAYERS,
@@ -1500,18 +1440,16 @@ def predictive_power(
 
     ``horizon`` is ``"next_season"`` or a number of games *N*; with *N*, one row per window
     length in ``window_games`` (the player's first *K* games, then the next *N*). Player-
-    seasons need ``min_window_events`` stat events in the window (or the ``sample_bins``
-    range) and ``min_horizon_events`` target events in the horizon. Returns ``stat``,
-    ``target``, ``window``, ``horizon``, ``bin``, ``players``, ``r``, ``ci_low``, ``ci_high``.
+    seasons need ``min_window_events`` stat events in the window and
+    ``min_horizon_events`` target events in the horizon. Returns ``stat``, ``target``,
+    ``window``, ``horizon``, ``bin`` (always "all"), ``players``, ``r``, ``ci_low``, ``ci_high``.
     """
-    bins = list(sample_bins) if sample_bins else [SampleBin(label="all", low=min_window_events)]
-    load_stat = load_game_totals if aggregate == "mean" else load_events
     rows: list[dict[str, float | int | str]] = []
     with _warehouse(connection) as warehouse:
         games = None if horizon == "next_season" else load_player_games(entity, seasons, warehouse)
         for name in stats:
             target_name = target or name
-            stat_events = load_stat(name, entity, seasons, pitch_types, warehouse)
+            stat_events = load_game_totals(name, entity, seasons, pitch_types, warehouse)
             target_events = (
                 stat_events
                 if target_name == name
@@ -1522,20 +1460,16 @@ def predictive_power(
                 target_events = _with_game_numbers(target_events, games)
             windows: Sequence[int | None] = [None] if horizon == "next_season" else window_games
             for window in windows:
-                paired = paired_samples(
-                    stat_events, target_events, horizon, window, games, aggregate
+                paired = paired_samples(stat_events, target_events, horizon, window, games)
+                rows.append(
+                    {
+                        "stat": name,
+                        "target": target_name,
+                        "window": "season" if window is None else window,
+                        "horizon": horizon,
+                        **_correlate(paired, min_window_events, min_horizon_events, min_players),
+                    }
                 )
-                for bin_ in bins:
-                    result = _correlate(paired, bin_, min_horizon_events, min_players)
-                    rows.append(
-                        {
-                            "stat": name,
-                            "target": target_name,
-                            "window": "season" if window is None else window,
-                            "horizon": horizon,
-                            **result,
-                        }
-                    )
     return pd.DataFrame(rows)
 
 
@@ -1576,48 +1510,6 @@ def season_to_season(
     return results.sort_values("stat", key=lambda column: column.map(order)).reset_index(drop=True)
 
 
-def threshold_curve(
-    stat: str,
-    target: str,
-    entity: Entity = "batter",
-    percentiles: Sequence[float] = tuple(range(1, 101)),
-    horizon: Horizon = "next_season",
-    window_games: int | None = None,
-    sample_bins: Sequence[SampleBin] = (
-        SampleBin(label="100+ BBE", low=100),
-        SampleBin(label="30-110 BBE", low=30, high=110),
-    ),
-    min_horizon_events: int = 50,
-    seasons: Sequence[int] | None = None,
-    min_players: int = MIN_PLAYERS,
-    connection: duckdb.DuckDBPyConnection | None = None,
-) -> pd.DataFrame:
-    """The "exit velo" sweep: ``stat`` as the mean of each player's top *p*% events.
-
-    For each *p* in ``percentiles``, correlated with ``target`` over ``horizon``. Returns
-    ``percentile``, ``bin``, ``players``, ``r``, ``ci_low`` and ``ci_high``.
-    """
-    rows = []
-    with _warehouse(connection) as warehouse:
-        stat_events = load_events(stat, entity, seasons, None, warehouse)
-        target_events = load_events(target, entity, seasons, None, warehouse)
-        games = None if horizon == "next_season" else load_player_games(entity, seasons, warehouse)
-    for percent in percentiles:
-        paired = paired_samples(
-            stat_events,
-            target_events,
-            horizon,
-            window_games,
-            games,
-            TopPercent(percent=float(percent)),
-        )
-        for bin_ in sample_bins:
-            rows.append(
-                {"percentile": percent, **_correlate(paired, bin_, min_horizon_events, min_players)}
-            )
-    return pd.DataFrame(rows)
-
-
 # ---------------------------------------------------------------------------
 # Plots (FanGraphs style)
 # ---------------------------------------------------------------------------
@@ -1650,14 +1542,7 @@ NEGATIVE_MARGIN: Final[float] = 0.02
 """Room left under the lowest reliability when a curve dips below 0."""
 
 
-def _style(
-    axis: Axes,
-    title: str | None,
-    subtitle: str | None,
-    x_label: str,
-    y_label: str,
-    title_loc: Literal["left", "center"] = "left",
-) -> None:
+def _style(axis: Axes, x_label: str, y_label: str) -> None:
     """The minimal theme: no frame or tick marks, a faint grid behind the data, quiet labels."""
     for spine in axis.spines.values():
         spine.set_visible(False)
@@ -1666,65 +1551,6 @@ def _style(
     axis.tick_params(length=0, labelsize=9, labelcolor=TEXT_COLOR)
     axis.set_xlabel(x_label, color=TEXT_COLOR)
     axis.set_ylabel(y_label, color=TEXT_COLOR)
-    if title:
-        axis.set_title(
-            f"{title}\n{subtitle}" if subtitle else title,
-            loc=title_loc,
-            fontsize=13,
-            fontweight="bold",
-            color=TITLE_COLOR,
-        )
-
-
-class LineEnd(BaseModel):
-    """Where a line ends, and the label to write there."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    x: float
-    y: float
-    label: str
-    color: str
-
-
-LABEL_GAP: Final[float] = 0.035
-"""Smallest vertical gap between two end labels, as a fraction of the y-axis range."""
-
-
-def _label_line_ends(
-    axis: Axes, ends: Sequence[LineEnd], low: float = 0.0, high: float = 1.0
-) -> None:
-    """Write each label just right of its line's end, spread so no two overlap inside [low, high]."""
-    gap = LABEL_GAP * (high - low)
-    ordered = sorted(ends, key=lambda end: end.y)
-    positions = [end.y for end in ordered]
-    for index in range(1, len(positions)):  # push up past the label below
-        positions[index] = max(positions[index], positions[index - 1] + gap)
-    positions[-1:] = [min(positions[-1], high - gap / 2)] if positions else []
-    for index in range(len(positions) - 2, -1, -1):  # then back down under the label above
-        positions[index] = min(positions[index], positions[index + 1] - gap)
-    for end, label_y in zip(ordered, positions, strict=True):
-        axis.annotate(
-            end.label, (end.x, label_y), xytext=(6, 0), textcoords="offset points",
-            fontsize=9, va="center", color=end.color,
-        )  # fmt: skip
-
-
-def _use_end_labels(ends: Sequence[LineEnd], labels: Literal["auto", "end", "legend"]) -> bool:
-    """End labels for a few lines finishing together (FanGraphs style); otherwise a legend."""
-    if labels != "auto":
-        return labels == "end"
-    if not ends or len(ends) > 4:
-        return False
-    finish = [end.x for end in ends]
-    return min(finish) >= 0.9 * max(finish)
-
-
-def _finish(figure: Figure, save_path: str | Path | None) -> Figure:
-    figure.tight_layout()
-    if save_path is not None:
-        figure.savefig(save_path, dpi=150, bbox_inches="tight", facecolor=BACKGROUND_COLOR)
-    return figure
 
 
 CROSSING_LABEL_FLIP: Final[float] = 0.85
@@ -1769,40 +1595,6 @@ def _mark_crossings(
                       fontsize=8, color=color)  # fmt: skip
 
 
-def _draw_references_and_labels(
-    axis: Axes,
-    ends: Sequence[LineEnd],
-    labels: Literal["auto", "end", "legend"],
-    reference_levels: Sequence[float],
-    reference_legend: bool,
-    y_low: float,
-) -> None:
-    """Red dashed reference lines, then end labels or a legend (references listed if asked)."""
-    for level in reference_levels:
-        axis.axhline(
-            level,
-            color=REFERENCE_LINE_COLOR,
-            linestyle="--",
-            linewidth=1.2,
-            label=f"α = {level:g}" if reference_legend else "_nolegend_",
-        )
-    end_labels = _use_end_labels(ends, labels)
-    if end_labels:
-        _label_line_ends(axis, ends, low=y_low)
-    if end_labels and not (reference_legend and reference_levels):
-        return
-    # with end labels the legend lists only the reference lines
-    handles = [
-        line
-        for line in axis.get_lines()
-        if not str(line.get_label()).startswith("_")
-        and (not end_labels or line.get_linestyle() == "--")
-    ]
-    axis.legend(
-        handles=handles, loc="lower right", frameon=False, fontsize=9, labelcolor=TEXT_COLOR
-    )
-
-
 def _check_x_max(x_max: float | None) -> None:
     """Refuse an ``x_max`` that is not a positive, finite number (``None`` means no cut)."""
     if x_max is not None and not (math.isfinite(x_max) and x_max > 0):
@@ -1820,101 +1612,6 @@ def _set_sample_axis(
         axis.set_xlim(left=0)
     if x_max is not None:
         axis.set_xlim(right=x_max)
-
-
-def plot_stabilization(
-    curves: pd.DataFrame,
-    method: ReliabilityMethod = "alpha",
-    title: str | None = "Reliability",
-    subtitle: str | None = None,
-    reference_levels: Sequence[float] = (0.5, 0.7),
-    labels: Literal["auto", "end", "legend"] = "auto",
-    title_loc: Literal["left", "center"] = "left",
-    reference_legend: bool = False,
-    mark_crossings: bool = False,
-    x_scale: Literal["linear", "log"] = "linear",
-    x_max: float | None = None,
-    line_width: float = 2.2,
-    save_path: str | Path | None = None,
-) -> Figure:
-    """Reliability vs sample size, one labelled line per stat (two panels for ``"both"``).
-
-    ``labels="auto"`` writes each stat's name at the end of its line when there are at most
-    four lines finishing at about the same sample size (FanGraphs style), and uses a legend
-    otherwise.
-
-    When the stats count different units (PA, batted balls, swings…), each label names its unit.
-    ``reference_levels`` (default alpha = 0.5 and 0.7) are drawn as red dashed lines. The
-    y-axis runs from 0 to 1, extended below 0 when a curve dips negative so no point is hidden.
-
-    Layout options: ``title_loc`` places the title; ``reference_legend`` lists the reference
-    lines ("α = 0.5", …) in a legend; ``mark_crossings`` dots the first sample size at which
-    each curve reaches each reference level and labels it; ``x_scale="log"`` spreads the small
-    samples; ``x_max`` shows only samples up to that size; ``line_width`` sets the curves'.
-
-    Raises:
-        ValueError: If the curves have no values for a requested method (e.g. a split-half
-            chart of curves computed with ``method="alpha"``), ``x_max`` is below every sample
-            size, or ``line_width`` is not positive.
-    """
-    import matplotlib.pyplot as plt
-
-    methods: list[Literal["alpha", "split_half"]] = (
-        ["alpha", "split_half"] if method == "both" else [method]
-    )
-    _require_measures(curves, methods)
-    if line_width <= 0:
-        raise ValueError(f"line_width must be positive, not {line_width}")
-    _check_x_max(x_max)
-    shown = curves if x_max is None else curves.loc[curves["n"] <= x_max]
-    if shown.empty:
-        raise ValueError(
-            f"x_max={x_max} is below the smallest sample size ({curves['n'].min()}); nothing to plot"
-        )
-    # the y-axis runs 0 to 1, and below 0 when a reliability is negative (noise at tiny n)
-    lowest = float(np.nanmin(shown[methods].to_numpy(dtype=float)))
-    y_low = 0.0 if lowest >= 0 else lowest - NEGATIVE_MARGIN
-    figure, axes = plt.subplots(1, len(methods), figsize=(7 * len(methods), 6), squeeze=False)
-    figure.set_facecolor(BACKGROUND_COLOR)
-    units: list[Unit] = list(curves["unit"].unique()) if "unit" in curves else []
-    mixed_units = len(units) > 1
-    x_label = (
-        "Events (each stat's own unit)"
-        if mixed_units
-        else UNIT_LABELS[units[0]]
-        if units
-        else "Events"
-    )
-    for axis, measure in zip(axes[0], methods, strict=True):
-        ends: list[LineEnd] = []
-        for index, (name, curve) in enumerate(shown.groupby("stat", sort=False)):
-            color, style = series_style(index)
-            label = (
-                f"{name} ({UNIT_SHORT_LABELS[curve['unit'].iloc[0]]})" if mixed_units else str(name)
-            )
-            axis.plot(
-                curve["n"], curve[measure], color=color, linestyle=style, linewidth=line_width,
-                label=label,
-            )  # fmt: skip
-            last = curve.dropna(subset=[measure]).tail(1)
-            if not last.empty:
-                ends.append(
-                    LineEnd(
-                        x=float(last["n"].iloc[0]),
-                        y=float(last[measure].iloc[0]),
-                        label=label,
-                        color=color,
-                    )
-                )
-        _draw_references_and_labels(axis, ends, labels, reference_levels, reference_legend, y_low)
-        axis.set_ylim(y_low, 1)
-        _set_sample_axis(axis, x_scale, x_max, float(shown["n"].min()))
-        if mark_crossings:
-            for index, (_, curve) in enumerate(shown.groupby("stat", sort=False)):
-                _mark_crossings(axis, curve, measure, reference_levels, series_style(index)[0])
-        label = "Alpha" if measure == "alpha" else "Split-half reliability (Spearman-Brown)"
-        _style(axis, title if axis is axes[0][0] else None, subtitle, x_label, label, title_loc)
-    return _finish(figure, save_path)
 
 
 def _require_measures(curves: pd.DataFrame, methods: Sequence[str]) -> None:
@@ -2005,7 +1702,7 @@ def _finish_grid(
 
 def _style_panel(axis: Axes, name: str, x_label: str, y_label: str = "") -> None:
     """The minimal theme for one grid panel, titled ``name``."""
-    _style(axis, None, None, x_label, y_label)
+    _style(axis, x_label, y_label)
     axis.xaxis.label.set_fontsize(8)
     axis.set_title(name, fontsize=10, color=TITLE_COLOR)
 
@@ -2119,14 +1816,13 @@ def plot_stabilization_grid(
 
 PREDICTION_X_LABELS: Final[dict[str, str]] = {
     "window": "Window (first K games)",
-    "percentile": "Threshold (percentile)",
     "horizon": "Horizon (games)",
 }
 
 
 def plot_prediction_grid(
     results: pd.DataFrame,
-    x: Literal["window", "percentile", "horizon"] = "window",
+    x: Literal["window", "horizon"] = "window",
     panel: Literal["stat", "bin", "target"] = "stat",
     series: Literal["stat", "bin", "target"] | None = None,
     columns: int = 5,
@@ -2190,117 +1886,6 @@ def plot_prediction_grid(
     if show_interval:
         handles.append(Patch(color=series_style(0)[0], alpha=INTERVAL_ALPHA, label="95% interval"))
     return _finish_grid(layout, handles, title, subtitle, save_path)
-
-
-class StabilizationPlotOption(BaseModel):
-    """One alpha chart layout for :func:`plot_stabilization_options`.
-
-    ``name`` is appended to the subtitle; the other fields are passed to
-    :func:`plot_stabilization`.
-    """
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    name: str
-    labels: Literal["auto", "end", "legend"] = "auto"
-    reference_levels: tuple[float, ...] = (0.5, 0.7)
-    mark_crossings: bool = False
-    x_scale: Literal["linear", "log"] = "linear"
-    x_max: float | None = Field(default=None, gt=0)
-    line_width: float = Field(default=2.2, gt=0)
-
-
-STABILIZATION_PLOT_OPTIONS: Final[tuple[StabilizationPlotOption, ...]] = (
-    StabilizationPlotOption(name="labels at line ends", labels="end"),
-    StabilizationPlotOption(name="legend", labels="legend"),
-    StabilizationPlotOption(name="stabilization points marked", mark_crossings=True),
-    StabilizationPlotOption(name="log sample size", x_scale="log", mark_crossings=True),
-    StabilizationPlotOption(name="first 150 events", x_max=150, mark_crossings=True),
-    StabilizationPlotOption(
-        name="references at 0.6 and 0.8", reference_levels=(0.6, 0.8), mark_crossings=True
-    ),
-    StabilizationPlotOption(name="thin lines", line_width=1.2, mark_crossings=True),
-)
-"""The alpha layouts :func:`plot_stabilization_options` draws by default."""
-
-
-def plot_stabilization_options(
-    curves: pd.DataFrame,
-    options: Sequence[StabilizationPlotOption] = STABILIZATION_PLOT_OPTIONS,
-    title: str | None = "Reliability",
-    subtitle: str | None = None,
-) -> list[Figure]:
-    """Draw the alpha curves of ``curves`` once per option, to compare layouts.
-
-    Every chart is alpha only, in the minimal theme, with a centred title and a legend for
-    the red reference lines. Each figure's subtitle is ``subtitle`` followed by the option's
-    name. Returns the figures in the order of ``options``; a notebook cell shows them all.
-    """
-    figures = []
-    for option in options:
-        label = f"{subtitle} · {option.name}" if subtitle else option.name
-        figures.append(
-            plot_stabilization(
-                curves,
-                method="alpha",
-                title=title,
-                subtitle=label,
-                reference_levels=option.reference_levels,
-                labels=option.labels,
-                title_loc="center",
-                reference_legend=True,
-                mark_crossings=option.mark_crossings,
-                x_scale=option.x_scale,
-                x_max=option.x_max,
-                line_width=option.line_width,
-            )
-        )
-    return figures
-
-
-def plot_prediction(
-    results: pd.DataFrame,
-    x: Literal["window", "percentile", "horizon"] = "window",
-    series: Literal["stat", "bin", "target"] = "stat",
-    title: str | None = "Predictive power",
-    subtitle: str | None = None,
-    x_label: str | None = None,
-    y_label: str = "Correlation",
-    show_interval: bool = False,
-    save_path: str | Path | None = None,
-) -> Figure:
-    """Correlation vs ``x`` with one line per ``series`` and a legend on top."""
-    import matplotlib.pyplot as plt
-
-    figure, axis = plt.subplots(figsize=(8, 6))
-    figure.set_facecolor(BACKGROUND_COLOR)
-    for index, (name, rows) in enumerate(results.groupby(series, sort=False)):
-        color, style = series_style(index)
-        rows = rows.sort_values(x)
-        axis.plot(rows[x], rows["r"], color=color, linestyle=style, linewidth=2.2, label=str(name))
-        if show_interval:
-            axis.fill_between(
-                rows[x], rows["ci_low"], rows["ci_high"], color=color, alpha=INTERVAL_ALPHA
-            )
-    axis.legend(
-        loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=4, frameon=False, labelcolor=TEXT_COLOR
-    )
-    default_labels = {
-        "window": "Window (first K games)",
-        "percentile": "Threshold (percentile)",
-        "horizon": "Horizon (games)",
-    }
-    _style(axis, None, None, x_label or default_labels[x], y_label)
-    if title:
-        figure.suptitle(
-            f"{title}\n{subtitle}" if subtitle else title,
-            x=0.02,
-            ha="left",
-            fontsize=13,
-            fontweight="bold",
-            color=TITLE_COLOR,
-        )
-    return _finish(figure, save_path)
 
 
 # ---------------------------------------------------------------------------

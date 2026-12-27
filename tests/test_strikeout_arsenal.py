@@ -198,11 +198,3 @@ class TestHitters(unittest.TestCase):
             lineup, rates, starts.assign(**{c: np.nan for c in starts.columns[2:]}), (2.0, 1.0, 1.0)
         )
         self.assertTrue(np.isnan(no_mix["matchup_whiff"].iloc[0]))
-
-    def test_previous_season_rates_skip_a_missing_season(self) -> None:
-        counts = pd.DataFrame({"a": [1.0, 3.0, 5.0], "b": [10.0, 10.0, 10.0]})
-        seasons = pd.Series([2019, 2021, 2022])
-        counted = pd.Series([True, True, True])
-        settings = sa.ArsenalSettings(first_season_rates={"r": 0.9})
-        rates = sa.previous_season_rates(counts, seasons, counted, {"r": ("a", "b")}, settings)
-        self.assertEqual(rates["r"].tolist(), [0.9, 0.1, 0.3])  # 2021 takes 2019

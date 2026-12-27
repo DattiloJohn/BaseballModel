@@ -62,12 +62,24 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.functions import HARD_HIT_MPH
 from src.core.sql_helpers import ALL_COUNTED, SqlText, sql_in_list
 from src.statcast.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql, plate_at_front_sql
-from src.statcast.statcast_sql import SWING, WHIFF
-from src.strikeouts.strikeout_arsenal import FAMILIES, PA_END, STRIKEOUT_EVENT
-from src.strikeouts.strikeout_windows import SLOT_WEIGHTS, lagged_window_sums
+from src.statcast.statcast_sql import FASTBALL, PA_END, STRIKEOUT_EVENT, SWING, THROWN, WHIFF
+from src.strikeouts.strikeout_arsenal import FAMILIES
+from src.strikeouts.strikeout_windows import (
+    SLOT_WEIGHTS,
+    STARTERS_SQL,
+    in_time_order,
+    lagged_window_sums,
+    league_rates,
+    lineup_sql,
+    ratio,
+    shrunk,
+    slot_weighted,
+    wall_clock,
+)
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
@@ -101,9 +113,7 @@ DEPENDS_ON: Final[tuple[str, ...]] = (
 )
 KEY_COLUMNS: Final[tuple[str, ...]] = ("game_pk", "pitcher_id", "is_home", "season", "game_start")
 
-THROWN: Final[SqlText] = "description NOT IN ('automatic_ball', 'automatic_strike')"
 TAKEN: Final[SqlText] = "description IN ('called_strike', 'ball', 'blocked_ball')"
-FASTBALL: Final[SqlText] = "pitch_type IN ('FF', 'SI')"
 PITCH_TYPES: Final[tuple[str, ...]] = (
     "FF", "SI", "FC", "SL", "ST", "SV", "CU", "KC", "CS", "CH", "FS", "FO", "SC", "KN", "EP", "FA",
 )  # fmt: skip
@@ -316,13 +326,7 @@ def start_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """
     counts = ",\n                   ".join(_start_counts())
     return f"""
-        WITH starters AS (
-            SELECT game_pk, TRUE AS is_home, "homeSP_ID" AS pitcher_id
-            FROM silver.game_boxscore WHERE "homeSP_ID" IS NOT NULL
-            UNION ALL
-            SELECT game_pk, FALSE, "awaySP_ID" FROM silver.game_boxscore
-            WHERE "awaySP_ID" IS NOT NULL
-        ),
+        WITH starters AS ({STARTERS_SQL}),
         pitched AS (
             SELECT p.*, row_number() OVER (
                        PARTITION BY p.game_pk, p.pitcher ORDER BY p.at_bat_number, p.pitch_number
@@ -407,87 +411,14 @@ def team_alignment_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     """
 
 
-def lineup_sql() -> SqlText:
-    """The hitters each starter faces (the other side's starting lineup)."""
-    return """
-        WITH starters AS (
-            SELECT game_pk, TRUE AS is_home, "homeSP_ID" AS pitcher_id
-            FROM silver.game_boxscore WHERE "homeSP_ID" IS NOT NULL
-            UNION ALL
-            SELECT game_pk, FALSE, "awaySP_ID" FROM silver.game_boxscore
-            WHERE "awaySP_ID" IS NOT NULL
-        )
-        SELECT s.game_pk, s.pitcher_id, l.batting_order, l.mlbam_id AS batter_id
-        FROM starters s
-        JOIN silver.lineup_actual l ON l.game_pk = s.game_pk AND l.is_home = NOT s.is_home
-        ORDER BY s.game_pk, s.pitcher_id, l.batting_order
-    """
-
-
 # ---------------------------------------------------------------------------
 # Lag-1 windows
 # ---------------------------------------------------------------------------
-def _ordered(lines: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
-    rows = lines.copy()
-    rows["game_start"] = pd.to_datetime(rows["game_start"], utc=True)
-    rows["counted"] = rows["counted"].fillna(True).astype(bool)
-    return rows.sort_values(["game_start", "game_pk", *keys]).reset_index(drop=True)
-
-
 def _counts(rows: pd.DataFrame, exclude: set[str]) -> pd.DataFrame:
     values = rows[[c for c in rows.columns if c not in exclude]].astype(float).fillna(0.0)
     values.loc[~rows["counted"].to_numpy()] = 0.0
     values["games"] = rows["counted"].astype(float).to_numpy()
     return values
-
-
-def _ratio(numerator: pd.Series[float], denominator: pd.Series[float]) -> pd.Series[float]:
-    result: pd.Series[float] = numerator / denominator.where(denominator > 0)
-    return result
-
-
-def _shrunk(
-    numerator: pd.Series[float],
-    denominator: pd.Series[float],
-    prior: pd.Series[float],
-    weight: float,
-) -> pd.Series[float]:
-    result: pd.Series[float] = (numerator.fillna(0) + weight * prior) / (
-        denominator.fillna(0) + weight
-    )
-    return result
-
-
-def league_rates(
-    counts: pd.DataFrame,
-    seasons: pd.Series[int],
-    pairs: dict[str, tuple[str, str]],
-    settings: PitchInputSettings = SETTINGS,
-) -> pd.DataFrame:
-    """Each ``name: (numerator, denominator)`` rate over the previous season present, per row.
-
-    ``counts`` is already zero on rows that do not count. A season with no earlier one (or none
-    with that denominator) takes :attr:`PitchInputSettings.first_season`.
-    """
-    by_season: dict[int, dict[str, float]] = {
-        int(str(season)): {str(k): float(v) for k, v in row.items()}
-        for season, row in counts.groupby(seasons.to_numpy()).sum().to_dict("index").items()
-    }
-    ordered = sorted(int(season) for season in seasons.unique())
-    previous = dict(zip(ordered[1:], ordered[:-1], strict=True))
-    columns: dict[str, pd.Series[float]] = {}
-    for name, (numerator, denominator) in pairs.items():
-        rates: dict[int, float] = {}
-        for season in ordered:
-            earlier = previous.get(season)
-            total = by_season[earlier][denominator] if earlier is not None else 0.0
-            rates[season] = (
-                by_season[earlier][numerator] / total
-                if earlier is not None and total > 0
-                else settings.first_season[name]
-            )
-        columns[name] = seasons.map(rates).astype(float)
-    return pd.DataFrame(columns, index=counts.index)
 
 
 def _entropy(window: pd.DataFrame) -> tuple[pd.Series[float], pd.Series[float]]:
@@ -535,7 +466,7 @@ def pitcher_features(
         ``ff_vaa_high_r10`` (for ``attack_vaa_gap``), the arm angle and the location shares the
         lineup metrics need.
     """
-    rows = _ordered(start_lines, ["is_home"])
+    rows = in_time_order(start_lines, ["is_home"])
     keys = {"game_pk", "pitcher_id", "is_home", "season", "game_start", "team_id", "counted"}
     counts = _counts(rows, keys)
     pitcher = rows["pitcher_id"]
@@ -549,58 +480,54 @@ def pitcher_features(
         "edge_called": ("edge_called", "edge_taken"),
         "barrel": ("barrels", "bip_tracked"), "xslg": ("xslg_sum", "xslg_n"),
     }  # fmt: skip
-    league = league_rates(counts, rows["season"], pairs, settings)
+    league = league_rates(counts, rows["season"], pairs, settings.first_season)
     out = rows[[*KEY_COLUMNS, "team_id"]].copy()
-    out["arm_angle_r10"] = _ratio(window["arm_sum"], window["arm_n"])
-    out["arm_angle_change"] = _ratio(recent["arm_sum"], recent["arm_n"]) - _ratio(
+    out["arm_angle_r10"] = ratio(window["arm_sum"], window["arm_n"])
+    out["arm_angle_change"] = ratio(recent["arm_sum"], recent["arm_n"]) - ratio(
         career["arm_sum"], career["arm_n"]
     )
-    out["axis_deviation_r10"] = _ratio(window["axis_sum"], window["axis_n"])
-    out["release_x_sd_r10"] = np.sqrt(_ratio(window["rel_x_ss"], window["rel_df"]))
-    out["release_z_sd_r10"] = np.sqrt(_ratio(window["rel_z_ss"], window["rel_df"]))
-    out["ff_vaa_high_r10"] = _ratio(window["vaa_sum"], window["vaa_n"])
+    out["axis_deviation_r10"] = ratio(window["axis_sum"], window["axis_n"])
+    out["release_x_sd_r10"] = np.sqrt(ratio(window["rel_x_ss"], window["rel_df"]))
+    out["release_z_sd_r10"] = np.sqrt(ratio(window["rel_z_ss"], window["rel_df"]))
+    out["ff_vaa_high_r10"] = ratio(window["vaa_sum"], window["vaa_n"])
     out["mix_entropy_r10"], out["usable_pitches_r10"] = _entropy(window)
-    out["velo_fade_r10"] = _ratio(window["late_sum"], window["late_n"]) - _ratio(
+    out["velo_fade_r10"] = ratio(window["late_sum"], window["late_n"]) - ratio(
         window["early_sum"], window["early_n"]
     )
     prior = settings.rate_prior
-    out["tto_k_drop_r30"] = _shrunk(
-        tto["tto_k3"], tto["tto_pa3"], league["tto_k3"], prior
-    ) - _shrunk(tto["tto_k1"], tto["tto_pa1"], league["tto_k1"], prior)
-    out["tto_xwoba_rise_r30"] = _shrunk(
+    out["tto_k_drop_r30"] = shrunk(tto["tto_k3"], tto["tto_pa3"], league["tto_k3"], prior) - shrunk(
+        tto["tto_k1"], tto["tto_pa1"], league["tto_k1"], prior
+    )
+    out["tto_xwoba_rise_r30"] = shrunk(
         tto["tto_x3"], tto["tto_den3"], league["tto_x3"], prior
-    ) - _shrunk(tto["tto_x1"], tto["tto_den1"], league["tto_x1"], prior)
-    out["edge_called_strike_r10"] = _shrunk(
+    ) - shrunk(tto["tto_x1"], tto["tto_den1"], league["tto_x1"], prior)
+    out["edge_called_strike_r10"] = shrunk(
         window["edge_called"], window["edge_taken"], league["edge_called"], prior
     )
-    out["ahead_share_r10"] = _ratio(window["ahead"], window["thrown"])
-    out["one_one_strike_r10"] = _ratio(window["one_one_strikes"], window["one_one"])
+    out["ahead_share_r10"] = ratio(window["ahead"], window["thrown"])
+    out["one_one_strike_r10"] = ratio(window["one_one_strikes"], window["one_one"])
     out["two_strike_top_share_r10"] = _top_family_share(window, settings)
-    out["run_value_per100_r10"] = 100 * _ratio(window["run_value"], window["thrown"])
+    out["run_value_per100_r10"] = 100 * ratio(window["run_value"], window["thrown"])
     bip = settings.contact_prior
     family_league = league_rates(
         counts,
         rows["season"],
         {f"hard_{f.name}": (f"hard_{f.name}", f"bip_{f.name}") for f in FAMILIES},
-        settings.model_copy(
-            update={"first_season": {**settings.first_season,
-                                     **{f"hard_{f.name}": settings.first_season["hard"]
-                                        for f in FAMILIES}}}
-        ),
-    )  # fmt: skip
+        {f"hard_{f.name}": settings.first_season["hard"] for f in FAMILIES},
+    )
     for family in FAMILIES:
         name = family.name
-        out[f"hard_hit_allowed_{name}_r10"] = _shrunk(
+        out[f"hard_hit_allowed_{name}_r10"] = shrunk(
             window[f"hard_{name}"], window[f"bip_{name}"], family_league[f"hard_{name}"], bip
         )
-    out["barrel_allowed_r10"] = _shrunk(
+    out["barrel_allowed_r10"] = shrunk(
         window["barrels"], window["bip_tracked"], league["barrel"], bip
     )
-    out["xslg_allowed_r10"] = _shrunk(window["xslg_sum"], window["xslg_n"], league["xslg"], bip)
+    out["xslg_allowed_r10"] = shrunk(window["xslg_sum"], window["xslg_n"], league["xslg"], bip)
     located = window[[f"loc_{name}" for name in QUADRANTS]]
     total = located.sum(axis=1)
     for name in QUADRANTS:
-        out[f"share_{name}"] = _ratio(window[f"loc_{name}"], total)
+        out[f"share_{name}"] = ratio(window[f"loc_{name}"], total)
     return out
 
 
@@ -608,7 +535,7 @@ def batter_rates(
     batter_lines: pd.DataFrame, settings: PitchInputSettings = SETTINGS
 ) -> pd.DataFrame:
     """Each hitter's rates and means over his previous games, before each game he played."""
-    rows = _ordered(batter_lines, ["batter_id"])
+    rows = in_time_order(batter_lines, ["batter_id"])
     counts = _counts(rows, {"game_pk", "batter_id", "season", "game_start", "counted"})
     window = lagged_window_sums(counts, rows["batter_id"], settings.batter_games)
     pairs = {
@@ -625,35 +552,20 @@ def batter_rates(
     first = {**settings.first_season,
              **{f"whiff_{name}": settings.first_season["whiff_q"] for name in QUADRANTS},
              **{f"slot_{slot}": settings.first_season["whiff_slot"] for slot in ARM_SLOTS}}  # fmt: skip
-    league = league_rates(
-        counts, rows["season"], pairs, settings.model_copy(update={"first_season": first})
-    )
+    league = league_rates(counts, rows["season"], pairs, first)
     rates = rows[["game_pk", "batter_id"]].copy()
     for name, (numerator, denominator) in pairs.items():
         bat = name in ("bat_speed", "swing_length", "attack_angle", "swing_tilt")
         if bat:
             # nothing before bat tracking: no window swings and no league swings yet
             tracked = window[denominator].fillna(0) > 0
-            value = _shrunk(
-                window[numerator], window[denominator], league[name], settings.bat_prior
-            )
+            value = shrunk(window[numerator], window[denominator], league[name], settings.bat_prior)
             rates[name] = value.where(tracked).to_numpy()
         else:
-            rates[name] = _shrunk(
+            rates[name] = shrunk(
                 window[numerator], window[denominator], league[name], settings.rate_prior
             ).to_numpy()
     return rates
-
-
-def _weighted(hitters: pd.DataFrame, column: str, rows: int) -> pd.Series[float]:
-    """Slot-weighted mean of ``column`` over each start's hitters with a value (NaN if none)."""
-    known = hitters[column].notna()
-    frame = pd.DataFrame(
-        {"row": hitters["row"][known], "value": (hitters[column] * hitters["weight"])[known],
-         "weight": hitters["weight"][known]}
-    )  # fmt: skip
-    summed = frame.groupby("row")[["value", "weight"]].sum()
-    return _ratio(summed["value"], summed["weight"]).reindex(range(rows))
 
 
 def lineup_features(
@@ -670,21 +582,21 @@ def lineup_features(
     hitters["weight"] = hitters["weight"].fillna(0.0)
     count = len(pitchers)
     out = pd.DataFrame(index=range(count))
-    out["lineup_two_strike_foul"] = _weighted(hitters, "two_foul", count)
-    out["lineup_two_strike_contact"] = _weighted(hitters, "two_contact", count)
-    out["lineup_bat_speed"] = _weighted(hitters, "bat_speed", count)
-    out["lineup_swing_length"] = _weighted(hitters, "swing_length", count)
-    out["lineup_attack_angle"] = _weighted(hitters, "attack_angle", count)
-    out["lineup_swing_tilt"] = _weighted(hitters, "swing_tilt", count)
-    out["lineup_chase_breaking_low"] = _weighted(hitters, "chase_brk_low", count)
-    whiff = {name: _weighted(hitters, f"whiff_{name}", count) for name in QUADRANTS}
+    out["lineup_two_strike_foul"] = slot_weighted(hitters, hitters["two_foul"], count)
+    out["lineup_two_strike_contact"] = slot_weighted(hitters, hitters["two_contact"], count)
+    out["lineup_bat_speed"] = slot_weighted(hitters, hitters["bat_speed"], count)
+    out["lineup_swing_length"] = slot_weighted(hitters, hitters["swing_length"], count)
+    out["lineup_attack_angle"] = slot_weighted(hitters, hitters["attack_angle"], count)
+    out["lineup_swing_tilt"] = slot_weighted(hitters, hitters["swing_tilt"], count)
+    out["lineup_chase_breaking_low"] = slot_weighted(hitters, hitters["chase_brk_low"], count)
+    whiff = {name: slot_weighted(hitters, hitters[f"whiff_{name}"], count) for name in QUADRANTS}
     shares = pitchers[[f"share_{name}" for name in QUADRANTS]].reset_index(drop=True)
     matchup = pd.Series(0.0, index=shares.index)
     for name in QUADRANTS:
         matchup = matchup + shares[f"share_{name}"] * whiff[name]
     out["location_matchup_whiff"] = matchup.where(shares.notna().all(axis=1))
     slot = slot_of(pitchers["arm_angle_r10"].reset_index(drop=True), settings)
-    by_slot = {name: _weighted(hitters, f"slot_{name}", count) for name in ARM_SLOTS}
+    by_slot = {name: slot_weighted(hitters, hitters[f"slot_{name}"], count) for name in ARM_SLOTS}
     out["lineup_whiff_vs_arm_slot"] = np.select(
         [slot == name for name in ARM_SLOTS], [by_slot[name] for name in ARM_SLOTS], np.nan
     )
@@ -709,25 +621,12 @@ def team_shift_rates(
     alignment: pd.DataFrame, settings: PitchInputSettings = SETTINGS
 ) -> pd.DataFrame:
     """Each fielding team's infield-shift share over its previous games, before each game."""
-    rows = _ordered(alignment, ["team_id"])
+    rows = in_time_order(alignment, ["team_id"])
     counts = _counts(rows, {"game_pk", "team_id", "game_start", "counted"})
     window = lagged_window_sums(counts, rows["team_id"], settings.team_games)
     return rows[["game_pk", "team_id"]].assign(
-        team_shift_rate_r20=_ratio(window["shifted"], window["aligned"])
+        team_shift_rate_r20=ratio(window["shifted"], window["aligned"])
     )
-
-
-def wall_clock(times: pd.Series[pd.Timestamp]) -> pd.Series[pd.Timestamp]:
-    """First-pitch times as ``silver.games`` stores them: Eastern wall-clock time, no time zone.
-
-    The windows sort on these times as if they were UTC (only the order matters); the stored
-    column drops that label so it reads as the same clock time as ``silver.games.game_date``.
-    """
-    stamped = pd.to_datetime(times)
-    naive: pd.Series[pd.Timestamp] = (
-        stamped.dt.tz_localize(None) if stamped.dt.tz is not None else stamped
-    )
-    return naive
 
 
 class PitchInputs(BaseModel):
@@ -743,10 +642,7 @@ class PitchInputs(BaseModel):
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> PitchInputs:
     """Read the raw rows on one DuckDB thread (float sums are then bit-identical every build)."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         start_counted = counted_condition(connection, "s.game_pk")
         game_counted = counted_condition(connection, "g.game_pk")
         return PitchInputs(
@@ -755,8 +651,6 @@ def load_inputs(connection: duckdb.DuckDBPyConnection) -> PitchInputs:
             alignment=connection.execute(team_alignment_sql(game_counted)).df(),
             lineups=connection.execute(lineup_sql()).df(),
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 def build_frame(inputs: PitchInputs, settings: PitchInputSettings = SETTINGS) -> pd.DataFrame:

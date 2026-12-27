@@ -84,7 +84,7 @@ too, because the pull-side definition is imported from it.
 
 `tests/test_batter_rates.py` checks the hand-counted rates of a five-pitch batter line (values
 and the lag-1 rule), the empirical-Bayes formula against the module's constants, season resets
-with the career continuing, the rejection of unknown counts and bad names, the league table,
+with the career continuing, the rejection of bad names, the league table,
 the sacrifice-bunt exclusion, a strikeout-only window reading an xBA of 0, and the zone (1–9 in,
 11–14 out) and sweet-spot (8–32 degrees) boundaries. Separately, a pandas recomputation from the definitions, ordered by
 start time, matched all 56 rate columns of all 500,303 batter-games (no value or NULL-pattern

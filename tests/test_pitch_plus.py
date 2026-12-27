@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from numpy.typing import NDArray
 
+from src.core.duckdb_queries import single_threaded
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON, frozen_categories
 from src.features import data_pipeline as dp
 from src.pitch_metrics import pitch_plus as pp
@@ -952,10 +953,10 @@ class TestSingleThreaded(unittest.TestCase):
         connection = duckdb.connect()
         connection.execute("SET threads = 3")
         setting = "SELECT current_setting('threads')"
-        with pp.single_threaded(connection):
+        with single_threaded(connection):
             self.assertEqual(connection.execute(setting).fetchone(), (1,))
         self.assertEqual(connection.execute(setting).fetchone(), (3,))
-        with self.assertRaises(RuntimeError), pp.single_threaded(connection):
+        with self.assertRaises(RuntimeError), single_threaded(connection):
             raise RuntimeError("restored even when the block fails")
         self.assertEqual(connection.execute(setting).fetchone(), (3,))
         connection.close()

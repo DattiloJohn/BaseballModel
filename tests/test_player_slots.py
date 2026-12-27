@@ -178,22 +178,17 @@ def _build(connection: duckdb.DuckDBPyConnection, batter_rows: pd.DataFrame) -> 
 
 
 class TestRegistry(unittest.TestCase):
-    def test_duplicate_or_mislabelled_features_are_rejected(self) -> None:
+    def test_duplicate_features_are_rejected(self) -> None:
         first = ps.SLOT_FEATURES[0]
         with self.assertRaises(ValueError):
             ps._validate_registry([first, first], ())
-        mislabelled = first.model_copy(update={"name": "xwoba_plain", "window": "r30"})
-        with self.assertRaises(ValueError):
-            ps._validate_registry([mislabelled], ())
 
     def test_names_must_be_lower_snake_case(self) -> None:
         with self.assertRaises(ValueError):
             ps.SlotFeature(
                 name="xwOBA_eb",
                 group="batter_expected",
-                source="batter",
                 column="xwoba_eb",
-                window="eb",
                 description="x",
             )
 
@@ -439,36 +434,12 @@ class TestGatesCatchBadValues(unittest.TestCase):
 
 
 class TestRegistryConsistency(unittest.TestCase):
-    def test_a_decision_feature_cannot_read_batter_rates(self) -> None:
-        with self.assertRaises(ValueError):
-            ps.SlotFeature(
-                name="chase_decision_plus_season",
-                group="batter_decision",
-                source="batter",
-                column="chase_pct_eb",
-                window="season",
-                description="x",
-            )
-
-    def test_a_batter_rate_must_use_the_eb_or_r30_window(self) -> None:
-        with self.assertRaises(ValueError):
-            ps.SlotFeature(
-                name="xwoba_season",
-                group="batter_expected",
-                source="batter",
-                column="xwoba_eb",
-                window="season",
-                description="x",
-            )
-
     def test_a_matchup_feature_names_the_split_against_left_handers(self) -> None:
         with self.assertRaises(ValueError):
             ps.SlotFeature(
                 name="woba_vs_sp_eb",
                 group="batter_matchup",
-                source="matchup",
                 column="woba_eb",
-                window="matchup",
                 description="x",
             )
         matchup = next(feature for feature in ps.SLOT_FEATURES if feature.source == "matchup")

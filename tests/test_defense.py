@@ -37,7 +37,9 @@ class TestRecencyScores(unittest.TestCase):
                 {"game_pk": 5, "key": None, "start_time": "2021-04-03 13:00", "v": 5.0, "w": 5.0},
             ]
         )
-        scores = d.recency_scores(rows, "key", "v", "w", d.Recency(half_life_days=None, prior=10.0))
+        scores = d.recency_scores(
+            d.with_counted(rows, set()), "key", "v", "w", d.Recency(half_life_days=None, prior=10.0)
+        )
         self.assertEqual(scores.loc[1, "score"], 0.0)  # first game: no history
         self.assertAlmostEqual(number(scores.loc[0, "score"]), 100 * 1.0 / (10 + 10))
         self.assertAlmostEqual(number(scores.loc[2, "score"]), 100 * 4.0 / (20 + 10))
@@ -53,7 +55,9 @@ class TestRecencyScores(unittest.TestCase):
                 {"game_pk": 2, "key": 1, "start_time": "2021-04-11 19:00", "v": 0.0, "w": 0.0},
             ]
         )
-        scores = d.recency_scores(rows, "key", "v", "w", d.Recency(half_life_days=10.0, prior=4.0))
+        scores = d.recency_scores(
+            d.with_counted(rows, set()), "key", "v", "w", d.Recency(half_life_days=10.0, prior=4.0)
+        )
         # ten days = one half-life: value 1, weight 2
         self.assertAlmostEqual(number(scores.loc[1, "score"]), 100 * 1.0 / (2.0 + 4.0))
         self.assertEqual(scores.loc[1, "prior_weight"], 4.0)  # the raw sum is not decayed
@@ -65,7 +69,9 @@ class TestRecencyScores(unittest.TestCase):
                 {"game_pk": 3, "key": 1, "start_time": "2021-04-01 13:00", "v": 5.0, "w": 1.0},
             ]
         )
-        scores = d.recency_scores(rows, "key", "v", "w", d.Recency(half_life_days=None, prior=1.0))
+        scores = d.recency_scores(
+            d.with_counted(rows, set()), "key", "v", "w", d.Recency(half_life_days=None, prior=1.0)
+        )
         self.assertEqual(scores.loc[1, "score"], 0.0)  # the 13:00 game is first
         self.assertAlmostEqual(number(scores.loc[0, "score"]), 100 * 5.0 / 2.0)
 
@@ -75,6 +81,7 @@ class TestEarlierDatesMean(unittest.TestCase):
         rows = pd.DataFrame(
             {
                 "group": ["a"] * 5 + ["b"],
+                "counted": True,
                 "season": [2019, 2019, 2021, 2021, 2021, 2021],
                 "local_date": pd.to_datetime(
                     [
@@ -395,6 +402,7 @@ class TestParkAdjustment(unittest.TestCase):
         )
         frame["start_time"] = frame["local_date"]
         frame["bb_type"], frame["angle_bin"] = "ground_ball", 0.0
+        frame["counted"] = True
         parks = frame.drop_duplicates("game_pk").set_index("game_pk")["park"]
         shares = pd.DataFrame({"bb_type": ["ground_ball"], "angle_bin": [0.0], "bin_offset": [0.0]})
         adjusted = d.adjusted_balls(frame.drop(columns="park"), parks, shares)

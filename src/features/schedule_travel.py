@@ -55,7 +55,6 @@ CLI
 
 from __future__ import annotations
 
-import argparse
 import sys
 from typing import Final, NamedTuple
 
@@ -64,22 +63,24 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
-from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
-from src.features.datapoint_common import FamilySpec, pivot_sides
+from src.features.datapoint_common import (
+    FamilySpec,
+    materialize_frame,
+    ordered,
+    pivot_sides,
+    run_family,
+)
 from src.statcast.coverage import VENUE_COORDINATES_FIRST_SEASON
 from src.strikeouts.strikeout_windows import lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
-from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
     enforce_quality_rules,
-    materialize_table,
     range_rule,
 )
-
-logger = get_logger(__name__)
 
 TABLE: Final[str] = "gold.schedule_travel"
 BUILDER_COMMAND: Final[str] = "python -m src.features.schedule_travel"
@@ -206,15 +207,6 @@ def divisions(team_ids: pd.Series[int], seasons: pd.Series[int]) -> pd.Series[st
     """Each team's division in that season: Houston was in the NL Central through 2012."""
     moved = (team_ids == HOUSTON) & (seasons <= HOUSTON_LAST_NL_SEASON)
     return team_ids.map(DIVISIONS).mask(moved, "NL Central")
-
-
-def ordered(rows: pd.DataFrame) -> pd.DataFrame:
-    """Team-games sorted by team, season, ``game_start``, ``game_pk`` (a fresh index)."""
-    out = rows.copy()
-    out["game_start"] = pd.to_datetime(out["game_start"])
-    return out.sort_values(
-        ["team_id", "season", "game_start", "game_pk"], kind="stable"
-    ).reset_index(drop=True)
 
 
 def trip_game_numbers(rows: pd.DataFrame) -> pd.Series[float]:
@@ -499,31 +491,9 @@ def build_frame(team_games: pd.DataFrame, settings: TravelSettings = SETTINGS) -
 # ---------------------------------------------------------------------------
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """The team-game rows, read on one DuckDB thread (the sums are then identical every build)."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         counted = counted_condition(connection, "g.game_pk")
         return connection.execute(team_games_sql(counted)).df()
-    finally:
-        connection.execute(f"SET threads = {threads}")
-
-
-def materialize(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame) -> int:
-    """Write ``frame`` as :data:`TABLE` and record its build."""
-    build = TableBuild(
-        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
-    )
-    connection.register("_schedule_travel_frame", frame)
-    try:
-        return materialize_table(
-            connection,
-            build,
-            "SELECT f.* FROM _schedule_travel_frame f JOIN silver.games g USING (game_pk) "
-            "ORDER BY g.game_date, f.game_pk",
-        )
-    finally:
-        connection.unregister("_schedule_travel_frame")
 
 
 class TravelReport(BaseModel):
@@ -587,29 +557,18 @@ def enforce(
     enforce_quality_rules(connection, TABLE, rules, persist=persist)
 
 
-def build() -> None:
-    """Build :data:`TABLE` in the warehouse and enforce its gates."""
-    with connect() as connection:
-        logger.info("Schedule and travel")
-        materialize(connection, build_frame(load_inputs(connection)))
-        report = quality_report(connection)
-        logger.info("  dq: %s", report.model_dump())
-        enforce(connection, report)
+def build(connection: duckdb.DuckDBPyConnection) -> None:
+    """Build :data:`TABLE` and record its build."""
+    frame = build_frame(load_inputs(connection))
+    record = TableBuild(
+        table=TABLE, layer="gold", sources=SOURCES, depends_on=DEPENDS_ON, builder=BUILDER_COMMAND
+    )
+    materialize_frame(connection, record, frame)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Build the table and enforce its gates (``--report``: read-only gates)."""
-    parser = argparse.ArgumentParser(description="Schedule and travel")
-    parser.add_argument("--report", action="store_true", help="print the gates (read-only)")
-    arguments = parser.parse_args(argv)
-    if not arguments.report:
-        build()
-        return 0
-    with connect(read_only=True) as connection:
-        report = quality_report(connection)
-        print(report.model_dump())
-        enforce(connection, report, persist=False)
-    return 0
+    return run_family("Schedule and travel", argv, build, quality_report, enforce)
 
 
 if __name__ == "__main__":

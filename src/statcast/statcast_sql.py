@@ -26,6 +26,17 @@ SWING: Final[SqlText] = f"description IN {SWING_IN_LIST}"
 WHIFF: Final[SqlText] = f"description IN {WHIFF_IN_LIST}"
 """The batter swung and missed (a foul tip and a missed bunt count as misses)."""
 
+PA_END: Final[SqlText] = "events IS NOT NULL AND events NOT IN ('truncated_pa', 'game_advisory')"
+"""A pitch that ended a plate appearance (``truncated_pa``: the inning ended mid-appearance)."""
+STRIKEOUT_EVENT: Final[SqlText] = "events IN ('strikeout', 'strikeout_double_play')"
+"""The plate appearance ended in a strikeout."""
+THROWN: Final[SqlText] = "description NOT IN ('automatic_ball', 'automatic_strike')"
+"""A real pitch, as Baseball Savant counts pitches: an automatic ball or strike (a no-pitch
+intentional walk's balls, or a pitch-clock violation, 0.3-0.5% of rows) has no pitch type or zone
+and is left out of the pitch counts behind CSW%, swinging-strike% and first-pitch strike%."""
+FASTBALL: Final[SqlText] = "pitch_type IN ('FF', 'SI')"
+"""A four-seam fastball or a sinker: the pitches whose speed tracks a pitcher's velocity."""
+
 IN_ZONE: Final[SqlText] = "zone BETWEEN 1 AND 9"
 """The pitch crossed the strike zone (Statcast zones 1-9)."""
 OUT_OF_ZONE: Final[SqlText] = "zone BETWEEN 11 AND 14"
@@ -41,8 +52,8 @@ PULL_SIDE_DEGREES: Final[int] = 15
 SPRAY_ANGLE: Final[SqlText] = f"degrees(atan2(hc_x - {HOME_PLATE_HC_X}, {HOME_PLATE_HC_Y} - hc_y))"
 """The batted ball's direction in degrees: negative toward left field, positive toward right.
 
-Written out rather than calling the warehouse's ``spray_angle()`` macro, because the pitches may
-be read through an in-memory connection that does not have the macro.
+Written out rather than calling the warehouse's ``spray_angle()`` macro, so it also works on a
+connection that does not have the macro (the tests' in-memory databases).
 """
 PULLED_TO_PULL_FIELD: Final[SqlText] = (
     f"((stand = 'R' AND {SPRAY_ANGLE} < -{PULL_SIDE_DEGREES}) "

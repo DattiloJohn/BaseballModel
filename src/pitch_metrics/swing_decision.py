@@ -7,8 +7,8 @@ did not. Both sides are model expectations rather than the pitch's actual outcom
 the metric is free of outcome luck.
 
 Scope: the swing-timing ("commitment") component of the original idea is not built.
-Statcast exposes no commit time, and bat tracking exists only for ~2023-24 — too
-sparse to roll across 2016-24.
+Statcast exposes no commit time, and bat tracking starts in mid-2023 — after the
+seasons the models train on.
 
 Pipeline
 --------
@@ -177,9 +177,6 @@ A batting-order-weighted mean over 4 of 9 hitters still returns a number and wou
 reach the model looking as reliable as a full lineup. Below the floor the value is
 NULL, which the model median-fills. Seven of nine hitters cover ~78% of a side's PAs.
 """
-
-UNKNOWN_SLOT_WEIGHT: Final[float] = 4.0
-"""Weight for a batting-order slot outside 1-9 (not expected in clean lineups)."""
 
 
 # ---------------------------------------------------------------------------
@@ -444,7 +441,7 @@ def build_swing_decision_rolling(connection: duckdb.DuckDBPyConnection) -> int:
 
 def _slot_weight_case() -> SqlText:
     whens = " ".join(f"WHEN {slot} THEN {weight}" for slot, weight in SLOT_PA_WEIGHTS.items())
-    return f"CASE la.batting_order {whens} ELSE {UNKNOWN_SLOT_WEIGHT} END"
+    return f"CASE la.batting_order {whens} END"
 
 
 def _guarded_weighted_mean(metric: str) -> SqlText:

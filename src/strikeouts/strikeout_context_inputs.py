@@ -34,9 +34,8 @@ game: the actual first pitch is a median 1 minute later (a rain delay in 1% of g
 it would change 34 of 7,390 night flags (2024-2026). The time is *converted* to the park's zone,
 not relabelled: a Texas 7:05 pm start is stored as 8:05 pm. The zone is the venue's own from
 the MLB schedule (``bronze.mlb_schedule_info``, every game, neutral sites included: London, Tokyo,
-Mexico City, Williamsport...); the Retrosheet park, then the home club's usual park, are fallbacks
-for a game the schedule table does not hold. (Before the schedule table, the club fallback read 7
-games in the wrong zone: 3 in 2017, 1 in 2022 and 3 in 2026.)
+Mexico City, Williamsport...). That table's own gates require a zone for every game, and
+``without_zone`` below fails the build if one is missing.
 
 **Pitcher bats.** Read from the posted lineups (``silver.lineup_actual.fielding_pos`` = 1), not
 from a league rule, so interleague games are right in both directions. It takes a pitcher in
@@ -66,9 +65,10 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict
 
 from src.core.config import get_logger
+from src.core.duckdb_queries import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText
 from src.statcast.coverage import PITCHES_FIRST_SEASON
-from src.strikeouts.strikeout_windows import lagged_window_sums
+from src.strikeouts.strikeout_windows import STARTERS_SQL, lagged_window_sums
 from src.warehouse.finished_later import TABLE as FINISHED_LATER_TABLE
 from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
@@ -113,41 +113,6 @@ HOOK_COLUMNS: Final[tuple[str, ...]] = (
 METRIC_COLUMNS: Final[tuple[str, ...]] = (*CONTEXT_COLUMNS, *HOOK_COLUMNS)
 
 EASTERN: Final[str] = "America/New_York"
-CENTRAL: Final[str] = "America/Chicago"
-MOUNTAIN: Final[str] = "America/Denver"
-PACIFIC: Final[str] = "America/Los_Angeles"
-ARIZONA: Final[str] = "America/Phoenix"
-TORONTO: Final[str] = "America/Toronto"
-PARK_TIME_ZONES: Final[dict[str, str]] = {
-    "ANA01": PACIFIC, "ARL02": CENTRAL, "ARL03": CENTRAL, "ATL02": EASTERN, "ATL03": EASTERN,
-    "BAL12": EASTERN, "BIR01": CENTRAL, "BOS07": EASTERN, "BST01": EASTERN, "BUF05": EASTERN,
-    "CHI11": CENTRAL, "CHI12": CENTRAL, "CIN09": EASTERN, "CLE08": EASTERN, "DEN02": MOUNTAIN,
-    "DET05": EASTERN, "DUN01": EASTERN, "DYE01": CENTRAL, "FTB01": EASTERN, "HOU03": CENTRAL,
-    "KAN06": CENTRAL, "LON01": "Europe/London", "LOS03": PACIFIC, "MEX02": "America/Mexico_City",
-    "MIA02": EASTERN, "MIL06": CENTRAL, "MIN04": CENTRAL, "MNT01": "America/Monterrey",
-    "NYC20": EASTERN, "NYC21": EASTERN, "OAK01": PACIFIC, "OMA01": CENTRAL, "PHI13": EASTERN,
-    "PHO01": ARIZONA, "PIT08": EASTERN, "SAC01": PACIFIC, "SAN02": PACIFIC, "SEA03": PACIFIC,
-    "SEO01": "Asia/Seoul", "SFO03": PACIFIC, "SJU01": "America/Puerto_Rico", "STL10": CENTRAL,
-    "STP01": EASTERN, "TAM02": EASTERN, "TOK01": "Asia/Tokyo", "TOR02": TORONTO,
-    "WAS11": EASTERN, "WIL02": EASTERN,
-}  # fmt: skip
-"""Time zone of every Retrosheet park in ``bronze.retro_parks`` (checked by the gate: no start
-is left without a zone)."""
-TEAM_TIME_ZONES: Final[dict[str, str]] = {
-    "Arizona Diamondbacks": ARIZONA, "Athletics": PACIFIC, "Atlanta Braves": EASTERN,
-    "Baltimore Orioles": EASTERN, "Boston Red Sox": EASTERN, "Chicago Cubs": CENTRAL,
-    "Chicago White Sox": CENTRAL, "Cincinnati Reds": EASTERN, "Cleveland Guardians": EASTERN,
-    "Cleveland Indians": EASTERN, "Colorado Rockies": MOUNTAIN, "Detroit Tigers": EASTERN,
-    "Houston Astros": CENTRAL, "Kansas City Royals": CENTRAL, "Los Angeles Angels": PACIFIC,
-    "Los Angeles Dodgers": PACIFIC, "Miami Marlins": EASTERN, "Milwaukee Brewers": CENTRAL,
-    "Minnesota Twins": CENTRAL, "New York Mets": EASTERN, "New York Yankees": EASTERN,
-    "Oakland Athletics": PACIFIC, "Philadelphia Phillies": EASTERN, "Pittsburgh Pirates": EASTERN,
-    "San Diego Padres": PACIFIC, "San Francisco Giants": PACIFIC, "Seattle Mariners": PACIFIC,
-    "St. Louis Cardinals": CENTRAL, "Tampa Bay Rays": EASTERN, "Texas Rangers": CENTRAL,
-    "Toronto Blue Jays": TORONTO, "Washington Nationals": EASTERN,
-}  # fmt: skip
-"""Time zone of each club's own park (``silver.games.home_team`` names), for games without a
-Retrosheet park."""
 PITCHER_SLOT: Final[int] = 1
 """``silver.lineup_actual.fielding_pos`` of a pitcher who bats."""
 
@@ -181,14 +146,8 @@ SETTINGS: Final[ContextSettings] = ContextSettings()
 # ---------------------------------------------------------------------------
 def starts_sql() -> SqlText:
     """Every start (box-score starters) with its team, the table's rows."""
-    return """
-        WITH starters AS (
-            SELECT game_pk, TRUE AS is_home, "homeSP_ID" AS pitcher_id
-            FROM silver.game_boxscore WHERE "homeSP_ID" IS NOT NULL
-            UNION ALL
-            SELECT game_pk, FALSE, "awaySP_ID" FROM silver.game_boxscore
-            WHERE "awaySP_ID" IS NOT NULL
-        )
+    return f"""
+        WITH starters AS ({STARTERS_SQL})
         SELECT s.game_pk, s.pitcher_id, s.is_home, CAST(g.season AS INTEGER) AS season,
                g.game_date AS game_start,
                CASE WHEN s.is_home THEN g.home_team_id ELSE g.away_team_id END AS team_id
@@ -198,7 +157,7 @@ def starts_sql() -> SqlText:
 
 
 def games_sql() -> SqlText:
-    """Per game: the home club, Retrosheet's park and day/night flag, and whether pitchers bat."""
+    """Per game: the park's time zone, Retrosheet's day/night flag, and whether pitchers bat."""
     return f"""
         WITH sides AS (
             SELECT game_pk, is_home, bool_or(fielding_pos = {PITCHER_SLOT}) AS has_pitcher
@@ -206,7 +165,7 @@ def games_sql() -> SqlText:
         ), lineups AS (
             SELECT game_pk, bool_and(has_pitcher) AS pitcher_bats FROM sides GROUP BY game_pk
         )
-        SELECT g.game_pk, g.home_team, r.park_id, v.venue_time_zone,
+        SELECT g.game_pk, v.venue_time_zone,
                CASE r.day_night WHEN 'N' THEN 1 WHEN 'D' THEN 0 END AS retro_night,
                coalesce(l.pitcher_bats, FALSE) AS pitcher_bats
         FROM silver.games g
@@ -231,21 +190,6 @@ def team_starts_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
-def park_zones(games: pd.DataFrame) -> pd.Series[str]:
-    """The time zone of each game's park.
-
-    The venue's own zone from the MLB schedule (``bronze.mlb_schedule_info``) when the game has
-    one, else Retrosheet's park, else the home club's own park.
-    """
-    by_venue = games.get("venue_time_zone")
-    by_park = games["park_id"].map(PARK_TIME_ZONES)
-    by_team = games["home_team"].map(TEAM_TIME_ZONES)
-    zones: pd.Series[str] = by_park.where(by_park.notna(), by_team)
-    if by_venue is not None:
-        zones = by_venue.where(by_venue.notna(), zones)
-    return zones
-
-
 def local_start_hours(
     game_start: pd.Series[pd.Timestamp], zones: pd.Series[str]
 ) -> pd.Series[float]:
@@ -265,10 +209,10 @@ def local_start_hours(
 def game_context(games: pd.DataFrame, settings: ContextSettings = SETTINGS) -> pd.DataFrame:
     """Per game (``game_pk``): :data:`CONTEXT_COLUMNS` and :data:`INFO_COLUMNS`.
 
-    ``games`` holds ``game_pk``, ``season``, ``game_start``, ``home_team``, ``park_id``,
-    ``retro_night`` and ``pitcher_bats``.
+    ``games`` holds ``game_pk``, ``season``, ``game_start``, ``venue_time_zone``, ``retro_night``
+    and ``pitcher_bats``.
     """
-    zones = park_zones(games)
+    zones = games["venue_time_zone"]
     hours = local_start_hours(games["game_start"], zones)
     known = hours.notna()
     night = (hours >= settings.night_from_hour).where(known).astype("Float64")
@@ -342,18 +286,13 @@ class ContextInputs(BaseModel):
 
 def load_inputs(connection: duckdb.DuckDBPyConnection) -> ContextInputs:
     """Read the raw rows on one DuckDB thread (sums are then identical every build)."""
-    row = connection.execute("SELECT current_setting('threads')").fetchone()
-    threads = int(row[0]) if row is not None else 1
-    connection.execute("SET threads = 1")
-    try:
+    with single_threaded(connection):
         counted = counted_condition(connection, "a.game_pk")
         return ContextInputs(
             starts=connection.execute(starts_sql()).df(),
             games=connection.execute(games_sql()).df(),
             team_starts=connection.execute(team_starts_sql(counted)).df(),
         )
-    finally:
-        connection.execute(f"SET threads = {threads}")
 
 
 def build_frame(inputs: ContextInputs, settings: ContextSettings = SETTINGS) -> pd.DataFrame:
