@@ -41,10 +41,10 @@ from src.modeling import store_common
 from src.modeling.run_models import DECISION_THRESHOLD, season_table
 from src.warehouse.warehouse import connect
 
-ADOPTED_V2_RUN_ID: Final[str] = "334a0ea18bc2406d8092441fd2b73d07"
-"""The recorded walk-forward run of the adopted V2 model (README §2; recorded 2026-12-21 from
-commit ``8201534`` with Retrosheet 2026 loaded and 2020 in the frame, 150 inputs, pooled Brier
-0.24140 on 15,295 games; before it ``2e53e2d1``). Dashboards pin it by id, so a later run saved
+ADOPTED_V2_RUN_ID: Final[str] = "e118521945bf47098e3f5662cd95dae6"
+"""The recorded walk-forward run of the adopted V2 model (README §2; recorded 2026-12-27 from
+commit ``1ff37a6`` on the warehouse rebuilt with the corrected streak, 150 inputs, pooled Brier
+0.24141 on 15,295 games; before it ``334a0ea1``). Dashboards pin it by id, so a later run saved
 under the same name cannot change which run they describe."""
 RUNS_TABLE: Final[str] = "meta.model_runs"
 RUN_SEASONS_TABLE: Final[str] = "meta.model_run_seasons"
