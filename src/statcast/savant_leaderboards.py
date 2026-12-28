@@ -4,10 +4,9 @@ One CSV download per board and season from Baseball Savant, cached as raw files 
 ``data/raw/savant_leaderboards/`` so a rebuild never asks the site again (``--refresh`` downloads
 again), with a pause between requests.
 
-**Model inputs** (:data:`SPRINT` and :data:`POP`): eleven seasons, 2015-2025, plus the
-2026 sprint speeds. Each game season uses the *previous* completed season's leaderboard (2016 uses
-2015; 2026 uses
-2025), which is what keeps the values knowable before the game. No game reads the 2026 board.
+**Model inputs** (:data:`SPRINT` and :data:`POP`): twelve seasons, 2015-2026. Each game season
+uses the *previous* completed season's leaderboard (2016 uses 2015; 2026 uses 2025), which is what
+keeps the values knowable before the game. The 2026 boards are first read by 2027 games.
 
 **Dashboard only** (the other boards, :data:`CARD_SEASONS`): Savant's percentile rankings for
 hitters and pitchers and the run values (pitchers' also by pitch type), outs above average and arm
@@ -64,11 +63,12 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/statcast/savant_leaderboards.py",
     "src/core/sql_helpers.py",
 )
-SEASONS: Final[tuple[int, ...]] = tuple(range(2015, 2026))
-"""Pop-time leaderboard seasons."""
+SEASONS: Final[tuple[int, ...]] = tuple(range(2015, 2027))
+"""Seasons of the model-input boards (sprint speed and pop time)."""
 CARD_SEASONS: Final[tuple[int, ...]] = (2026,)
 """Seasons of the dashboard-only boards."""
-SPRINT_SEASONS: Final[tuple[int, ...]] = (*SEASONS, *CARD_SEASONS)
+SPRINT_SEASONS: Final[tuple[int, ...]] = tuple(sorted({*SEASONS, *CARD_SEASONS}))
+"""Sprint speed also feeds the player cards, so it covers both."""
 SITE: Final[str] = "https://baseballsavant.mlb.com/leaderboard/"
 RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(
     attempts=3, first_wait_seconds=2.0, growth="exponential"
