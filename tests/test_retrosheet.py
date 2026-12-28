@@ -30,6 +30,7 @@ from src.retrosheet import (
     verify_crosswalk,
 )
 from src.retrosheet.verify_crosswalk import verify
+from src.warehouse import warehouse
 from tests.support import create_table
 
 GAMELOG_FIELD_COUNT = 161
@@ -341,6 +342,28 @@ class TestStoredSeasons(unittest.TestCase):
         self.add_event_file(2022)
         self.assertEqual(self.run_events(2020, 2021, 2022), 0)
         self.assertEqual(self.stored("retro_events"), [(2020,), (2021,), (2022,)])
+
+    def test_only_seasons_without_event_files_are_downloaded(self) -> None:
+        self.add_event_file(2021)
+        with (
+            mock.patch.object(events, "EVENTS_DIR", self.folder),
+            mock.patch.object(events, "download_season_events") as download,
+        ):
+            events.download_events((2021, 2022))
+        download.assert_called_once_with(2022)
+
+    def test_the_crosswalk_file_is_not_loaded_as_a_raw_table(self) -> None:
+        for name in ("game_crosswalk", "parks"):
+            pd.DataFrame({"park_id": ["CHI11"]}).to_parquet(self.folder / f"{name}.parquet")
+        settings = mock.Mock()
+        settings.paths.retrosheet_processed_dir = self.folder
+        with (
+            mock.patch.object(warehouse, "get_settings", return_value=settings),
+            mock.patch.object(warehouse, "_materialise") as materialise,
+        ):
+            warehouse.load_retrosheet_parquet(duckdb.connect(":memory:"), run_id=1)
+        tables = [call.args[2].table for call in materialise.call_args_list]
+        self.assertEqual(tables, ["bronze.retro_parks"])
 
     def test_the_game_log_pipeline_refuses_a_subset_before_it_downloads(self) -> None:
         with (

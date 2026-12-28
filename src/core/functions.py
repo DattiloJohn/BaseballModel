@@ -241,9 +241,7 @@ def pitches_per_plate_appearance(
 # ---------------------------------------------------------------------------
 # Pitching
 # ---------------------------------------------------------------------------
-def ip_to_decimal(
-    innings_pitched: SeriesOrNumber | Sequence[float], strict: bool = True
-) -> FloatSeries:
+def ip_to_decimal(innings_pitched: SeriesOrNumber | Sequence[float]) -> FloatSeries:
     """Convert baseball innings notation to true decimal innings.
 
     Box scores record partial innings in thirds using the decimal digit as a suffix:
@@ -253,14 +251,13 @@ def ip_to_decimal(
 
     Args:
         innings_pitched: Values in baseball notation.
-        strict: Raise if a fractional part is not .0/.1/.2, so a source that switches
-            to true decimals fails loudly instead of being silently mangled.
 
     Returns:
         Innings as true decimals (``NaN`` preserved).
 
     Raises:
-        ValueError: If ``strict`` and a value is not in baseball notation.
+        ValueError: If a fractional part is not .0/.1/.2, so a source that switches to true
+            decimals fails loudly instead of being silently mangled.
     """
     values = (
         innings_pitched if isinstance(innings_pitched, pd.Series) else pd.Series(innings_pitched)
@@ -268,14 +265,13 @@ def ip_to_decimal(
     numeric = pd.to_numeric(values, errors="coerce")
     whole_innings: FloatSeries = np.floor(numeric)
     fraction = (numeric - whole_innings).round(1)
-    if strict:
-        invalid = fraction[fraction.notna() & ~fraction.isin([0.0, 0.1, 0.2])]
-        if len(invalid):
-            examples = sorted(numeric[invalid.index].unique())[:5]
-            raise ValueError(
-                f"innings-pitched values are not in baseball .0/.1/.2 notation ({len(invalid)} rows, "
-                f"e.g. {examples}). If the source now emits true decimals, call with strict=False."
-            )
+    invalid = fraction[fraction.notna() & ~fraction.isin([0.0, 0.1, 0.2])]
+    if len(invalid):
+        examples = sorted(numeric[invalid.index].unique())[:5]
+        raise ValueError(
+            f"innings-pitched values are not in baseball .0/.1/.2 notation ({len(invalid)} rows, "
+            f"e.g. {examples})"
+        )
     return whole_innings + fraction * 10.0 / 3.0
 
 
@@ -392,30 +388,23 @@ def add_lagged_rolling_means(
     team_column: str,
     window_size: int,
     columns: Sequence[str],
-    lag: int = 1,
-    suffix: str = "_rolling_avg",
     season_column: str | None = None,
     excluded_games: AbstractSet[int] = frozenset(),
-    game_column: str = "game_id",
 ) -> pd.DataFrame:
-    """Append per-team rolling means of ``columns``, shifted so no row sees itself.
+    """Append per-team rolling means of ``columns`` as ``{column}_rolling_avg``.
 
-    With ``lag=1`` a team's value for game N averages only games before N — the
-    project's core no-lookahead rule. Passing ``season_column`` restarts every window
-    each season, so a window can never reach across a gap in the data (such as the
-    missing 2020 season) or mix prior-year form into current-year features.
+    The means are shifted one game, so a team's value for game N averages only games before
+    N — the project's core no-lookahead rule. Passing ``season_column`` restarts every window
+    each season, so prior-year form never mixes into current-year features.
 
     Args:
         frame: One row per team-game, with a ``game_date`` column.
         team_column: Column identifying the team.
         window_size: Number of prior games averaged.
         columns: Columns to average.
-        lag: Games to shift the window back (1 = exclude the current game).
-        suffix: Appended to each averaged column's name.
         season_column: Optional column that resets windows when it changes.
-        excluded_games: Games (in ``game_column``) that keep their slot in the window and add
+        excluded_games: Games (in ``game_id``) that keep their slot in the window and add
             nothing: games finished on a later day (:mod:`src.warehouse.finished_later`).
-        game_column: Column holding each row's game id.
 
     Returns:
         ``frame`` sorted by team (and season) and date, with the rolling columns appended,
@@ -425,16 +414,16 @@ def add_lagged_rolling_means(
     sorted_frame = frame.sort_values(by=[*group_keys, "game_date"]).reset_index(drop=True)
     counted_values = sorted_frame[list(columns)]
     if excluded_games:
-        counted_values = counted_values.mask(sorted_frame[game_column].isin(excluded_games))
+        counted_values = counted_values.mask(sorted_frame["game_id"].isin(excluded_games))
     rolling_means = (
         counted_values.groupby([sorted_frame[key] for key in group_keys])
         .rolling(window=window_size, min_periods=1)
         .mean()
     )
     group_levels = list(range(len(group_keys)))
-    lagged_means = rolling_means.groupby(level=group_levels).shift(lag)
+    lagged_means = rolling_means.groupby(level=group_levels).shift(1)
     lagged_means = lagged_means.reset_index(level=group_levels, drop=True)
-    lagged_means.columns = [f"{column}{suffix}" for column in columns]
+    lagged_means.columns = [f"{column}_rolling_avg" for column in columns]
     lagged_means = lagged_means.round(4)
     return pd.concat(
         [sorted_frame.reset_index(drop=True), lagged_means.reset_index(drop=True)], axis=1

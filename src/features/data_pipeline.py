@@ -499,11 +499,8 @@ def add_team_rolling_features(
         team_column="team_name",
         window_size=window,
         columns=RAW_TEAM_GAME_COLUMNS,
-        lag=1,
-        suffix="_rolling_avg",
         season_column="_season",
         excluded_games=finished_later_games,
-        game_column="game_id",
     )
     rate_blocks = [
         _batting_rates(rolled),

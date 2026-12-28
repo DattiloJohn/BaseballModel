@@ -105,7 +105,7 @@ def body(payload: JsonObject) -> bytes:
 
 class TestParse(unittest.TestCase):
     def test_rows_per_table_and_keys(self) -> None:
-        parsed = pbp.parse_game(GAME_PK, SEASON, game_payload()).rows
+        parsed = pbp.parse_game(GAME_PK, SEASON, game_payload())
         counts = {table: len(rows) for table, rows in parsed.items()}
         self.assertEqual(
             counts,
@@ -127,7 +127,7 @@ class TestParse(unittest.TestCase):
         )
 
     def test_nested_values_and_missing_ones(self) -> None:
-        parsed = pbp.parse_game(GAME_PK, SEASON, game_payload()).rows
+        parsed = pbp.parse_game(GAME_PK, SEASON, game_payload())
         play = parsed["bronze.mlb_pbp_plays"][1]
         self.assertEqual(
             (play["game_pk"], play["season"], play["batter_id"], play["away_score"]),

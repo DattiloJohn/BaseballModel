@@ -90,13 +90,6 @@ GAME_FEATURE_UPSTREAMS: Final[tuple[str, ...]] = (
     "gold.starter_edge_share",
 )
 
-RETROSHEET_PARQUET_EXCLUDED: Final[frozenset[str]] = frozenset(
-    {
-        # The crosswalk is a silver input (silver.game_crosswalk), not raw data.
-        "game_crosswalk",
-    }
-)
-
 SAFE_ID_COLUMNS: Final[tuple[str, ...]] = (
     "game_pk",
     "game_id",
@@ -125,18 +118,17 @@ class WarehouseNotBuiltError(FileNotFoundError):
 # ---------------------------------------------------------------------------
 # Connection and bootstrap
 # ---------------------------------------------------------------------------
-def connect(read_only: bool = False, path: Path | None = None) -> duckdb.DuckDBPyConnection:
+def connect(read_only: bool = False) -> duckdb.DuckDBPyConnection:
     """Open the warehouse.
 
     Args:
         read_only: Open without write access (consumers; never blocks a writer's reads).
-        path: Warehouse file; defaults to the configured warehouse path.
 
     Raises:
         WarehouseNotBuiltError: If ``read_only`` and the file does not exist.
     """
     settings = get_settings()
-    warehouse_path = path or settings.paths.warehouse_path
+    warehouse_path = settings.paths.warehouse_path
     if read_only and not warehouse_path.exists():
         raise WarehouseNotBuiltError(
             f"warehouse not built yet: {warehouse_path}\n"
@@ -299,7 +291,7 @@ def load_retrosheet_parquet(connection: duckdb.DuckDBPyConnection, run_id: int) 
     retrosheet_dir = get_settings().paths.retrosheet_processed_dir
     for parquet_path in sorted(retrosheet_dir.glob("*.parquet")):
         table_stem = parquet_path.stem
-        if table_stem in RETROSHEET_PARQUET_EXCLUDED:
+        if table_stem == "game_crosswalk":  # a silver input (silver.game_crosswalk), not raw data
             continue
         if fetch_count(connection, f"SELECT count(*) FROM read_parquet('{parquet_path}')") == 0:
             logger.info("  (skipping empty retrosheet table: %s)", table_stem)

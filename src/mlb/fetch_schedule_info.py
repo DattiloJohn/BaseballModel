@@ -2,8 +2,7 @@
 
 One MLB Stats API schedule request per season (``hydrate=gameInfo,venue(location,fieldInfo,
 timezone)``, regular season only), cached as raw JSON under ``data/raw/mlb_schedule_info/`` so a
-rebuild never asks the API again (``--refresh`` downloads again). Ten requests in all: the
-2020 season is left out (it lives only in the ``isolated`` schema, README §1).
+rebuild never asks the API again (``--refresh`` downloads again).
 
 Per game: the venue (id, name, coordinates, **its own time zone**, elevation, field azimuth, wall
 distances, capacity, roof), the series (game number, length), MLB's own day/night label, the
@@ -49,7 +48,7 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger, get_settings
 from src.core.http_client import JsonResponse, RetryPolicy, with_retries
 from src.core.sql_helpers import SqlText
-from src.mlb.mlb_api import SCHEDULE_URL
+from src.mlb.mlb_api import OFFICIAL_GAME_STATES, SCHEDULE_URL, nested_value
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -69,8 +68,6 @@ SOURCES: Final[tuple[str, ...]] = (
 )
 SEASONS: Final[tuple[int, ...]] = tuple(range(2000, 2027))
 """Seasons of the modelled tables."""
-PLAYED_STATUSES: Final[frozenset[str]] = frozenset({"Final", "Completed Early"})
-"""Listing statuses of a game that was played (preferred when a game is listed more than once)."""
 HYDRATE: Final[str] = "gameInfo,venue(location,fieldInfo,timezone)"
 RETRY_POLICY: Final[RetryPolicy] = RetryPolicy(
     attempts=3, first_wait_seconds=2.0, growth="exponential"
@@ -93,16 +90,6 @@ def cache_dir() -> Path:
     return get_settings().paths.data_dir / "raw" / "mlb_schedule_info"
 
 
-def _get(mapping: Mapping[str, Any] | None, *path: str) -> Any:
-    """``mapping[path[0]][path[1]]...``, or None as soon as a level is missing."""
-    value: Any = mapping
-    for key in path:
-        if not isinstance(value, Mapping):
-            return None
-        value = value.get(key)
-    return value
-
-
 def parse_games(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     """One row of :data:`COLUMNS` for every regular-season game in a schedule response."""
     rows: list[dict[str, Any]] = []
@@ -111,14 +98,14 @@ def parse_games(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
             if game.get("gameType") != "R":
                 continue
             venue = game.get("venue")
-            field = _get(venue, "fieldInfo")
+            field = nested_value(venue, "fieldInfo")
             rows.append(
                 {
                     "game_pk": game["gamePk"],
                     "season": int(game["season"]),
                     "official_date": game.get("officialDate"),
                     "game_datetime_utc": game.get("gameDate"),
-                    "status": _get(game, "status", "detailedState"),
+                    "status": nested_value(game, "status", "detailedState"),
                     "game_type": game.get("gameType"),
                     "day_night": game.get("dayNight"),
                     "double_header": game.get("doubleHeader"),
@@ -126,26 +113,30 @@ def parse_games(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
                     "series_game_number": game.get("seriesGameNumber"),
                     "games_in_series": game.get("gamesInSeries"),
                     "scheduled_innings": game.get("scheduledInnings"),
-                    "home_team_id": _get(game, "teams", "home", "team", "id"),
-                    "away_team_id": _get(game, "teams", "away", "team", "id"),
-                    "venue_id": _get(venue, "id"),
-                    "venue_name": _get(venue, "name"),
-                    "venue_latitude": _get(venue, "location", "defaultCoordinates", "latitude"),
-                    "venue_longitude": _get(venue, "location", "defaultCoordinates", "longitude"),
-                    "venue_azimuth": _get(venue, "location", "azimuthAngle"),
-                    "venue_elevation_ft": _get(venue, "location", "elevation"),
-                    "venue_time_zone": _get(venue, "timeZone", "id"),
-                    "roof_type": _get(field, "roofType"),
-                    "turf_type": _get(field, "turfType"),
-                    "capacity": _get(field, "capacity"),
-                    "left_line_ft": _get(field, "leftLine"),
-                    "left_center_ft": _get(field, "leftCenter"),
-                    "center_ft": _get(field, "center"),
-                    "right_center_ft": _get(field, "rightCenter"),
-                    "right_line_ft": _get(field, "rightLine"),
-                    "attendance": _get(game, "gameInfo", "attendance"),
-                    "game_duration_minutes": _get(game, "gameInfo", "gameDurationMinutes"),
-                    "first_pitch_utc": _get(game, "gameInfo", "firstPitch"),
+                    "home_team_id": nested_value(game, "teams", "home", "team", "id"),
+                    "away_team_id": nested_value(game, "teams", "away", "team", "id"),
+                    "venue_id": nested_value(venue, "id"),
+                    "venue_name": nested_value(venue, "name"),
+                    "venue_latitude": nested_value(
+                        venue, "location", "defaultCoordinates", "latitude"
+                    ),
+                    "venue_longitude": nested_value(
+                        venue, "location", "defaultCoordinates", "longitude"
+                    ),
+                    "venue_azimuth": nested_value(venue, "location", "azimuthAngle"),
+                    "venue_elevation_ft": nested_value(venue, "location", "elevation"),
+                    "venue_time_zone": nested_value(venue, "timeZone", "id"),
+                    "roof_type": nested_value(field, "roofType"),
+                    "turf_type": nested_value(field, "turfType"),
+                    "capacity": nested_value(field, "capacity"),
+                    "left_line_ft": nested_value(field, "leftLine"),
+                    "left_center_ft": nested_value(field, "leftCenter"),
+                    "center_ft": nested_value(field, "center"),
+                    "right_center_ft": nested_value(field, "rightCenter"),
+                    "right_line_ft": nested_value(field, "rightLine"),
+                    "attendance": nested_value(game, "gameInfo", "attendance"),
+                    "game_duration_minutes": nested_value(game, "gameInfo", "gameDurationMinutes"),
+                    "first_pitch_utc": nested_value(game, "gameInfo", "firstPitch"),
                 }
             )
     return rows
@@ -208,7 +199,7 @@ def read_cache(directory: Path) -> pd.DataFrame:
 
 def one_listing_per_game(frame: pd.DataFrame) -> pd.DataFrame:
     """The first played listing of each game, else its first listing (rows keep their order)."""
-    played = frame["status"].isin(PLAYED_STATUSES)
+    played = frame["status"].isin(OFFICIAL_GAME_STATES)
     ranked = frame.assign(_unplayed=~played, _order=np.arange(len(frame)))
     chosen = ranked.sort_values(["_unplayed", "_order"], kind="stable").drop_duplicates("game_pk")
     return frame.loc[chosen.sort_values("_order").index].reset_index(drop=True)

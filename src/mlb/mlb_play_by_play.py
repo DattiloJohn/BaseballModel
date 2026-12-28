@@ -63,6 +63,7 @@ from pydantic import BaseModel, ConfigDict
 from src.core.config import get_logger, get_settings
 from src.core.http_client import RetryPolicy, with_retries
 from src.core.sql_helpers import SqlText
+from src.mlb.mlb_api import nested_value
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
@@ -80,6 +81,7 @@ SEASONS: Final[tuple[int, ...]] = tuple(range(2000, 2027))
 """Seasons with cached play-by-play."""
 SOURCES: Final[tuple[str, ...]] = (
     "src/mlb/mlb_play_by_play.py",
+    "src/mlb/mlb_api.py",
     "src/core/sql_helpers.py",
 )
 BUILDER_COMMAND: Final[str] = "python -m src.mlb.mlb_play_by_play --build"
@@ -261,18 +263,9 @@ LAYOUTS: Final[tuple[TableLayout, ...]] = (PLAYS, EVENTS, RUNNERS, CREDITS)
 # ---------------------------------------------------------------------------
 # Parsing
 # ---------------------------------------------------------------------------
-def _get(value: Any, path: Sequence[str]) -> Any:
-    """``value[path[0]][path[1]]...``, or None as soon as a level is missing."""
-    for key in path:
-        if not isinstance(value, Mapping):
-            return None
-        value = value.get(key)
-    return value
-
-
 def _row(layout: TableLayout, keys: Sequence[int], source: JsonObject) -> Row:
     row: Row = {key.name: value for key, value in zip(layout.keys, keys, strict=True)}
-    row.update({column.name: _get(source, column.path) for column in layout.columns})
+    row.update({column.name: nested_value(source, *column.path) for column in layout.columns})
     return row
 
 
@@ -283,28 +276,20 @@ def _objects(value: Any) -> list[JsonObject]:
     return [item for item in value if isinstance(item, Mapping)]
 
 
-class ParsedGame(BaseModel):
-    """One game's rows for each table, keyed by table name."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    rows: dict[str, list[Row]]
-
-
 def plays_of(payload: Any) -> list[JsonObject]:
     """The plate appearances of a ``playByPlay`` response.
 
     Raises:
         ValueError: If the response has no ``allPlays`` list, or it is empty.
     """
-    plays = _get(payload, ("allPlays",))
+    plays = nested_value(payload, "allPlays")
     if not isinstance(plays, list) or not plays:
         raise ValueError("the response has no plays")
     return _objects(plays)
 
 
-def parse_game(game_pk: int, season: int, payload: Any) -> ParsedGame:
-    """Every table's rows for one game's ``playByPlay`` response.
+def parse_game(game_pk: int, season: int, payload: Any) -> dict[str, list[Row]]:
+    """One game's rows for each table, keyed by table name, from its ``playByPlay`` response.
 
     Raises:
         ValueError: If the response has no plays, or a play has no ``atBatIndex``.
@@ -323,7 +308,7 @@ def parse_game(game_pk: int, season: int, payload: Any) -> ParsedGame:
             for credit_index, credit in enumerate(_objects(runner.get("credits"))):
                 credit_keys = (*keys, runner_index, credit_index)
                 rows[CREDITS.table].append(_row(CREDITS, credit_keys, credit))
-    return ParsedGame(rows=rows)
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -475,7 +460,7 @@ def season_frames(directory: Path, games: Sequence[CachedGame]) -> dict[str, pd.
     rows: dict[str, list[Row]] = {layout.table: [] for layout in LAYOUTS}
     for game in games:
         parsed = parse_game(game.game_pk, game.season, read_cached(directory, game))
-        for table, table_rows in parsed.rows.items():
+        for table, table_rows in parsed.items():
             rows[table].extend(table_rows)
     return {
         layout.table: pd.DataFrame(

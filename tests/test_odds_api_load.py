@@ -157,6 +157,18 @@ class TestLoadFile(unittest.TestCase):
         self.assertEqual(rows, [(100, 1), (90, 0)])
         connection.close()
 
+    def test_price_columns_keep_their_order_and_types(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            connection = duckdb.connect(":memory:")
+            oal.load_file(_pull_file(Path(tmp)), connection)
+        rows = connection.execute("DESCRIBE silver.odds_api_h2h_prices").fetchall()
+        types = {row[0]: row[1] for row in rows}
+        self.assertEqual(list(types), list(oal.SILVER_COLUMNS))
+        self.assertEqual(types["commence_ts"], "TIMESTAMP WITH TIME ZONE")
+        self.assertEqual((types["copy_no"], types["price"]), ("INTEGER", "INTEGER"))
+        self.assertEqual((types["event_id"], types["outcome_side"]), ("VARCHAR", "VARCHAR"))
+        connection.close()
+
     def test_timestamps_are_stored_as_time_zone_aware_values(self) -> None:
         connection = duckdb.connect(":memory:")
         with tempfile.TemporaryDirectory() as tmp:

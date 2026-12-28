@@ -562,9 +562,7 @@ def _insert_unseen_games(
     return count_rows(connection, "bronze.mlb_boxscore") - rows_before
 
 
-def load_into(
-    connection: duckdb.DuckDBPyConnection, new_games: pd.DataFrame, replace: bool = False
-) -> int:
+def load_into(connection: duckdb.DuckDBPyConnection, new_games: pd.DataFrame) -> int:
     """Upsert fetched games into ``bronze.mlb_boxscore`` and return the rows inserted.
 
     Idempotent: games whose ``game_pk`` is already stored are skipped. The build is
@@ -574,13 +572,11 @@ def load_into(
     table_present = table_exists(connection, "bronze", "mlb_boxscore")
     connection.register("_mlb_new", new_games)
     try:
-        if replace or not table_present:
-            connection.execute(
-                "CREATE OR REPLACE TABLE bronze.mlb_boxscore AS SELECT * FROM _mlb_new"
-            )
-            inserted = len(new_games)
-        else:
+        if table_present:
             inserted = _insert_unseen_games(connection, new_games.columns)
+        else:
+            connection.execute("CREATE TABLE bronze.mlb_boxscore AS SELECT * FROM _mlb_new")
+            inserted = len(new_games)
     finally:
         connection.unregister("_mlb_new")
     record_ingest(connection, "mlb_api", f"fetch_mlb_games ({len(new_games)} fetched)", inserted)
@@ -596,12 +592,6 @@ def stored_game_pks() -> frozenset[int]:
             return frozenset()
         rows = connection.execute("SELECT DISTINCT game_pk FROM bronze.mlb_boxscore").fetchall()
     return frozenset(int(row[0]) for row in rows)
-
-
-def load_to_warehouse(new_games: pd.DataFrame, replace: bool = False) -> int:
-    """Open the warehouse and :func:`load_into` it."""
-    with connect() as connection:
-        return load_into(connection, new_games, replace=replace)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -621,7 +611,8 @@ def main(argv: list[str] | None = None) -> int:
     if new_games.empty:
         print("bronze.mlb_boxscore: nothing new to insert")
         return 0
-    inserted = load_to_warehouse(new_games)
+    with connect() as connection:
+        inserted = load_into(connection, new_games)
     print(
         f"bronze.mlb_boxscore: inserted {inserted} new games "
         f"({len(new_games) - inserted} already present)"

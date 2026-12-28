@@ -36,6 +36,7 @@ import urllib.error
 import urllib.request
 from typing import Final
 
+import certifi
 import duckdb
 import pandas as pd
 from pydantic import BaseModel, ConfigDict
@@ -45,10 +46,8 @@ from src.core.sql_helpers import SqlText, count_rows, fetch_count, table_exists
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
     TableBuild,
-    enforce_quality_rules,
     record_build,
     record_ingest,
-    zero_rules,
 )
 
 logger = get_logger(__name__)
@@ -60,22 +59,13 @@ SOURCES: Final[tuple[str, ...]] = (
 BUILDER_COMMAND: Final[str] = "python -m src.warehouse.player_xwalk"
 
 
-class ChadwickRegisterSource(BaseModel):
-    """Where the Chadwick register lives: 16 CSV shards keyed by a hex character."""
-
-    model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
-
-    base_url: str = "https://raw.githubusercontent.com/chadwickbureau/register/master/data"
-    shard_keys: str = "0123456789abcdef"
-    """``people-0.csv`` … ``people-f.csv``, split by the first hex character of ``key_uuid``."""
-    timeout_seconds: int = 90
-
-    def shard_urls(self) -> list[str]:
-        """URL of every shard, in shard order."""
-        return [f"{self.base_url}/people-{shard}.csv" for shard in self.shard_keys]
-
-
-CHADWICK_REGISTER: Final[ChadwickRegisterSource] = ChadwickRegisterSource()
+REGISTER_SHARD_KEYS: Final[str] = "0123456789abcdef"
+"""``people-0.csv`` … ``people-f.csv``, split by the first hex character of ``key_uuid``."""
+REGISTER_SHARD_URLS: Final[tuple[str, ...]] = tuple(
+    f"https://raw.githubusercontent.com/chadwickbureau/register/master/data/people-{shard}.csv"
+    for shard in REGISTER_SHARD_KEYS
+)
+REGISTER_TIMEOUT_SECONDS: Final[int] = 90
 
 XWALK_COLUMNS: Final[dict[str, str]] = {
     "key_mlbam": "mlbam_id",
@@ -101,32 +91,19 @@ class RegisterDownloadError(RuntimeError):
 # ---------------------------------------------------------------------------
 # Bronze ingest
 # ---------------------------------------------------------------------------
-def _ssl_context() -> ssl.SSLContext:
-    """CA context that also works on macOS framework Python, which lacks system CAs.
-
-    Prefers certifi's bundle (the reason pybaseball reaches the same host while a bare
-    urllib call fails with CERTIFICATE_VERIFY_FAILED) and falls back to the platform
-    default when certifi is not installed.
-    """
-    try:
-        import certifi
-    except ModuleNotFoundError:
-        return ssl.create_default_context()
-    return ssl.create_default_context(cafile=certifi.where())
-
-
-def download_register(source: ChadwickRegisterSource = CHADWICK_REGISTER) -> pd.DataFrame:
+def download_register() -> pd.DataFrame:
     """Download and concatenate every register shard, as received (all source columns).
 
     Raises:
         RegisterDownloadError: If a shard cannot be fetched.
     """
-    context = _ssl_context()
+    # macOS framework Python has no system CA certificates, so a bare urllib call would fail
+    context = ssl.create_default_context(cafile=certifi.where())
     shards: list[pd.DataFrame] = []
-    for url in source.shard_urls():
+    for url in REGISTER_SHARD_URLS:
         try:
             with urllib.request.urlopen(
-                url, timeout=source.timeout_seconds, context=context
+                url, timeout=REGISTER_TIMEOUT_SECONDS, context=context
             ) as response:
                 # every column as text: id columns mix integers and blanks
                 shards.append(pd.read_csv(response, dtype=str, low_memory=False))
@@ -167,9 +144,7 @@ def ingest_chadwick(connection: duckdb.DuckDBPyConnection, refresh: bool = False
         builder=f"{BUILDER_COMMAND} --refresh",
     )
     row_count = record_build(connection, build)
-    record_ingest(
-        connection, "chadwick_register", f"{len(CHADWICK_REGISTER.shard_keys)} shards", row_count
-    )
+    record_ingest(connection, "chadwick_register", f"{len(REGISTER_SHARD_URLS)} shards", row_count)
     logger.info(
         "  bronze.chadwick_register %10s rows  (%.1fs)", f"{row_count:,}", time.time() - started_at
     )
@@ -253,8 +228,6 @@ class XwalkUniquenessReport(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True, extra="forbid")
 
     rows: int
-    duplicate_mlbam_ids: int
-    """Must be 0. The primary key guarantees it; checked so a regression is visible."""
     duplicate_retro_ids: int
     """Reported, not gated: two MLBAM ids sharing a Retrosheet id would corrupt Retrosheet
     joins, but a handful of such collisions exist upstream."""
@@ -280,11 +253,6 @@ def uniqueness_report(connection: duckdb.DuckDBPyConnection) -> XwalkUniquenessR
     """Compute :class:`XwalkUniquenessReport` (read-only)."""
     return XwalkUniquenessReport(
         rows=count_rows(connection, "silver.player_xwalk"),
-        duplicate_mlbam_ids=fetch_count(
-            connection,
-            "SELECT count(*) FROM (SELECT mlbam_id FROM silver.player_xwalk "
-            "GROUP BY mlbam_id HAVING count(*) > 1)",
-        ),
         duplicate_retro_ids=fetch_count(
             connection,
             "SELECT count(*) FROM (SELECT retro_id FROM silver.player_xwalk "
@@ -331,17 +299,13 @@ def coverage_report(connection: duckdb.DuckDBPyConnection) -> XwalkCoverageRepor
 # Orchestration and CLI
 # ---------------------------------------------------------------------------
 def build(refresh: bool = False) -> None:
-    """Ingest the register, conform the crosswalk and enforce its identity gate."""
+    """Ingest the register, and conform the crosswalk (its primary key keeps ids unique)."""
     with connect() as connection:
         logger.info("Player-ID crosswalk build")
         ingest_chadwick(connection, refresh=refresh)
         build_player_xwalk(connection)
-        uniqueness = uniqueness_report(connection)
-        logger.info("\n  uniqueness: %s", uniqueness.model_dump())
+        logger.info("\n  uniqueness: %s", uniqueness_report(connection).model_dump())
         logger.info("  coverage:   %s", coverage_report(connection).model_dump())
-        enforce_quality_rules(
-            connection, "silver.player_xwalk", zero_rules(uniqueness, ("duplicate_mlbam_ids",))
-        )
 
 
 def main(argv: list[str] | None = None) -> int:

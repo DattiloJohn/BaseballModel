@@ -38,8 +38,6 @@ class TestRollingLagNoLeakage(unittest.TestCase):
             team_column="team_name",
             window_size=3,
             columns=["stat"],
-            lag=1,
-            suffix="_roll",
         )
 
     def team_rows(self, team: str) -> pd.DataFrame:
@@ -53,11 +51,11 @@ class TestRollingLagNoLeakage(unittest.TestCase):
         first_rows = (
             self.rolled.sort_values(["team_name", "game_date"]).groupby("team_name").head(1)
         )
-        self.assertTrue(first_rows["stat_roll"].isna().all())
+        self.assertTrue(first_rows["stat_rolling_avg"].isna().all())
 
     def test_value_uses_only_prior_games(self) -> None:
         # Team A stats are 1,2,3,4 on consecutive days; game 4 must see mean(1,2,3) = 2.0.
-        team_a_rolled = self.team_rows("A")["stat_roll"].to_numpy(dtype=float)
+        team_a_rolled = self.team_rows("A")["stat_rolling_avg"].to_numpy(dtype=float)
         self.assertTrue(np.isnan(team_a_rolled[0]))
         self.assertAlmostEqual(team_a_rolled[1], 1.0)
         self.assertAlmostEqual(team_a_rolled[2], 1.5)
@@ -74,11 +72,9 @@ class TestSeasonReset(unittest.TestCase):
                 "stat": [1.0, 2.0, 3.0],
             }
         )
-        rolled = add_lagged_rolling_means(
-            games, "team_name", 45, ["stat"], lag=1, suffix="_roll", season_column="season"
-        )
+        rolled = add_lagged_rolling_means(games, "team_name", 45, ["stat"], season_column="season")
         opener = rolled[rolled["season"] == 2022].iloc[0]
-        self.assertTrue(np.isnan(opener["stat_roll"]))
+        self.assertTrue(np.isnan(opener["stat_rolling_avg"]))
 
 
 class TestFeatureColumnContract(unittest.TestCase):

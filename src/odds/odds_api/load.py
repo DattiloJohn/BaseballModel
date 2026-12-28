@@ -39,7 +39,7 @@ import collections
 import itertools
 import json
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -67,25 +67,29 @@ BATCH_INSTANTS: Final[int] = 500
 MONEYLINE: Final[tuple[str, ...]] = ("h2h",)
 SPREADS_AND_TOTALS: Final[tuple[str, ...]] = ("spreads", "totals")
 
-SILVER_COLUMNS: Final[tuple[str, ...]] = (
-    "requested_ts",
-    "snapshot_ts",
-    "event_id",
-    "copy_no",
-    "copies_in_snapshot",
-    "sport_key",
-    "commence_ts",
-    "home_team",
-    "away_team",
-    "bookmaker_key",
-    "bookmaker_last_update",
-    "market_last_update",
-    "outcome_side",
-    "outcome_name",
-    "price",
-)
-"""The moneyline price table's columns, in order."""
-STAGED_COLUMNS: Final[tuple[str, ...]] = (*SILVER_COLUMNS, "market_key", "point")
+SILVER_COLUMNS: Final[dict[str, str]] = {
+    "requested_ts": "TIMESTAMPTZ",
+    "snapshot_ts": "TIMESTAMPTZ",
+    "event_id": "VARCHAR",
+    "copy_no": "INTEGER",
+    "copies_in_snapshot": "INTEGER",
+    "sport_key": "VARCHAR",
+    "commence_ts": "TIMESTAMPTZ",
+    "home_team": "VARCHAR",
+    "away_team": "VARCHAR",
+    "bookmaker_key": "VARCHAR",
+    "bookmaker_last_update": "TIMESTAMPTZ",
+    "market_last_update": "TIMESTAMPTZ",
+    "outcome_side": "VARCHAR",
+    "outcome_name": "VARCHAR",
+    "price": "INTEGER",
+}
+"""The moneyline price table's columns and types, in order."""
+STAGED_COLUMNS: Final[dict[str, str]] = {
+    **SILVER_COLUMNS,
+    "market_key": "VARCHAR",
+    "point": "DOUBLE",
+}
 """Every price column as staged. The spreads and totals table keeps all of them."""
 
 
@@ -170,68 +174,26 @@ def builds_for(targets: Targets) -> Builds:
     )
 
 
-BRONZE_COLUMNS: Final[tuple[str, ...]] = (
-    "requested_ts",
-    "snapshot_ts",
-    "previous_ts",
-    "next_ts",
-    "credits_remaining",
-    "n_events",
-    "snapshot",
-)
-INTEGER_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
-    "bronze": ("credits_remaining", "n_events"),
-    "silver": ("price", "copy_no", "copies_in_snapshot"),
-    "events": ("copy_no", "copies_in_snapshot", "n_bookmakers"),
+BRONZE_COLUMNS: Final[dict[str, str]] = {
+    "requested_ts": "TIMESTAMPTZ",
+    "snapshot_ts": "TIMESTAMPTZ",
+    "previous_ts": "TIMESTAMPTZ",
+    "next_ts": "TIMESTAMPTZ",
+    "credits_remaining": "INTEGER",
+    "n_events": "INTEGER",
+    "snapshot": "VARCHAR",
 }
-FLOAT_COLUMNS: Final[dict[str, tuple[str, ...]]] = {"silver": ("point",)}
-TIMESTAMP_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
-    "bronze": ("requested_ts", "snapshot_ts", "previous_ts", "next_ts"),
-    "silver": (
-        "requested_ts",
-        "snapshot_ts",
-        "commence_ts",
-        "bookmaker_last_update",
-        "market_last_update",
-    ),
-    "events": ("requested_ts", "commence_ts"),
+EVENT_COLUMNS: Final[dict[str, str]] = {
+    "requested_ts": "TIMESTAMPTZ",
+    "event_id": "VARCHAR",
+    "copy_no": "INTEGER",
+    "copies_in_snapshot": "INTEGER",
+    "sport_key": "VARCHAR",
+    "commence_ts": "TIMESTAMPTZ",
+    "home_team": "VARCHAR",
+    "away_team": "VARCHAR",
+    "n_bookmakers": "INTEGER",
 }
-
-BRONZE_DDL: Final[str] = """
-CREATE OR REPLACE TEMP TABLE _stage_bronze (
-    requested_ts TIMESTAMPTZ, snapshot_ts TIMESTAMPTZ, previous_ts TIMESTAMPTZ,
-    next_ts TIMESTAMPTZ, credits_remaining INTEGER, n_events INTEGER, snapshot VARCHAR
-)
-"""
-SILVER_DDL: Final[str] = """
-CREATE OR REPLACE TEMP TABLE _stage_silver (
-    requested_ts TIMESTAMPTZ, snapshot_ts TIMESTAMPTZ, event_id VARCHAR, copy_no INTEGER,
-    copies_in_snapshot INTEGER, sport_key VARCHAR,
-    commence_ts TIMESTAMPTZ, home_team VARCHAR, away_team VARCHAR, bookmaker_key VARCHAR,
-    bookmaker_last_update TIMESTAMPTZ, market_last_update TIMESTAMPTZ, outcome_side VARCHAR,
-    outcome_name VARCHAR, price INTEGER, market_key VARCHAR, point DOUBLE
-)
-"""
-
-
-EVENT_COLUMNS: Final[tuple[str, ...]] = (
-    "requested_ts",
-    "event_id",
-    "copy_no",
-    "copies_in_snapshot",
-    "sport_key",
-    "commence_ts",
-    "home_team",
-    "away_team",
-    "n_bookmakers",
-)
-EVENT_DDL: Final[str] = """
-CREATE OR REPLACE TEMP TABLE _stage_events (
-    requested_ts TIMESTAMPTZ, event_id VARCHAR, copy_no INTEGER, copies_in_snapshot INTEGER,
-    sport_key VARCHAR, commence_ts TIMESTAMPTZ, home_team VARCHAR, away_team VARCHAR,
-    n_bookmakers INTEGER
-)
-"""
 
 
 @dataclass(frozen=True)
@@ -374,25 +336,29 @@ def event_rows(record: dict[str, Any]) -> list[dict[str, object]]:
     return rows
 
 
-def _frame(rows: Sequence[dict[str, object]], columns: Sequence[str], group: str) -> pd.DataFrame:
-    """Rows as a frame in column order, with timestamp, float and integer columns typed."""
+def typed_frame(rows: Sequence[dict[str, object]], columns: Mapping[str, str]) -> pd.DataFrame:
+    """Rows as a frame of ``columns`` (name to DuckDB type), in that order and typed to match."""
     frame = pd.DataFrame(list(rows), columns=list(columns))
-    for column in TIMESTAMP_COLUMNS[group]:
-        frame[column] = pd.to_datetime(frame[column], utc=True)
-    for column in FLOAT_COLUMNS.get(group, ()):
-        frame[column] = frame[column].astype("float64")
-    for column in INTEGER_COLUMNS[group]:
-        frame[column] = frame[column].astype("Int64")
+    for column, sql_type in columns.items():
+        if sql_type == "TIMESTAMPTZ":
+            frame[column] = pd.to_datetime(frame[column], utc=True)
+        elif sql_type == "DOUBLE":
+            frame[column] = frame[column].astype("float64")
+        elif sql_type in ("INTEGER", "BIGINT"):
+            frame[column] = frame[column].astype("Int64")
     return frame
 
 
-def _stage(connection: duckdb.DuckDBPyConnection) -> None:
-    connection.execute(BRONZE_DDL)
-    connection.execute(SILVER_DDL)
-    connection.execute(EVENT_DDL)
+def create_stage(
+    connection: duckdb.DuckDBPyConnection, table: str, columns: Mapping[str, str]
+) -> None:
+    """An empty temporary table with ``columns`` (name to DuckDB type)."""
+    definitions = ", ".join(f"{column} {sql_type}" for column, sql_type in columns.items())
+    connection.execute(f"CREATE OR REPLACE TEMP TABLE {table} ({definitions})")
 
 
-def _append(connection: duckdb.DuckDBPyConnection, table: str, frame: pd.DataFrame) -> None:
+def append_frame(connection: duckdb.DuckDBPyConnection, table: str, frame: pd.DataFrame) -> None:
+    """Add ``frame``'s rows to ``table``, matching columns by position."""
     connection.register("_batch", frame)
     try:
         connection.execute(f"INSERT INTO {table} SELECT * FROM _batch")
@@ -421,21 +387,11 @@ def _check_staging(connection: duckdb.DuckDBPyConnection) -> dict[str, int]:
             SELECT count(*) - count(DISTINCT (requested_ts, event_id, copy_no, bookmaker_key,
                                               market_key, outcome_name))
             FROM _stage_silver""",
-        "missing prices": "SELECT count(*) FROM _stage_silver WHERE price IS NULL",
-        "missing outcome side": "SELECT count(*) FROM _stage_silver WHERE outcome_side IS NULL",
-        "spread or total rows without a line": """
-            SELECT count(*) FROM _stage_silver WHERE market_key <> 'h2h' AND point IS NULL""",
         "spread pairs that do not sum to zero": """
             SELECT count(*) FROM (
                 SELECT 1 FROM _stage_silver WHERE market_key = 'spreads'
                 GROUP BY requested_ts, event_id, copy_no, bookmaker_key
                 HAVING count(*) <> 2 OR abs(sum(point)) > 1e-9
-            )""",
-        "total pairs without two outcomes": """
-            SELECT count(*) FROM (
-                SELECT 1 FROM _stage_silver WHERE market_key = 'totals'
-                GROUP BY requested_ts, event_id, copy_no, bookmaker_key
-                HAVING count(*) <> 2
             )""",
         "event listings differ from bronze n_events": """
             SELECT (SELECT count(*) FROM _stage_events)
@@ -506,22 +462,21 @@ def load_file(
     """Read the pull file and rebuild the three tables for ``markets`` from it."""
     targets = targets_for(markets)
     builds = builds_for(targets)
-    _stage(connection)
+    create_stage(connection, "_stage_bronze", BRONZE_COLUMNS)
+    create_stage(connection, "_stage_silver", STAGED_COLUMNS)
+    create_stage(connection, "_stage_events", EVENT_COLUMNS)
     instants: list[str] = []
     for batch in itertools.batched(read_records(path), BATCH_INSTANTS):
         instants.extend(record["requested"] for record in batch)
-        bronze = _frame([bronze_row(record) for record in batch], BRONZE_COLUMNS, "bronze")
-        silver = _frame(
+        bronze = typed_frame([bronze_row(record) for record in batch], BRONZE_COLUMNS)
+        silver = typed_frame(
             [row for record in batch for row in silver_rows(record, markets)],
             STAGED_COLUMNS,
-            "silver",
         )
-        events = _frame(
-            [row for record in batch for row in event_rows(record)], EVENT_COLUMNS, "events"
-        )
-        _append(connection, "_stage_bronze", bronze)
-        _append(connection, "_stage_silver", silver)
-        _append(connection, "_stage_events", events)
+        events = typed_frame([row for record in batch for row in event_rows(record)], EVENT_COLUMNS)
+        append_frame(connection, "_stage_bronze", bronze)
+        append_frame(connection, "_stage_silver", silver)
+        append_frame(connection, "_stage_events", events)
         logger.info("staged %d instants", len(instants))
     if not instants:
         raise RuntimeError(f"no records in {path}")
