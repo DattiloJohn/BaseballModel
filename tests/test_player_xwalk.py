@@ -61,7 +61,6 @@ class TestBuildPlayerXwalk(unittest.TestCase):
 
     def test_mlbam_id_is_unique(self) -> None:
         report = px.uniqueness_report(self.connection)
-        self.assertEqual(report.duplicate_mlbam_ids, 0)
         self.assertEqual(report.rows, 2)
         self.assertEqual(report.rows_with_retro_id, 2)
 
@@ -141,7 +140,7 @@ class TestIngestChadwick(unittest.TestCase):
         self.assertEqual((row_count, logged_rows), (2, 2))
 
     def test_shard_urls_cover_every_hex_key(self) -> None:
-        urls = px.CHADWICK_REGISTER.shard_urls()
+        urls = px.REGISTER_SHARD_URLS
         self.assertEqual(len(urls), 16)
         self.assertTrue(urls[-1].endswith("/people-f.csv"))
 

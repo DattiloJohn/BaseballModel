@@ -1,7 +1,7 @@
 """Retrosheet event files — play-by-play, substitutions, starting lineups and weather.
 
-The game-log pipeline (:mod:`src.retrosheet.parse`) is game-level, so it emits
-``events``/``substitutions``/``weather`` empty. Those need Retrosheet's event files
+The game-log pipeline (:mod:`src.retrosheet.parse`) is game-level, so it has no plays,
+substitutions or weather. Those need Retrosheet's event files
 (``{season}eve.zip`` → per-team ``.EVA``/``.EVN``), which this module downloads, parses
 and loads straight into ``bronze.retro_*``.
 
@@ -74,7 +74,7 @@ WEATHER_INFO_KEYS: Final[dict[str, str]] = {
     "precip": "precipitation",
     "fieldcond": "field_condition",
 }
-"""``info`` record key -> weather column (schema mirrors ``parse.EMPTY_TABLE_SCHEMAS``)."""
+"""``info`` record key -> weather column."""
 
 EventRecord: TypeAlias = dict[str, object]
 """One parsed record destined for a ``bronze.retro_*`` row."""
@@ -88,8 +88,8 @@ def _season_has_event_files(season_dir: Path) -> bool:
     return season_dir.exists() and any(season_dir.glob(EVENT_FILE_GLOB))
 
 
-def download_season_events(season: int) -> Path | None:
-    """Download and extract one season's event files; ``None`` if every attempt fails."""
+def download_season_events(season: int) -> None:
+    """Download and extract one season's event files; a failure is logged and leaves none."""
     season_dir = EVENTS_DIR / str(season)
     url = EVENTS_URL_TEMPLATE.format(season=season)
     download_errors = (requests.RequestException, zipfile.BadZipFile, OSError)
@@ -105,25 +105,17 @@ def download_season_events(season: int) -> Path | None:
         with_retries(download_and_extract, DOWNLOAD_RETRY_POLICY, download_errors)
     except download_errors as error:
         logger.warning("%s: event download failed (%s)", season, error)
-        return None
+        return
     event_files = len(list(season_dir.glob(EVENT_FILE_GLOB)))
     logger.info("%s: downloaded %d event files", season, event_files)
-    return season_dir
 
 
-def download_events(seasons: tuple[int, ...] = SEASONS, force: bool = False) -> list[Path]:
+def download_events(seasons: tuple[int, ...] = SEASONS) -> None:
     """Download event files for each season that lacks them (idempotent)."""
     EVENTS_DIR.mkdir(parents=True, exist_ok=True)
-    season_dirs: list[Path] = []
     for season in seasons:
-        season_dir = EVENTS_DIR / str(season)
-        if _season_has_event_files(season_dir) and not force:
-            season_dirs.append(season_dir)
-            continue
-        downloaded = download_season_events(season)
-        if downloaded is not None:
-            season_dirs.append(downloaded)
-    return season_dirs
+        if not _season_has_event_files(EVENTS_DIR / str(season)):
+            download_season_events(season)
 
 
 # ---------------------------------------------------------------------------

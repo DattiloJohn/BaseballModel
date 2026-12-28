@@ -1,15 +1,14 @@
 """Phase 2 — parse Retrosheet game logs into normalized tables.
 
-Game logs are game-level, so the tables that need play-by-play event files
-(``events``, ``substitutions``, ``weather``) are emitted with a defined schema but no
-rows here (:mod:`src.retrosheet.events` fills them from event files).
+Game logs are game-level; :mod:`src.retrosheet.events` builds the tables that need
+play-by-play event files (``events``, ``substitutions``, ``weather``).
 ``batting``/``pitching``/``fielding`` are team-level, the granularity game logs carry.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Final, Literal, TypeAlias
+from typing import Literal, TypeAlias
 
 import numpy as np
 import pandas as pd
@@ -33,22 +32,6 @@ logger = get_logger("retrosheet.parse", timestamped=True)
 RetrosheetTables: TypeAlias = dict[str, pd.DataFrame]
 """Parsed tables keyed by name (``games``, ``lineups``, …)."""
 StatFamily = Literal["bat", "pit", "fld"]
-
-EMPTY_TABLE_SCHEMAS: Final[dict[str, list[str]]] = {
-    "events": [
-        "retrosheet_game_id", "event_number", "inning", "batting_team",
-        "batter_id", "pitcher_id", "event_type", "description",
-    ],
-    "substitutions": [
-        "retrosheet_game_id", "inning", "team", "player_id", "player_name",
-        "position", "batting_order", "sub_type",
-    ],
-    "weather": [
-        "retrosheet_game_id", "temperature_f", "wind_speed_mph",
-        "wind_direction", "sky", "precipitation", "field_condition",
-    ],
-}  # fmt: skip
-"""Tables that need play-by-play event files; emitted empty with this schema."""
 
 
 def _to_int(values: pd.Series[str]) -> pd.Series[int]:
@@ -236,7 +219,7 @@ def parse_season(season: int, text_path: Path | None = None) -> RetrosheetTables
     """Parse one season's game log into every normalized table."""
     raw = load_gamelog(season, text_path)
     games = build_games(raw, season)
-    tables: RetrosheetTables = {
+    return {
         "games": games,
         "game_info": build_game_info(games),
         "umpires": build_umpires(raw, games),
@@ -246,9 +229,6 @@ def parse_season(season: int, text_path: Path | None = None) -> RetrosheetTables
         "fielding": build_team_box(raw, games, "fld"),
         "parks": build_parks(games),
     }
-    for name, columns in EMPTY_TABLE_SCHEMAS.items():
-        tables[name] = pd.DataFrame(columns=columns)
-    return tables
 
 
 def parse_all(seasons: tuple[int, ...]) -> RetrosheetTables:
