@@ -97,5 +97,6 @@ replace the live file. Do not write one-off diff scripts.
 - Editing a module changes the fingerprints of the tables built from it, and those tables then
   read as stale. An edit to `core/sql_helpers.py` alone leaves 85 of 124 tables stale, so edit shared
   helpers deliberately.
-- Every dashboard is published as a private artifact (its links are in README §2) and is
-  republished to the same link after every rebuild.
+- Win explainer, betting ROI and feature power are published as private artifacts (links in README §2)
+  and republished to the same link after every rebuild. Stat stability and Baseball Analysis are never
+  published as artifacts.
