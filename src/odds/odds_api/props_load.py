@@ -30,18 +30,23 @@ import collections
 import itertools
 import json
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
 import duckdb
-import pandas as pd
 
 from src.core.config import get_logger, get_settings
 from src.core.duckdb_queries import query_row
 from src.core.sql_helpers import fetch_count
-from src.odds.odds_api.load import require_stored_requests
+from src.odds.odds_api.load import (
+    append_frame,
+    create_stage,
+    read_records,
+    require_stored_requests,
+    typed_frame,
+)
 from src.odds.odds_api.props_pull import OUTPUT_NAME, PITCHER_MARKETS
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import TableBuild, materialize_table
@@ -77,83 +82,42 @@ PRICES_BUILD: Final[TableBuild] = TableBuild(
     builder=BUILDER,
 )
 
-BRONZE_COLUMNS: Final[tuple[str, ...]] = (
-    "game_pk",
-    "event_id",
-    "offset_minutes",
-    "cutoff_ts",
-    "requested_ts",
-    "status",
-    "snapshot_ts",
-    "previous_ts",
-    "next_ts",
-    "credits_remaining",
-    "credits_billed",
-    "n_bookmakers",
-    "snapshot",
-)
-PRICE_COLUMNS: Final[tuple[str, ...]] = (
-    "game_pk",
-    "event_id",
-    "offset_minutes",
-    "cutoff_ts",
-    "requested_ts",
-    "snapshot_ts",
-    "commence_ts",
-    "home_team",
-    "away_team",
-    "bookmaker_key",
-    "bookmaker_last_update",
-    "market_key",
-    "market_last_update",
-    "player_name",
-    "outcome_name",
-    "point",
-    "price",
-    "outcome_index",
-    "line_copy",
-)
-INTEGER_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
-    "bronze": (
-        "game_pk",
-        "offset_minutes",
-        "status",
-        "credits_remaining",
-        "credits_billed",
-        "n_bookmakers",
-    ),
-    "prices": ("game_pk", "offset_minutes", "price", "outcome_index", "line_copy"),
+BRONZE_COLUMNS: Final[dict[str, str]] = {
+    "game_pk": "BIGINT",
+    "event_id": "VARCHAR",
+    "offset_minutes": "INTEGER",
+    "cutoff_ts": "TIMESTAMPTZ",
+    "requested_ts": "TIMESTAMPTZ",
+    "status": "INTEGER",
+    "snapshot_ts": "TIMESTAMPTZ",
+    "previous_ts": "TIMESTAMPTZ",
+    "next_ts": "TIMESTAMPTZ",
+    "credits_remaining": "INTEGER",
+    "credits_billed": "INTEGER",
+    "n_bookmakers": "INTEGER",
+    "snapshot": "VARCHAR",
 }
-TIMESTAMP_COLUMNS: Final[dict[str, tuple[str, ...]]] = {
-    "bronze": ("cutoff_ts", "requested_ts", "snapshot_ts", "previous_ts", "next_ts"),
-    "prices": (
-        "cutoff_ts",
-        "requested_ts",
-        "snapshot_ts",
-        "commence_ts",
-        "bookmaker_last_update",
-        "market_last_update",
-    ),
+PRICE_COLUMNS: Final[dict[str, str]] = {
+    "game_pk": "BIGINT",
+    "event_id": "VARCHAR",
+    "offset_minutes": "INTEGER",
+    "cutoff_ts": "TIMESTAMPTZ",
+    "requested_ts": "TIMESTAMPTZ",
+    "snapshot_ts": "TIMESTAMPTZ",
+    "commence_ts": "TIMESTAMPTZ",
+    "home_team": "VARCHAR",
+    "away_team": "VARCHAR",
+    "bookmaker_key": "VARCHAR",
+    "bookmaker_last_update": "TIMESTAMPTZ",
+    "market_key": "VARCHAR",
+    "market_last_update": "TIMESTAMPTZ",
+    "player_name": "VARCHAR",
+    "outcome_name": "VARCHAR",
+    "point": "DOUBLE",
+    "price": "INTEGER",
+    "outcome_index": "INTEGER",
+    "line_copy": "INTEGER",
 }
-
-BRONZE_DDL: Final[str] = """
-CREATE OR REPLACE TEMP TABLE _stage_prop_bronze (
-    game_pk BIGINT, event_id VARCHAR, offset_minutes INTEGER, cutoff_ts TIMESTAMPTZ,
-    requested_ts TIMESTAMPTZ, status INTEGER, snapshot_ts TIMESTAMPTZ, previous_ts TIMESTAMPTZ,
-    next_ts TIMESTAMPTZ, credits_remaining INTEGER, credits_billed INTEGER,
-    n_bookmakers INTEGER, snapshot VARCHAR
-)
-"""
-PRICES_DDL: Final[str] = """
-CREATE OR REPLACE TEMP TABLE _stage_prop_prices (
-    game_pk BIGINT, event_id VARCHAR, offset_minutes INTEGER, cutoff_ts TIMESTAMPTZ,
-    requested_ts TIMESTAMPTZ, snapshot_ts TIMESTAMPTZ, commence_ts TIMESTAMPTZ,
-    home_team VARCHAR, away_team VARCHAR, bookmaker_key VARCHAR,
-    bookmaker_last_update TIMESTAMPTZ, market_key VARCHAR, market_last_update TIMESTAMPTZ,
-    player_name VARCHAR, outcome_name VARCHAR, point DOUBLE, price INTEGER,
-    outcome_index INTEGER, line_copy INTEGER
-)
-"""
 
 LINE_PARTITION: Final[str] = (
     "PARTITION BY event_id, offset_minutes, bookmaker_key, market_key, player_name, point,"
@@ -182,14 +146,6 @@ class LoadSummary:
     pitchers: int
     unpaired_rows: int
     repeated_lines: int
-
-
-def read_records(path: Path) -> Iterator[dict[str, Any]]:
-    """Each JSON line of the pull file, in file order."""
-    with path.open() as handle:
-        for line in handle:
-            if line.strip():
-                yield json.loads(line)
 
 
 def _optional_int(value: object) -> int | None:
@@ -289,26 +245,6 @@ def price_rows(record: dict[str, Any]) -> list[dict[str, object]]:
     return rows
 
 
-def _frame(rows: Sequence[dict[str, object]], columns: Sequence[str], group: str) -> pd.DataFrame:
-    """Rows as a frame in column order, with timestamp, float and integer columns typed."""
-    frame = pd.DataFrame(list(rows), columns=list(columns))
-    for column in TIMESTAMP_COLUMNS[group]:
-        frame[column] = pd.to_datetime(frame[column], utc=True)
-    if "point" in frame:
-        frame["point"] = frame["point"].astype("float64")
-    for column in INTEGER_COLUMNS[group]:
-        frame[column] = frame[column].astype("Int64")
-    return frame
-
-
-def _append(connection: duckdb.DuckDBPyConnection, table: str, frame: pd.DataFrame) -> None:
-    connection.register("_batch", frame)
-    try:
-        connection.execute(f"INSERT INTO {table} SELECT * FROM _batch")
-    finally:
-        connection.unregister("_batch")
-
-
 STAGING_CHECKS: Final[dict[str, str]] = {
     "duplicate request keys": """
         SELECT count(*) - count(DISTINCT (event_id, offset_minutes)) FROM _stage_prop_bronze""",
@@ -349,17 +285,15 @@ def check_staging(connection: duckdb.DuckDBPyConnection) -> None:
 
 def load_file(path: Path, connection: duckdb.DuckDBPyConnection) -> LoadSummary:
     """Read the pull file and rebuild the two pitcher prop tables from it."""
-    connection.execute(BRONZE_DDL)
-    connection.execute(PRICES_DDL)
+    create_stage(connection, "_stage_prop_bronze", BRONZE_COLUMNS)
+    create_stage(connection, "_stage_prop_prices", PRICE_COLUMNS)
     staged = 0
     for batch in itertools.batched(read_records(path), BATCH_RECORDS):
         staged += len(batch)
-        bronze = _frame([bronze_row(record) for record in batch], BRONZE_COLUMNS, "bronze")
-        prices = _frame(
-            [row for record in batch for row in price_rows(record)], PRICE_COLUMNS, "prices"
-        )
-        _append(connection, "_stage_prop_bronze", bronze)
-        _append(connection, "_stage_prop_prices", prices)
+        bronze = typed_frame([bronze_row(record) for record in batch], BRONZE_COLUMNS)
+        prices = typed_frame([row for record in batch for row in price_rows(record)], PRICE_COLUMNS)
+        append_frame(connection, "_stage_prop_bronze", bronze)
+        append_frame(connection, "_stage_prop_prices", prices)
         if staged % 10_000 < BATCH_RECORDS:
             logger.info("staged %d requests", staged)
     if not staged:

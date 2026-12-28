@@ -150,26 +150,19 @@ ALL_STAR_NAMES: Final[dict[str, str]] = {
 """The feed names the All-Star teams by league; the schedule names them with 'All-Stars'."""
 
 
-def _team_key(name: str, code: object) -> str:
-    """The franchise code when the name maps to one, otherwise the name as the schedule spells it."""
-    if isinstance(code, str):
+def team_key(name: object) -> str | None:
+    """The franchise code of a team name, or the name the schedule uses for an All-Star side."""
+    code = fullname_to_retro(name)
+    if code is not None:
         return code
+    if not isinstance(name, str):
+        return None
     return ALL_STAR_NAMES.get(name, name)
 
 
-def _team_pair(home_key: str, away_key: str) -> str:
-    """The two team keys as an unordered pair."""
-    return "|".join(sorted([home_key, away_key]))
-
-
-def _team_keys(names: pd.Series[str], codes: pd.Series[Any]) -> list[str]:
-    """Each team's key: its franchise code, or its name when it has none (:func:`_team_key`)."""
-    return [_team_key(name, code) for name, code in zip(names, codes, strict=True)]
-
-
-def _team_pairs(home_keys: Sequence[str], away_keys: Sequence[str]) -> list[str]:
-    """Each game's two team keys as an unordered pair (:func:`_team_pair`)."""
-    return [_team_pair(home, away) for home, away in zip(home_keys, away_keys, strict=True)]
+def _team_pairs(home_keys: pd.Series[str], away_keys: pd.Series[str]) -> list[str]:
+    """Each game's two team keys as an unordered pair."""
+    return ["|".join(sorted(pair)) for pair in zip(home_keys, away_keys, strict=True)]
 
 
 def _is_league_name(name: str) -> bool:
@@ -195,18 +188,14 @@ def match_events(events: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
     events["start_et"] = events["commence_ts"].dt.tz_convert(PARK_TIME_ZONE).dt.tz_localize(None)
     events["local_date"] = events["start_et"].dt.date
     events["home_code"] = _codes(events["home_team"])
-    events["home_key"] = _team_keys(events["home_team"], events["home_code"])
     events["away_code"] = _codes(events["away_team"])
-    event_away_keys = _team_keys(events["away_team"], events["away_code"])
-    events["team_pair"] = _team_pairs(events["home_key"].tolist(), event_away_keys)
+    events["home_key"] = events["home_team"].map(team_key)
+    events["team_pair"] = _team_pairs(events["home_key"], events["away_team"].map(team_key))
 
     games = games.copy()
     games["local_date"] = pd.to_datetime(games["local_date"]).dt.date
-    games["game_home_code"] = _codes(games["home_team"])
-    games["game_home_key"] = _team_keys(games["home_team"], games["game_home_code"])
-    games["game_away_code"] = _codes(games["away_team"])
-    game_away_keys = _team_keys(games["away_team"], games["game_away_code"])
-    games["team_pair"] = _team_pairs(games["game_home_key"].tolist(), game_away_keys)
+    games["game_home_key"] = games["home_team"].map(team_key)
+    games["team_pair"] = _team_pairs(games["game_home_key"], games["away_team"].map(team_key))
     # a game_pk can be listed twice (a postponed game and its makeup), so the scheduled instance
     # (game_pk and date) is the unit of matching; game_pk is only the output
     games["instance"] = games["game_pk"].astype(str) + "@" + games["local_date"].astype(str)

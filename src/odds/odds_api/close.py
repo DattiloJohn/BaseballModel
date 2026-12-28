@@ -71,16 +71,15 @@ from src.core.duckdb_queries import qualified_table_exists, query_row
 from src.core.functions import american_to_decimal, american_to_probability
 from src.core.http_client import JsonGetter
 from src.core.sql_helpers import fetch_count
-from src.core.teams import fullname_to_retro
 from src.mlb.mlb_api import SCHEDULE_URL
 from src.odds.odds_api.match import (
-    ALL_STAR_NAMES,
     PARK_TIME_ZONE,
     PLAYED_STATUSES,
     REQUEST_TIMEOUT_SECONDS,
     ROLE_PRIMARY,
     SCHEDULE_GAME_TYPES,
     SCHEDULE_LAST_YEAR,
+    team_key,
 )
 from src.odds.odds_join import (
     MATCH_UNMATCHED,
@@ -359,16 +358,6 @@ def write_first_pitch(connection: duckdb.DuckDBPyConnection, frame: pd.DataFrame
         )
     finally:
         connection.unregister("first_pitch_frame")
-
-
-def team_key(name: object) -> str | None:
-    """The franchise code of a team name, or the name the schedule uses for an All-Star side."""
-    code = fullname_to_retro(name)
-    if code is not None:
-        return code
-    if not isinstance(name, str):
-        return None
-    return ALL_STAR_NAMES.get(name, name)
 
 
 def _utc(frame: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
@@ -1222,14 +1211,12 @@ def write_close_tables(
     the two platinum tables can never come from different sources.
     """
     staged = _stage_and_check(connection, closes, problems, by_game, allow_fewer_closes)
-    connection.execute("BEGIN TRANSACTION")
-    try:
+
+    def replace_tables() -> None:
         for build, stage in staged:
             materialize_table(connection, build, f"SELECT * FROM {stage}")
-        connection.execute("COMMIT")
-    except BaseException:
-        connection.execute("ROLLBACK")
-        raise
+
+    _in_transaction(connection, replace_tables)
     for _, stage in staged:
         connection.execute(f"DROP TABLE {stage}")
 
