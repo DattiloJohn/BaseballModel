@@ -5,11 +5,10 @@ In plain words: the list of tables, their columns and their files. The page read
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
-
-Role = Literal["numeric", "date", "category"]
+from sports_core.dashboard_export import Role
 
 
 class _Entry(BaseModel):

@@ -31,12 +31,9 @@ from dashboards.starter.export_tables import (
     PARQUET_FOLDER,
     SNAPSHOT_FILE,
     VIEW_REASON,
-    column_role,
     export_table,
-    export_type,
     file_types,
     open_warehouse,
-    staged_folder,
 )
 from dashboards.starter.serve import PAGE_NAME, THIS_COMPUTER, page_handler
 from dashboards.starter.settings import ThemeName, parse_settings
@@ -479,16 +476,6 @@ class TestStarter(unittest.TestCase):
             with self.subTest(wrong=wrong), self.assertRaisesRegex(SystemExit, message):
                 parse_descriptions(start + wrong)
 
-    def test_the_old_files_stay_when_an_export_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as name:
-            target = Path(name) / "files"
-            target.mkdir()
-            (target / "old").touch()
-            with self.assertRaises(RuntimeError), staged_folder(target) as folder:
-                (folder / "new").touch()
-                raise RuntimeError
-            self.assertEqual([path.name for path in Path(name).rglob("*")], ["files", "old"])
-
     def test_the_database_is_only_read_and_a_short_file_is_noticed(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             warehouse = Path(name) / "data" / "warehouse.duckdb"
@@ -503,18 +490,6 @@ class TestStarter(unittest.TestCase):
                     self.assertRaisesRegex(RuntimeError, "5 rows"),
                 ):
                     export_table(connection, "gold.sales", Path(name))
-
-    def test_column_types(self) -> None:
-        for given, file_type, role in (
-            ("HUGEINT", "DOUBLE", "numeric"), ("DECIMAL(9,2)", "DECIMAL(9,2)", "numeric"),
-            ("TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITH TIME ZONE", "date"),
-            ("TIME", "VARCHAR", "category"), ("BIT", "VARCHAR", "category"),
-            ("TIMESTAMP_NS", "TIMESTAMP_NS", "date"), ("INTEGER[]", "VARCHAR", "category"),
-            ("BOOLEAN", "BOOLEAN", "category"),
-        ):  # fmt: skip
-            self.assertEqual(
-                (export_type(given), column_role(export_type(given))), (file_type, role)
-            )
 
 
 class TestServe(unittest.TestCase):
