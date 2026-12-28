@@ -18,7 +18,7 @@ prints the artifact link it belongs to.
 | Win explainer | `win_explainer` | ~45 s | yes |
 | Betting ROI | `betting_roi` | ~10 min (strikeout model refits) | yes |
 | Feature power | `feature_power` | ~2–9 min (longer when it refreshes its Statcast caches) | yes |
-| Stat stability | `stat_stability` | ~20 min | yes |
+| Stat stability | `stat_stability` | ~20 min | **local only**, never published |
 | Baseball Analysis | `baseball_analysis` | ~2 min | **local only**, never published |
 
 ## Choose the mode
@@ -52,7 +52,9 @@ record and pin a new run first (`record-and-pin-run` skill).
 3. **Republish every published dashboard after every rebuild, `--reuse` included**: publish the
    file the command names to the link it prints. Its document wrapper is already removed. Do not
    create a new artifact for an existing dashboard.
-4. Baseball Analysis is never published (artifacts cannot serve its Parquet files). Open it
+4. Stat stability is never published (the user deleted its artifact: do not create a new one). After
+   building it, rebuild Baseball Analysis with `--reuse`, which shows it in a tab.
+   Baseball Analysis is never published (artifacts cannot serve its Parquet files). Open it
    through the `dashboards` launch configuration at
    http://localhost:8765/baseball_analysis_dashboard.html.
 5. A brand-new dashboard gets a first publish (with an icon and description), and its URL
