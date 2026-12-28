@@ -47,13 +47,12 @@ Either way the data health facts (:mod:`dashboards.data_health`) are read from t
 
 from __future__ import annotations
 
-import shutil
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 import duckdb
+from sports_core.dashboard_export import column_role, export_type, quoted, staged_folder
 from sports_core.dashboard_page import PageLook, fill, page_template, script_safe_json
 
 from dashboards.baseball_analysis_definitions import table_definitions
@@ -96,42 +95,6 @@ DROPPED_COLUMNS: Final[Mapping[str, tuple[str, ...]]] = {
 """Columns not exported: the raw Odds API JSON responses, unchartable and most of the bytes."""
 ZSTD_LEVEL: Final[int] = 9
 
-Role = Literal["numeric", "date", "category"]
-NUMERIC_TYPES: Final[frozenset[str]] = frozenset(
-    {
-        "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
-        "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "UHUGEINT",
-        "FLOAT", "DOUBLE", "REAL",
-    }
-)  # fmt: skip
-
-
-def column_role(column_type: str) -> Role:
-    """How the page offers a column: as a number, a date or time, or a category."""
-    if column_type in NUMERIC_TYPES or column_type.startswith("DECIMAL"):
-        return "numeric"
-    if column_type.startswith(("DATE", "TIMESTAMP")):
-        return "date"
-    return "category"
-
-
-def quoted(name: str) -> str:
-    """``name`` as a DuckDB identifier."""
-    return '"' + name.replace('"', '""') + '"'
-
-
-def export_type(column_type: str) -> str | None:
-    """The type a column is exported as, or ``None`` to keep it.
-
-    HUGEINT and unsigned 64-bit columns are exported as DOUBLE (Parquet has no 128-bit integer
-    the browser reader turns into a number); TIME and INTERVAL become text.
-    """
-    if column_type in ("HUGEINT", "UHUGEINT", "UBIGINT"):
-        return "DOUBLE"
-    if column_type.startswith(("TIME ", "INTERVAL")) or column_type == "TIME":
-        return "VARCHAR"
-    return None
-
 
 def export_columns(
     columns: Sequence[tuple[str, str]], dropped: Sequence[str]
@@ -141,7 +104,7 @@ def export_columns(
     for name, column_type in columns:
         if name in dropped:
             continue
-        kept.append((name, export_type(column_type) or column_type))
+        kept.append((name, export_type(column_type)))
     return kept
 
 
@@ -192,27 +155,6 @@ def snapshot_tables(connection: duckdb.DuckDBPyConnection) -> list[tuple[str, in
         assert row is not None
         tables.append((f"{schema}.{name}", int(row[0])))
     return tables
-
-
-@contextmanager
-def staged_directory(target: Path) -> Iterator[Path]:
-    """An empty folder beside ``target`` that replaces it only when the block succeeds.
-
-    When the block raises, ``target`` is left as it was and the new folder is removed. A folder
-    left behind by a build that was killed is cleared first.
-    """
-    staging = target.with_name(f"{target.name}.staging")
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir()
-    try:
-        yield staging
-        if target.exists():
-            shutil.rmtree(target)
-        staging.rename(target)
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging)
 
 
 STATCAST_CODES_SQL = """
@@ -316,7 +258,7 @@ def compute() -> DashboardData:
     The previous snapshot is replaced only after every table has been exported and checked.
     """
     tables: list[dict[str, Any]] = []
-    with staged_directory(PARQUET_DIRECTORY) as directory, connect(read_only=True) as connection:
+    with staged_folder(PARQUET_DIRECTORY) as directory, connect(read_only=True) as connection:
         connection.execute("SET enable_progress_bar = false")
         for table, rows in snapshot_tables(connection):
             entry = table_entry(connection, table, rows, directory)

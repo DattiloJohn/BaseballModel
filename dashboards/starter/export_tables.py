@@ -9,16 +9,20 @@ from __future__ import annotations
 import datetime
 import logging
 import re
-import shutil
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Final, Literal
 
 import duckdb
+from sports_core.dashboard_export import (
+    column_role,
+    export_type,
+    is_nested,
+    quoted,
+    staged_folder,
+)
 
 from .settings import DASHBOARD_FOLDER, PROJECT_FOLDER, SHORT_NAME, DashboardSettings, LatestDate
-from .snapshot import ColumnEntry, Latest, LeftOut, Role, Snapshot, TableEntry
+from .snapshot import ColumnEntry, Latest, LeftOut, Snapshot, TableEntry
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +32,6 @@ RANGE_READ_BYTES: Final[int] = 95_000_000
 """The page reads files larger than this piece by piece instead of loading them whole."""
 READABLE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 """Table names the page's SQL box can use without quotation marks."""
-NUMERIC_PREFIXES: Final[tuple[str, ...]] = (
-    "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT", "UTINYINT", "USMALLINT",
-    "UINTEGER", "UBIGINT", "UHUGEINT", "FLOAT", "DOUBLE", "REAL", "DECIMAL",
-)  # fmt: skip
 LONG_NUMBERS: Final[frozenset[str]] = frozenset(
     {"BIGINT", "HUGEINT", "UBIGINT", "UHUGEINT", "DECIMAL"}
 )
@@ -47,35 +47,9 @@ def counted(number: int, word: str) -> str:
     return f"{number:,} {word}{'' if number == 1 else 's'}"
 
 
-def quoted(name: str) -> str:
-    """``name`` as SQL writes it, safe with spaces and capitals."""
-    return '"' + name.replace('"', '""') + '"'
-
-
 def quoted_table(table: str) -> str:
     """``schema.table`` as SQL writes it."""
     return ".".join(quoted(part) for part in table.split(".", 1))
-
-
-def column_role(column_type: str) -> Role:
-    """How the page offers a column: as a number, a date, or a category (words)."""
-    if column_type.startswith(("DATE", "TIMESTAMP")):
-        return "date"
-    return "numeric" if column_type.startswith(NUMERIC_PREFIXES) else "category"
-
-
-def is_nested(column_type: str) -> bool:
-    """Whether a column holds a list or a record, which the page shows as text."""
-    return column_type.startswith(("STRUCT", "MAP", "UNION")) or column_type.endswith(("]", "JSON"))
-
-
-def export_type(column_type: str) -> str:
-    """The type a column has in its file: a few database types do not exist in a browser."""
-    if column_type in ("HUGEINT", "UHUGEINT", "UBIGINT"):
-        return "DOUBLE"
-    if re.match(r"(TIME|TIME_NS|INTERVAL|ENUM|BIT|BIGNUM)\b", column_type):
-        return "VARCHAR"
-    return "VARCHAR" if is_nested(column_type) else column_type
 
 
 def selected(column: str, column_type: str, file_type: str) -> str:
@@ -100,20 +74,6 @@ def file_types(
         found = connection.execute(f"SELECT {', '.join(checks)} FROM {source}").fetchone() or ()
         types |= {name: "VARCHAR" for name, rounded in zip(long, found, strict=True) if rounded}
     return types
-
-
-@contextmanager
-def staged_folder(target: Path) -> Iterator[Path]:
-    """An empty folder that takes ``target``'s place only when everything in it is finished."""
-    staging = target.with_name(f"{target.name}.staging")
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir()
-    try:
-        yield staging
-        shutil.rmtree(target, ignore_errors=True)
-        staging.rename(target)
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
 
 
 def count_rows(connection: duckdb.DuckDBPyConnection, source: str, *values: str) -> int:
