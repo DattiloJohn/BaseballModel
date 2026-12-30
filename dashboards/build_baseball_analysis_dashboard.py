@@ -31,6 +31,8 @@ Left out of the snapshot:
 * views (the platinum views repeat rows of the platinum tables);
 * the schemas ``meta`` and ``archive``.
 
+Added to it: the tables of :mod:`dashboards.prepared_tables`, each with the warehouse query that makes it.
+
 The page itself is the one every dashboard shares (``sports_core.dashboard_page``); what only Baseball
 Analysis has, such as the player cards, is in ``baseball_analysis_page/``.
 
@@ -66,6 +68,7 @@ from dashboards.page_builder import (
     refreshed_label,
     reuse_argument_parser,
 )
+from dashboards.prepared_tables import PREPARED_SCHEMA, PREPARED_TABLES
 from src.features.schedule_travel import DIVISIONS
 from src.warehouse.warehouse import connect
 
@@ -211,15 +214,44 @@ def described(connection: duckdb.DuckDBPyConnection, table: str) -> dict[str, st
 def table_entry(
     connection: duckdb.DuckDBPyConnection, table: str, rows: int, directory: Path
 ) -> dict[str, Any]:
-    """Export ``table`` to ``directory`` and return its manifest entry.
-
-    The build stops if the file's rows differ from the table's.
-    """
+    """Export ``table`` to ``directory`` and return its manifest entry."""
     original = described(connection, table)
     dropped = DROPPED_COLUMNS.get(table, ())
     columns = export_columns(list(original.items()), dropped)
+    query = select_sql(table, columns, original)
+    return export_entry(connection, table, query, rows, columns, directory) | {
+        "dropped": list(dropped)
+    }
+
+
+def prepared_entry(
+    connection: duckdb.DuckDBPyConnection, table: str, query: str, directory: Path
+) -> dict[str, Any]:
+    """Export a prepared table, and keep the query that makes it for the page to show."""
+    described_rows = connection.execute(f"DESCRIBE {query}").fetchall()
+    columns = [(str(row[0]), str(row[1])) for row in described_rows]
+    row = connection.execute(f"SELECT count(*) FROM ({query})").fetchone()
+    assert row is not None
+    entry = export_entry(connection, table, query, int(row[0]), columns, directory)
+    for column in entry["columns"]:
+        column["label"] = column["name"].replace("_", " ").capitalize()
+    return entry | {"sql": query}
+
+
+def export_entry(
+    connection: duckdb.DuckDBPyConnection,
+    table: str,
+    query: str,
+    rows: int,
+    columns: Sequence[tuple[str, str]],
+    directory: Path,
+) -> dict[str, Any]:
+    """Write ``query``'s rows as ``table`` and return its manifest entry.
+
+    The build stops if the file does not hold ``rows`` rows or a column has no definition.
+    """
     definitions = table_definitions(table, [column for column, _ in columns])
-    path = write_table(connection, table, select_sql(table, columns, original), directory)
+    path = write_table(connection, table, query, directory)
     written_rows = parquet_rows(connection, path)
     if written_rows != rows:
         raise RuntimeError(f"{table}: wrote {written_rows:,} rows of {rows:,}")
@@ -240,7 +272,7 @@ def table_entry(
             }
             for column, column_type in columns
         ],
-        "dropped": list(dropped),
+        "dropped": [],
     }
 
 
@@ -264,6 +296,9 @@ def compute() -> DashboardData:
             entry = table_entry(connection, table, rows, directory)
             tables.append(entry)
             print(f"{table}: {rows:,} rows, {entry['bytes'] / 1e6:.1f} MB")
+        for table, query in PREPARED_TABLES.items():
+            tables.append(prepared_entry(connection, table, query, directory))
+            print(f"{table}: {tables[-1]['rows']:,} rows, prepared for the page")
         facts = {**page_facts(connection), "games_through": games_through(connection)}
     total = sum(table["bytes"] for table in tables)
     print(f"snapshot: {len(tables)} tables, {total / 1e6:.1f} MB")
@@ -305,7 +340,8 @@ def page_html(data: DashboardData, embedded: str) -> str:
 
 def save_page(data: DashboardData, embedded: str) -> None:
     """Write the finished page, with the health facts read from the warehouse anew."""
-    data["health"] = read_health(data["tables"]).model_dump(mode="json")
+    in_warehouse = [table for table in data["tables"] if table["schema"] != PREPARED_SCHEMA]
+    data["health"] = read_health(in_warehouse).model_dump(mode="json")
     page = page_html(data, embedded)
     FILES.page.write_text(page, encoding="utf-8")
     print(f"wrote {FILES.page} ({len(page) // 1024} KB)")
