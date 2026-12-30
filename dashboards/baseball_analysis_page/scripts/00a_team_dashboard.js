@@ -32,7 +32,7 @@ function teamPerformance() {
       heading("Over the years", "The chosen team in every season since 2000, and its games in the chosen season."),
       { kind: "chart", w: 4, h: 5, about: "Every season, whatever season is chosen above. The dashed line is an even record; 2020 had only 60 games.", ignores: ["season"], table, chart: "line",
         fields: { x: "season", agg: "mean", y: "won", ci: false }, look: { ...winRate, title: "Win rate by season", xTitle: "Season" } },
-      { kind: "chart", w: 8, h: 5, about: "Newest first.", table, chart: "table",
+      { kind: "chart", w: 8, h: 5, about: "Newest first. Click a game for its players.", table, chart: "table",
         fields: { cols_table: ["game_date", "opponent", "venue", "result", "runs_scored", "runs_allowed"], cols_table_table: table, rows: "all", order: "newest" }, look: { title: "Game log" } },
     ],
     views: [],
