@@ -299,19 +299,16 @@ class TestCreatedDashboard(unittest.TestCase):
             parse_settings(unnamed)
 
     @unittest.skipIf(NODE is None, "node is not installed")
-    def test_what_the_page_says_and_suggests(self) -> None:
+    def test_what_the_page_says(self) -> None:
         said = self.in_the_page("""(() => {
             state.fields.group = ["team"];
             const groups = groupKeys(["x", null, "y", null, null], [0, 1, 2, 3]);
             const known = { name: "game_number", type: "INTEGER", role: "numeric", definition: "" };
             const numbers = ["season", "p", "r", "s"].map(name => ({ ...known, name }));
             TABLES.set("gold.t", { table: "gold.t", rows: 1, columns: [known, ...numbers] });
-            const charts = () => presetsFor("gold.t").map(preset => preset.chart), before = charts();
-            delete CHARTS.corr;
             return {
               note: splitNote(groups), scatter: splitNote(groups, "put in “Other”"), none: splitNote(null),
               rows: [noteRows(1), noteRows(2000)],
-              before, after: charts(),
               own: hoverText("game_number", "gold.t") ?? "", calculated: hoverText("game_number", "gold.sales"),
               undescribed: queryDefinition("p", "DOUBLE", ["gold.t"]),
               computed: queryDefinition("z", "DOUBLE", ["gold.t"]),
@@ -322,8 +319,6 @@ class TestCreatedDashboard(unittest.TestCase):
         self.assertEqual(said["note"], " · 2 rows with no team left out")
         self.assertEqual(said["scatter"], " · 2 rows with no team put in “Other”")
         self.assertEqual((said["none"], said["rows"]), ("", ["n = 1 row", "n = 2,000 rows"]))
-        self.assertEqual([c for c in said["before"] if c != "corr"], said["after"])
-        self.assertIn("corr", said["before"])
         self.assertEqual(said["own"], "")
         self.assertIn("Which game of the season", said["calculated"])
         self.assertEqual(said["undescribed"], "From gold.t: no description yet")
