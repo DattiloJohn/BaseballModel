@@ -57,6 +57,7 @@ SELECT season, round(avg(duration_minutes), 1) AS minutes, count(*) AS games
 FROM bronze.retro_games
 GROUP BY season
 ORDER BY season;`,
+  ready_dashboards: () => [teamPerformance()],   // 00a_team_dashboard.js
   suggested_charts: {
     "bronze.retro_games": [
       { label: "Game length by season (mean, 95% interval)", chart: "line", fields: { x: "season", y: "duration_minutes", agg: "mean" } },

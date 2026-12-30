@@ -14,5 +14,5 @@ def test_shows_the_dashboards_and_keeps_the_card_statistics_too() -> None:
     folder, state_folder, names = started.call_args.args
     assert folder == Path(serve.__file__).parent
     assert state_folder().parts[-2:] == ("data", "dashboard_state")
-    assert names == {"saved-queries", "saved-charts", "card-statistics"}
+    assert names == {"saved-queries", "saved-charts", "saved-dashboards", "card-statistics"}
     assert started.call_args.kwargs == {"argv": ["--port", "8766"]}

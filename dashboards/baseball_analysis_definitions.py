@@ -618,6 +618,22 @@ TABLE_COLUMNS: Final[dict[str, dict[str, str]]] = {
     "silver.games": {
         "is_tie": "Whether the game ended tied.",
     },
+    "page.team_games": {
+        "game_date": "Calendar date of the game at the park.",
+        "team": "The club, under its latest name in every season (Cleveland Guardians before 2022 too).",
+        "opponent": "The opponent, under its latest name in every season.",
+        "venue": "Home or Away.",
+        "result": "Win, Loss or Tie.",
+        "won": "1 for a win, 0 for a loss, blank for a tie: its mean is the win rate. Known only after the game.",
+        "runs_scored": "Runs the team scored.",
+        "runs_allowed": "Runs the team allowed.",
+        "run_difference": "Runs scored minus runs allowed. Known only after the game.",
+        "margin": "The size of the final margin: 1 run (ties too), 2 to 4 runs, or 5 or more.",
+        "opponent_record": "Whether the opponent won at least half its games over the whole season, "
+        "later games included: never a feature for a prediction.",
+        "game_number": "Which game of the team's regular season it was, in order of first pitch.",
+        "games_over_500": "Wins minus losses so far in the season, this game included.",
+    },
     "silver.team_game": {
         "opponent_id": "MLB team id of the opponent.",
         "opponent_name": "Opponent name.",

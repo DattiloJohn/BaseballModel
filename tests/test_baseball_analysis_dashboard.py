@@ -19,6 +19,7 @@ import duckdb
 from dashboards import baseball_analysis_definitions as definitions
 from dashboards import build_baseball_analysis_dashboard as analysis
 from dashboards.page_builder import DASHBOARD_DIRECTORY, DashboardData
+from dashboards.prepared_tables import TEAM_GAMES_SQL
 from src.mlb import fetch_schedule_info
 from tests.support import run_page_functions, run_script
 
@@ -735,7 +736,9 @@ class TestSnapshotReplacement(unittest.TestCase):
         self.snapshot.mkdir()
         (self.snapshot / "old.parquet").write_bytes(b"old")
 
-    def build(self, column: str, rows: int = 1) -> DashboardData:
+    def build(
+        self, column: str, rows: int = 1, prepared: dict[str, str] | None = None
+    ) -> DashboardData:
         """Run :func:`analysis.compute` on one table ``gold.t`` with one column."""
         connection = duckdb.connect()
         connection.execute("CREATE SCHEMA gold")
@@ -747,6 +750,7 @@ class TestSnapshotReplacement(unittest.TestCase):
             mock.patch.object(analysis, "connect", return_value=connection),
             mock.patch.object(analysis, "statcast_codes", return_value={}),
             mock.patch.object(analysis, "games_through", return_value="09/27/2026"),
+            mock.patch.object(analysis, "PREPARED_TABLES", prepared or {}),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             return analysis.compute()
@@ -785,6 +789,77 @@ class TestSnapshotReplacement(unittest.TestCase):
         shutil.rmtree(self.snapshot)
         self.build("game_pk")
         self.assertEqual(self.files(), ["snapshot", "snapshot/gold.t.parquet"])
+
+    def test_a_prepared_table_is_exported_but_not_looked_up_in_the_warehouse(self) -> None:
+        query = "SELECT CAST(2026 AS INTEGER) AS season"
+        data = self.build("game_pk", prepared={"page.team_games": query})
+        self.assertIn("snapshot/page.team_games.parquet", self.files())
+        self.assertEqual(data["tables"][1]["sql"], query)
+        with (
+            mock.patch.object(analysis, "read_health") as health,
+            mock.patch.object(analysis, "page_html", return_value="page"),
+            mock.patch.object(analysis, "FILES", mock.Mock(page=self.root / "page.html")),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            health.return_value.model_dump.return_value = {}
+            analysis.save_page(data, "")
+        self.assertEqual([table["table"] for table in health.call_args[0][0]], ["gold.t"])
+
+
+class TestTeamGames(unittest.TestCase):
+    """``page.team_games``: three games of two clubs, one of them renamed, and a doubleheader."""
+
+    def setUp(self) -> None:
+        self.connection = duckdb.connect()
+        self.connection.execute("""
+            CREATE SCHEMA silver;
+            CREATE TABLE silver.games AS SELECT * FROM (VALUES
+                (30, TIMESTAMP '2021-04-01 13:00'), (20, TIMESTAMP '2021-04-01 19:00'),
+                (40, TIMESTAMP '2022-04-01 13:00')) AS g(game_pk, game_date);
+            CREATE TABLE silver.team_game AS
+            SELECT game_pk, CAST(day AS DATE) AS local_date, season, team_id, opponent_id, team_name,
+                   is_home, runs_scored, runs_allowed
+            FROM (VALUES
+                (30, '2021-04-01', 2021, 1, 2, 'Old Name', true, 3, 2),
+                (30, '2021-04-01', 2021, 2, 1, 'Rival', false, 2, 3),
+                (20, '2021-04-01', 2021, 1, 2, 'Old Name', true, 9, 1),
+                (20, '2021-04-01', 2021, 2, 1, 'Rival', false, 1, 9),
+                (40, '2022-04-01', 2022, 1, 2, 'New Name', false, 4, 4),
+                (40, '2022-04-01', 2022, 2, 1, 'Rival', true, 4, 4)
+            ) AS t(game_pk, day, season, team_id, opponent_id, team_name, is_home, runs_scored, runs_allowed)
+        """)
+
+    def test_wins_margins_and_running_records(self) -> None:
+        rows = self.connection.execute(
+            "SELECT game_pk, team, result, won, run_difference, margin, opponent_record, game_number, games_over_500 "
+            f"FROM ({TEAM_GAMES_SQL}) WHERE team = 'New Name' ORDER BY season, game_number"
+        ).fetchall()
+        self.assertEqual(
+            rows,
+            [
+                (
+                    30,
+                    "New Name",
+                    "Win",
+                    1,
+                    1,
+                    "1 run",
+                    "Under .500",
+                    1,
+                    1,
+                ),  # first pitch, not id, sets the order
+                (20, "New Name", "Win", 1, 8, "5 or more", "Under .500", 2, 2),
+                (40, "New Name", "Tie", None, 0, "1 run", "Under .500", 1, 0),
+            ],
+        )
+
+    def test_the_table_travels_with_its_query_and_plain_names(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            entry = analysis.prepared_entry(
+                self.connection, "page.team_games", TEAM_GAMES_SQL, Path(folder)
+            )
+        self.assertEqual((entry["rows"], entry["sql"]), (6, TEAM_GAMES_SQL))
+        self.assertIn("Game date", [column["label"] for column in entry["columns"]])
 
 
 class TestDefinitions(unittest.TestCase):
