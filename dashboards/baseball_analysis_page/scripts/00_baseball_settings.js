@@ -58,6 +58,17 @@ FROM bronze.retro_games
 GROUP BY season
 ORDER BY season;`,
   ready_dashboards: () => [teamPerformance()],   // 00a_team_dashboard.js
+  // a game in the Game log lists who batted and pitched for the club (dashboards/prepared_tables.py)
+  row_details: {
+    "page.team_games": [
+      { title: "Batting", table: "page.batting_lines", match: ["game_pk", "team"], columns: [["player", "Player"], ["lineup_spot", "Spot"],
+        ["plate_appearances", "PA"], ["at_bats", "AB"], ["runs", "R"], ["hits", "H"], ["doubles", "2B"], ["triples", "3B"], ["home_runs", "HR"],
+        ["rbi", "RBI"], ["walks", "BB"], ["strikeouts", "SO"], ["stolen_bases", "SB"]] },
+      { title: "Pitching", table: "page.pitching_lines", match: ["game_pk", "team"], columns: [["player", "Player"], ["role", "Role"],
+        ["innings_pitched", "IP", "one"], ["hits_allowed", "H"], ["runs_allowed", "R"], ["earned_runs", "ER"], ["walks_allowed", "BB"],
+        ["strikeouts", "SO"], ["home_runs_allowed", "HR"]] },
+    ],
+  },
   suggested_charts: {
     "bronze.retro_games": [
       { label: "Game length by season (mean, 95% interval)", chart: "line", fields: { x: "season", y: "duration_minutes", agg: "mean" } },
