@@ -69,29 +69,6 @@ ORDER BY season;`,
         ["strikeouts", "SO"], ["home_runs_allowed", "HR"]] },
     ],
   },
-  suggested_charts: {
-    "bronze.retro_games": [
-      { label: "Game length by season (mean, 95% interval)", chart: "line", fields: { x: "season", y: "duration_minutes", agg: "mean" } },
-      { label: "Game length distribution, with a normal curve", chart: "histogram", fields: { x: "duration_minutes", bins: 40 }, opts: { overlay: "normal" } },
-      { label: "Runs by the home team: a negative binomial over the counts", chart: "histogram", fields: { x: "home_score", bins: 40 }, opts: { overlay: "nbinom" } },
-      { label: "Game length by season, as violins", chart: "violin", fields: { y: "duration_minutes", x: "season", shape: "violin" } },
-      { label: "Attendance against game length (heatmap)", chart: "heat", fields: { x: "attendance", y: "duration_minutes", bins: 30 } },
-      { label: "Mean game length, day against night, by season", chart: "pivot", fields: { r1: "season", c1: "day_night", agg: "mean", y: "duration_minutes" } },
-    ],
-    "silver.team_game": [
-      { label: "Runs scored by season (mean, 95% interval)", chart: "line", fields: { x: "season", y: "runs_scored", agg: "mean" } },
-      { label: "Runs scored: a negative binomial over the counts", chart: "histogram", fields: { x: "runs_scored", bins: 40 }, opts: { overlay: "nbinom" } },
-      { label: "Runs scored, one panel per season", chart: "histogram", fields: { x: "runs_scored", bins: 40 }, opts: { facet: "season" } },
-    ],
-    "silver.pitches": [
-      { label: "Release speed distribution", chart: "histogram", fields: { x: "release_speed", bins: 60 } },
-      { label: "Release point (hexagonal bins)", chart: "scatter", fields: { x: "release_pos_x", y: "release_pos_z", fit: false }, opts: { style: "hex" } },
-    ],
-    "gold.game_weather": [
-      { label: "Temperature against wind speed (heatmap)", chart: "heat", fields: { x: "temperature_f", y: "wind_speed_mph", bins: 30 } },
-      { label: "Temperature by season, as violins", chart: "violin", fields: { y: "temperature_f", x: "season", shape: "violin" } },
-    ],
-  },
   // each date is that season's first game in silver.games
   season_notes: [
     { season: 2020, date: "2020-07-23", label: "2020 · 60-game season, three-batter minimum" },
