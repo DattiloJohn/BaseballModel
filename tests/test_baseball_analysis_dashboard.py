@@ -15,13 +15,15 @@ from typing import Any
 from unittest import mock
 
 import duckdb
+import numpy as np
 
 from dashboards import baseball_analysis_definitions as definitions
 from dashboards import build_baseball_analysis_dashboard as analysis
 from dashboards.page_builder import DASHBOARD_DIRECTORY, DashboardData
 from dashboards.prepared_tables import TEAM_GAMES_SQL
 from src.mlb import fetch_schedule_info
-from tests.support import run_page_functions, run_script
+from src.statcast.fit_reference import pitches_at_reference_sql
+from tests.support import FRONT_OF_PLATE_FT, run_page_functions, run_script
 
 
 def contrast(one: str, other: str) -> float:
@@ -71,6 +73,71 @@ const setControls = (_, html) => { shown.controls = html; }, setBody = (_, html)
 const picked = name => shown.controls.match(new RegExp(`${name}"[^]*?value="(\\\\w+)" selected`))[1];
 """
 """What the panels of the player and games cards need from the rest of the page."""
+
+
+def card_pitch_queries() -> list[str]:
+    """The SQL the player card and the game page send for pitches, from the built page."""
+    page = analysis.page_html({}, '""')
+    data = re.search(r'<script type="application/json" id="page-data">(.*?)</script>', page, re.S)
+    assert data is not None
+    script = """
+      const cached = (_, load) => load(), gtRows = sql => sql;
+      console.log(JSON.stringify([seasonPitches("pitchers", 1, 2016),
+        gamePitches({ game_pk: 1, date: "2016-06-01" })]));
+    """
+    names = "PLATE flightTimeSql displacementSql plateAtFront seasonPitches gamePitches"
+    prelude = f"const DATA = {data[1]};"
+    return list(run_page_functions(analysis.template(), names.split(), prelude + script))
+
+
+class TestPitchFlights(unittest.TestCase):
+    def test_a_flight_ends_at_the_plate_whether_the_fit_starts_at_release_or_50_ft(self) -> None:
+        release_x, release_y, release_z = -2.0, 54.5, 6.0
+        velocity = {"x": 6.0, "y": -132.0, "z": -5.0}  # at release, as 2016 stores it
+        fit = {"x": -10.0, "y": 28.0, "z": -18.0}
+
+        def seconds_from_release(plane_ft: float) -> float:
+            roots = np.roots([fit["y"] / 2, velocity["y"], release_y - plane_ft])
+            return float(min(roots.real, key=abs))
+
+        to_plate, to_50 = seconds_from_release(FRONT_OF_PLATE_FT), seconds_from_release(50.0)
+        plate_x = release_x + velocity["x"] * to_plate + fit["x"] * to_plate**2 / 2
+        plate_z = release_z + velocity["z"] * to_plate + fit["z"] * to_plate**2 / 2
+        at_50 = {axis: velocity[axis] + fit[axis] * to_50 for axis in "xyz"}
+        for query in card_pitch_queries():
+            columns = dict.fromkeys(re.findall(r"\b(?:p|fit)\.([a-z]\w*)", query), "DOUBLE")
+            columns |= {"game_date": "DATE", "description": "VARCHAR", "inning_topbot": "VARCHAR"}
+            connection = duckdb.connect()
+            connection.execute("CREATE SCHEMA silver")
+            connection.execute("CREATE TABLE silver.games (game_pk INTEGER, game_date DATE)")
+            definition = ", ".join(f"{name} {kind}" for name, kind in columns.items())
+            connection.execute(f"CREATE TABLE silver.pitches ({definition})")
+            for season, stored in ((2016, velocity), (2017, at_50)):
+                pitch: dict[str, float | str] = {f"v{axis}0": stored[axis] for axis in "xyz"}
+                pitch |= {f"a{axis}": fit[axis] for axis in "xyz"}
+                pitch |= {"release_pos_x": release_x, "release_pos_y": release_y}
+                pitch |= {"release_pos_z": release_z, "game_year": season, "pitcher": 1}
+                pitch |= {"game_pk": 1, "game_date": "2016-06-01", "at_bat_number": season}
+                connection.execute(
+                    f"INSERT INTO silver.pitches ({', '.join(pitch)}) "
+                    f"VALUES ({', '.join('?' * len(pitch))})",
+                    list(pitch.values()),
+                )
+            # the card asks for one season and the game page for one game: both rows share these
+            query = query.replace("p.game_year = 2016 AND ", "")
+            rows = connection.execute(query).df()[
+                ["rx", "ry", "rz", "vx0", "vy0", "vz0", "ax", "ay", "az"]
+            ]
+            self.assertEqual(rows.iloc[1][["vx0", "vy0", "vz0"]].tolist(), list(at_50.values()))
+            script = f"""
+              const rows = {rows.to_json(orient="records", double_precision=15)};
+              console.log(JSON.stringify(rows.map(p => flightPath(p).at(-1))));
+            """
+            ends = run_functions("PLATE isNum flightPath", script)
+            for season, end in zip((2016, 2017), ends, strict=True):
+                with self.subTest(season=season, query=query[:60]):
+                    self.assertAlmostEqual(end["x"], plate_x, places=6)
+                    self.assertAlmostEqual(end["z"], plate_z, places=6)
 
 
 class TestCardPanels(unittest.TestCase):
@@ -269,7 +336,8 @@ class TestStabilityTab(unittest.TestCase):
             for name in ("page-data", "stability-page")
         ]
         self.assertEqual(
-            [json.loads(text) for text in texts], [{"n": "</script>"}, self.NASTY_PAGE]
+            [json.loads(text) for text in texts],
+            [{"n": "</script>", "pitch_source": pitches_at_reference_sql()}, self.NASTY_PAGE],
         )
 
     def test_a_missing_stability_page_is_reported_by_name(self) -> None:

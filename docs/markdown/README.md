@@ -4498,7 +4498,13 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
     * **To adopt:** rebuild `pitch_plus`, then `pitcher_game_stats`, `platoon_corrected_inputs`,
       `strikeout_pitch_inputs`, `game_features` and `lineup_features`, with the separate tunnel fix in the
       same warehouse. Recorded runs, pinned models and dashboards were made with the old values.
-    * **Not fixed:** the Baseball Analysis page loads the raw velocities
-      (`29b_player_page.js`, `29g_games_views.js`) into a flight path that takes them as 50 ft values. `stat_stability.py` reads the stored `vx0/vy0/vz0`, so those three
-      stats and their definitions mix references across 2016. `PitchTunnelViz.ipynb` averages
-      `silver.pitches` directly, so a 2016 demo season would draw wrong paths.
+    * **Baseball Analysis page (fixed 2026-12-30):** its player card and game page drew 2016 flights
+      from the raw velocities. Their two queries now read pitches through the same
+      `pitches_at_reference_sql`, which the builder puts into the page (`DATA.pitch_source`). The
+      column definitions say what 2016 holds.
+      The definition text lives in `stat_stability.py`, a listed source of the pitch-sequencing
+      tables, so `gold.pitch_sequence`, `gold.batter_pitch_seen_prior` and
+      `gold.pitcher_pitch_mix_prior` read as stale although no value changes.
+    * **Not fixed:** `stat_stability.py` reads the stored `vx0/vy0/vz0`, so those three stats mix
+      references across 2016. `PitchTunnelViz.ipynb` averages `silver.pitches` directly, so a 2016
+      demo season would draw wrong paths.
