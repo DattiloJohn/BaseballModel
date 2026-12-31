@@ -20,7 +20,8 @@ Three history counts go to the screen's **baseline**, not to the tunnel layer:
 
 History is the season to date before the game, plus the previous season while a type has fewer
 than :data:`HISTORY_FULL_PITCHES` pitches to that side. Games finished on a later day add
-nothing. 2016 is left out: its release points do not fit their trajectories.
+nothing. 2016 is left out: its trajectory fit starts at the release point, not at the 50 ft this
+module assumes.
 
 Read-only; nothing is written to the warehouse.
 """
