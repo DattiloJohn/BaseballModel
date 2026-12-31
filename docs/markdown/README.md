@@ -976,7 +976,8 @@ below is unchanged.
 
 The 2026-12-21 rebuild covers 15,295 model games (2020 included) with 136 and 490 inputs:
 R² from the inputs 4.62% and 4.41%, from the histories 3.10%, from both 4.60% and 4.35%, and
-the gain from the histories −0.02 points (−0.21 to +0.17) and −0.05 (−0.18 to +0.06).
+the gain from the histories −0.02 points (−0.21 to +0.17) and −0.05 (−0.18 to +0.06). The rebuild of 2026-12-31 (2016 pitch-fit fix, §9 item 56) left these R² values unchanged
+to two decimals and moved the gains and their intervals by at most 0.01 points.
 
 Reading:
 
