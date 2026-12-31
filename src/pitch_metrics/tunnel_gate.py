@@ -49,6 +49,7 @@ from src.core.sql_helpers import SqlText, sql_in_list
 from src.pitch_metrics.pitch_plus import DESCRIPTIONS_BY_OUTCOME
 from src.pitch_metrics.pitch_tunnel import SEPARATION_FLOOR_FT, position_at_commit_point_sql
 from src.pitch_metrics.swing_decision import SWING_DECISIONS, TAKE_DECISIONS
+from src.statcast.fit_reference import pitches_at_reference_sql
 from src.warehouse.warehouse import connect
 
 logger = get_logger(__name__)
@@ -146,7 +147,7 @@ def pitch_pairs_sql() -> SqlText:
                    CAST(stand = p_throws AS INTEGER) AS same_hand,
                    release_pos_x AS rx, release_pos_y AS ry, release_pos_z AS rz,
                    vx0, vy0, vz0, ax, ay, az
-            FROM silver.pitches
+            FROM {pitches_at_reference_sql()} AS pitch
             WHERE vy0 IS NOT NULL AND ay IS NOT NULL AND release_pos_x IS NOT NULL
               AND plate_x IS NOT NULL
         ),

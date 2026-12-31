@@ -9,7 +9,8 @@ the resulting DataFrames and do no I/O.
 
 ``plate_x`` and ``plate_z`` come back at the **front** of the plate in every season
 (:func:`src.statcast.pitch_trajectory.plate_at_front_sql`): from 2026 Statcast measures them at
-the middle of the plate.
+the middle of the plate. ``vx0/vy0/vz0`` come back referenced at 50 ft in every season
+(:func:`src.statcast.fit_reference.pitches_at_reference_sql`): 2016 stores them at release.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from src.core.sql_helpers import SqlText
+from src.statcast.fit_reference import pitches_at_reference_sql
 from src.statcast.pitch_trajectory import plate_at_front_sql
 from src.warehouse.warehouse import connect
 
@@ -52,6 +54,7 @@ pitch-shape and arsenal metrics read."""
 
 _NAME: Final[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]*$")
 _FRONT_PLATE_AXES: Final[dict[str, str]] = {"plate_x": "x", "plate_z": "z"}
+_FIT_VELOCITIES: Final[frozenset[str]] = frozenset({"vx0", "vy0", "vz0"})
 
 
 class PitchQuery(BaseModel):
@@ -110,9 +113,11 @@ def pitch_query_sql(query: PitchQuery) -> SqlText:
             if len(filters) > 1
             else "TRUE"
         )
+    # only a query that reads the fit needs its columns
+    source = pitches_at_reference_sql(pitches) if _FIT_VELOCITIES & set(query.columns) else pitches
     return f"""
         SELECT {", ".join(selected)}
-        FROM {pitches} p
+        FROM {source} p
         JOIN {games} g ON g.game_pk = p.game_pk
         WHERE {where}
         ORDER BY g.game_date, p.game_pk, p.at_bat_number, p.pitch_number

@@ -762,6 +762,11 @@ def stat_definition(name: str, entity: Entity | None = None) -> StatDefinition:
     return stat
 
 
+FIT_AT_RELEASE_NOTE: Final[str] = (
+    "In 2016 Statcast gives it at the release point instead (release_pos_y, 54.5 feet from home)."
+)
+"""What the stored ``vx0``, ``vy0`` and ``vz0`` hold in the season that differs."""
+
 STAT_DEFINITIONS: Final[dict[str, str]] = {
     "release_speed": "How fast the pitch leaves the pitcher's hand, in miles per hour.",
     "effective_speed": (
@@ -783,9 +788,18 @@ STAT_DEFINITIONS: Final[dict[str, str]] = {
     ),
     "api_break_x_arm": "Sideways break toward the pitcher's throwing-arm side, in feet.",
     "api_break_x_batter_in": "Sideways break toward the batter's side of the plate, in feet.",
-    "vx0": "The ball's speed along the x axis (across the plate) when it is 50 feet from home, in feet per second.",
-    "vy0": "The ball's speed along the y axis (toward home plate) when it is 50 feet from home, in feet per second.",
-    "vz0": "The ball's speed along the z axis (vertical) when it is 50 feet from home, in feet per second.",
+    "vx0": (
+        "The ball's speed along the x axis (across the plate) when it is 50 feet from home, "
+        f"in feet per second. {FIT_AT_RELEASE_NOTE}"
+    ),
+    "vy0": (
+        "The ball's speed along the y axis (toward home plate) when it is 50 feet from home, "
+        f"in feet per second. {FIT_AT_RELEASE_NOTE}"
+    ),
+    "vz0": (
+        "The ball's speed along the z axis (vertical) when it is 50 feet from home, "
+        f"in feet per second. {FIT_AT_RELEASE_NOTE}"
+    ),
     "ax": "The ball's acceleration along the x axis over its flight, in feet per second squared.",
     "ay": "The ball's acceleration along the y axis over its flight, in feet per second squared.",
     "az": "The ball's acceleration along the z axis over its flight, in feet per second squared.",

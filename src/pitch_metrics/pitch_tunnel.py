@@ -5,7 +5,8 @@ decision point, then diverge late. The scores are built from the Statcast 9-para
 trajectory fit, entirely in DuckDB, in three steps:
 
 1. **Reconstruct trajectories.** Statcast gives each pitch a constant-acceleration fit
-   (velocity ``vx0/vy0/vz0`` and acceleration ``ax/ay/az`` referenced at y = 50 ft).
+   (velocity ``vx0/vy0/vz0`` and acceleration ``ax/ay/az`` referenced at y = 50 ft; 2016 is
+   stored at the release point and read through :mod:`src.statcast.fit_reference`).
    The pitch's position is solved in closed form (the Alan Nathan / Baseball Prospectus
    method) at the **commit point**, 23.8 ft from the plate, where the hitter must decide.
 2. **Compare average pitch shapes.** Per (pitcher, game, pitch type) the trajectory is
@@ -60,6 +61,7 @@ from src.core.sql_helpers import (
     sql_in_list,
     starting_pitchers_sql,
 )
+from src.statcast.fit_reference import pitches_at_reference_sql
 from src.statcast.pitch_trajectory import flight_time_sql, plate_at_front_sql
 from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
@@ -77,6 +79,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/pitch_metrics/pitch_tunnel.py",
     "src/core/lightgbm_params.py",
     "src/statcast/pitch_trajectory.py",
+    "src/statcast/fit_reference.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
 )
@@ -185,7 +188,7 @@ def pitch_shapes_cte() -> SqlText:
                    avg(ax)  AS ax,  avg(ay)  AS ay,  avg(az)  AS az,
                    avg({plate_at_front_sql("p", "x")}) AS plate_x,
                    avg({plate_at_front_sql("p", "z")}) AS plate_z
-            FROM silver.pitches p
+            FROM {pitches_at_reference_sql()} p
             WHERE pitch_type IS NOT NULL AND vy0 IS NOT NULL AND ay IS NOT NULL
               AND release_pos_x IS NOT NULL AND plate_x IS NOT NULL
             GROUP BY pitcher, game_pk, game_year, pitch_type

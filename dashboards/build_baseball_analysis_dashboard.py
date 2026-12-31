@@ -70,6 +70,7 @@ from dashboards.page_builder import (
 )
 from dashboards.prepared_tables import PREPARED_SCHEMA, PREPARED_TABLES
 from src.features.schedule_travel import DIVISIONS
+from src.statcast.fit_reference import pitches_at_reference_sql
 from src.warehouse.warehouse import connect
 
 FILES = dashboard_files("baseball_analysis")
@@ -335,7 +336,9 @@ def template() -> str:
 
 def page_html(data: DashboardData, embedded: str) -> str:
     """The finished page, with the stability dashboard (``embedded``: see :func:`stability_json`) in its tab."""
-    return fill(template(), {"DATA": script_safe_json(data), "STABILITY_PAGE": embedded})
+    # the card's queries read pitches through this: the 2016 fit restated at 50 ft, as in Python
+    shown = {**data, "pitch_source": pitches_at_reference_sql()}
+    return fill(template(), {"DATA": script_safe_json(shown), "STABILITY_PAGE": embedded})
 
 
 def save_page(data: DashboardData, embedded: str) -> None:
