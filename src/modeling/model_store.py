@@ -57,11 +57,11 @@ from src.warehouse.warehouse import connect
 
 MODELS_DIR: Final[Path] = PROJECT_ROOT / "data" / "models"
 ARTIFACTS_TABLE: Final[str] = "meta.model_artifacts"
-ADOPTED_V2_ARTIFACT_ID: Final[str] = "ee84493d98a5491591e6d703ab3629ff"
-"""The saved copy of the adopted V2 model (CatBoost search winner, 150 inputs, holdout Brier
-0.24365 on the last 40% of games; saved 2026-12-27, before it ``cf0b3270``, Gradient Boosting,
-with 0.24362). Pinned by id: later notebook runs saved models under
-the same name with extra experiment inputs, so "the newest model with this name" is not it."""
+ADOPTED_V2_ARTIFACT_ID: Final[str] = "2ee32ae4f38044b892e7be09ce0a4590"
+"""The saved copy of the adopted V2 model (Gradient Boosting search winner, 150 inputs, holdout
+Brier 0.24359 on the last 40% of games; saved 2026-12-31, before it ``ee84493d``, CatBoost, with
+0.24365). Pinned by id: later notebook runs saved models under the same name with extra
+experiment inputs, so "the newest model with this name" is not it."""
 SEARCHES_DIR: Final[Path] = MODELS_DIR / "searches"
 """Saved model searches, one file per training matrix: ``search_<input hash>.joblib``."""
 _TABLE_DDL: Final[str] = f"""
