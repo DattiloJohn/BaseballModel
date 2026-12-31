@@ -4471,8 +4471,8 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
 
       V2 is pinned to the new run and model so that they match the rebuilt warehouse, not because
       they predict better.
-55. **The 2016 tunnel scores used the wrong reference plane (found and fixed in code 2026-12-30; the
-    live tables are not rebuilt).** In 2016 Statcast's `vx0/vy0/vz0` are referenced at the release
+55. **The 2016 tunnel scores used the wrong reference plane (found and fixed 2026-12-30; live tables
+    rebuilt 2026-12-31).** In 2016 Statcast's `vx0/vy0/vz0` are referenced at the release
     point (`release_pos_y`, constant 54.5 ft), not at 50 ft; the release points themselves are good.
     Referenced at release, all 715,719 fitted 2016 pitches reach the stored plate location within
     0.05 ft (median 0.0035) and `release_speed` equals the length of `v0`; referenced at 50 ft,
@@ -4487,16 +4487,16 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
       `trajectory_similarity` −4.8 to +1.5). Release similarity and best/worst pairs do not change.
       Rolling windows that hold 2016 starts move more than that: the career overall score changes by
       1.57 on average in 2017, 0.80 in 2018 and 0.27 in 2025–26 (last 10 starts: about 0.3).
-    * **To adopt:** rebuild `pitch_tunnel` and then `game_features`, in the same warehouse as item
-      56's tables. In a copy, only `gold.pitch_tunnel_game`, `pitch_tunnel_rolling` and
-      `platinum.game_features` differed; 30 of its 477 columns change, all tunnel columns (by 3.2 on
-      average in 2016 and 0.46 in 2017+, largest 5.3). The V1 and strikeout models read these scores;
-      neither was rerun, and the recorded `tunnel_gate` and next-pitch runs trained on the old 2016
-      geometry.
+    * **Rebuilt 2026-12-31** together with item 56's tables, on one thread, from commit `2f97302` (same code as merge `85a01d0`).
+      In `platinum.game_features`, 45 of 477 columns changed (30 tunnel, 15 Stuff+) and in
+      `lineup_features` 9 of 419 (Stuff+ starter priors); nothing before 2016. Of 160 tables compared,
+      8 differ. The V1 and strikeout models read the tunnel scores; neither was rerun, and the
+      recorded `tunnel_gate` and next-pitch runs trained on the old 2016 geometry. Old warehouse:
+      `data/warehouse_backup_fit2016_2026-12-31.duckdb`.
     * **Open:** `tunnel_gate` uses the stored 2026 `plate_x/z` (mid-plate), unlike the other two
       users of the commit point.
 56. **Stuff+ and three other readers used the wrong reference plane for 2016 (fixed in code 2026-12-30;
-    the live tables are not rebuilt).** 2016 stores `vx0/vy0/vz0` at the release point (the tunnel scores are
+    live tables rebuilt 2026-12-31).** 2016 stores `vx0/vy0/vz0` at the release point (the tunnel scores are
     item 55). `statcast/fit_reference.pitches_at_reference_sql` moves them to 50 ft; `silver.pitches`
     stays as Statcast sends it. Restated, the 2016 fit reaches the plate to a median 0.0035 ft, and
     2017+ velocities are bit-identical. Read through it: `pitch_plus` (approach angles, spin efficiency),
@@ -4519,15 +4519,18 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
       rolling career Stuff+ directly), V2 (through `game_features`), the strikeout model, the
       `_eb_stuff` starter priors, the spread model and the totals groups built from V2's columns. None
       was rerun, so the effect on any Brier or error score is unknown.
-    * **To adopt:** rebuild `pitch_plus`, then `pitcher_game_stats`, `platoon_corrected_inputs`,
-      `strikeout_pitch_inputs`, `game_features` and `lineup_features`, with item 55's tunnel tables in the
-      same warehouse. Recorded runs, pinned models and dashboards were made with the old values.
+    * **Rebuilt 2026-12-31** with item 55's tables; the frozen Stuff+ grader was retrained.
+      `strikeout_pitch_inputs` changed in `ff_vaa_high_r10` and in `attack_vaa_gap`, which adds it to
+      the lineup's attack angle: the changes beyond float noise are all starts with a 2016 start among
+      the pitcher's last 10. `platoon_corrected_inputs`, the pitch-sequencing tables,
+      `park_ball`, `lineup_context`, `starter_extras` and `strikeout_umpire_inputs` came out
+      identical. Recorded runs, pinned models and dashboards were made with the old values.
     * **Baseball Analysis page (fixed 2026-12-30):** its player card and game page drew 2016 flights
       from the raw velocities. Their two queries now read pitches through the same
       `pitches_at_reference_sql`, which the builder puts into the page (`DATA.pitch_source`). The
       column definitions say what 2016 holds.
       The definition text lives in `stat_stability.py`, a listed source of the pitch-sequencing
       tables, so `gold.pitch_sequence`, `gold.batter_pitch_seen_prior` and
-      `gold.pitcher_pitch_mix_prior` read as stale although no value changes.
+      `gold.pitcher_pitch_mix_prior` read as stale until the 2026-12-31 rebuild, with no value changed.
     * **Not fixed:** `stat_stability.py` reads the stored `vx0/vy0/vz0`, so those three stats mix
       references across 2016.
