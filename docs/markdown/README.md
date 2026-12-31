@@ -461,6 +461,8 @@ three folders.
 | `pitch_usage.py` (`src/players/`) | `gold.pitcher_pitch_usage` | Pitch usage by batter side (runbook 12d4), dashboard only, laid out like the table on Baseball Savant's player page. Rules read off Savant for 2026: knuckle and slow curves count as curveballs; pitchouts and unidentified pitches count nowhere; a type is listed at 0.5% of the pitcher's pitches or more (inferred: types at 0.35% and 0.45% were absent, one at 0.52% shown); types are ordered by overall share; usage prints as a whole percent, `<1%` or `0%`; run values add the unrounded pitch values per side and round once. Checked: every cell of six player pages (152) matches; against the 2026 pitch-type file, pitches and usage shares match on all 3,738 rows, and the two sides' run values added together round to the file's value on 3,722 (largest gap 0.52 runs). Earlier seasons and the per-side split beyond those six pages have no outside check. |
 | `pitch_plus.py` | `gold.pitcher_game_plus`, `gold.pitcher_rolling_plus_metrics` | Stuff+ (physics only: location-residual approach angles, fastball reference per batter side, seam-shifted wake = measured-vs-movement spin-axis deviation from 2020 plus spin efficiency; graded hand-neutral against a fixed same-/opposite-hand mix) and Location+ (location + count) from a two-stage outcome model: 5-class LightGBM plus `E[xwOBA | contact]`, priced by empirical run-value tables. Scaled within season. Frozen on seasons ≤ `lightgbm_params.GRADER_LAST_TRAINING_SEASON` (2021): training, run values and approach-angle residual means. |
 | `tunnel_gate.py` | — (read-only) | Pitch-level gate for tunneling: nested LightGBM models on consecutive pitches of a plate appearance (current pitch → + sequencing → + tunnel geometry), trained ≤ 2021 and scored on later seasons by log loss with a date-block bootstrap, for whiff per swing, chase and CSW. `python -m src.pitch_metrics.tunnel_gate`. |
+| `tunnel_plus_inputs.py` | — (read-only) | Inputs of the failed Tunnel+ screen (§9 item 57), 2017–2021: each pitch's early look (0.20 s after release, re-aimed at one target) against the pitcher's other types to the same batter side, from earlier games only: release gap, early gaps, confusability, surprise, plus three history counts. 2016 is left out (its trajectory fit starts at the release point, not at the 50 ft this module assumes). |
+| `tunnel_plus.py` | — (read-only; writes `data/research/tunnel_plus_stage1/report.json`) | Tunnel+ stage-1 screen, run 2026-12-30 and failed (§9 item 57): a baseline outcome model (Stuff+ and Location+ inputs, previous pitch, history counts) and a shallow layer on its raw scores that adds only the tunnel inputs; pitcher folds with nested stacking; decided against the baseline and a shuffled placebo with pitcher-bootstrap intervals. |
 | `pitch_tunnel.py` | `gold.pitch_tunnel_game`, `gold.pitch_tunnel_rolling` | Commit-point reconstruction of average pitch shapes; primary-fastball pairs scored by late break over release + commit separation. Anchor and best/worst-pair ties break deterministically. The 0–100 scale and percentiles are frozen on seasons ≤ 2021 (`GRADER_LAST_TRAINING_SEASON`). Reads the fit through `statcast/fit_reference` (2016 is stored at the release point; §9 item 55). |
 | `swing_decision.py` | `gold.swing_decision_game`, `_rolling`, `_lineup` | Swing vs take run-value models; decision value = EV(chosen) − EV(alternative). The lineup aggregate is slot-weighted and NULL below 7 contributing hitters. Frozen on seasons ≤ 2021: training and the 100/+10 scale. |
 | `swing_timing.py` | `gold.timing_windows`, `gold.batter_swing_game`, `gold.starter_pitch_mix`, `gold.team_timing`, `gold.lineup_swing_matchup` | Swing timing and contact, kept apart by what Statcast measures. **Rates** (`SWING_RATES`, each a count over a stated denominator, with its kind): fastball (four-seam and sinker) swing, whiff and hard-hit rates in three velocity bands (under 93, 93–96, 96+ mph; `SwingTimingSettings.velocity_bands`); whiff and hard-hit rates for six pitch families (the slider family holds Statcast's sweepers); pull and opposite-field shares (a timing *proxy*); two-strike whiff, zone contact, high-fastball whiff and 96+ chase rates; and bat tracking from 2023 (bat speed, fast-swing share, swing length, attack angle and direction, swing-path tilt, contact point overall and on 96+ fastballs, squared-up share), which is never filled in before it was measured. Each rate is rolled like the batter table's (season, last 15 and 30 games, career, empirical Bayes; every window ends at the previous game, by first pitch), shrunk toward the latest **earlier** season's league rate by its measured alpha = 0.5 point (`STABILIZATION_POINTS`). **Starter mix:** pitch-family and fastball-band shares over the starter's previous 10 starts, shrunk toward the previous season's league mix by 100 pitches. **Lineup table:** batting-order-weighted lineup averages (NULL below 7 hitters), each hitter's expected whiff rate against the opposing starter's mix, home minus away, and three per-slot columns. Models read its `MODEL_COLUMNS` through `load_game_features`. **Timing levels** (§9 item 22): a tracked swing is well timed when its contact point falls in the window where well-hit balls of its pitch class (hard, breaking, off-speed) and location (inside, middle, outside the batter's way) are met, fitted on 2023–2024 (`timing_windows_sql`); `good_timing_pct` is the share of such swings, and a hitter's (empirical Bayes) and a team's (last 15 games) share is placed in one of five levels (`TIMING_LEVELS`: poor, below average, average, good, great) by the previous season's 10th, 30th, 70th and 90th percentiles. The game table carries each team's level as five 0/1 flags and the share of each lineup at each level. Gates: no duplicate keys, no season or career value on a first game, shares in 0–1, no bat tracking or timing before 2023, starter mixes summing to 1, windows with a low edge below the high, levels 1–5, flags one-hot, level shares adding to 1, one row per game. Tested 2026-10-16 and 2026-10-17, not adopted (§9 items 21 and 22). |
@@ -1787,6 +1789,7 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_pitch_plus.py`, `test_lightgbm_params.py` | Rolling SQL, feature SQL, outcome classes, approach-angle residual, run-value pricing, season scaling, start-only join, quality gates, frozen graders (a later season leaves earlier grades bit-identical), deterministic LightGBM, frozen categories, hand-neutral Stuff+ (a pitch grades the same whichever batter it met), optional spin-axis input, approach-angle bins taken at the front of the plate from 2026 while the Location+ inputs keep the stored plate. |
 | `test_pitch_trajectory.py` | The front-of-plate location: seasons before 2026 keep the stored value to the bit, a 2026 or later pitch measured at the middle lands on an independent numpy solve of the front, a descending pitch rises by about an inch, and a pitch without a trajectory fit has no front position. |
 | `test_tunnel_gate.py` | Consecutive-pitch pairs, outcome filters, per-row log loss, date-block interval, gate verdict. |
+| `test_tunnel_plus.py` | Hand-computed history centroids and counts, no later or finished-later game in a history, previous-pitch joins, nested folds, joint placebo shuffle, layer on baseline scores, verdict. |
 | `test_pitch_tunnel.py` | Trajectory reconstruction, the plate position at the front of the plate from 2026, rolling SQL, deterministic tie-breaks, pipeline join, frozen scale and percentiles. |
 | `test_swing_decision.py` | Decision SQL, per-game aggregation and plus scale, rolling SQL, lineup aggregate and thin-lineup guard, pipeline join, frozen models and scale. |
 | `test_mlb_lineups.py` | Starters picked by `battingOrder` (substitutes and non-batters ignored), the starting position from `allPositions`, a raw non-numeric position code kept, a side without nine clean slots dropping the game, unknown payload fields ignored, idempotent loading, and the per-season agreement counts. |
@@ -2163,6 +2166,7 @@ $PY -m dashboards.publish_hosted                       # plan the hosted upload 
 $PY -m dashboards.publish_hosted --upload --if-changed  # rebuild and send the page only if it differs from the live one outside its data
 $PY -m dashboards.publish_hosted --checked             # only write "Last checked" into the live page (a manual --upload removes it until the next daily run)
 $PY -m src.pitch_metrics.tunnel_gate                   # pitch-level tunneling gate (read-only)
+$PY -m src.pitch_metrics.tunnel_plus                   # Tunnel+ stage-1 screen (read-only, long)
 $PY -m pytest -q                         # about 2,400 tests
 $PY -m mypy                              # strict type check of src, tests and dashboards
 $PY -m ruff check src tests && $PY -m ruff format --check src tests   # notebooks included
@@ -2633,8 +2637,9 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
     warehouse confirms both:
     - **Plate plane.** Each pitch's 9-parameter fit was solved for its height at the front of the
       plate (y = 17/12 ft) and at the middle (y = 17/24 ft). Stored `plate_z` matches the front
-      in 2017–2025 and the middle in 2026, both to a median 0.0025 ft. (2016 could not be checked
-      this way: its release points do not fit its trajectories.) Moving a 2026 pitch back to
+      in 2017–2025 and the middle in 2026, both to a median 0.0025 ft. (2016's fit starts at the
+      release point, not at 50 ft; solved from there it matches the front too, missing the stored
+      plate location by a median 0.004 ft.) Moving a 2026 pitch back to
       the front raises it by 0.96 in on average (1st–99th percentile 0.42–1.71 in; four-seamers
       0.69 in, curveballs 1.45 in) and moves it up to 0.6 in toward the pitcher's arm side. A
       constant shift would leave 0.30 in RMS error. For the same pitcher and pitch type, 2026
@@ -4531,3 +4536,33 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
       `gold.pitcher_pitch_mix_prior` read as stale although no value changes.
     * **Not fixed:** `stat_stability.py` reads the stored `vx0/vy0/vz0`, so those three stats mix
       references across 2016.
+57. **Outcome-trained Tunnel+: stage-1 screen failed, nothing built (2026-12-30).** The question was
+    whether tunnel inputs lower the log loss of a pitch-outcome model that already has the Stuff+ and
+    Location+ inputs, pitch type, the previous pitch and the history counts. The layer had to beat
+    both the baseline and a shuffled placebo, with the 95% pitcher-bootstrap interval below zero.
+    It did neither.
+    * **Scope:** 2017–2021, 2,776,445 of 3,138,724 pitches scored (those with complete inputs),
+      1,257 pitchers, 1,307 baseline rounds, three seeds. Plan:
+      `data/research/reports/Tunnel plus plan 2026-12-30.md`; numbers:
+      `data/research/tunnel_plus_stage1/report.json`.
+    * **Holdout log loss:** baseline 0.954786, tunnel layer 0.954873, placebo 0.954905, shuffle
+      within pitcher 0.954895, the same layer on the Stuff+ columns 0.955007.
+
+      | Comparison (negative is better) | Difference | Pitcher 95% interval | Half-width |
+      |---|---|---|---|
+      | Tunnel − baseline (decides) | +0.000088 | +0.000042 to +0.000135 | 0.000046 |
+      | Tunnel − placebo (decides) | −0.000031 | −0.000069 to +0.000004 | 0.000037 |
+
+    * **Read it against the placebo.** Every added layer scored worse than the baseline, shuffled
+      inputs included (placebo − baseline +0.000119), so "tunnel − baseline is positive" is mostly
+      the cost of adding a layer, not harm from tunneling. A likely cause, not tested: the layer
+      learns from baseline scores of models fitted on three folds and is applied to scores of a
+      model fitted on four. So the screen could not have passed on a gain smaller than that cost.
+      Against the placebo there is no demonstrated gain, and in this setup a gain above about
+      0.00007 log loss is unlikely.
+    * **Limits:** `confusability` and `surprise` are near zero for most pitches (pitch types are
+      almost always separable at 0.20 s), so this says little about those two.
+    * **Left as it was:** stages 2–4 were not run, no table was built, and the screen did not touch
+      the formula tunnel score (item 55 changes its 2016 geometry). These seasons have now been used
+      for this set of inputs: do not rerun the screen with a lighter layer or a trimmed list and
+      read the result as confirmation.

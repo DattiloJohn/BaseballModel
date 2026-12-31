@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Final
+from typing import Any, Final
 
 import duckdb
 import numpy as np
@@ -257,14 +257,15 @@ def binary_log_loss(
 
 def date_block_interval(
     differences: NDArray[np.float64],
-    dates: NDArray[np.datetime64],
+    dates: NDArray[Any],
     draws: int = BOOTSTRAP_DRAWS,
     seed: int = SAMPLE_RANDOM_STATE,
 ) -> tuple[float, float]:
     """95% interval of the mean per-row difference, resampling whole game dates.
 
     Pitches on one date share umpires, weather and lineups, so dates are the resampling
-    unit rather than pitches.
+    unit rather than pitches. ``dates`` may hold any block key (``tunnel_plus`` passes
+    pitcher ids).
     """
     codes, _ = pd.factorize(pd.Series(dates))
     sums = np.bincount(codes, weights=differences)
