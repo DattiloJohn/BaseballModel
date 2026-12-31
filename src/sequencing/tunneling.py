@@ -53,7 +53,7 @@ def pair_geometry_sql(seasons: Sequence[int] = ()) -> SqlText:
     Keyed like ``gold.pitch_sequence``. Both pitches need a full trajectory fit and a release
     point, as in :func:`src.pitch_metrics.tunnel_gate.pitch_pairs_sql`.
     """
-    commit_x, commit_z = position_at_commit_point_sql("p")
+    commit_x, commit_z = position_at_commit_point_sql("p", season_column="game_year")
     season_filter = (
         f"AND game_year IN ({', '.join(str(int(season)) for season in seasons)})" if seasons else ""
     )

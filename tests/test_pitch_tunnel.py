@@ -21,7 +21,13 @@ from numpy.typing import NDArray
 from src.core.lightgbm_params import GRADER_LAST_TRAINING_SEASON
 from src.features import data_pipeline as dp
 from src.pitch_metrics import pitch_tunnel as pt
-from src.statcast.pitch_trajectory import PLATE_AT_MIDDLE_FIRST_SEASON, REFERENCE_PLANE_FT
+from src.pitch_metrics import tunnel_gate as tg
+from src.sequencing.tunneling import pair_geometry_sql
+from src.statcast.pitch_trajectory import (
+    PLATE_AT_MIDDLE_FIRST_SEASON,
+    PLATE_FRONT_FT,
+    REFERENCE_PLANE_FT,
+)
 from tests.support import create_game_spine, create_table, front_minus_middle_ft, query_int
 
 
@@ -49,44 +55,102 @@ def _forward_integrate(
     return velocity_at_reference, float(commit_position[0]), float(commit_position[2])
 
 
-class TestReconstruction(unittest.TestCase):
-    def test_commit_point_recovered(self) -> None:
-        release = np.array([-1.5, 54.3, 6.0])
-        velocity = np.array([3.0, -133.0, -4.0])
-        acceleration = np.array([-8.0, 27.0, -16.0])
-        velocity_at_reference, true_x, true_z = _forward_integrate(release, velocity, acceleration)
-        pitches = pd.DataFrame(
-            [
-                {
-                    "pitcher": 1,
-                    "game_pk": 1,
-                    "game_year": 2021,
-                    "pitch_type": "FF",
-                    "release_pos_x": release[0],
-                    "release_pos_y": release[1],
-                    "release_pos_z": release[2],
-                    "vx0": velocity_at_reference[0],
-                    "vy0": velocity_at_reference[1],
-                    "vz0": velocity_at_reference[2],
-                    "ax": acceleration[0],
-                    "ay": acceleration[1],
-                    "az": acceleration[2],
-                    "plate_x": 0.0,
-                    "plate_z": 2.5,
-                }
-                for _ in range(5)
-            ]
+def _fitted_pitch(
+    season: int,
+    release: NDArray[np.float64],
+    release_velocity: NDArray[np.float64],
+    acceleration: NDArray[np.float64],
+) -> dict[str, object]:
+    """A ``silver.pitches`` row of one flight, its fit referenced the way ``season`` does it.
+
+    The plate location follows from the flight, so both encodings describe the same pitch.
+    """
+    velocity_at_reference, _, _ = _forward_integrate(release, release_velocity, acceleration)
+    fit_velocity = release_velocity if season == pt.FIT_AT_RELEASE_SEASON else velocity_at_reference
+    plate_time = max(
+        root.real
+        for root in np.roots(
+            [0.5 * acceleration[1], release_velocity[1], release[1] - PLATE_FRONT_FT]
         )
-        connection = duckdb.connect()
-        connection.execute("CREATE SCHEMA silver")
-        create_table(connection, "silver.pitches", pitches)
-        row = connection.execute(
-            f"WITH {pt.pitch_shapes_cte()} SELECT xc, zc FROM shape"
-        ).fetchone()
-        connection.close()
-        assert row is not None
-        self.assertAlmostEqual(row[0], true_x, places=2)
-        self.assertAlmostEqual(row[1], true_z, places=2)
+        if 0 < root.real < 1
+    )
+    plate = release + release_velocity * plate_time + 0.5 * acceleration * plate_time**2
+    return {
+        "game_pk": 1,
+        "game_date": "2016-06-01",
+        "game_year": season,
+        "pitcher": 1,
+        "pitch_type": "FF",
+        "release_pos_x": release[0],
+        "release_pos_y": release[1],
+        "release_pos_z": release[2],
+        "vx0": fit_velocity[0],
+        "vy0": fit_velocity[1],
+        "vz0": fit_velocity[2],
+        "ax": acceleration[0],
+        "ay": acceleration[1],
+        "az": acceleration[2],
+        "plate_x": plate[0],
+        "plate_z": plate[2],
+    }
+
+
+_FASTBALL = (
+    np.array([-1.5, 54.5, 6.0]),
+    np.array([5.0, -137.0, -5.0]),
+    np.array([-8.0, 28.0, -15.0]),
+)
+_CURVE = (
+    np.array([-1.7, 54.5, 6.2]),
+    np.array([3.0, -115.0, 1.0]),
+    np.array([9.0, 24.0, -40.0]),
+)
+"""Release position, release velocity and acceleration of two pitches."""
+
+
+def _query(pitches: list[dict[str, object]], sql: str) -> pd.DataFrame:
+    connection = duckdb.connect()
+    connection.execute("CREATE SCHEMA silver")
+    create_table(connection, "silver.pitches", pd.DataFrame(pitches))
+    frame = connection.execute(sql).df()
+    connection.close()
+    return frame
+
+
+class TestReconstruction(unittest.TestCase):
+    """The commit point is recovered from both ways Statcast references the fit."""
+
+    def test_commit_point_recovered(self) -> None:
+        _, true_x, true_z = _forward_integrate(*_CURVE)
+        for season in (pt.FIT_AT_RELEASE_SEASON, pt.FIT_AT_RELEASE_SEASON + 1, 2021):
+            with self.subTest(season=season):
+                shape = _query(
+                    [_fitted_pitch(season, *_CURVE)] * 5,
+                    f"WITH {pt.pitch_shapes_cte()} SELECT xc, zc FROM shape",
+                )
+                self.assertAlmostEqual(float(shape["xc"][0]), true_x, places=9)
+                self.assertAlmostEqual(float(shape["zc"][0]), true_z, places=9)
+
+    def test_pitch_pairs_use_the_season_reference(self) -> None:
+        """The consecutive-pitch queries (tunnel gate, sequencing) share the reconstruction."""
+        _, fastball_x, fastball_z = _forward_integrate(*_FASTBALL)
+        _, curve_x, curve_z = _forward_integrate(*_CURVE)
+        expected = float(np.hypot(curve_x - fastball_x, curve_z - fastball_z))
+        shared = {
+            "at_bat_number": 1, "description": "called_strike", "zone": 5,
+            "release_speed": 90.0, "release_spin_rate": 2300.0, "release_extension": 6.0,
+            "pfx_x": 0.0, "pfx_z": 1.0, "sz_top": 3.4, "sz_bot": 1.6,
+            "balls": 0, "strikes": 0, "stand": "R", "p_throws": "R",
+        }  # fmt: skip
+        for season in (pt.FIT_AT_RELEASE_SEASON, pt.FIT_AT_RELEASE_SEASON + 1):
+            pitches = [
+                {**_fitted_pitch(season, *flight), **shared, "pitch_number": number}
+                for number, flight in enumerate((_FASTBALL, _CURVE), start=1)
+            ]
+            for name, sql in (("gate", tg.pitch_pairs_sql()), ("sequence", pair_geometry_sql())):
+                with self.subTest(season=season, query=name):
+                    pair = _query(pitches, sql)
+                    self.assertAlmostEqual(float(pair["commit_sep"][0]), expected, places=9)
 
 
 PLATE_TEST_FIT: dict[str, float] = {
