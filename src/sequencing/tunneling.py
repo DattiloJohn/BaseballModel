@@ -37,6 +37,7 @@ from src.pitch_metrics.pitch_tunnel import SEPARATION_FLOOR_FT, position_at_comm
 from src.sequencing.data import SEQUENCE_KEY
 from src.sequencing.outcomes import calculate_sequence_outcome_metrics
 from src.sequencing.stats import MIN_PITCHES
+from src.statcast.fit_reference import pitches_at_reference_sql
 from src.statcast.pitch_trajectory import plate_at_front_sql
 from src.warehouse.warehouse import connect
 
@@ -53,7 +54,7 @@ def pair_geometry_sql(seasons: Sequence[int] = ()) -> SqlText:
     Keyed like ``gold.pitch_sequence``. Both pitches need a full trajectory fit and a release
     point, as in :func:`src.pitch_metrics.tunnel_gate.pitch_pairs_sql`.
     """
-    commit_x, commit_z = position_at_commit_point_sql("p", season_column="game_year")
+    commit_x, commit_z = position_at_commit_point_sql("p")
     season_filter = (
         f"AND game_year IN ({', '.join(str(int(season)) for season in seasons)})" if seasons else ""
     )
@@ -62,7 +63,7 @@ def pair_geometry_sql(seasons: Sequence[int] = ()) -> SqlText:
             SELECT game_pk, at_bat_number, pitch_number, pitcher, plate_x, plate_z,
                    release_pos_x AS rx, release_pos_y AS ry, release_pos_z AS rz,
                    vx0, vy0, vz0, ax, ay, az, game_year
-            FROM silver.pitches
+            FROM {pitches_at_reference_sql()} AS pitch
             WHERE vy0 IS NOT NULL AND ay IS NOT NULL AND release_pos_x IS NOT NULL
               AND plate_x IS NOT NULL {season_filter}
         ), c AS (SELECT p.*, {commit_x} AS xc, {commit_z} AS zc,

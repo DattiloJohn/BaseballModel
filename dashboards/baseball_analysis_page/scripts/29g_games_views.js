@@ -10,7 +10,7 @@ function gamePitches(g) {
   CAST(p.bat_score AS INTEGER) AS bat_score, CAST(p.post_bat_score AS INTEGER) AS post_bat_score, p.home_win_exp, p.delta_home_win_exp,
   p.launch_speed, p.launch_angle, p.hit_distance_sc AS distance, p.estimated_woba_using_speedangle AS xwoba, p.woba_value, CAST(p.woba_denom AS DOUBLE) AS woba_denom,
   CAST(p.zone AS INTEGER) AS zone, p.release_pos_x AS rx, p.release_pos_y AS ry, p.release_pos_z AS rz, p.vx0, p.vy0, p.vz0, p.ax, p.ay, p.az
-FROM silver.pitches AS p WHERE p.game_date = DATE '${g.date}' AND p.game_pk = ${g.game_pk}
+FROM ${DATA.pitch_source} AS p WHERE p.game_date = DATE '${g.date}' AND p.game_pk = ${g.game_pk}
 ORDER BY p.at_bat_number, p.pitch_number`));
 }
 

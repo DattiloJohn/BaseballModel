@@ -406,6 +406,7 @@ package as `../sports-core`, so install from the repository root with the two fo
 | `statcast_sql.py` | Pitch-level Statcast definitions as SQL conditions on `silver.pitches`: swing and whiff (from `functions`' description sets), in and out of the zone, the spray angle, the pull field and a tracked batted ball. Models that classify pitches their own way (Swing Decision+, Stuff+, the stat-stability registry) keep their own sets on purpose. |
 | `statcast_aggregates.py` | Data access for the features: per-game Statcast sums/counts in DuckDB (`gold.team_game_statcast`, `team_batting_statcast`, `sp_game_statcast`, `sp_platoon`), the lazy gold cache (reused only while its freshness verdict is `ok`, so a rebuilt `silver.pitches` or `bronze.mlb_boxscore` forces a recompute), optional gold loaders and starter handedness. |
 | `pitch_trajectory.py` | Constant-acceleration flight-time SQL shared by tunneling and Stuff+ (kept separate so editing one builder never invalidates the other's provenance), and `plate_at_front_sql`: the plate location at the front of the plate in every season. From 2026 Statcast measures it at the middle, and the helper moves those pitches back along their own trajectory (§9, gap 19). |
+| `fit_reference.py` | `pitches_at_reference_sql`: `silver.pitches` with `vx0/vy0/vz0` referenced at 50 ft in every season. 2016 stores them at the release point (`FIT_AT_RELEASE_SEASON`, §9 item 56). Read the fit through it: Stuff+ (`pitch_plus`), `strikeout_pitch_inputs`, the candidate kinematics, the analytics loader (`analytics_data`), `pitch_tunnel`, `tunnel_gate` and `sequencing/tunneling` do. Its own module, so only those builders go stale when it changes. |
 
 ### MLB Stats API (`src/mlb/`)
 
@@ -460,7 +461,7 @@ three folders.
 | `pitch_usage.py` (`src/players/`) | `gold.pitcher_pitch_usage` | Pitch usage by batter side (runbook 12d4), dashboard only, laid out like the table on Baseball Savant's player page. Rules read off Savant for 2026: knuckle and slow curves count as curveballs; pitchouts and unidentified pitches count nowhere; a type is listed at 0.5% of the pitcher's pitches or more (inferred: types at 0.35% and 0.45% were absent, one at 0.52% shown); types are ordered by overall share; usage prints as a whole percent, `<1%` or `0%`; run values add the unrounded pitch values per side and round once. Checked: every cell of six player pages (152) matches; against the 2026 pitch-type file, pitches and usage shares match on all 3,738 rows, and the two sides' run values added together round to the file's value on 3,722 (largest gap 0.52 runs). Earlier seasons and the per-side split beyond those six pages have no outside check. |
 | `pitch_plus.py` | `gold.pitcher_game_plus`, `gold.pitcher_rolling_plus_metrics` | Stuff+ (physics only: location-residual approach angles, fastball reference per batter side, seam-shifted wake = measured-vs-movement spin-axis deviation from 2020 plus spin efficiency; graded hand-neutral against a fixed same-/opposite-hand mix) and Location+ (location + count) from a two-stage outcome model: 5-class LightGBM plus `E[xwOBA | contact]`, priced by empirical run-value tables. Scaled within season. Frozen on seasons ≤ `lightgbm_params.GRADER_LAST_TRAINING_SEASON` (2021): training, run values and approach-angle residual means. |
 | `tunnel_gate.py` | — (read-only) | Pitch-level gate for tunneling: nested LightGBM models on consecutive pitches of a plate appearance (current pitch → + sequencing → + tunnel geometry), trained ≤ 2021 and scored on later seasons by log loss with a date-block bootstrap, for whiff per swing, chase and CSW. `python -m src.pitch_metrics.tunnel_gate`. |
-| `pitch_tunnel.py` | `gold.pitch_tunnel_game`, `gold.pitch_tunnel_rolling` | Commit-point reconstruction of average pitch shapes; primary-fastball pairs scored by late break over release + commit separation. Anchor and best/worst-pair ties break deterministically. The 0–100 scale and percentiles are frozen on seasons ≤ 2021 (`GRADER_LAST_TRAINING_SEASON`). The 2016 fit is referenced at the release point (`release_pos_y`, 54.5 ft), not at 50 ft (`FIT_AT_RELEASE_SEASON`, §9 item 55). |
+| `pitch_tunnel.py` | `gold.pitch_tunnel_game`, `gold.pitch_tunnel_rolling` | Commit-point reconstruction of average pitch shapes; primary-fastball pairs scored by late break over release + commit separation. Anchor and best/worst-pair ties break deterministically. The 0–100 scale and percentiles are frozen on seasons ≤ 2021 (`GRADER_LAST_TRAINING_SEASON`). Reads the fit through `statcast/fit_reference` (2016 is stored at the release point; §9 item 55). |
 | `swing_decision.py` | `gold.swing_decision_game`, `_rolling`, `_lineup` | Swing vs take run-value models; decision value = EV(chosen) − EV(alternative). The lineup aggregate is slot-weighted and NULL below 7 contributing hitters. Frozen on seasons ≤ 2021: training and the 100/+10 scale. |
 | `swing_timing.py` | `gold.timing_windows`, `gold.batter_swing_game`, `gold.starter_pitch_mix`, `gold.team_timing`, `gold.lineup_swing_matchup` | Swing timing and contact, kept apart by what Statcast measures. **Rates** (`SWING_RATES`, each a count over a stated denominator, with its kind): fastball (four-seam and sinker) swing, whiff and hard-hit rates in three velocity bands (under 93, 93–96, 96+ mph; `SwingTimingSettings.velocity_bands`); whiff and hard-hit rates for six pitch families (the slider family holds Statcast's sweepers); pull and opposite-field shares (a timing *proxy*); two-strike whiff, zone contact, high-fastball whiff and 96+ chase rates; and bat tracking from 2023 (bat speed, fast-swing share, swing length, attack angle and direction, swing-path tilt, contact point overall and on 96+ fastballs, squared-up share), which is never filled in before it was measured. Each rate is rolled like the batter table's (season, last 15 and 30 games, career, empirical Bayes; every window ends at the previous game, by first pitch), shrunk toward the latest **earlier** season's league rate by its measured alpha = 0.5 point (`STABILIZATION_POINTS`). **Starter mix:** pitch-family and fastball-band shares over the starter's previous 10 starts, shrunk toward the previous season's league mix by 100 pitches. **Lineup table:** batting-order-weighted lineup averages (NULL below 7 hitters), each hitter's expected whiff rate against the opposing starter's mix, home minus away, and three per-slot columns. Models read its `MODEL_COLUMNS` through `load_game_features`. **Timing levels** (§9 item 22): a tracked swing is well timed when its contact point falls in the window where well-hit balls of its pitch class (hard, breaking, off-speed) and location (inside, middle, outside the batter's way) are met, fitted on 2023–2024 (`timing_windows_sql`); `good_timing_pct` is the share of such swings, and a hitter's (empirical Bayes) and a team's (last 15 games) share is placed in one of five levels (`TIMING_LEVELS`: poor, below average, average, good, great) by the previous season's 10th, 30th, 70th and 90th percentiles. The game table carries each team's level as five 0/1 flags and the share of each lineup at each level. Gates: no duplicate keys, no season or career value on a first game, shares in 0–1, no bat tracking or timing before 2023, starter mixes summing to 1, windows with a low edge below the high, levels 1–5, flags one-hot, level shares adding to 1, one row per game. Tested 2026-10-16 and 2026-10-17, not adopted (§9 items 21 and 22). |
 
@@ -4470,13 +4471,13 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
 
       V2 is pinned to the new run and model so that they match the rebuilt warehouse, not because
       they predict better.
-55. **The 2016 tunnel scores used the wrong reference plane (found and fixed 2026-12-30).** In 2016
-    Statcast's `vx0/vy0/vz0` are referenced at the release point (`release_pos_y`, constant 54.5 ft),
-    not at 50 ft; the release points themselves are good. Referenced at release, all 715,719 fitted
-    2016 pitches reach the stored plate location within 0.05 ft (median 0.0035) and `release_speed`
-    equals the length of `v0`; referenced at 50 ft, 0.003% do. 2017 onward is the reverse (99.97% or
-    more). `pitch_tunnel.position_at_commit_point_sql` now handles 2016, for both tunnel tables,
-    `tunnel_gate` and `sequencing/tunneling.py`.
+55. **The 2016 tunnel scores used the wrong reference plane (found and fixed in code 2026-12-30; the
+    live tables are not rebuilt).** In 2016 Statcast's `vx0/vy0/vz0` are referenced at the release
+    point (`release_pos_y`, constant 54.5 ft), not at 50 ft; the release points themselves are good.
+    Referenced at release, all 715,719 fitted 2016 pitches reach the stored plate location within
+    0.05 ft (median 0.0035) and `release_speed` equals the length of `v0`; referenced at 50 ft,
+    0.003% do. 2017 onward is the reverse (99.97% or more). `pitch_tunnel`, `tunnel_gate` and
+    `sequencing/tunneling.py` now read pitches through `statcast/fit_reference` (item 56).
     * **Effect** (computed against the live warehouse): 2016 commit points move a median 0.24 ft and
       its mean `trajectory_similarity` goes from 43.6 to 48.7 (2017: 51.1). For the same pitchers,
       FF against SL, CH and CU, the 2016→2017 change in commit distance is within that of later
@@ -4486,13 +4487,47 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
       `trajectory_similarity` −4.8 to +1.5). Release similarity and best/worst pairs do not change.
       Rolling windows that hold 2016 starts move more than that: the career overall score changes by
       1.57 on average in 2017, 0.80 in 2018 and 0.27 in 2025–26 (last 10 starts: about 0.3).
-    * **Rebuilt in a copy, not yet live:** of 160 tables only `gold.pitch_tunnel_game`,
-      `pitch_tunnel_rolling` and `platinum.game_features` differ. In `game_features`, 30 of 477
-      columns change, all tunnel columns: by 3.2 on average in 2016 and 0.46 in 2017+ (largest 5.3).
-      The V1 and strikeout models read these scores; neither was rerun, and the recorded
-      `tunnel_gate` and next-pitch runs trained on the old 2016 geometry.
-    * **Open:** other code that reads `v0` as the velocity at 50 ft is still wrong for 2016:
-      `pitch_plus` (approach angles; 2016 is in the graders' training seasons),
-      `strikeout_pitch_inputs`, `candidates/kinematics.py` with `quantities.py`, `batter_card`,
-      `analysis/metrics/pitch_shape.py` and `animations/pitch_reconstruction.py`. Separately,
-      `tunnel_gate` uses the stored 2026 `plate_x/z` (mid-plate), unlike the other two users.
+    * **To adopt:** rebuild `pitch_tunnel` and then `game_features`, in the same warehouse as item
+      56's tables. In a copy, only `gold.pitch_tunnel_game`, `pitch_tunnel_rolling` and
+      `platinum.game_features` differed; 30 of its 477 columns change, all tunnel columns (by 3.2 on
+      average in 2016 and 0.46 in 2017+, largest 5.3). The V1 and strikeout models read these scores;
+      neither was rerun, and the recorded `tunnel_gate` and next-pitch runs trained on the old 2016
+      geometry.
+    * **Open:** `tunnel_gate` uses the stored 2026 `plate_x/z` (mid-plate), unlike the other two
+      users of the commit point.
+56. **Stuff+ and three other readers used the wrong reference plane for 2016 (fixed in code 2026-12-30;
+    the live tables are not rebuilt).** 2016 stores `vx0/vy0/vz0` at the release point (the tunnel scores are
+    item 55). `statcast/fit_reference.pitches_at_reference_sql` moves them to 50 ft; `silver.pitches`
+    stays as Statcast sends it. Restated, the 2016 fit reaches the plate to a median 0.0035 ft, and
+    2017+ velocities are bit-identical. Read through it: `pitch_plus` (approach angles, spin efficiency),
+    `strikeout_pitch_inputs` (`ff_vaa_high_r10`: the 2016 per-start mean moves -0.31°), the candidate
+    kinematics and the analytics loader (2016 pitch paths ended a median 0.35 ft from the plate
+    location). `batter_card`'s plate speed is used only with bat speed, which 2016 lacks: no effect.
+    * **Stuff+ effect** (rebuilt in a warehouse copy; Location+, which does not read the fit, is
+      identical on all 50,386 starts): per start, 2016 changes by 1.14 points on average (correlation
+      with old 0.943, largest 7.2) and 2017–2026 by 0.65–0.71 (0.977–0.983, largest 9.7), because the
+      approach-angle bin means include 2016 and the grader retrains. Retraining noise is not separated
+      from that (an earlier estimate was about 0.4 points per start for any input change).
+      Career rolling Stuff+ entering a start changes by 0.92 (2016), 0.61 (2017) and 0.37–0.45 (2018 on); a pitcher-season of 10+ starts moves at most 3.4 (2016). Reliability barely
+      moves (year over year 0.855 → 0.858, split half 0.970 → 0.969, next-season xwOBA r -0.419 →
+      -0.423; not tested for significance). This is a correctness fix, not a measured improvement.
+    * 2016 four-seam approach angles now read 0.33° steeper than 2017. The old values matched only
+      because the error offset a higher 2016 release (6.08 ft against 5.96). Against 2018, whose vertical
+      acceleration is close to 2016's, the 0.26° gap matches the 0.25 ft longer drop to the plate (with
+      pitch height held at 2.25–2.75 ft: 0.20° steeper, from a 0.18 ft higher release).
+    * **Models that read the changed values:** the Elo-anchored home-win model (the primary one;
+      rolling career Stuff+ directly), V2 (through `game_features`), the strikeout model, the
+      `_eb_stuff` starter priors, the spread model and the totals groups built from V2's columns. None
+      was rerun, so the effect on any Brier or error score is unknown.
+    * **To adopt:** rebuild `pitch_plus`, then `pitcher_game_stats`, `platoon_corrected_inputs`,
+      `strikeout_pitch_inputs`, `game_features` and `lineup_features`, with item 55's tunnel tables in the
+      same warehouse. Recorded runs, pinned models and dashboards were made with the old values.
+    * **Baseball Analysis page (fixed 2026-12-30):** its player card and game page drew 2016 flights
+      from the raw velocities. Their two queries now read pitches through the same
+      `pitches_at_reference_sql`, which the builder puts into the page (`DATA.pitch_source`). The
+      column definitions say what 2016 holds.
+      The definition text lives in `stat_stability.py`, a listed source of the pitch-sequencing
+      tables, so `gold.pitch_sequence`, `gold.batter_pitch_seen_prior` and
+      `gold.pitcher_pitch_mix_prior` read as stale although no value changes.
+    * **Not fixed:** `stat_stability.py` reads the stored `vx0/vy0/vz0`, so those three stats mix
+      references across 2016.

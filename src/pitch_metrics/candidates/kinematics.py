@@ -6,9 +6,8 @@ In plain words: works out where a pitch is at any moment of its flight.
 at release. Time ``t`` is measured from the ``y = 50`` plane (negative before it), so a
 position is the release position plus the displacement between release time and ``t``.
 Anchored this way, the fit reproduces the stored plate location to a median 0.0025 ft for
-2017 onward. The 2016 fit is referenced at the release point instead of ``y = 50`` (see
-``pitch_tunnel.FIT_AT_RELEASE_SEASON``), so its velocities need re-referencing to 50 ft before
-use here.
+2017 onward. The 2016 fit is stored at the release point instead; pass velocities read through
+``src.statcast.fit_reference`` (``context`` does).
 """
 
 from __future__ import annotations

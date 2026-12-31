@@ -65,6 +65,7 @@ from src.core.config import get_logger
 from src.core.functions import HARD_HIT_MPH
 from src.core.single_thread import single_threaded
 from src.core.sql_helpers import ALL_COUNTED, SqlText, sql_in_list
+from src.statcast.fit_reference import pitches_at_reference_sql
 from src.statcast.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql, plate_at_front_sql
 from src.statcast.statcast_sql import FASTBALL, PA_END, STRIKEOUT_EVENT, SWING, THROWN, WHIFF
 from src.strikeouts.strikeout_arsenal import FAMILIES
@@ -100,6 +101,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/strikeouts/strikeout_arsenal.py",
     "src/strikeouts/strikeout_windows.py",
     "src/statcast/pitch_trajectory.py",
+    "src/statcast/fit_reference.py",
     "src/statcast/statcast_sql.py",
     "src/core/functions.py",
     "src/core/sql_helpers.py",
@@ -332,7 +334,7 @@ def start_lines_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
             SELECT p.*, row_number() OVER (
                        PARTITION BY p.game_pk, p.pitcher ORDER BY p.at_bat_number, p.pitch_number
                    ) AS pitch_index
-            FROM silver.pitches p
+            FROM {pitches_at_reference_sql()} p
             JOIN starters s ON s.game_pk = p.game_pk AND s.pitcher_id = p.pitcher
                            AND s.is_home = (p.inning_topbot = 'Top')
         ),

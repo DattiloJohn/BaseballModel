@@ -333,7 +333,7 @@ function seasonPitches(kind, id, season) {
   p.bat_speed, p.swing_length, p.attack_angle, p.attack_direction, p.swing_path_tilt, p.home_team, p.away_team,
   CAST(p.at_bat_number AS INTEGER) AS ab, p.release_pos_x AS rx, p.release_pos_y AS ry, p.release_pos_z AS rz, p.vx0, p.vy0, p.vz0, p.ax, p.ay, p.az,
   p.spin_axis, p.miss_distance, p.intercept_ball_minus_batter_pos_y_inches AS contact_depth
-FROM silver.pitches AS p LEFT JOIN silver.games AS g ON g.game_pk = p.game_pk
+FROM ${DATA.pitch_source} AS p LEFT JOIN silver.games AS g ON g.game_pk = p.game_pk
 WHERE p.game_year = ${season} AND p.${column} = ${id}
 ORDER BY g.game_date, p.game_pk, p.at_bat_number, p.pitch_number`));
 }

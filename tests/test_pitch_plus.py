@@ -138,6 +138,7 @@ _SHARED_PITCH_FIELDS: dict[str, object] = {
     "release_spin_rate": 2200.0,
     "spin_axis": 210.0,
     "release_extension": 6.0,
+    "release_pos_y": 54.5,
     "release_pos_z": 6.0,
     "sz_top": 3.4,
     "sz_bot": 1.6,
@@ -337,6 +338,37 @@ class TestApproachAngle(unittest.TestCase):
         features = _pitch_features([flatter, steeper])
         self.assertAlmostEqual(float(features["vaa_adj"].sum()), 0.0, places=9)
         self.assertGreater(float(features["vaa_adj"].iloc[0]), 0.0)
+
+
+def _flight_referenced_both_ways() -> list[dict[str, object]]:
+    """One flight as 2016 stores it (velocity at release) and as 2017 does (velocity at 50 ft)."""
+    at_release = _mixed_pitches()[0] | {"game_year": 2016, "plate_z": 2.5}
+    vy, ay, ry = (float(str(at_release[key])) for key in ("vy0", "ay", "release_pos_y"))
+    to_50_ft = min(root for root in np.roots([0.5 * ay, vy, ry - 50.0]).real if root > 0)
+    at_50_ft = at_release | {"game_pk": 2, "game_year": 2017}
+    for axis in "xyz":
+        velocity, acceleration = (float(str(at_release[f"{k}{axis}{s}"])) for k, s in
+                                  (("v", "0"), ("a", "")))  # fmt: skip
+        at_50_ft[f"v{axis}0"] = velocity + acceleration * float(to_50_ft)
+    return [at_release, at_50_ft]
+
+
+class TestFitReferencedAtRelease(unittest.TestCase):
+    """The 2016 fit starts at the release point; every angle must still be taken at the plate."""
+
+    def test_a_2016_pitch_grades_like_the_same_flight_in_2017(self) -> None:
+        features = _pitch_features(_flight_referenced_both_ways())
+        for column in ("vaa_adj", "haa_adj", "spin_eff"):
+            self.assertAlmostEqual(
+                float(features[column].iloc[0]), float(features[column].iloc[1]), places=9
+            )
+
+    def test_a_2016_pitch_without_a_release_distance_has_no_angle(self) -> None:
+        unknown = _flight_referenced_both_ways()[0] | {"release_pos_y": None}
+        known = _flight_referenced_both_ways()[1]
+        features = _pitch_features([unknown, known])
+        self.assertTrue(pd.isna(features["vaa_adj"].iloc[0]))
+        self.assertFalse(pd.isna(features["vaa_adj"].iloc[1]))
 
 
 # ---------------------------------------------------------------------------

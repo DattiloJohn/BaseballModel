@@ -23,6 +23,7 @@ from src.features import data_pipeline as dp
 from src.pitch_metrics import pitch_tunnel as pt
 from src.pitch_metrics import tunnel_gate as tg
 from src.sequencing.tunneling import pair_geometry_sql
+from src.statcast.fit_reference import FIT_AT_RELEASE_SEASON
 from src.statcast.pitch_trajectory import (
     PLATE_AT_MIDDLE_FIRST_SEASON,
     PLATE_FRONT_FT,
@@ -66,7 +67,7 @@ def _fitted_pitch(
     The plate location follows from the flight, so both encodings describe the same pitch.
     """
     velocity_at_reference, _, _ = _forward_integrate(release, release_velocity, acceleration)
-    fit_velocity = release_velocity if season == pt.FIT_AT_RELEASE_SEASON else velocity_at_reference
+    fit_velocity = release_velocity if season == FIT_AT_RELEASE_SEASON else velocity_at_reference
     plate_time = max(
         root.real
         for root in np.roots(
@@ -122,7 +123,7 @@ class TestReconstruction(unittest.TestCase):
 
     def test_commit_point_recovered(self) -> None:
         _, true_x, true_z = _forward_integrate(*_CURVE)
-        for season in (pt.FIT_AT_RELEASE_SEASON, pt.FIT_AT_RELEASE_SEASON + 1, 2021):
+        for season in (FIT_AT_RELEASE_SEASON, FIT_AT_RELEASE_SEASON + 1, 2021):
             with self.subTest(season=season):
                 shape = _query(
                     [_fitted_pitch(season, *_CURVE)] * 5,
@@ -142,7 +143,7 @@ class TestReconstruction(unittest.TestCase):
             "pfx_x": 0.0, "pfx_z": 1.0, "sz_top": 3.4, "sz_bot": 1.6,
             "balls": 0, "strikes": 0, "stand": "R", "p_throws": "R",
         }  # fmt: skip
-        for season in (pt.FIT_AT_RELEASE_SEASON, pt.FIT_AT_RELEASE_SEASON + 1):
+        for season in (FIT_AT_RELEASE_SEASON, FIT_AT_RELEASE_SEASON + 1):
             pitches = [
                 {**_fitted_pitch(season, *flight), **shared, "pitch_number": number}
                 for number, flight in enumerate((_FASTBALL, _CURVE), start=1)

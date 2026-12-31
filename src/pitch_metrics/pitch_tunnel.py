@@ -5,8 +5,8 @@ decision point, then diverge late. The scores are built from the Statcast 9-para
 trajectory fit, entirely in DuckDB, in three steps:
 
 1. **Reconstruct trajectories.** Statcast gives each pitch a constant-acceleration fit
-   (velocity ``vx0/vy0/vz0`` and acceleration ``ax/ay/az`` referenced at y = 50 ft, except
-   in 2016, where they are referenced at the release point ``release_pos_y``).
+   (velocity ``vx0/vy0/vz0`` and acceleration ``ax/ay/az`` referenced at y = 50 ft; 2016 is
+   stored at the release point and read through :mod:`src.statcast.fit_reference`).
    The pitch's position is solved in closed form (the Alan Nathan / Baseball Prospectus
    method) at the **commit point**, 23.8 ft from the plate, where the hitter must decide.
 2. **Compare average pitch shapes.** Per (pitcher, game, pitch type) the trajectory is
@@ -61,11 +61,8 @@ from src.core.sql_helpers import (
     sql_in_list,
     starting_pitchers_sql,
 )
-from src.statcast.pitch_trajectory import (
-    REFERENCE_PLANE_FT,
-    flight_time_sql,
-    plate_at_front_sql,
-)
+from src.statcast.fit_reference import pitches_at_reference_sql
+from src.statcast.pitch_trajectory import flight_time_sql, plate_at_front_sql
 from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
 from src.warehouse.warehouse_meta import (
@@ -82,6 +79,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/pitch_metrics/pitch_tunnel.py",
     "src/core/lightgbm_params.py",
     "src/statcast/pitch_trajectory.py",
+    "src/statcast/fit_reference.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
 )
@@ -90,13 +88,6 @@ BUILDER_COMMAND: Final[str] = "python -m src.pitch_metrics.pitch_tunnel"
 # --- trajectory physics -----------------------------------------------------
 COMMIT_POINT_FT: Final[float] = 23.8
 """Hitter's commit ("tunnel") point, ~170 ms of flight left (Baseball Prospectus)."""
-FIT_AT_RELEASE_SEASON: Final[int] = 2016
-"""Season whose ``vx0/vy0/vz0`` are referenced at ``release_pos_y`` (54.5 ft), not at 50 ft.
-
-Each pitch's own fit shows it: from the release point the 2016 fit reaches the stored plate
-location to a median 0.0035 ft (all pitches within 0.05 ft) and ``release_speed`` equals the
-length of ``v0``; referenced at 50 ft almost none does. 2017 onward is the reverse.
-"""
 MINIMUM_PAIR_PITCHES: Final[int] = 3
 """Pitches of a type needed in a game before it can form a pair."""
 SEPARATION_FLOOR_FT: Final[float] = 0.10
@@ -163,36 +154,21 @@ def _displacement_sql(alias: str, axis: str, flight_time: SqlText) -> SqlText:
     return f"{alias}.v{axis}0*({flight_time}) + 0.5*{alias}.a{axis}*({flight_time})*({flight_time})"
 
 
-def position_at_commit_point_sql(
-    alias: str, season_column: str = "season"
-) -> tuple[SqlText, SqlText]:
-    """``(x, z)`` SQL expressions at the commit point for a pitch or averaged shape ``alias``.
+def position_at_commit_point_sql(alias: str) -> tuple[SqlText, SqlText]:
+    """``(x, z)`` SQL expressions at the commit point for an averaged shape ``alias``.
 
-    Where the fit is referenced at 50 ft, the position there is recovered by solving backward
-    from the measured release point, then projected forward to the commit point. In
-    :data:`FIT_AT_RELEASE_SEASON` the fit starts at the release point, so it is projected
-    forward from there. ``season_column`` names the column of ``alias`` holding the season.
+    The position at the reference plane is recovered by solving backward from the
+    measured release point, then projected forward to the commit point.
     """
     time_to_release = flight_time_sql(alias, f"{alias}.ry")
     time_to_commit = flight_time_sql(alias, COMMIT_POINT_FT)
-    # flight_time_sql starts at 50 ft: shift the target plane to start at the release point
-    time_from_release = flight_time_sql(
-        alias, f"{COMMIT_POINT_FT} + {REFERENCE_PLANE_FT} - {alias}.ry"
-    )
-
-    def position(axis: str) -> SqlText:
-        release = f"{alias}.r{axis}"
-        # Written without extra parentheses around the forward displacement on purpose: the
-        # left-to-right evaluation order reproduces the published values bit for bit.
-        at_reference = f"({release} - ({_displacement_sql(alias, axis, time_to_release)}))"
-        from_reference = f"({at_reference} + {_displacement_sql(alias, axis, time_to_commit)})"
-        from_release = f"({release} + {_displacement_sql(alias, axis, time_from_release)})"
-        return (
-            f"(CASE WHEN {alias}.{season_column} = {FIT_AT_RELEASE_SEASON} "
-            f"THEN {from_release} ELSE {from_reference} END)"
-        )
-
-    return position("x"), position("z")
+    # Written without extra parentheses around the forward displacement on purpose: the
+    # left-to-right evaluation order reproduces the published values bit for bit.
+    x_at_reference = f"({alias}.rx - ({_displacement_sql(alias, 'x', time_to_release)}))"
+    z_at_reference = f"({alias}.rz - ({_displacement_sql(alias, 'z', time_to_release)}))"
+    x_at_commit = f"({x_at_reference} + {_displacement_sql(alias, 'x', time_to_commit)})"
+    z_at_commit = f"({z_at_reference} + {_displacement_sql(alias, 'z', time_to_commit)})"
+    return x_at_commit, z_at_commit
 
 
 def pitch_shapes_cte() -> SqlText:
@@ -212,7 +188,7 @@ def pitch_shapes_cte() -> SqlText:
                    avg(ax)  AS ax,  avg(ay)  AS ay,  avg(az)  AS az,
                    avg({plate_at_front_sql("p", "x")}) AS plate_x,
                    avg({plate_at_front_sql("p", "z")}) AS plate_z
-            FROM silver.pitches p
+            FROM {pitches_at_reference_sql()} p
             WHERE pitch_type IS NOT NULL AND vy0 IS NOT NULL AND ay IS NOT NULL
               AND release_pos_x IS NOT NULL AND plate_x IS NOT NULL
             GROUP BY pitcher, game_pk, game_year, pitch_type
