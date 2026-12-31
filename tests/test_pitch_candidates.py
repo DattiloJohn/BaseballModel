@@ -16,8 +16,9 @@ from src.pitch_metrics.candidates import (
     stuff_relative,
     stuff_shape,
 )
-from src.pitch_metrics.candidates.context import NUMERIC_COLUMNS, FeatureContext
+from src.pitch_metrics.candidates.context import NUMERIC_COLUMNS, FeatureContext, raw_pitch_sql
 from src.pitch_metrics.candidates.registry import FEATURES, compute_features
+from src.statcast.fit_reference import pitches_at_reference_sql
 
 HALF_WIDTH = location_geometry.HALF_ZONE_WIDTH_FT
 RADIUS = location_geometry.BALL_RADIUS_ZONE_FT
@@ -135,6 +136,9 @@ class TestRegistry(unittest.TestCase):
 
 
 class TestKinematics(unittest.TestCase):
+    def test_the_raw_pitches_reference_the_fit_at_50_ft_in_every_season(self) -> None:
+        self.assertIn(pitches_at_reference_sql(), raw_pitch_sql("TRUE"))
+
     def test_time_to_plane_lands_on_the_plane(self) -> None:
         vy0, ay = np.array([-138.0]), np.array([28.0])
         t = kinematics.time_to_plane(vy0, ay, 1.417)
