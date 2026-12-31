@@ -406,6 +406,7 @@ package as `../sports-core`, so install from the repository root with the two fo
 | `statcast_sql.py` | Pitch-level Statcast definitions as SQL conditions on `silver.pitches`: swing and whiff (from `functions`' description sets), in and out of the zone, the spray angle, the pull field and a tracked batted ball. Models that classify pitches their own way (Swing Decision+, Stuff+, the stat-stability registry) keep their own sets on purpose. |
 | `statcast_aggregates.py` | Data access for the features: per-game Statcast sums/counts in DuckDB (`gold.team_game_statcast`, `team_batting_statcast`, `sp_game_statcast`, `sp_platoon`), the lazy gold cache (reused only while its freshness verdict is `ok`, so a rebuilt `silver.pitches` or `bronze.mlb_boxscore` forces a recompute), optional gold loaders and starter handedness. |
 | `pitch_trajectory.py` | Constant-acceleration flight-time SQL shared by tunneling and Stuff+ (kept separate so editing one builder never invalidates the other's provenance), and `plate_at_front_sql`: the plate location at the front of the plate in every season. From 2026 Statcast measures it at the middle, and the helper moves those pitches back along their own trajectory (§9, gap 19). |
+| `fit_reference.py` | `pitches_at_reference_sql`: `silver.pitches` with `vx0/vy0/vz0` referenced at 50 ft in every season. 2016 stores them at the release point (`FIT_AT_RELEASE_SEASON`, §9 item 56). Read the fit through it: Stuff+ (`pitch_plus`), `strikeout_pitch_inputs`, the candidate kinematics and the analytics loader (`analytics_data`) do. Its own module, so only those builders go stale when it changes. |
 
 ### MLB Stats API (`src/mlb/`)
 
@@ -4470,3 +4471,34 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
 
       V2 is pinned to the new run and model so that they match the rebuilt warehouse, not because
       they predict better.
+56. **Stuff+ and three other readers used the wrong reference plane for 2016 (fixed in code 2026-12-30;
+    the live tables are not rebuilt).** 2016 stores `vx0/vy0/vz0` at the release point (the tunnel scores are
+    fixed in a separate change). `statcast/fit_reference.pitches_at_reference_sql` moves them to 50 ft; `silver.pitches`
+    stays as Statcast sends it. Restated, the 2016 fit reaches the plate to a median 0.0035 ft, and
+    2017+ velocities are bit-identical. Read through it: `pitch_plus` (approach angles, spin efficiency),
+    `strikeout_pitch_inputs` (`ff_vaa_high_r10`: the 2016 per-start mean moves -0.31°), the candidate
+    kinematics and the analytics loader (2016 pitch paths ended a median 0.35 ft from the plate
+    location). `batter_card`'s plate speed is used only with bat speed, which 2016 lacks: no effect.
+    * **Stuff+ effect** (rebuilt in a warehouse copy; Location+, which does not read the fit, is
+      identical on all 50,386 starts): per start, 2016 changes by 1.14 points on average (correlation
+      with old 0.943, largest 7.2) and 2017–2026 by 0.65–0.71 (0.977–0.983, largest 9.7), because the
+      approach-angle bin means include 2016 and the grader retrains. Retraining noise is not separated
+      from that (an earlier estimate was about 0.4 points per start for any input change).
+      Career rolling Stuff+ entering a start changes by 0.92 (2016), 0.61 (2017) and 0.37–0.45 (2018 on); a pitcher-season of 10+ starts moves at most 3.4 (2016). Reliability barely
+      moves (year over year 0.855 → 0.858, split half 0.970 → 0.969, next-season xwOBA r -0.419 →
+      -0.423; not tested for significance). This is a correctness fix, not a measured improvement.
+    * 2016 four-seam approach angles now read 0.33° steeper than 2017. The old values matched only
+      because the error offset a higher 2016 release (6.08 ft against 5.96). Against 2018, whose vertical
+      acceleration is close to 2016's, the 0.26° gap matches the 0.25 ft longer drop to the plate (with
+      pitch height held at 2.25–2.75 ft: 0.20° steeper, from a 0.18 ft higher release).
+    * **Models that read the changed values:** the Elo-anchored home-win model (the primary one;
+      rolling career Stuff+ directly), V2 (through `game_features`), the strikeout model, the
+      `_eb_stuff` starter priors, the spread model and the totals groups built from V2's columns. None
+      was rerun, so the effect on any Brier or error score is unknown.
+    * **To adopt:** rebuild `pitch_plus`, then `pitcher_game_stats`, `platoon_corrected_inputs`,
+      `strikeout_pitch_inputs`, `game_features` and `lineup_features`, with the separate tunnel fix in the
+      same warehouse. Recorded runs, pinned models and dashboards were made with the old values.
+    * **Not fixed:** the Baseball Analysis page loads the raw velocities
+      (`29b_player_page.js`, `29g_games_views.js`) into a flight path that takes them as 50 ft values. `stat_stability.py` reads the stored `vx0/vy0/vz0`, so those three
+      stats and their definitions mix references across 2016. `PitchTunnelViz.ipynb` averages
+      `silver.pitches` directly, so a 2016 demo season would draw wrong paths.

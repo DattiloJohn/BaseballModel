@@ -63,7 +63,7 @@ class TestSql(unittest.TestCase):
             game_pk=1, pitcher=10, batter=500, inning_topbot="Top", game_year=2024,
             p_throws="R", arm_angle=40.0, spin_axis=210.0, pfx_x=-0.6, pfx_z=1.3,
             release_pos_x=-2.0, release_pos_z=5.8, release_speed=95.0, sz_top=3.4, sz_bot=1.6,
-            vy0=-130.0, vz0=-5.0, ay=25.0, az=-15.0, woba_denom=0, woba_value=0.0,
+            vx0=0.0, vy0=-130.0, vz0=-5.0, ax=0.0, ay=25.0, az=-15.0, release_pos_y=54.0, woba_denom=0, woba_value=0.0,
             estimated_woba_using_speedangle=np.nan, delta_pitcher_run_exp=0.05,
             launch_speed=np.nan, launch_speed_angle=np.nan, estimated_slg_using_speedangle=np.nan,
             bat_speed=np.nan, swing_length=np.nan, attack_angle=np.nan, swing_path_tilt=np.nan,
@@ -107,6 +107,20 @@ class TestSql(unittest.TestCase):
         self.assertEqual(
             [line["loc_up_out"], line["loc_down_in"]], [2, 2]
         )  # and the cutter: up, away
+
+    def _vaa_sum(self, season: int, vy0: float, vz0: float) -> float:
+        self.connection.execute(
+            "UPDATE silver.pitches SET game_year = ?, vy0 = ?, vz0 = ?", [season, vy0, vz0]
+        )
+        lines = self.connection.execute(spi.start_lines_sql()).df().set_index("pitcher_id")
+        return number(lines.loc[10, "vaa_sum"])
+
+    def test_a_2016_pitch_has_the_approach_angle_of_the_same_flight_in_2017(self) -> None:
+        # one flight: velocity at the 54 ft release (as 2016 stores it), then at 50 ft
+        to_50_ft = float(min(root for root in np.roots([12.5, -130.0, 4.0]).real if root > 0))
+        at_release = self._vaa_sum(2016, -130.0, -5.0)
+        at_50_ft = self._vaa_sum(2017, -130.0 + 25.0 * to_50_ft, -5.0 - 15.0 * to_50_ft)
+        self.assertAlmostEqual(at_release, at_50_ft, places=9)
 
     def test_team_and_hitter_lines(self) -> None:
         teams = self.connection.execute(spi.team_alignment_sql()).df()

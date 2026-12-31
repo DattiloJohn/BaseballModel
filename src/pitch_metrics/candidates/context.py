@@ -22,6 +22,7 @@ from src.pitch_metrics.pitch_plus import (
     FASTBALL_TYPES,
     OutcomeClass,
 )
+from src.statcast.fit_reference import pitches_at_reference_sql
 from src.warehouse.finished_later import counted_condition
 
 FloatArray: TypeAlias = NDArray[np.float64]
@@ -65,6 +66,8 @@ KEY_COLUMNS: Final[tuple[str, ...]] = ("game_pk", "at_bat_number", "pitch_number
 def raw_pitch_sql(counted: SqlText) -> SqlText:
     """Every pitch of ``silver.pitches`` with its start time and game conditions.
 
+    ``vx0/vy0/vz0`` are referenced at 50 ft in every season, as :mod:`.kinematics` assumes.
+
     Rows come in first-pitch order (``game_start``, ``game_pk``, at-bat, pitch), the order
     the within-pitcher histories rely on.
 
@@ -82,7 +85,7 @@ def raw_pitch_sql(counted: SqlText) -> SqlText:
                p.plate_x, p.plate_z, p.sz_top, p.sz_bot, p.zone,
                p.delta_run_exp, p.estimated_woba_using_speedangle,
                w.air_temp_f_pre, w.air_density_kgm3, b.elevation_ft
-        FROM silver.pitches p
+        FROM {pitches_at_reference_sql()} p
         JOIN silver.games g ON g.game_pk = p.game_pk
         LEFT JOIN gold.air_weather w ON w.game_pk = p.game_pk
         LEFT JOIN gold.park_ball b ON b.game_pk = p.game_pk

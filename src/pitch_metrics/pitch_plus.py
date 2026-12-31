@@ -108,6 +108,7 @@ from src.core.sql_helpers import (
     sql_in_list,
     starting_pitchers_sql,
 )
+from src.statcast.fit_reference import pitches_at_reference_sql
 from src.statcast.pitch_trajectory import PLATE_FRONT_FT, flight_time_sql, plate_at_front_sql
 from src.warehouse.finished_later import counted_condition
 from src.warehouse.warehouse import connect
@@ -130,6 +131,7 @@ SOURCES: Final[tuple[str, ...]] = (
     "src/core/single_thread.py",
     "src/core/lightgbm_params.py",
     "src/statcast/pitch_trajectory.py",
+    "src/statcast/fit_reference.py",
     "src/core/sql_helpers.py",
     "src/warehouse/finished_later.py",
 )
@@ -536,6 +538,9 @@ def pitch_features_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
     spin, the transverse spin recovered from the Magnus acceleration at mid-flight via
     Nathan's lift model ``C_L = S / (0.4 + 2.32·S)``.
 
+    The velocities are referenced at 50 ft in every season, 2016 included
+    (:func:`~src.statcast.fit_reference.pitches_at_reference_sql`).
+
     The approach-angle residual is computed over values the inner layers produce: the
     inner layer emits raw VAA/HAA at the front of the plate, the outer layer subtracts
     the (pitch type, location bin) mean. The bins locate the pitch at the front of the
@@ -664,7 +669,7 @@ def pitch_features_sql(counted: SqlText = ALL_COUNTED) -> SqlText:
             p.plate_z AS plate_z,
             (p.plate_z - p.sz_bot) / NULLIF(p.sz_top - p.sz_bot, 0) AS plate_z_norm,
             p.balls AS balls, p.strikes AS strikes
-        FROM silver.pitches p
+        FROM {pitches_at_reference_sql()} p
         JOIN silver.games g ON g.game_pk = p.game_pk
         LEFT JOIN fb_ref fb
                ON fb.pitcher = p.pitcher AND fb.game_pk = p.game_pk AND fb.side = 'A'
