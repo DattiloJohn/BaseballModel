@@ -2636,8 +2636,9 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
     warehouse confirms both:
     - **Plate plane.** Each pitch's 9-parameter fit was solved for its height at the front of the
       plate (y = 17/12 ft) and at the middle (y = 17/24 ft). Stored `plate_z` matches the front
-      in 2017–2025 and the middle in 2026, both to a median 0.0025 ft. (2016 could not be checked
-      this way: its release points do not fit its trajectories.) Moving a 2026 pitch back to
+      in 2017–2025 and the middle in 2026, both to a median 0.0025 ft. (2016's fit starts at the
+      release point, not at 50 ft; solved from there it matches the front too, missing the stored
+      plate location by a median 0.004 ft.) Moving a 2026 pitch back to
       the front raises it by 0.96 in on average (1st–99th percentile 0.42–1.71 in; four-seamers
       0.69 in, curveballs 1.45 in) and moves it up to 0.6 in toward the pitcher's arm side. A
       constant shift would leave 0.30 in RMS error. For the same pitcher and pitch type, 2026
