@@ -327,6 +327,7 @@ rebuild.
 | `totals/` | The total-runs model |
 | `spreads/` | The run-margin (spread) model |
 | `strikeouts/` | The starting-pitcher strikeouts model |
+| `lineup_optimizer/` | The Bayesian hitter model, the exact run engine and a batting-order search |
 | `sequencing/` | Pitch sequencing: the pitch-sequence table and the pitcher and batter history, transitions and Markov matrices, sequence outcomes, profiles, the next-pitch and pitch-outcome models, the reports |
 | `analysis/` | Read-only studies: stat stability, the win explainer, the per-season xERA anchors |
 | `notebooks/` | The notebooks (thin; all logic lives in the folders above) |
@@ -339,6 +340,7 @@ rebuild.
 | `src/notebooks/BaseballModelTotal.ipynb` | The same notebook for the **total runs** of a game (home + away; added 2026-10-14): level inputs of both sides plus the run environment (`total_features.py`), a regression model search scored by squared error with a negative-binomial distribution around each expected total (`total_models.py`), over/under calibration at 7.5/8.5/9.5 and against the closing total, the saved winner (`total_store.py`), walk-forward, permutation importance, 2024–2026 out-of-sample over/under backtests against the consensus closing total (`total_backtest.py`), and a compact Poisson GLM as the simpler baseline. See "Totals model". |
 | `src/notebooks/BaseballModelSpread.ipynb` | The same notebook for the home team's **run margin** (home − away; added 2026-10-24): the adopted V2 home-win inputs plus run-rate differences and the run environment (`spread_features.py`), a regression model search scored by squared error with an ordered-logit margin distribution around each expected margin (`spread_models.py`), run-line calibration at home −1.5 / −0.5 (the home win) / +1.5 and against the closing run line, the saved winner (`spread_store.py`), walk-forward (with the home-win Brier the margin distribution implies), permutation importance, 2024–2026 out-of-sample run-line backtests against the consensus closing run line (`spread_backtest.py`), and a compact ridge on the Elo-anchored model's fourteen inputs as the simpler baseline. See "Spread model". |
 | `src/notebooks/BaseballModelStrikeouts.ipynb` | The same notebook for a **starting pitcher's strikeouts** (one row per starter per game; added 2026-10-24): 111 inputs in seven groups — the pitcher's existing lag-1 skill columns, his form and workload over his last 3/5/10 starts (strikeouts per batter, whiff, CSW, chase, pitches and batters per start, opener role), tonight's lineup (slot-weighted K%, platoon share, a log5 matchup), the park, league, umpire and catcher (`strikeout_features.py`), his arsenal (spin, movement, velocity gap, extension, contact allowed, whiff/K%/put-away by pitch family) and the hitters' plate discipline (zone share seen, contact in and out of the zone, whiff by pitch family, the mix matchup; `strikeout_arsenal.py`) — a regression search scored by squared error with a negative-binomial distribution around each expected count (`strikeout_models.py`, on the totals machinery), over/under calibration at 3.5–6.5 and against the closing strikeout prop line, the saved two-part model (`strikeout_store.py`), walk-forward with a decile check, permutation importance, 2024–2026 out-of-sample over/under backtests against the consensus closing prop line built from the Odds API pitcher props (`strikeout_backtest.py`), a compact twelve-input model, the choose-then-bet backtest, and the input-group ablation behind the inputs. Section 11 fits the PyMC model of `strikeout_bayes.py` against a one-part compact GLM, and the same levels on top of the one-part preset's prediction (both off by default: about 30 minutes each). Since 2026-12-21 the walk-forward, backtest, compact model, saved model and recorded run are the **two-part** model (batters faced times strikeouts per batter, `strikeout_twopart.py`); the search and its diagnostics stay one-part, and section 12 compares the two. See "Strikeout model". |
+| `src/notebooks/LineupOptimizer.ipynb` | Best batting order for nine hitters you enter, and the results of the lineup backtest and recovery study (kernel `baseball-model`; under a minute). |
 | `src/notebooks/TuneWindows.ipynb` | Window-length sweep (`src.modeling.tune_windows`) with plots. |
 | `src/notebooks/PitchTunnelViz.ipynb` | Six interactive Plotly views validating the tunneling metric; exports `docs/html/pitch_tunnel_viz.html`. |
 | `src/notebooks/StatStability.ipynb` | Stat stabilization and predictive power (`src.analysis.stat_stability`): FanGraphs-style reliability curves (Cronbach's alpha and split-half), first-K-games → next-N-games and season → next-season correlations for the same players and stats as the reliability section (`PREDICT_ENTITY`, `PREDICT_STATS`). Thin: parameters and charts only. |
@@ -681,6 +683,46 @@ weather are not inputs. Histories start in 2016.
 filters by first season, and the 2000–2015 history installed on 2026-12-09 is now in
 `silver.games` and the play-by-play. A rerun therefore does not reproduce the table above, which
 was computed on histories from 2016; the retest from 2000 above is the closer guide.
+
+### Lineup optimizer (`src/lineup_optimizer/`, added 2026-12-31)
+
+**The command `order` gives the best batting order of nine hitters you choose, against one starter.** Choosing the nine is
+not built.
+
+```bash
+$PY -m src.lineup_optimizer order --hitters "Name 1" ... "Name 9" --starter "Name" --side away
+# optional: --park "Fenway Park" (left out: an average park), --date 2026-09-15 (left out: today)
+```
+
+It takes names (accents and case ignored) or MLB ids, and stops with the choices when a name is unknown or shared. It uses
+only games before the date, from the five years before it, and needs about half a minute. It prints each hitter's estimate
+against that starter, the expected runs, and the gain over the order entered and over a wOBA sort. A hitter or starter
+without a plate appearance in those years is refused. Runs are for nine innings, also for the home team. The gains it prints are too high: on real games 15% to 45% of them
+showed up later (§9 item 61). `src/notebooks/LineupOptimizer.ipynb` runs the same command and shows the backtest. Plan: `data/research/reports/Lineup optimizer plan 2026-12-31.md`. Read-only on the warehouse; no table is
+written and no other model reads it.
+
+| Module | Purpose |
+|---|---|
+| `inputs.py` | Every plate appearance from `bronze.mlb_pbp_plays` with its seven-way outcome (out, strikeout, walk or hit batter, 1B, 2B, 3B, HR) and the five yes/no steps behind it: free base, strikeout, homer, hit, extra bases. Leaves out intentional walks, catcher interference, sacrifice bunts and pitchers batting (career batters faced above career plate appearances). |
+| `hitter_model.py` | One hierarchical logistic regression per step: season, hand matchup, home, age, hitter, pitcher, each one's own hand gap, park. `drift` gives players a level per season that walks from the last; `static` one level per window. The posterior is a Gaussian around the mode at frozen spreads (`fit_step`, `StepFit.draw`); `learn_spreads` finds the spreads' highest Laplace marginal posterior. |
+| `learned_spreads.json` | The spreads and prior strengths learned on 2014–2016 and frozen. |
+| `count_rates.py` | The two methods it is compared with: `existing` (the shrunk rates and log5 of `modeling/bundles`, with strikeouts added) and `simple` (a Beta distribution per step with fitted strength). |
+| `pymc_check.py` | The `static` model sampled in full with PyMC, to check the fast method. |
+| `evaluation.py` | Monthly walk-forward scores, the game-block bootstrap, and coverage of the predictive intervals. |
+| `transitions.py` | What each outcome does to runners, outs and score, counted from innings 1–8 of `bronze.mlb_pbp_plays` and `mlb_pbp_runners` (`plays_sql`), so steals, double plays and errors are included. Also, by base-out state, the chance of a managed plate appearance (intentional walk, sacrifice bunt, interference) and of the inning ending on the bases; the starter's chance of leaving by batters faced; and the fitted shifts. |
+| `engine.py` | The exact calculation over (batter number, inning, outs and bases, starter or bullpen): `expected_runs`, and `run_distribution` for the chance of each run total. |
+| `simulator.py` | The same game played at random, written apart from the engine and used only to check it. |
+| `learned_shifts.json` | How the hitter model's chances move by base-out state and time through the order, from its errors in 2017–2021. |
+| `engine_checks.py` | Engine against simulator, run expectancy by state and nine-inning totals on held-out seasons; `lineup_chances` turns nine hitters and a starter into the engine's input. |
+| `solvers.py` | `OrderScorer` (the engine's answer for many orders of the same nine, about 0.3 ms each), `find_order` (swap any two hitters while it helps, from the quality sort, a rule of thumb and eight random orders), `every_order` (all 362,880) and `best_on_average` over posterior draws. |
+| `recovery.py` | The recovery study: invented worlds with known talent, orders picked from refitted estimates and scored with the truth. |
+| `recommend.py` | The `order` command: names to ids, nine model rows, the mean of 4,000 posterior draws of their chances (`StepFit.draw_odds` solves for just those rows), `find_order`, and the text. |
+| `backtest.py` | Orders picked before real games against the teams' orders, both scored by the same hitters' later games. |
+| `__main__.py` | Commands `order`, `spreads`, `pymc`, `score`, `coverage`, `shifts`, `engine`, `recovery`, `backtest`. |
+
+**Leakage.** A month is predicted from days before its first day; games finished later are in no history; the spreads
+come from 2014–2016, before every scored season. The engine's rules for a season come from
+the three seasons before it. Results, limits and rules: §9 items 58 to 61.
 
 ### Analysis (`src/analysis/`)
 
@@ -1771,7 +1813,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* was a 60-game season; 2021's priors read it.
 
 
-### Tests (`tests/`, 2,379 tests)
+### Tests (`tests/`, 2,456 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -1843,6 +1885,11 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_strikeout_models.py` | The registry and its budgets, the fingerprint following the search spaces and differing from the totals'; a small search finding the signal, its save and load, refusal under another registry or for other data; walk-forward from earlier seasons only (a later season never moves an earlier prediction, the baseline), the preset's four members, and the group ablation's rows and signs. |
 | `test_strikeout_bayes.py` | The random-walk layout (sorted rows, starts, gaps, a skipped season lengthening a step but the missing 2020 not); the lookup of a pitcher's latest fitted season (input order kept, unseen before his first season); expected counts against the closed form written out draw by draw (a seen, a long-absent and an unseen pitcher), the log-link variance for an unseen one, sampled means averaging to the expectation, the mixed over/under chances equal to one negative binomial when nothing is uncertain and to the average of each draw's own size otherwise; the settings strict, the health gate, `global_names` per configuration; the season table and paired periods on walk-forwards with known errors; the over-chance Brier on starts worked out by hand; and short real fits on simulated starts (coefficients and pitcher effects recovered, the walk form and a no-effects fit, the builder inside the real walk-forward); the offset inputs (the preset's log means, the first season training-only, row order irrelevant). 14 planted bugs in the prediction logic are all caught. |
 | `test_strikeout_twopart.py` | The rate fit on starts with unequal exposures worked out by hand (one start of 100 batters and 100 of one: the pooled rate is total strikeouts over total batters, 0.6, not the 0.99 mean of the rates), through a pipeline and a bare estimator, a start that faced nobody weightless, the original estimator left unfitted; the product of stand-in parts that raise if given the batters column; the batters column refused as an input and placed last; simulated starts (both parts learned, the size fitted on the calibration slice, the mean prediction there equal to the mean outcome, the walk-forward scoring every season after the first) and a test start's own batters faced scrambled or overwritten with 999 without moving a prediction. 14 planted bugs are all caught. Also: one season's predictions equal its walk-forward fold with the two-part default, and the saved model's calibration slice and medians. |
+| `test_lineup_optimizer_hitter_model.py` | Simulated hitters: steps and outcome chances are inverse, the mode has zero slope, draws match the dense covariance, the season walk by hand, switch hitters' gap has contrast, known spreads and talent come back, no method sees the month it predicts, uncounted games, month cutoffs, league-average players get league rates, interval coverage, a short PyMC run, the frozen file loads. |
+| `test_lineup_optimizer_engine.py` | The exact engine equals `bundles/run_model.py` under its rules, hand-worked innings (homers only, a bullpen change, an inning ended on the bases), the distribution adds up to the mean, the separate simulator agrees with every feature switched on, movement and managed shares, starter exits, order groups and known shifts on made-up plays. |
+| `test_lineup_optimizer_solvers.py` | The fast order scorer equals the engine, quality sort and rule of thumb, swaps, a search with a known answer, the average over draws; the recovery study's invented histories, scoring with the truth, independent noise per step, intervals by world. |
+| `test_lineup_optimizer_recommend.py` | Finding people by name, id, shared name and old park name; problems reported together; the nine rows; fast draws against the exact matrix answer; the same order however the nine are entered; the text. |
+| `test_lineup_optimizer_backtest.py` | What counts as later, lineups of nine different starters, raw shares, and a made-up month: changing that month changes nothing, changing later games changes scores but no order. |
 | `test_strikeout_backtest.py` | Prop quotes (invalid pairs dropped: a placeholder, a non-American price, a side listed twice, an arbitrage), each book's close (latest snapshot, main line nearest even, ties to the lower line), the consensus (most-quoted line, ties to the nearest even then the lower, medians, names without an id dropped, two names for one pitcher refused), the quote SQL (only paired first copies before the cutoff, within 30 minutes, not updated late; with a lead, only the snapshot 30–60 minutes out not updated after that mark); bettable starts joined on game and pitcher with the negative-binomial chances; value bets with pushes refunded and the band; betting every over; choose-then-bet; out-of-sample predictions from earlier seasons only; the store (round trip, altered file refused, a run in three tables keyed by game and pitcher, bad runs refused before anything is written). |
 | `test_spread_backtest.py` | Run-line outcomes and chances (cover, miss and a whole-line push), unmatched and unpriced games dropped, settlement with pushes refunded, edge thresholds and the band, betting every home, away, favourite or underdog side, out-of-sample prediction from earlier seasons only, the choose-then-bet rule (the setting comes from the season before only, no bets when nothing made money, too few bets cannot be chosen, the grid and labels); the store: a model round trip with its distribution, an altered file refused, a run recorded in three tables with each season's distribution, and bad runs refused before anything is written. |
 | `test_win_explainer.py`, `win_simulation.py` | The win explainer on whole simulated games (strikeouts, walks, hits, double plays, steals, a starter and a bullpen, walk-offs, extra innings): every game adds up to its margin and a changed piece is refused; runs are the starting expectancy plus every piece; run expectancy and event values have the usual shape; sequencing and results cancel over a season; batters split between starter and bullpen; only a walk-off has a game-ending play; steals are baserunning; runs missing from the pitch data are untracked; pieces are measured against the league rate per batter; an away win swaps hitters with pitching; top reasons keep the total; lag-1 histories never see their own game and restart each season; walk-forward predictions never see later seasons; R², the day-block interval, margin shares and model-surprise shares. |
@@ -4587,3 +4634,82 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
       the formula tunnel score (item 55 changes its 2016 geometry). These seasons have now been used
       for this set of inputs: do not rerun the screen with a lighter layer or a trimmed list and
       read the result as confirmation.
+58. **Bayesian hitter model: beats the existing shrunk rates (2026-12-31).** First stage of the lineup optimizer
+    (§2, `src/lineup_optimizer/`). `drift` was chosen over `static` on 2017–2021 and scored once on 2022–2026. Rules:
+    `data/research/hitter_model_2026-12-31/PREREGISTRATION.md` (outside git).
+
+    | Log loss per plate appearance, chosen model minus | 2017–2021 (779,417) | 2022–2026 (909,847) |
+    |---|---|---|
+    | Existing rates, same monthly cutoff (decides) | −0.00553 (−0.00585, −0.00522) | −0.00446 (−0.00471, −0.00420) |
+    | Existing rates, updated daily | −0.00446 (−0.00478, −0.00417) | −0.00355 (−0.00379, −0.00329) |
+    | Simple Beta version | −0.00366 (−0.00389, −0.00342) | −0.00280 (−0.00300, −0.00259) |
+
+    * Better in all ten seasons against each of them. League rates alone score 1.4732 and 1.4552.
+    * **Part of the gain is not hitter skill:** the existing rates ignore hand, park, home and age. On hitter-season wOBA
+      (100+ PA) the error is 0.0304 against 0.0324 (2017–2021) and 0.0284 against 0.0303 (2022–2026); against the
+      daily rates, 0.0311 and 0.0291, a small gain whose interval excludes zero in both periods.
+    * **80% intervals** for next-season hitter counts cover 78.8% on average in 2017–2021 (`static` 73.2%) and
+      78.8% in 2022–2026 (rerun after a seed fix; 78.9% and 79.1% before it).
+    * **PyMC check** (`static`, extra-base and home-run steps): r-hat at most 1.010, effective sample size at least 608, no
+      divergences; all 14 learned spreads lie inside its 95% intervals. The other three steps and `drift` were not sampled.
+    * **Limits:** the best-rated tenth of plate appearances is overrated (0.388 predicted wOBA, 0.375 actual, 2022–2026);
+      walks are predicted slightly too often (9.6% against 9.3%); the five steps are fitted separately; new players
+      start at the league average; batting order, times through the order and starter or reliever are not inputs.
+59. **Exact run engine: passes its three checks (2026-12-31).** Second stage of the lineup optimizer (§2). Rules:
+    `data/research/run_engine_2026-12-31/PREREGISTRATION.md` (outside git).
+    * **Old chain:** under the simple rules of `bundles/run_model.py` it gives the same runs within 1e-9.
+    * **Simulator:** 20 real September 2026 lineups, 200,000 games each: largest gap 2.75 standard errors, chi-square
+      chance 0.24. Rerun after a refactor on 20 other lineups (now only hitters with earlier plate appearances): 1.47, 0.91.
+    * **Run expectancy, 2022–2026** (rules from the three earlier seasons, that season's league rates): weighted mean error
+      0.0045 runs over the 24 states, each within 0.03 runs or 3 standard errors. Largest gap: −0.058, first and third
+      with none out (z −2.4).
+    * **Visitors' nine innings, 2022–2026:** 4.315 runs a game against 4.296 actual (the old chain gives about 4.10).
+      The engine's spread is too narrow: 6.2% shutouts against 7.4%, because it was given one average lineup and pitcher.
+    * **Play tracking** agrees with Statcast's base-out state on 99.93% of plate appearances.
+    * **Limits:** runner speed is not used; intentional walks and sacrifice bunts come at the league rate for the state, whoever
+      bats; the bullpen is one average reliever; the starter's exit ignores the score; extra innings and the home team's
+      skipped ninth are not modelled.
+60. **Recovery study: optimized orders beat a quality sort (2026-12-31).** Third stage and the go/no-go of the lineup
+    optimizer (§2). Rules and two amendments: `data/research/recovery_study_2026-12-31/PREREGISTRATION.md` (outside git).
+    24 invented worlds: talent drawn from the hitter model's posterior, results invented for the real five years of plate
+    appearances, the model refitted, orders picked for the same 30 real September 2026 lineups, scored with the true talent.
+    True runs a game, 95% intervals over worlds, for these 30 lineups:
+
+    | Order | Against the wOBA sort | 162 games |
+    |---|---|---|
+    | Optimized, averaged over 50 posterior draws (**decides**) | +0.0124 [+0.0116, +0.0132] | +2.0 |
+    | Optimized at the average estimate | +0.0126 [+0.0117, +0.0134] | +2.0 |
+    | Rule of thumb (best hitter 2nd, then 4th, 1st, 5th, 3rd) | −0.0027 [−0.0036, −0.0018] | −0.4 |
+    | The order the team used | −0.0126 [−0.0141, −0.0111] | −2.0 |
+    | Best with perfect knowledge | +0.0265 [+0.0255, +0.0275] | +4.3 |
+
+    * **Passes**, above the 0.005 runs fixed as negligible. It recovers 47% of the possible gain and is worse than the sort in
+      14% of cases. The mean gain is positive for all 30 lineups (0.004 to 0.028).
+    * **Averaging over posterior draws does not help:** −0.0001 against the average estimate. Use the simpler one.
+    * **The tool's claims are fair:** it claims +0.0133 and gets +0.0124; when it is at least 80% sure, it is right 90% of
+      the time.
+    * **Search:** within 0.001 runs of all 362,880 orders on every lineup checked, after a first version with one random
+      start missed by 0.00101 on one of ten.
+    * **Limits:** necessary, not sufficient. The invented talent obeys the model's form and the engine's runner rules are taken
+      as right, both of which favour the optimizer. The "used" row judges managers by what the model knows, without injuries,
+      rest or running speed.
+61. **Lineup backtest on real games: passes, with a small gain (2026-12-31).** Fifth stage of the lineup optimizer (§2). Rules
+    and one amendment: `data/research/lineup_backtest_2026-12-31/PREREGISTRATION.md` (outside git). 40 random team-games a
+    month, April 2022 to July 2026. Orders were picked from games before the month and scored by the same nine hitters' games
+    in the year after it, through the run engine. Of 1,120 lineups 228 were refused (a hitter or starter without history) and
+    348 count (every hitter has 100+ later plate appearances). Runs a game, 95% intervals over the 30 teams:
+
+    | Comparison | Model on later games (**decides**) | Raw later results | Claimed beforehand |
+    |---|---|---|---|
+    | Tool − team's order | **+0.0076 [+0.0061, +0.0091]** | +0.0037 [+0.0005, +0.0067] | +0.0236 |
+    | Tool − wOBA sort | +0.0050 [+0.0034, +0.0064] | +0.0044 [+0.0021, +0.0066] | +0.0112 |
+    | wOBA sort − team's order | +0.0027 [+0.0012, +0.0041] | −0.0007 [−0.0036, +0.0021] | +0.0124 |
+
+    * **Passes** both judges: 0.6 to 1.2 runs in 162 games. The raw figure is below the 0.005 fixed as negligible. The tool's
+      order was better in 69% (model) and 58% (raw) of lineups, and ahead in all five seasons.
+    * **Not fully robust:** over all 892 lineups the raw interval includes zero (+0.0030 [−0.0009, +0.0065]).
+    * **The tool overclaims:** 16% to 32% of its claimed gain over the team's order showed up. Part of this is the scoring: talent
+      changes within the year, the deciding judge shrinks toward average, and the raw one ignores the starter and hands. The
+      split was not measured.
+    * **Limits:** expected runs from the engine, not runs scored. Managers' knowledge of speed, rest and injuries is not seen.
+      The 100-plate-appearance rule favours lineups of regulars (22 of 123 lineups in 2026).
