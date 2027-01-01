@@ -390,7 +390,9 @@ package as `../sports-core`, so install from the repository root with the two fo
 | Module | Purpose |
 |---|---|
 | `warehouse.py` | Connection helper, bootstrap (schemas, macros, `meta`), one builder per silver/gold/platinum table, the pre-first-pitch feature allowlist (`feature_columns`), serving views and the CLI (`--layers`, `--check`, `--auto`, `--validate`, `--list`, `--replace-statcast`). Statcast landing files are appended (unseen `game_pk`s only); a full replace needs `--replace-statcast`. |
-| `contracts.py` | The table contracts and the checks that run them (added 2026-12-01; read by `--validate`). `TableContract` (table or view, grain columns, and the column that must point at `silver.games`), `WAREHOUSE_CONTRACTS` (124 tables and views), and `validate_warehouse`: a table must exist and bind, be unique on its grain, and have every game key present in `silver.games` and not empty; a table in the warehouse with no contract is reported as `documented`. Three groups have a weaker contract on purpose, from the 2026-11-28 audit: the Odds API tables hold postseason and unplayed games, so no game key; `bronze.asos_observations` has 332 repeated station-times (finding L1), so no grain; and a grain column may be empty for non-starters and yes/no markets. Kept out of `warehouse.py` so that adding or changing a contract does not change the fingerprint of any table, which an edit to `warehouse.py` does for 62 (the silver tables it builds and everything built from them). **A new table needs its contract in the same change that builds it.** |
+| `contracts.py` | The table contracts and the checks that run them (added 2026-12-01; read by `--validate`). A `TableContract` gives a table's grain (its primary key), its game key, its other foreign keys (player, team, Retrosheet game, park, odds event, model run) and, where the key is not in DuckDB, why. `WAREHOUSE_CONTRACTS` covers the data layers (124 tables and views), `META_CONTRACTS` the keyed `meta` tables (since 2027-01-01). `validate_warehouse` reports a missing table, a view that does not bind, a repeated or empty key, a value missing from its parent, a key DuckDB should enforce and does not, and a table with no contract. A player missing from `silver.player_xwalk` is only a logged warning, because the daily update does not refresh the register. |
+| `keys.py` | The keys DuckDB enforces (added 2027-01-01, §7 item 8). `add_primary_key` runs inside `record_build`, so every rebuilt table gets its key; `--apply` adds all missing ones to an older warehouse, one transaction per table, undone if the table's row hash changes. |
+| `health.py` | One read-only check-up (added 2027-01-01): contracts, freshness, failing gates, file space and five timed queries with limits. Exit 1 on a problem; the `warehouse-health` skill runs it. |
 | `warehouse_meta.py` | Build provenance (`TableBuild`, `record_build`, `materialize_table`), freshness evaluation, ingest log and data-quality gates. Since 2026-11-10 `record_build` also writes `meta.build_state.build_seconds`: the time the process worked since it started or last recorded a build (empty for tables built earlier); `python -m src.warehouse.warehouse_meta --timings` lists every table's last build, slowest first. The module is not a fingerprinted source, so editing it makes no table stale. |
 | `finished_later.py` | `silver.finished_later` (one row per game finished on a later day, with its `source`: `retrosheet`, `first_pitch` or `both`; added 2026-10-19). Statcast files a resumed game's every pitch under the day it started, so a history ordered by first pitch would let the games played before the resumption see innings and a result that had not happened. The rule: such a game adds nothing to any history (rolling, cumulative, career, earlier-season, league, park, rating) and still gets its own pre-game values. SQL builders add a `counted` column to their per-game rows (`counted_condition(connection)`, passed to the pure `*_sql()` generators, default every game) and put `COUNTED_FILTER` (`FILTER (WHERE counted)`, in `core/sql_helpers.py`) before each window aggregate, so the game keeps its slot in an N-game window and adds nothing; pandas builders mask it with `load_finished_later(connection)`. A game also counts when `bronze.mlb_first_pitch` lists it with more than one start time on the same date (before 2016 MLB stamps some resumptions with a placeholder time such as 03:33Z on the start date). Since 2026-12-09 `bronze.mlb_first_pitch` covers 2000–2026 (not 2020), so the table holds 56 games (25 in 2000–2015, 31 from 2016 on; 33 are in both sources, 23 in the first-pitch source only); it also caught a 2023 game the Retrosheet source and the 2024-on first-pitch table both missed (Mets–Marlins, 716404, suspended 2023-09-28, resumed 2023-10-02). Gate: 56–66 games, no duplicates. `python -m src.warehouse.finished_later`. |
 | `player_xwalk.py` | Chadwick register → `bronze.chadwick_register` → `silver.player_xwalk` (MLBAM-keyed, most complete row wins duplicates), uniqueness and coverage reports. |
@@ -1771,7 +1773,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* was a 60-game season; 2021's priors read it.
 
 
-### Tests (`tests/`, 2,379 tests)
+### Tests (`tests/`, 2,425 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -1785,6 +1787,7 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_team_rolling.py` | The team rolling averages of `data_pipeline`: changing a game and every later game never moves that game's features (the look-ahead rule), every raw statistic reaches the next game, windows stay inside a season and team, a game finished later adds nothing, and the overall and per-hand rates use their own counts. |
 | `test_functions.py` | Formulas, rate denominators, description sets, odds conversion, innings notation. |
 | `test_config.py`, `test_sql_helpers.py`, `test_warehouse_meta.py` | Settings validation, SQL helpers, provenance/freshness convergence, a cached aggregate reused only while fresh (rebuilt after its upstream, or without a build record), DQ persistence, `materialize_table`. |
+| `test_contracts.py`, `test_keys.py`, `test_health.py` | Table contracts (repeated and empty keys, missing parents, unknown players as warnings, missing columns and keys), adding keys without changing a row (undone on a planted change or an orphan, every column seen by the digest), new run stores needing no keys added, and what fails the health check |
 | `test_moved_modules.py` | The old-to-new module map: dotted names, commands, `mock.patch` targets and file paths move, the Odds API package with its modules, longer names (`src.warehouse_meta`, the long-gone `src.odds_api_match`) and other modules left alone, rewriting twice changes nothing, every module is where the map says; `load_pickle` reads a file saved under an old module name as today's class, the old names are importable only while loading, new files load as they are, an unexpected object or an unknown module is refused. |
 | `test_player_features.py`, `test_bullpen_features.py`, `test_sp_rest_days.py` | Player/bullpen form and starter rest; Stuff+-informed starter priors and the weighted slope. |
 | `test_pitch_plus.py`, `test_lightgbm_params.py` | Rolling SQL, feature SQL, outcome classes, approach-angle residual, run-value pricing, season scaling, start-only join, quality gates, frozen graders (a later season leaves earlier grades bit-identical), deterministic LightGBM, frozen categories, hand-neutral Stuff+ (a pitch grades the same whichever batter it met), optional spin-axis input, approach-angle bins taken at the front of the plate from 2026 while the Location+ inputs keep the stored plate. |
@@ -2092,6 +2095,18 @@ separate files.
    `BASEBALL_N_JOBS` (default 4). Capping the ensemble boosters was verified (September 2026,
    with the then-default `deep` preset) to leave the walk-forward Brier and the 2024
    predictions bit-identical to all-core training.
+8. **Primary keys are enforced, foreign keys are checked** (2027-01-01). DuckDB enforces 132 primary
+   keys; they cost about 1.3 GB and 16 seconds in all. Eleven large or partly empty tables and
+   `meta.feature_columns` have their key checked by `--validate` only, each with its reason in the
+   contract. DuckDB (1.5.4) refuses to replace or rename a table that an enforced foreign key points
+   at, and cannot add one to an existing table, so a real key to `silver.games` would stop every
+   rebuild. Foreign keys are therefore declared in the contracts and checked by `--validate`, except
+   nine real ones from the append-only `meta` run tables to their runs. `COPY FROM DATABASE` fails on
+   tables with a real foreign key, so copy the file instead. The keys are for correctness, not
+   speed: there are no other indexes, because typical reads already take 1 to 25 ms and the training
+   set 0.3 s. Of the slow builders profiled, `lineup_context`, `umpire` and `starter_extras` spend
+   under 2 s in SQL and the rest in Python; `pitcher_card` is mostly SQL, because its quality report
+   computes the two totals queries a second time. The graders and odds loads were not profiled.
 
 ---
 
@@ -2106,7 +2121,9 @@ PY=/Library/Frameworks/Python.framework/Versions/3.12/bin/python3
 $PY -m src.warehouse.warehouse --check             # per-table freshness with rebuild commands
 $PY -m src.warehouse.warehouse_meta --timings      # how long each table's last build took, slowest first
 $PY -m src.warehouse.finished_later                 # the games finished on a later day (runbook step 6b)
-$PY -m src.warehouse.warehouse --validate          # contracts: existence, grain, game keys
+$PY -m src.warehouse.warehouse --validate          # contracts: existence, primary and foreign keys
+$PY -m src.warehouse.health                        # full read-only check-up, exit 1 on a problem
+$PY -m src.warehouse.keys --apply                  # add missing keys (to a copy, never the live file)
 $PY -m src.warehouse.warehouse --list              # tables and row counts
 $PY -m src.mlb.mlb_play_by_play --download          # cache the play-by-play of games not cached yet (--seasons, --limit, --workers)
 $PY -m src.mlb.mlb_play_by_play --build             # the four bronze.mlb_pbp_* tables from the cache, with their gates; refuses to drop a stored season missing from the cache (--report: gates only)

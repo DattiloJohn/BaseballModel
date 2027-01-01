@@ -145,3 +145,8 @@ def page_function(page: str, name: str) -> str:
 def run_page_functions(page: str, names: Iterable[str], script: str, prelude: str = "") -> Any:
     """What ``script`` prints, run in Node after ``prelude`` and the named functions of ``page``."""
     return run_script("\n".join([prelude, *(page_function(page, name) for name in names), script]))
+
+
+def drop_constraints(connection: duckdb.DuckDBPyConnection, table: str) -> None:
+    """Keep ``table``'s rows but not its keys, so a test can plant a row they would refuse."""
+    connection.execute(f"CREATE OR REPLACE TABLE {table} AS FROM {table}")

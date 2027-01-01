@@ -66,7 +66,8 @@ for the tests, types and lint, and `warehouse BaseballModel stale` for freshness
 
 ```bash
 $PY -m src.warehouse.warehouse --check      # freshness per table, with rebuild commands
-$PY -m src.warehouse.warehouse --validate   # table contracts
+$PY -m src.warehouse.warehouse --validate   # table contracts: primary and foreign keys
+$PY -m src.warehouse.health                 # full read-only check-up (the warehouse-health skill)
 $PY -m pytest -q                            # tests: synthetic fixtures, no warehouse, no network
 $PY -m mypy                                 # strict mode, must report 0 errors
 $PY -m ruff check src tests && $PY -m ruff format --check src tests
