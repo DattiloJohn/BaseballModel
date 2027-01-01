@@ -1773,7 +1773,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* was a 60-game season; 2021's priors read it.
 
 
-### Tests (`tests/`, 2,423 tests)
+### Tests (`tests/`, 2,425 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -2104,7 +2104,9 @@ separate files.
    nine real ones from the append-only `meta` run tables to their runs. `COPY FROM DATABASE` fails on
    tables with a real foreign key, so copy the file instead. The keys are for correctness, not
    speed: there are no other indexes, because typical reads already take 1 to 25 ms and the training
-   set 0.3 s, and the slowest builders spend their time in Python, not SQL.
+   set 0.3 s. Of the slow builders profiled, `lineup_context`, `umpire` and `starter_extras` spend
+   under 2 s in SQL and the rest in Python; `pitcher_card` is mostly SQL, because its quality report
+   computes the two totals queries a second time. The graders and odds loads were not profiled.
 
 ---
 

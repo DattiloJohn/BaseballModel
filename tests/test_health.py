@@ -34,16 +34,20 @@ class HealthTests(unittest.TestCase):
         self.gate("broken", False, 1)
         self.assertEqual(health.gates_section(self.connection).problems, ("gold.t broken: x = 2",))
 
-    def test_a_failed_gate_older_than_the_build_is_a_note(self) -> None:
+    def test_a_failed_gate_the_later_checks_left_out_is_a_note(self) -> None:
         self.gate("renamed", False, 0)
         self.gate("current", False, 9)
-        self.connection.execute(
-            "INSERT INTO meta.build_state (table_name, layer, built_at) "
-            "VALUES ('gold.t', 'gold', TIMESTAMP '2026-10-10 01:00')"
-        )
         section = health.gates_section(self.connection)
         self.assertEqual(section.problems, ("gold.t current: x = 2",))
         self.assertEqual(section.notes, ("no longer run: gold.t renamed: x = 2",))
+
+    def test_a_rebuild_without_checks_does_not_clear_a_failure(self) -> None:
+        self.gate("current", False, 0)
+        self.connection.execute(
+            "INSERT INTO meta.build_state (table_name, layer, built_at) "
+            "VALUES ('gold.t', 'gold', TIMESTAMP '2026-12-01')"
+        )
+        self.assertEqual(health.gates_section(self.connection).problems, ("gold.t current: x = 2",))
 
     def test_a_slow_query_is_a_problem(self) -> None:
         queries = (

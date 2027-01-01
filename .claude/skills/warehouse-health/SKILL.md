@@ -46,4 +46,5 @@ itself (`record_build`).
   correctness. Measure before and after if you think a query needs one.
 - **Never write to the live file.** `ops warehouse BaseballModel clone`, apply, `verify`, show the user,
   then `swap` (the `project-ops` skill). `verify` reports a newly keyed table as `schema` without
-  comparing its rows; `keys --apply` compares them itself and undoes any table that changed.
+  comparing its rows; `keys --apply` compares them itself and undoes any table that changed. Give
+  `--expect` the exact tables `python -m src.warehouse.keys` lists for the live file, never a wildcard.

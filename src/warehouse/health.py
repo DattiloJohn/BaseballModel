@@ -118,15 +118,16 @@ def freshness_section(connection: duckdb.DuckDBPyConnection) -> Section:
 def gates_section(connection: duckdb.DuckDBPyConnection) -> Section:
     """Quality checks whose latest result failed.
 
-    A check that last ran over a day before its table was last built no longer exists in the code
-    (each build runs all of its table's checks), so its old failure is only a note.
+    A check that last ran over a day before its table's other checks no longer exists in the code,
+    so its old failure is only a note. A rebuild that ran no checks does not clear a failure.
     """
     if not table_exists(connection, "meta", "dq_results"):
         return Section(name="quality gates", summary="none recorded")
     rows = connection.execute("""
         SELECT r.table_name || ' ' || r.check_name || ': ' || coalesce(r.detail, ''),
-               coalesce(r.checked_at < b.built_at - INTERVAL 1 DAY, FALSE) AS retired
-        FROM meta.dq_results r LEFT JOIN meta.build_state b USING (table_name)
+               coalesce(r.checked_at < max(r.checked_at) OVER (PARTITION BY r.table_name)
+                        - INTERVAL 1 DAY, FALSE) AS retired
+        FROM meta.dq_results r
         QUALIFY r.passed IS NOT TRUE AND row_number() OVER (
             PARTITION BY r.table_name, r.check_name
             ORDER BY r.checked_at DESC NULLS LAST, coalesce(r.passed, FALSE)

@@ -101,6 +101,11 @@ class ApplyKeysTests(KeyTestCase):
             keys.apply_keys(self.connection)
         self.assertEqual(self.rows(SEASONS_TABLE), before)
 
+    def test_a_table_without_its_key_column_stops_it(self) -> None:
+        self.connection.execute(f"CREATE OR REPLACE TABLE {model_runs.RUNS_TABLE} AS SELECT 1 AS x")
+        with self.assertRaisesRegex(DataQualityError, "lacks a column"):
+            keys.apply_keys(self.connection)
+
     def test_a_change_to_any_row_is_undone(self) -> None:
         before = self.rows(SEASONS_TABLE)
 

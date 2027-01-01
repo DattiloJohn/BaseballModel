@@ -155,7 +155,9 @@ def apply_keys(connection: duckdb.DuckDBPyConnection) -> list[QualifiedTableName
         table = contract.table
 
         def add(table: str = table, foreign_keys: Sequence[ForeignKey] = foreign_keys) -> None:
-            add_primary_key(connection, table)
+            added = add_primary_key(connection, table)
+            if not added and not foreign_keys:
+                raise DataQualityError(f"{table} lacks a column of its key: see --validate")
             if foreign_keys:
                 add_foreign_keys(connection, table, foreign_keys)
 
