@@ -186,11 +186,20 @@ def _seconds_since_last_build() -> float:
 def record_build(connection: duckdb.DuckDBPyConnection, build: TableBuild) -> int:
     """Record that ``build.table`` was just (re)built and return its row count.
 
+    Every builder ends here, so this is also where the table gets the primary key its contract
+    declares (:mod:`src.warehouse.contracts`).
+
     Args:
         connection: A read-write warehouse connection.
         build: What was built, from which sources and upstream tables.
+
+    Raises:
+        DataQualityError: If the table's rows break its primary key.
     """
+    from src.warehouse.keys import add_primary_key  # keys.py imports this module
+
     ensure_meta_tables(connection)
+    add_primary_key(connection, build.table)
     row_count = count_rows(connection, build.table)
     connection.execute("DELETE FROM meta.build_state WHERE table_name = ?", [build.table])
     connection.execute(

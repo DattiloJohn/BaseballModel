@@ -126,6 +126,7 @@ def build_steps(season: int) -> list[Step]:
         ("src.odds.odds_api.close", "--no-fetch"),
         ("src.odds.odds_api.props_players",),
         ("src.sequencing.pipeline",),
+        ("src.warehouse.keys", "--apply"),
         (warehouse, "--validate"),
     ]
 

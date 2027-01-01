@@ -69,8 +69,9 @@ def ensure_tables(connection: duckdb.DuckDBPyConnection) -> None:
     )
     connection.execute(
         f"""CREATE TABLE IF NOT EXISTS {SEASONS_TABLE} (
-            run_id VARCHAR, model VARCHAR, season INTEGER, "rows" INTEGER, log_loss DOUBLE,
-            brier DOUBLE, accuracy DOUBLE, top2 DOUBLE, top3 DOUBLE, calibration_error DOUBLE)"""
+            run_id VARCHAR REFERENCES {RUNS_TABLE} (run_id), model VARCHAR, season INTEGER,
+            "rows" INTEGER, log_loss DOUBLE, brier DOUBLE, accuracy DOUBLE, top2 DOUBLE, top3 DOUBLE,
+            calibration_error DOUBLE, PRIMARY KEY (run_id, model, season))"""
     )
     columns = ", ".join(f"p_{name} DOUBLE" for name in LOWER)
     connection.execute(

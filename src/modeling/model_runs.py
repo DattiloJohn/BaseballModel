@@ -63,11 +63,13 @@ _TABLE_DDL: Final[tuple[str, ...]] = (
         roc_auc DOUBLE, accuracy DOUBLE
     )""",
     f"""CREATE TABLE IF NOT EXISTS {RUN_SEASONS_TABLE} (
-        run_id VARCHAR, season INTEGER, n_train INTEGER, n_test INTEGER, accuracy DOUBLE,
+        run_id VARCHAR REFERENCES {RUNS_TABLE} (run_id),
+        season INTEGER, n_train INTEGER, n_test INTEGER, accuracy DOUBLE,
         log_loss DOUBLE, brier DOUBLE, roc_auc DOUBLE, PRIMARY KEY (run_id, season)
     )""",
     f"""CREATE TABLE IF NOT EXISTS {RUN_PREDICTIONS_TABLE} (
-        run_id VARCHAR, game_pk BIGINT, season INTEGER, label INTEGER, probability DOUBLE,
+        run_id VARCHAR REFERENCES {RUNS_TABLE} (run_id),
+        game_pk BIGINT, season INTEGER, label INTEGER, probability DOUBLE,
         PRIMARY KEY (run_id, game_pk)
     )""",
 )

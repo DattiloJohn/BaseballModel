@@ -2277,7 +2277,7 @@ def ensure_experiment_table(connection: duckdb.DuckDBPyConnection) -> None:
             log_loss DOUBLE, roc_auc DOUBLE, accuracy DOUBLE, calibration_slope DOUBLE,
             calibration_intercept DOUBLE, brier_difference DOUBLE, ci_low DOUBLE,
             ci_high DOUBLE, seasons_improved INTEGER, seasons INTEGER, meets_rule BOOLEAN,
-            adopted BOOLEAN
+            adopted BOOLEAN, PRIMARY KEY (experiment_id, period)
         )""")
     for column in ("reliability", "resolution"):  # added 2026-12-12; earlier rows stay NULL
         connection.execute(
