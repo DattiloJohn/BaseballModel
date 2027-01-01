@@ -22,7 +22,7 @@ from src.modeling import model_experiments as me
 from src.players import platoon_splits as ps
 from src.players.player_features import LEAGUE_SEASON_CONSTANTS, PRIORS
 from src.warehouse.warehouse_meta import DataQualityError
-from tests.support import create_table, number
+from tests.support import create_table, drop_constraints, number
 
 DECOY_WOBA = 0.9
 """wOBA value written on every ball in play: never the number the tables should use."""
@@ -568,6 +568,7 @@ class TestGates(unittest.TestCase):
                 f"UPDATE {ps.PLAYER_TABLE} SET last_seq = game_seq WHERE game_pk = 3"
             )
             connection.execute(f"DELETE FROM {ps.GAME_TABLE} WHERE game_pk = 4 AND is_home")
+            drop_constraints(connection, ps.GAME_TABLE)
             connection.execute(
                 f"INSERT INTO {ps.GAME_TABLE} SELECT * FROM {ps.GAME_TABLE} WHERE game_pk = 5"
             )

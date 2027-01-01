@@ -36,6 +36,7 @@ from src.warehouse.contracts import (
     WAREHOUSE_CONTRACTS,
     ForeignKey,
     TableContract,
+    missing_columns,
     missing_foreign_keys,
     primary_key_is_missing,
 )
@@ -54,11 +55,15 @@ RowDigest = tuple[int, int | None, int | None]
 def add_primary_key(connection: duckdb.DuckDBPyConnection, table: QualifiedTableName) -> bool:
     """Add the primary key ``table``'s contract declares; returns False if there was none to add.
 
+    A table without the key's columns is left as it is: ``--validate`` reports it.
+
     Raises:
         DataQualityError: If a key value is repeated or empty.
     """
     contract = CONTRACTS.get(table)
     if contract is None or not primary_key_is_missing(connection, contract):
+        return False
+    if missing_columns(connection, contract).intersection(contract.primary_key):
         return False
     columns = ", ".join(f'"{column}"' for column in contract.primary_key)
     try:

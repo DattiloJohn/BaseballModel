@@ -174,6 +174,16 @@ class ValidateWarehouseTests(unittest.TestCase):
             self.assertEqual(self.issues(*contracts_), [])
         self.assertIn("1 rows not in silver.player_xwalk (pitcher)", logs.output[0])
 
+    def test_a_named_column_the_table_lacks_is_reported(self) -> None:
+        self.connection.execute("CREATE TABLE gold.narrow AS SELECT 1 AS game_pk")
+        issues = self.issues(
+            _contract("gold.narrow", "game_pk, side", references={"team_id": TEAM})
+        )
+        self.assertEqual(
+            [(i.check, i.detail) for i in issues if i.table == "gold.narrow"],
+            [("columns", "no column side, team_id")],
+        )
+
     def test_an_optional_table_may_be_absent(self) -> None:
         self.assertEqual(self.issues(_contract("meta.later", "x", optional=True)), [])
 

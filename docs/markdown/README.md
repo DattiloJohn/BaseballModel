@@ -1773,7 +1773,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* was a 60-game season; 2021's priors read it.
 
 
-### Tests (`tests/`, 2,379 tests)
+### Tests (`tests/`, 2,423 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -1787,6 +1787,7 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_team_rolling.py` | The team rolling averages of `data_pipeline`: changing a game and every later game never moves that game's features (the look-ahead rule), every raw statistic reaches the next game, windows stay inside a season and team, a game finished later adds nothing, and the overall and per-hand rates use their own counts. |
 | `test_functions.py` | Formulas, rate denominators, description sets, odds conversion, innings notation. |
 | `test_config.py`, `test_sql_helpers.py`, `test_warehouse_meta.py` | Settings validation, SQL helpers, provenance/freshness convergence, a cached aggregate reused only while fresh (rebuilt after its upstream, or without a build record), DQ persistence, `materialize_table`. |
+| `test_contracts.py`, `test_keys.py`, `test_health.py` | Table contracts (repeated and empty keys, missing parents, unknown players as warnings, missing columns and keys), adding keys without changing a row (undone on a planted change or an orphan, every column seen by the digest), new run stores needing no keys added, and what fails the health check |
 | `test_moved_modules.py` | The old-to-new module map: dotted names, commands, `mock.patch` targets and file paths move, the Odds API package with its modules, longer names (`src.warehouse_meta`, the long-gone `src.odds_api_match`) and other modules left alone, rewriting twice changes nothing, every module is where the map says; `load_pickle` reads a file saved under an old module name as today's class, the old names are importable only while loading, new files load as they are, an unexpected object or an unknown module is refused. |
 | `test_player_features.py`, `test_bullpen_features.py`, `test_sp_rest_days.py` | Player/bullpen form and starter rest; Stuff+-informed starter priors and the weighted slope. |
 | `test_pitch_plus.py`, `test_lightgbm_params.py` | Rolling SQL, feature SQL, outcome classes, approach-angle residual, run-value pricing, season scaling, start-only join, quality gates, frozen graders (a later season leaves earlier grades bit-identical), deterministic LightGBM, frozen categories, hand-neutral Stuff+ (a pitch grades the same whichever batter it met), optional spin-axis input, approach-angle bins taken at the front of the plate from 2026 while the Location+ inputs keep the stored plate. |
@@ -2095,7 +2096,7 @@ separate files.
    with the then-default `deep` preset) to leave the walk-forward Brier and the 2024
    predictions bit-identical to all-core training.
 8. **Primary keys are enforced, foreign keys are checked** (2027-01-01). DuckDB enforces 132 primary
-   keys; they cost about 1.3 GB and 16 seconds in all. Nine large or partly empty tables and
+   keys; they cost about 1.3 GB and 16 seconds in all. Eleven large or partly empty tables and
    `meta.feature_columns` have their key checked by `--validate` only, each with its reason in the
    contract. DuckDB (1.5.4) refuses to replace or rename a table that an enforced foreign key points
    at, and cannot add one to an existing table, so a real key to `silver.games` would stop every

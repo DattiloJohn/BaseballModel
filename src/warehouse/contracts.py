@@ -694,6 +694,17 @@ def _count_issue(
     ]
 
 
+def missing_columns(
+    connection: duckdb.DuckDBPyConnection, contract: TableContract
+) -> frozenset[str]:
+    """Columns the contract names that the table or view does not have."""
+    rows = connection.execute(f"DESCRIBE {contract.table}").fetchall()
+    named = {*contract.grain, *(key.column for key in contract.foreign_keys)}
+    if contract.game_key:
+        named.add(contract.game_key)
+    return frozenset(named - {row[0] for row in rows})
+
+
 def _grain_issues(
     connection: duckdb.DuckDBPyConnection, contract: TableContract
 ) -> list[ValidationIssue]:
@@ -807,6 +818,9 @@ def _contract_issues(
         return [
             ValidationIssue(table=contract.table, check="binds", detail=str(error).splitlines()[0])
         ]
+    if absent := missing_columns(connection, contract):
+        detail = f"no column {', '.join(sorted(absent))}"
+        return [ValidationIssue(table=contract.table, check="columns", detail=detail)]
     return [
         *(_grain_issues(connection, contract) if contract.grain else ()),
         *_foreign_key_issues(connection, contract),
