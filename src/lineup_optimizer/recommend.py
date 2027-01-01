@@ -261,7 +261,10 @@ def describe(found: Recommendation, matchup: Matchup) -> str:
             f"  {gain:+.3f} a game over {label} ({162 * gain:+.1f} in 162 games), "
             f"{min(found.chance_better[label], 0.99):.0%} chance of being better by the model"
         )
-    lines.append("On real games 15% to 45% of such gains showed up later (README §9 item 61).")
+    lines.append(
+        "These gains are too high: on real games about 60% of the gain over the team's order "
+        "showed up (anywhere from 25% to 100% fits; README §9 item 62)."
+    )
     lines.append(f"Uses games through {found.through:%Y-%m-%d}.")
     thin = table.loc[table["PA"] < FEW_PA, "player"]
     if len(thin):

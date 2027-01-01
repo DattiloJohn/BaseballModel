@@ -6,7 +6,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from src.lineup_optimizer import backtest, engine, inputs
+from src.lineup_optimizer import backtest, engine, hitter_model, inputs
 from src.lineup_optimizer.evaluation import with_cutoffs
 from tests.test_lineup_optimizer_engine import old_rules, random_lineups
 from tests.test_lineup_optimizer_hitter_model import DRIFT, STATIC, simulate
@@ -63,11 +63,31 @@ class PiecesTests(unittest.TestCase):
         """)
         started = pd.DataFrame(
             {"game_pk": [1, 1, 2], "batter_home": [True, True, True], "pitcher_id": [5, 6, 5]}
-        ).assign(venue_id=3, season=2022, cutoff=pd.Timestamp("2022-06-01"))
+        ).assign(venue_id=3, season=2022, cutoff=pd.Timestamp("2022-06-01"), day=0)
         found = backtest.load_lineups(connection, started, 2022, 2022)
         self.assertEqual(found["game_pk"].tolist(), [1])
         self.assertEqual(found["pitcher_id"].tolist(), [5])
         self.assertEqual(list(found["hitters"][0]), list(range(109, 100, -1)))
+
+
+class JudgeTests(unittest.TestCase):
+    def test_surprise_by_hand(self) -> None:
+        rows = simulate(40_000, hitter_sd=0.6)
+        past, later = rows[:20_000], rows[20_000:]
+        spreads = dict.fromkeys(inputs.STEPS, DRIFT)
+        fits = hitter_model.fit_all(hitter_model.group_cells(past), spreads, True, inputs.STEPS)
+        draws = {step: fit.mode[:, None] for step, fit in fits.items()}
+        found = backtest.later_surprise(fits, draws, later, [7, 12, 9999])
+        np.testing.assert_allclose(found.sum(axis=1), 0, atol=1e-12)
+        np.testing.assert_array_equal(found[2], 0)
+        his, fit = later[later["batter_id"] == 12], fits["free"]
+        odds = fit.center + fit.layout.design(his) @ fit.mode
+        walks = (his["outcome"] == inputs.FREE).mean() - (1 / (1 + np.exp(-odds))).mean()
+        self.assertAlmostEqual(found[1, inputs.FREE], walks)
+
+    def test_impossible_chances_are_removed(self) -> None:
+        found = backtest.possible(np.array([[0.7, 0.4, -0.1]]))
+        np.testing.assert_allclose(found, [[0.7 / 1.1, 0.4 / 1.1, 0]])
 
 
 class MonthTests(unittest.TestCase):
@@ -85,6 +105,7 @@ class MonthTests(unittest.TestCase):
                 "venue_id": 1,
                 "season": 2015,
                 "cutoff": cutoff,
+                "day": pd.Timestamp("2015-06-20"),
             }
         )
         spreads = {
@@ -96,11 +117,23 @@ class MonthTests(unittest.TestCase):
         self.assertTrue((found["claimed_best"] >= found["claimed_used"] - 1e-9).all())
         self.assertTrue((found["least_later_pa"] > 0).all())
 
-        # Changing the month itself must change nothing.
-        inside = rows["day"].between(cutoff, pd.Timestamp("2015-06-30"))
+        self.assertTrue((found["uncorrected_best"] != found["claimed_best"]).all())
+        runs = found.filter(regex="_(best|sort|thumb|used)$").drop(columns="order_best")
+        self.assertTrue((runs > 0).all(axis=None))
+
+        # Changing the month up to and including the game's day must change nothing.
+        inside = rows["day"].between(cutoff, pd.Timestamp("2015-06-20"))
         changed = rows.assign(outcome=rows["outcome"].where(~inside, inputs.HOMER))
         again = backtest.run_month(changed, lineups, spreads, old_rules())
         pd.testing.assert_frame_equal(found, again)
+
+        # Changing the rest of the month must change only the judge that uses it.
+        inside = rows["day"].between(pd.Timestamp("2015-06-21"), pd.Timestamp("2015-06-30"))
+        changed = rows.assign(outcome=rows["outcome"].where(~inside, inputs.STRIKEOUT))
+        again = backtest.run_month(changed, lineups, spreads, old_rules())
+        others = [name for name in found if not str(name).startswith("month_")]
+        pd.testing.assert_frame_equal(found[others], again[others])
+        self.assertTrue((found["month_used"] != again["month_used"]).any())
 
         # Changing later games must change the scores but never the orders.
         later = rows["day"] >= pd.Timestamp("2015-07-01")
@@ -109,11 +142,14 @@ class MonthTests(unittest.TestCase):
         self.assertEqual(found["order_best"].tolist(), again["order_best"].tolist())
         self.assertTrue((found["model_used"] != again["model_used"]).all())
 
-        table = backtest.summary(found)
+        table = backtest.summary(found, every=True)
         self.assertEqual(len(table), len(backtest.JUDGES) * len(backtest.PAIRS))
         gain = (found["model_best"] - found["model_used"]).mean()
         self.assertAlmostEqual(table["runs a game"].iloc[0], gain)
-        self.assertEqual(backtest.by_group(found, "season")["lineups"].tolist(), [5])
+        full = found.assign(least_later_pa=100, least_month_pa=np.array([19, 20, 30, 40, 50]))
+        groups = backtest.by_group(full, "season").xs("lineups", axis=1, level=1)
+        self.assertEqual(groups.to_numpy().tolist(), [[5, 5, 4]])
+        self.assertEqual(backtest.summary(full)["lineups"].tolist(), [5] * 8 + [4] * 4)
 
         people = pd.DataFrame({"id": range(200), "name": [f"P{n}" for n in range(200)]})
         names = pd.concat([people.assign(role="hitter"), people.assign(role="pitcher")])

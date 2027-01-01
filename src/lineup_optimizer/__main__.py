@@ -259,12 +259,11 @@ def backtest_games(learned: Learned, lineups: int) -> pd.DataFrame:
 
 def report_backtest(results: pd.DataFrame) -> None:
     """Print the backtest's tables."""
-    counted = backtest.scored(results)
-    print(f"{len(counted)} of {len(results)} lineups count")
-    print(backtest.summary(counted).round(4).to_string(index=False))
-    print(backtest.by_group(counted, "season").round(4).to_string())
-    print("every lineup")
+    print(f"{len(results)} lineups")
     print(backtest.summary(results).round(4).to_string(index=False))
+    print(backtest.by_group(results, "season").round(4).to_string())
+    print("every lineup")
+    print(backtest.summary(results, every=True).round(4).to_string(index=False))
 
 
 def load_plays(first: int, last: int) -> pd.DataFrame:

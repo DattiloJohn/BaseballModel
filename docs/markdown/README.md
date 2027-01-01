@@ -697,8 +697,8 @@ $PY -m src.lineup_optimizer order --hitters "Name 1" ... "Name 9" --starter "Nam
 It takes names (accents and case ignored) or MLB ids, and stops with the choices when a name is unknown or shared. It uses
 only games before the date, from the five years before it, and needs about half a minute. It prints each hitter's estimate
 against that starter, the expected runs, and the gain over the order entered and over a wOBA sort. A hitter or starter
-without a plate appearance in those years is refused. Runs are for nine innings, also for the home team. The gains it prints are too high: on real games 15% to 45% of them
-showed up later (§9 item 61). `src/notebooks/LineupOptimizer.ipynb` runs the same command and shows the backtest. Plan: `data/research/reports/Lineup optimizer plan 2026-12-31.md`. Read-only on the warehouse; no table is
+without a plate appearance in those years is refused. Runs are for nine innings, also for the home team. The gains it
+prints are too high: on real games about 60% of the gain over the team's order showed up (25% to 100% fits; §9 item 62). `src/notebooks/LineupOptimizer.ipynb` runs the same command and shows the backtest. Plan: `data/research/reports/Lineup optimizer plan 2026-12-31.md`. Read-only on the warehouse; no table is
 written and no other model reads it.
 
 | Module | Purpose |
@@ -718,6 +718,7 @@ written and no other model reads it.
 | `recovery.py` | The recovery study: invented worlds with known talent, orders picked from refitted estimates and scored with the truth. |
 | `recommend.py` | The `order` command: names to ids, nine model rows, the mean of 4,000 posterior draws of their chances (`StepFit.draw_odds` solves for just those rows), `find_order`, and the text. |
 | `backtest.py` | Orders picked before real games against the teams' orders, both scored by the same hitters' later games. |
+| `shrinkage.py` | A trial correction: pulls each hitter's estimate toward his lineup's average. Used by `backtest.py`, not by `order` (§9 item 62). |
 | `__main__.py` | Commands `order`, `spreads`, `pymc`, `score`, `coverage`, `shifts`, `engine`, `recovery`, `backtest`. |
 
 **Leakage.** A month is predicted from days before its first day; games finished later are in no history; the spreads
@@ -1813,7 +1814,7 @@ largest training set, is the slowest). The full confirmation run (five folds, re
 10. *2020* was a 60-game season; 2021's priors read it.
 
 
-### Tests (`tests/`, 2,456 tests)
+### Tests (`tests/`, 2,462 tests)
 
 Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no network.
 
@@ -1889,7 +1890,8 @@ Synthetic in-memory DuckDB fixtures and small frames — no warehouse file, no n
 | `test_lineup_optimizer_engine.py` | The exact engine equals `bundles/run_model.py` under its rules, hand-worked innings (homers only, a bullpen change, an inning ended on the bases), the distribution adds up to the mean, the separate simulator agrees with every feature switched on, movement and managed shares, starter exits, order groups and known shifts on made-up plays. |
 | `test_lineup_optimizer_solvers.py` | The fast order scorer equals the engine, quality sort and rule of thumb, swaps, a search with a known answer, the average over draws; the recovery study's invented histories, scoring with the truth, independent noise per step, intervals by world. |
 | `test_lineup_optimizer_recommend.py` | Finding people by name, id, shared name and old park name; problems reported together; the nine rows; fast draws against the exact matrix answer; the same order however the nine are entered; the text. |
-| `test_lineup_optimizer_backtest.py` | What counts as later, lineups of nine different starters, raw shares, and a made-up month: changing that month changes nothing, changing later games changes scores but no order. |
+| `test_lineup_optimizer_backtest.py` | What counts as later, lineups of nine different starters, raw shares, and a made-up month: changing it up to the game's day changes nothing, changing the rest of it changes only the judge that uses it, changing later games changes scores but no order; later surprise by hand. |
+| `test_lineup_optimizer_shrinkage.py` | The pull by hand, no pull, a full pull, and the fit recovering known pulls. |
 | `test_strikeout_backtest.py` | Prop quotes (invalid pairs dropped: a placeholder, a non-American price, a side listed twice, an arbitrage), each book's close (latest snapshot, main line nearest even, ties to the lower line), the consensus (most-quoted line, ties to the nearest even then the lower, medians, names without an id dropped, two names for one pitcher refused), the quote SQL (only paired first copies before the cutoff, within 30 minutes, not updated late; with a lead, only the snapshot 30–60 minutes out not updated after that mark); bettable starts joined on game and pitcher with the negative-binomial chances; value bets with pushes refunded and the band; betting every over; choose-then-bet; out-of-sample predictions from earlier seasons only; the store (round trip, altered file refused, a run in three tables keyed by game and pitcher, bad runs refused before anything is written). |
 | `test_spread_backtest.py` | Run-line outcomes and chances (cover, miss and a whole-line push), unmatched and unpriced games dropped, settlement with pushes refunded, edge thresholds and the band, betting every home, away, favourite or underdog side, out-of-sample prediction from earlier seasons only, the choose-then-bet rule (the setting comes from the season before only, no bets when nothing made money, too few bets cannot be chosen, the grid and labels); the store: a model round trip with its distribution, an altered file refused, a run recorded in three tables with each season's distribution, and bad runs refused before anything is written. |
 | `test_win_explainer.py`, `win_simulation.py` | The win explainer on whole simulated games (strikeouts, walks, hits, double plays, steals, a starter and a bullpen, walk-offs, extra innings): every game adds up to its margin and a changed piece is refused; runs are the starting expectancy plus every piece; run expectancy and event values have the usual shape; sequencing and results cancel over a season; batters split between starter and bullpen; only a walk-off has a game-ending play; steals are baserunning; runs missing from the pitch data are untracked; pieces are measured against the league rate per batter; an away win swaps hitters with pitching; top reasons keep the total; lag-1 histories never see their own game and restart each season; walk-forward predictions never see later seasons; R², the day-block interval, margin shares and model-surprise shares. |
@@ -4710,6 +4712,27 @@ Without that skill, run the builders themselves (`$PY -m dashboards.build_<NAME>
     * **Not fully robust:** over all 892 lineups the raw interval includes zero (+0.0030 [−0.0009, +0.0065]).
     * **The tool overclaims:** 16% to 32% of its claimed gain over the team's order showed up. Part of this is the scoring: talent
       changes within the year, the deciding judge shrinks toward average, and the raw one ignores the starter and hands. The
-      split was not measured.
+      split is measured in item 62.
     * **Limits:** expected runs from the engine, not runs scored. Managers' knowledge of speed, rest and injuries is not seen.
       The 100-plate-appearance rule favours lineups of regulars (22 of 123 lineups in 2026).
+62. **Why the lineup optimizer overclaims, and a correction that narrowly missed its rules (2027-01-01).** Rules, notes and
+    scripts: `data/research/overclaiming_2026-12-31/` (outside git). Causes were looked for on 2017–2021 only.
+    * **A fairer judge, `month`:** the forecast, moved by how far each hitter beat or missed it on the later days of the game's
+      month (20+ plate appearances each). In invented results where the model is right it finds the whole claim (+0.0312 of
+      +0.0297 runs a game, 2017–2021), so it hides nothing. The year-long model judge finds only about 60% even then.
+    * **The overclaiming is real:** tool over team's order, 2017–2021: claimed +0.0297, found +0.0171 [+0.0071, +0.0271].
+    * **Cause 1, estimates too spread out.** Pulling each step's log-odds toward the lineup's mean (walks −0.121, strikeouts
+      −0.072, homers −0.142, hits +0.009, extra bases −0.150) lowers log loss in all five left-out seasons.
+    * **Cause 2, probably what managers know:** given the estimate, later results fall about 1.1 wOBA points per batting slot
+      given up. Recent slot did not improve forecasts in every season, so it is not used.
+    * **Check on 2022–2026, once.** Log loss fell in all five seasons (−13.0e-5 [−16.6, −9.4] a plate appearance). The gain:
+
+    | Comparison (234 lineups) | Found by `month` | Claimed, corrected | Claimed, uncorrected |
+    |---|---|---|---|
+    | Tool − team's order | +0.0142 [+0.0061, +0.0226] | +0.0197 | +0.0229 |
+    | Tool − wOBA sort | +0.0105 [+0.0043, +0.0162] | +0.0094 | +0.0113 |
+
+    * **Not adopted by the letter of the rules:** the corrected claim had to be no farther than the uncorrected one in both rows; in
+      the second it is farther by 0.0002. The corrected tool picks the same order in 63% of lineups, and its orders score 0.0006
+      [0.0000, 0.0011] runs a game worse by the year-long model judge. `backtest.py` and the notebook show the corrected version;
+      the `order` command is unchanged apart from its caution.
