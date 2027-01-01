@@ -18,7 +18,7 @@ import pandas as pd
 from src.core.duckdb_queries import query_row
 from src.odds.odds_api import close as oac
 from src.warehouse.warehouse_meta import DataQualityError, Layer, TableBuild, materialize_table
-from tests.support import query_int
+from tests.support import drop_constraints, query_int
 
 HOME, AWAY = "San Diego Padres", "Cleveland Guardians"
 SCHEDULED = "2025-06-01T17:05:00Z"
@@ -1100,7 +1100,9 @@ class TestScheduleGuards(unittest.TestCase):
         self.assertEqual(query_int(connection, "SELECT count(*) FROM bronze.mlb_first_pitch"), 2)
 
     def test_an_exact_duplicate_in_the_stored_table_is_not_counted_twice(self) -> None:
-        connection = Warehouse([{}, {}]).connection  # the same game stored twice
+        connection = Warehouse([{}]).connection
+        drop_constraints(connection, "bronze.mlb_first_pitch")
+        connection.execute("INSERT INTO bronze.mlb_first_pitch FROM bronze.mlb_first_pitch")
         oac.write_first_pitch(connection, first_pitch_frame([{}]))
         self.assertEqual(query_int(connection, "SELECT count(*) FROM bronze.mlb_first_pitch"), 1)
 

@@ -22,7 +22,7 @@ from src.modeling import model_experiments as me
 from src.players import bullpen_availability as ba
 from src.players.player_features import LEAGUE_SEASON_CONSTANTS
 from src.warehouse.warehouse_meta import DataQualityError
-from tests.support import cell, create_table
+from tests.support import cell, create_table, drop_constraints
 
 ACTUAL_WOBA = 0.9
 """wOBA value written on every ball in play: never the number the tables should use."""
@@ -744,6 +744,7 @@ class TestBuiltTables(SimulatedLeague):
                 "WHERE game_pk = 140 AND is_home)"
             )
             faulty.execute(f"DELETE FROM {bullpen} WHERE game_pk = 5 AND is_home")
+            drop_constraints(faulty, bullpen)
             faulty.execute(f"INSERT INTO {bullpen} SELECT * FROM {bullpen} WHERE game_pk = 7")
             faulty.execute(f"UPDATE {relievers} SET availability = 1.2 WHERE game_pk = 9")
             found = ba.quality_report(faulty)

@@ -101,13 +101,15 @@ _TABLE_DDL: Final[tuple[str, ...]] = (
         config VARCHAR, environment VARCHAR, {_METRIC_COLUMNS}
     )""",
     f"""CREATE TABLE IF NOT EXISTS {RUN_SEASONS_TABLE} (
-        run_id VARCHAR, season INTEGER, n_train INTEGER, n_test INTEGER, mse DOUBLE,
+        run_id VARCHAR REFERENCES {RUNS_TABLE} (run_id),
+        season INTEGER, n_train INTEGER, n_test INTEGER, mse DOUBLE,
         rmse DOUBLE, mae DOUBLE, bias DOUBLE, log_score DOUBLE, win_brier DOUBLE,
         baseline_mse DOUBLE, baseline_win_brier DOUBLE, distribution VARCHAR,
         PRIMARY KEY (run_id, season)
     )""",
     f"""CREATE TABLE IF NOT EXISTS {RUN_PREDICTIONS_TABLE} (
-        run_id VARCHAR, game_pk BIGINT, season INTEGER, margin INTEGER, mean DOUBLE,
+        run_id VARCHAR REFERENCES {RUNS_TABLE} (run_id),
+        game_pk BIGINT, season INTEGER, margin INTEGER, mean DOUBLE,
         p_home_win DOUBLE, log_chance DOUBLE, PRIMARY KEY (run_id, game_pk)
     )""",
 )

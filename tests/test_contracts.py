@@ -13,6 +13,10 @@ from pydantic import ValidationError
 
 from src.warehouse import warehouse
 from src.warehouse.contracts import (
+    EMPTY_KEY_VALUES,
+    META_CONTRACTS,
+    PLAYER,
+    TEAM,
     UNCONTRACTED_DETAIL,
     WAREHOUSE_CONTRACTS,
     TableContract,
@@ -37,8 +41,28 @@ class ContractListTests(unittest.TestCase):
         layers = {name.split(".")[0] for name in names}
         self.assertLessEqual(layers, {"bronze", "silver", "gold", "platinum"})
 
+    def test_meta_contracts_are_optional_and_named_once(self) -> None:
+        names = [contract.table for contract in META_CONTRACTS]
+        self.assertEqual(len(set(names)), len(names))
+        self.assertTrue(all(c.optional and c.table.startswith("meta.") for c in META_CONTRACTS))
+
+    def test_only_parents_that_are_never_replaced_have_enforced_references(self) -> None:
+        enforced = {
+            key.parent.table
+            for contract in (*WAREHOUSE_CONTRACTS, *META_CONTRACTS)
+            for key in contract.foreign_keys
+            if key.parent.enforced
+        }
+        self.assertTrue(enforced)
+        self.assertTrue(all(t.startswith("meta.") and t.endswith("_runs") for t in enforced))
+
+    def test_every_parent_has_a_contract(self) -> None:
+        contracts_ = (*WAREHOUSE_CONTRACTS, *META_CONTRACTS)
+        parents = {key.parent.table for contract in contracts_ for key in contract.foreign_keys}
+        self.assertLessEqual(parents, {contract.table for contract in contracts_})
+
     def test_no_grain_repeats_a_column(self) -> None:
-        for contract in WAREHOUSE_CONTRACTS:
+        for contract in (*WAREHOUSE_CONTRACTS, *META_CONTRACTS):
             self.assertEqual(len(set(contract.grain)), len(contract.grain), contract.table)
 
     def test_the_validate_command_reports_what_is_missing(self) -> None:
@@ -73,8 +97,10 @@ class ValidateWarehouseTests(unittest.TestCase):
         self.connection.close()
 
     def issues(self, *contracts_: TableContract) -> list[ValidationIssue]:
+        """Every issue except a key missing from DuckDB, which has its own test."""
         everything = (TableContract(table="silver.games", grain=("game_pk",)), *contracts_)
-        return validate_warehouse(self.connection, everything)
+        found = validate_warehouse(self.connection, everything)
+        return [issue for issue in found if issue.check != "constraint"]
 
     def checks(self, *contracts_: TableContract) -> set[tuple[str, str]]:
         return {(issue.table, issue.check) for issue in self.issues(*contracts_)}
@@ -106,13 +132,77 @@ class ValidateWarehouseTests(unittest.TestCase):
             [ValidationIssue(table="gold.dup", check="grain", detail="2 duplicate (k)")],
         )
 
+    def test_an_empty_key_value_is_reported_unless_allowed(self) -> None:
+        self.connection.execute(
+            "CREATE TABLE gold.gap AS SELECT * FROM (VALUES (1, 1), (1, NULL)) t(k, v)"
+        )
+        issues = self.issues(_contract("gold.gap", "k, v"))
+        self.assertEqual(
+            [i.detail for i in issues if i.table == "gold.gap"], ["1 rows with an empty (k, v)"]
+        )
+        self.assertEqual(
+            self.issues(_contract("gold.gap", "k, v", unenforced=EMPTY_KEY_VALUES)), []
+        )
+
+    def test_a_reference_missing_from_its_parent_is_reported(self) -> None:
+        self.connection.execute("CREATE TABLE silver.teams AS SELECT 1 AS team_id")
+        self.connection.execute(
+            "CREATE TABLE gold.t AS SELECT * FROM (VALUES (1), (2), (NULL)) t(team_id)"
+        )
+        issues = self.issues(
+            _contract("silver.teams"), _contract("gold.t", references={"team_id": TEAM})
+        )
+        self.assertEqual(
+            issues,
+            [
+                ValidationIssue(
+                    table="gold.t",
+                    check="foreign_key",
+                    detail="1 rows not in silver.teams (team_id)",
+                )
+            ],
+        )
+
+    def test_an_unknown_player_is_a_warning(self) -> None:
+        self.connection.execute("CREATE TABLE silver.player_xwalk AS SELECT 1 AS mlbam_id")
+        self.connection.execute("CREATE TABLE gold.p AS SELECT 2 AS pitcher")
+        contracts_ = (
+            _contract("silver.player_xwalk"),
+            _contract("gold.p", references={"pitcher": PLAYER}),
+        )
+        with self.assertLogs("src.warehouse.contracts", "WARNING") as logs:
+            self.assertEqual(self.issues(*contracts_), [])
+        self.assertIn("1 rows not in silver.player_xwalk (pitcher)", logs.output[0])
+
+    def test_a_named_column_the_table_lacks_is_reported(self) -> None:
+        self.connection.execute("CREATE TABLE gold.narrow AS SELECT 1 AS game_pk")
+        issues = self.issues(
+            _contract("gold.narrow", "game_pk, side", references={"team_id": TEAM})
+        )
+        self.assertEqual(
+            [(i.check, i.detail) for i in issues if i.table == "gold.narrow"],
+            [("columns", "no column side, team_id")],
+        )
+
+    def test_an_optional_table_may_be_absent(self) -> None:
+        self.assertEqual(self.issues(_contract("meta.later", "x", optional=True)), [])
+
+    def test_a_key_missing_from_duckdb_is_reported(self) -> None:
+        found = validate_warehouse(self.connection, (_contract("silver.games", "game_pk"),))
+        self.assertEqual([issue.check for issue in found], ["constraint"])
+        self.connection.execute("ALTER TABLE silver.games ADD PRIMARY KEY (game_pk)")
+        self.assertEqual(
+            validate_warehouse(self.connection, (_contract("silver.games", "game_pk"),)), []
+        )
+
     def test_empty_grain_columns_count_as_equal(self) -> None:
         self.connection.execute(
             "CREATE TABLE gold.nulls AS SELECT * FROM (VALUES (1, NULL), (2, NULL)) t(k, v)"
         )
-        self.assertEqual(self.issues(_contract("gold.nulls", "k, v")), [])
+        contract = _contract("gold.nulls", "k, v", unenforced=EMPTY_KEY_VALUES)
+        self.assertEqual(self.issues(contract), [])
         self.connection.execute("INSERT INTO gold.nulls VALUES (1, NULL)")
-        self.assertEqual(self.checks(_contract("gold.nulls", "k, v")), {("gold.nulls", "grain")})
+        self.assertEqual(self.checks(contract), {("gold.nulls", "grain")})
 
     def test_a_game_that_is_not_in_silver_games_is_reported(self) -> None:
         self.connection.execute("CREATE TABLE gold.orphan AS SELECT * FROM range(2, 6) t(game_pk)")

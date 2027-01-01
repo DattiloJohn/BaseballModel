@@ -18,7 +18,7 @@ import pandas as pd
 from src.features import feature_sets
 from src.modeling import model_experiments as me
 from src.pitch_metrics import swing_timing as st
-from tests.support import create_table, query_value
+from tests.support import create_table, drop_constraints, query_value
 
 PITCH_DEFAULTS: dict[str, Any] = {
     "pitcher": 50,
@@ -498,6 +498,7 @@ class TestQualityGates(unittest.TestCase):
             self.assertEqual(getattr(report, check), 0, check)
 
     def test_planted_faults_are_caught(self) -> None:
+        drop_constraints(self.connection, st.BATTER_TABLE)
         self.connection.execute(
             f"INSERT INTO {st.BATTER_TABLE} SELECT * FROM {st.BATTER_TABLE} WHERE game_pk = 2"
         )

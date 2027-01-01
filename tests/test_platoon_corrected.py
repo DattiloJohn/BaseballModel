@@ -21,7 +21,7 @@ from src.modeling import model_experiments as me
 from src.players import platoon_corrected as pc
 from src.players.platoon_splits import PLAYER_TABLE
 from src.warehouse.warehouse_meta import DataQualityError
-from tests.support import create_table, number
+from tests.support import create_table, drop_constraints, number
 
 HOME_SP, AWAY_SP = 900, 901
 HOME_HITTERS = list(range(1, 10))
@@ -214,6 +214,7 @@ class TestGates(unittest.TestCase):
             clean = pc.quality_report(connection)
             for check in pc.QUALITY_ZERO_CHECKS:
                 self.assertEqual(getattr(clean, check), 0, check)
+            drop_constraints(connection, pc.TABLE)
             connection.execute(f"INSERT INTO {pc.TABLE} SELECT * FROM {pc.TABLE}")
             target = column("offset_lineup", "home_lineup_woba_vs_sp")
             connection.execute(f"UPDATE {pc.TABLE} SET {target} = 0.9")
