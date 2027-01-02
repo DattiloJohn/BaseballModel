@@ -23,8 +23,9 @@ schemas = ["gold", "silver", "bronze"]
 port = 8785
 
 # The look a first-time visitor sees. Everyone can change it under "Settings" on the page.
-# Light: parchment, light, solarized-light, github-light, gruvbox-light, catppuccin-latte, high-contrast-light
-# Dark:  parchment-dark, dark, ember, solarized-dark, github-dark, gruvbox-dark, catppuccin-mocha, nord,
+# Light: scorebook, contact-sheet, parchment, light, solarized-light, github-light, gruvbox-light, catppuccin-latte,
+#        high-contrast-light
+# Dark:  workstation, parchment-dark, dark, ember, solarized-dark, github-dark, gruvbox-dark, catppuccin-mocha, nord,
 #        dracula, monokai, one-dark, tokyo-night, high-contrast-dark
 # system: light or dark, whichever the visitor's computer uses.
 theme = "parchment"

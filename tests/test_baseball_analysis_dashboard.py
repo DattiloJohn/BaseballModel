@@ -513,7 +513,7 @@ console.log(JSON.stringify([sent[0], chartSql]));"""
 
     def test_links_buttons_and_sql_numbers_are_readable_in_every_theme(self) -> None:
         themes = theme_colors(analysis.template())
-        self.assertEqual(len(themes), 21)
+        self.assertEqual(len(themes), 24)
         for surface, wash, accent, on_accent, *sql in themes:
             with self.subTest(accent=accent, wash=wash):
                 for other in (surface, wash, on_accent):
