@@ -27,7 +27,8 @@ SHORT_NAME: Final[str] = DASHBOARD_FOLDER.name
 """The folder's name: it starts the name of every file the build makes."""
 
 ThemeName = Literal[
-    "system", "light", "dark", "parchment", "parchment-dark", "ember", "solarized-light",
+    "system", "light", "dark", "scorebook", "workstation", "contact-sheet",
+    "parchment", "parchment-dark", "ember", "solarized-light",
     "github-light", "gruvbox-light", "catppuccin-latte", "high-contrast-light", "solarized-dark",
     "nord", "dracula", "monokai", "one-dark", "github-dark", "gruvbox-dark", "tokyo-night",
     "catppuccin-mocha", "high-contrast-dark",
